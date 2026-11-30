@@ -96,6 +96,7 @@ impl AgentPointer {
         Ok(pointer)
     }
 
+    #[cfg(test)]
     pub fn position(&self) -> Result<(i32, i32), Error> {
         let reply = self
             .connection
@@ -135,6 +136,30 @@ impl AgentPointer {
                 let _ = changed.check();
             }
         }
+        Ok(())
+    }
+
+    /// A key of the keyboard that belongs to this pointer, so a click can carry a modifier.
+    pub fn key(&self, keysym: u32, pressed: bool) -> Result<(), Error> {
+        let setup = self.connection.setup();
+        let first = setup.min_keycode;
+        let count = setup.max_keycode - first + 1;
+        let mapping = self.connection.get_keyboard_mapping(first, count)?.reply()?;
+        let width = usize::from(mapping.keysyms_per_keycode).max(1);
+        let at = mapping
+            .keysyms
+            .iter()
+            .position(|symbol| *symbol == keysym)
+            .ok_or("that key is not on this keyboard layout")?;
+        let code = first + (at / width) as u8;
+        let event = if pressed {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        };
+        self.connection
+            .xtest_fake_input(event, code, 0, self.root, 0, 0, 0)?
+            .check()?;
         Ok(())
     }
 

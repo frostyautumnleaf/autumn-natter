@@ -122,6 +122,7 @@ impl Drop for RuntimeFolder {
 }
 
 pub struct Workspace {
+    held_modifiers: u32,
     process: Child,
     apps: Vec<Child>,
     folder: RuntimeFolder,
@@ -159,6 +160,7 @@ impl Workspace {
             .spawn()
             .map_err(|error| missing("sway", error))?;
         let mut workspace = Self {
+            held_modifiers: 0,
             process,
             apps: Vec::new(),
             folder,
@@ -404,6 +406,23 @@ impl Workspace {
         self.sync()
     }
 
+    /// Hold a modifier down (or let it go) while the pointer is used.
+    pub fn hold_modifier(&mut self, name: &str, pressed: bool) -> Result<(), String> {
+        let bit = match name {
+            "shift" => 1 << 0,
+            "ctrl" => 1 << 2,
+            "alt" => 1 << 3,
+            _ => 1 << 6,
+        };
+        if pressed {
+            self.held_modifiers |= bit;
+        } else {
+            self.held_modifiers &= !bit;
+        }
+        self.keyboard()?.modifiers(self.held_modifiers, 0, 0, 0);
+        self.sync()
+    }
+
     pub fn position(&self) -> (i32, i32) {
         self.position
     }
@@ -510,6 +529,19 @@ fn standard_keycode(key: &str) -> Option<u32> {
         "down" => 108,
         "pagedown" => 109,
         "delete" => 111,
+        "insert" => 110,
+        "capslock" => 58,
+        "-" => 12,
+        "=" => 13,
+        "[" => 26,
+        "]" => 27,
+        ";" => 39,
+        "'" => 40,
+        "`" => 41,
+        "\\" => 43,
+        "," => 51,
+        "." => 52,
+        "/" => 53,
         _ => {
             if let Some(function) = key.strip_prefix('f').and_then(|n| n.parse::<u32>().ok()) {
                 return (1..=10).contains(&function).then_some(58 + function);

@@ -11259,6 +11259,7 @@ fn run_turn(
             && (code_on || search_on || rag_on || planning_on || !mcp_tools.is_empty()
                 || switches.browser_use || switches.computer_use
                 || (goal_on && !goal_paused));
+        crate::agentic::note_model(&model.id());
         let mut body = json!({
             "stream": true,
             // The usage numbers drive the context meter.
