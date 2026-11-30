@@ -21,7 +21,16 @@ pub const SETTLE_STEP_S: f64 = 0.3;
 const SETTLE_STEPS: usize = 3;
 const SETTLED: f64 = 0.002;
 
-pub fn fit_size(width: f64, height: f64) -> (u32, u32) {
+pub type Budget<'a> = Option<&'a std::sync::Mutex<super::budget::ImageBudget>>;
+
+fn sized_by(budget: Budget, width: f64, height: f64, pixels: Option<(u32, u32)>) -> Option<(u32, u32)> {
+    budget?.lock().ok()?.size(width, height, pixels)
+}
+
+pub fn fit_size(width: f64, height: f64, budget: Budget, pixels: Option<(u32, u32)>) -> (u32, u32) {
+    if let Some(sized) = sized_by(budget, width, height, pixels) {
+        return sized;
+    }
     let scale = (f64::from(MAX_EDGE) / width.max(height).max(1.0)).min(1.0);
     let snap = |value: f64| -> u32 {
         let cells = (value * scale / f64::from(CELL)).round_ties_even() as u32 * CELL;
@@ -94,11 +103,11 @@ fn luma(image: &RgbaImage) -> Vec<u8> {
         .collect()
 }
 
-pub fn take(backend: &dyn Backend, display: &Display) -> Result<Shot, String> {
+pub fn take(backend: &dyn Backend, display: &Display, budget: Budget) -> Result<Shot, String> {
     // Listed before the capture: a window opening in between counts as a change, not a miss.
     let windows = backend.window_stack();
     let full = backend.capture(display)?;
-    let (width, height) = fit_size(display.width, display.height);
+    let (width, height) = fit_size(display.width, display.height, budget, Some((full.width(), full.height())));
     let mut image = if (full.width(), full.height()) == (width, height) {
         full.clone()
     } else {
@@ -262,7 +271,7 @@ pub fn settle(
     Ok(shot)
 }
 
-pub fn zoom(shot: &Shot, region: (f64, f64, f64, f64)) -> Result<RgbaImage, String> {
+pub fn zoom(shot: &Shot, region: (f64, f64, f64, f64), budget: Budget) -> Result<RgbaImage, String> {
     let (frame, full) = (&shot.frame, &shot.full);
     let sx = f64::from(full.width()) / f64::from(frame.width);
     let sy = f64::from(full.height()) / f64::from(frame.height);
@@ -279,7 +288,12 @@ pub fn zoom(shot: &Shot, region: (f64, f64, f64, f64)) -> Result<RgbaImage, Stri
     let crop = image::imageops::crop_imm(full, bounds.0, bounds.1, bounds.2 - bounds.0, bounds.3 - bounds.1).to_image();
     let longest = f64::from(crop.width().max(crop.height()));
     let wanted = longest.max(2.0 * (x1 - x0).max(y1 - y0));
-    let scale = wanted.min(f64::from(MAX_EDGE)) / longest;
+    // No more image tokens than a screenshot of that shape, at the size that was counted.
+    let sized = sized_by(budget, f64::from(crop.width()), f64::from(crop.height()), None);
+    if let Some(sized) = sized.filter(|sized| wanted >= f64::from(sized.0.max(sized.1))) {
+        return Ok(image::imageops::resize(&crop, sized.0, sized.1, FilterType::Lanczos3));
+    }
+    let scale = (if sized.is_some() { wanted } else { wanted.min(f64::from(MAX_EDGE)) }) / longest;
     let size = (
         ((f64::from(crop.width()) * scale).round_ties_even() as u32).max(1),
         ((f64::from(crop.height()) * scale).round_ties_even() as u32).max(1),
@@ -297,9 +311,9 @@ mod tests {
 
     #[test]
     fn screenshots_are_sent_on_the_28_pixel_grid() {
-        assert_eq!(fit_size(1920.0, 1080.0), (1008, 560));
-        assert_eq!(fit_size(800.0, 600.0), (812, 588));
-        assert_eq!(fit_size(10.0, 10.0), (28, 28));
+        assert_eq!(fit_size(1920.0, 1080.0, None, None), (1008, 560));
+        assert_eq!(fit_size(800.0, 600.0, None, None), (812, 588));
+        assert_eq!(fit_size(10.0, 10.0, None, None), (28, 28));
     }
 
     #[test]

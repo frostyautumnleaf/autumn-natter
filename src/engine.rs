@@ -11304,6 +11304,7 @@ fn run_turn(
             let total = guard.ctx_total;
             (total, config::compaction_room(&guard.cfg, total), guard.cfg.llama_dir.clone())
         };
+        crate::agentic::note_server(&base_url, total);
         let room = threshold.saturating_sub(1).min(total.saturating_sub(
             if compaction_on { RESULT_HANDOFF_RESERVE } else { RESULT_ROOM_MARGIN }
         ));

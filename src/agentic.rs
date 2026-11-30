@@ -13,6 +13,7 @@ use std::time::Duration;
 mod actions;
 mod browser;
 mod browser_tools;
+mod budget;
 mod computer;
 mod desk;
 mod keys;
@@ -403,6 +404,24 @@ pub struct ComputerResult {
 // The model the chat is talking to, which decides whether it answers in pixels or on a grid.
 static MODEL: Mutex<String> = Mutex::new(String::new());
 
+// The server the model runs on and the room its context has, which size the screenshots.
+static SERVER: Mutex<Option<(String, u64)>> = Mutex::new(None);
+
+pub fn note_server(base_url: &str, context: u64) {
+    if let Ok(mut held) = SERVER.lock() {
+        *held = Some((base_url.to_string(), context));
+    }
+}
+
+fn image_budget() -> Option<std::sync::Arc<Mutex<budget::ImageBudget>>> {
+    let (base_url, context) = SERVER.lock().ok()?.clone()?;
+    if context == 0 {
+        return None;
+    }
+    let count: budget::Count = Box::new(move |width, height| budget::llama_image_tokens(&base_url, width, height));
+    Some(std::sync::Arc::new(Mutex::new(budget::ImageBudget::new(count, context))))
+}
+
 pub fn note_model(id: &str) {
     if let Ok(mut held) = MODEL.lock() {
         if held.as_str() != id {
@@ -432,19 +451,17 @@ fn coordinate_grid() -> bool {
     !(flat.contains("qwen2vl") || flat.contains("qwen2.5vl") || model.is_empty())
 }
 
-fn png_incoming(image: &image::RgbaImage, name: &str) -> Result<crate::attach::Incoming, String> {
+// Screenshots go to the model as JPEG at quality 80, as Unsloth sends them.
+fn jpeg_incoming(image: &image::RgbaImage, name: &str) -> Result<crate::attach::Incoming, String> {
+    let rgb = image::DynamicImage::ImageRgba8(image.clone()).to_rgb8();
     let mut bytes = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(image.as_raw()).map_err(|e| e.to_string())?;
-    }
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 80)
+        .encode_image(&rgb)
+        .map_err(|e| e.to_string())?;
     Ok(crate::attach::Incoming {
         name: name.to_string(),
-        mime: String::from("image/png"),
-        data: format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)),
+        mime: String::from("image/jpeg"),
+        data: format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)),
         text: String::new(),
     })
 }
@@ -483,10 +500,10 @@ pub fn computer_run(
     }
     let pointer = computer::session_of(chat).pointer;
     let mut desk = desk::Desk::new(chat, workspace, watch, pointer);
-    let outcome = computer::run(chat, &mut desk, actions, coordinate_grid(), workspace, watch);
+    let outcome = computer::run(chat, &mut desk, actions, coordinate_grid(), workspace, image_budget(), watch);
     let image = outcome.image.as_ref().and_then(|picture| {
-        let name = if outcome.zoomed { "desktop-zoom.png" } else { "desktop-screenshot.png" };
-        png_incoming(picture, name).ok()
+        let name = if outcome.zoomed { "desktop-zoom.jpg" } else { "desktop-screenshot.jpg" };
+        jpeg_incoming(picture, name).ok()
     });
     ComputerResult {
         report: tools::Report { ok: outcome.ok, output: outcome.text },

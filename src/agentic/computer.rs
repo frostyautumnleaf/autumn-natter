@@ -225,6 +225,8 @@ pub struct Session {
     pub pointer: Option<(f64, f64)>,
     pub grid: bool,
     pub workspace: bool,
+    /// What the loaded model counts an image as, when the server can say.
+    pub budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, Session>>> = OnceLock::new();
@@ -377,7 +379,7 @@ impl<'a> Run<'a> {
     }
 
     fn shoot(&self) -> Result<Shot, String> {
-        screen::take(&*self.backend, &self.display())
+        screen::take(&*self.backend, &self.display(), self.session.budget.as_deref())
     }
 
     fn adopt(&mut self, shot: &Shot) {
@@ -536,7 +538,7 @@ impl<'a> Run<'a> {
                 let shot = self.shoot().map_err(Fail::plain)?;
                 let (l, t) = shot.frame.from_desktop(left, top);
                 let (r, b) = shot.frame.from_desktop(right, bottom);
-                self.zoomed = Some(screen::zoom(&shot, (l, t, r, b)).map_err(Fail::plain)?);
+                self.zoomed = Some(screen::zoom(&shot, (l, t, r, b), self.session.budget.as_deref()).map_err(Fail::plain)?);
             }
             Action::Cursor => {}
             Action::Wait { seconds } => {
@@ -795,6 +797,7 @@ pub fn run(
     actions: Vec<Action>,
     grid: bool,
     workspace: bool,
+    budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
     watch: &crate::util::Watch,
 ) -> Outcome {
     let mut session = session_of(chat);
@@ -803,6 +806,7 @@ pub fn run(
     }
     session.workspace = workspace;
     session.grid = grid;
+    session.budget = budget;
     let mut made = match Run::new(backend, session, actions, watch) {
         Ok(made) => made,
         Err(problem) => {
@@ -946,7 +950,7 @@ mod tests {
 
     fn call(chat: &str, backend: &mut Fake, args: Value, grid: bool) -> Outcome {
         let actions = parse_actions(&args).unwrap();
-        run(chat, backend, actions, grid, false, &Watch::unbounded())
+        run(chat, backend, actions, grid, false, None, &Watch::unbounded())
     }
 
     #[test]
