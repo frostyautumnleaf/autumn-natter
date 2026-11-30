@@ -412,6 +412,12 @@ fn fetch(address: &str) -> Result<String, String> {
 // Fetch one bounded public page and retain the final address after checked redirects. Browser
 // previews use the same reader as search, so their navigation cannot bypass its URL checks.
 fn fetch_document(address: &str, limit: usize) -> Result<(String, String), String> {
+    fetch_document_with(address, limit, false)
+}
+
+// The same, as the browser panel reads a page: the cookies of the site go with the request, and
+// the cookies it sets are kept for the pages that follow.
+fn fetch_document_with(address: &str, limit: usize, browser: bool) -> Result<(String, String), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(20))
@@ -420,11 +426,22 @@ fn fetch_document(address: &str, limit: usize) -> Result<(String, String), Strin
     let mut current = Url::parse(address).map_err(|_| String::from("invalid URL"))?;
     for _ in 0..=5 {
         validate_public_url(&current)?;
-        let response = agent.get(current.as_str())
+        let mut call = agent.get(current.as_str())
             .set("user-agent", AGENT)
-            .set("accept-language", "en")
+            .set("accept-language", "en");
+        if browser {
+            if let Some(cookie) = crate::page_proxy::header_for(&current) {
+                call = call.set("cookie", &cookie);
+            }
+        }
+        let response = call
             .call()
             .map_err(|problem| first_words(&problem.to_string(), 200))?;
+        if browser {
+            for cookie in response.all("set-cookie") {
+                crate::page_proxy::store(&current, cookie);
+            }
+        }
         if (300..400).contains(&response.status()) {
             let location = response.header("Location").ok_or_else(|| String::from("redirect had no destination"))?;
             current = current.join(location).map_err(|_| String::from("redirect destination was invalid"))?;
@@ -436,6 +453,10 @@ fn fetch_document(address: &str, limit: usize) -> Result<(String, String), Strin
         return Ok((current.to_string(), String::from_utf8_lossy(&bytes).to_string()));
     }
     Err(String::from("the page redirected too many times"))
+}
+
+pub(crate) fn validate_public_url_pub(url: &Url) -> Result<(), String> {
+    validate_public_url(url)
 }
 
 // Never let a page reader reach the local machine or private network, including after redirects.
@@ -577,7 +598,7 @@ fn to_words(page: &str) -> String {
 
 // A browser snapshot of a page and the links the model may choose to follow.
 pub(crate) fn browser_read(address: &str) -> Result<(String, String, Vec<(String, String)>, String), String> {
-    let (final_url, page) = fetch_document(address, MAX_BROWSER_FETCH_BYTES)?;
+    let (final_url, page) = fetch_document_with(address, MAX_BROWSER_FETCH_BYTES, true)?;
     let mut links = Vec::new();
     let mut from = 0usize;
     while links.len() < 30 {

@@ -5493,8 +5493,7 @@ impl Engine {
             }
             chat
         };
-        let watch = crate::util::Watch::unbounded();
-        let made = crate::agentic::browser_run("browser_navigate", &serde_json::json!({"url": action}).to_string(), &chat, std::path::Path::new("."), &watch, false);
+        let made = crate::agentic::browser_step(&chat, action);
         if !made.ok { return Err(made.output); }
         if let Ok(mut state) = self.state.lock() { state.touch(); }
         Ok(())
@@ -5513,6 +5512,15 @@ impl Engine {
         if !made.ok { return Err(made.output); }
         if let Ok(mut state) = self.state.lock() { state.touch(); }
         Ok(())
+    }
+
+    // The address of the page the open chat's browser shows.
+    pub fn browser_page_address(&self) -> Option<String> {
+        let state = self.state.lock().ok()?;
+        let chat = state.open_id();
+        drop(state);
+        let active = crate::agentic::browser_state(&chat)["active"].as_u64()?;
+        crate::agentic::browser_page(&chat, active).map(|(url, _)| url)
     }
 
     pub fn browser_page(&self, tab: u64) -> Option<(String, String)> {

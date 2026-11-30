@@ -148,6 +148,8 @@ fn handle(engine: &Engine, mut request: Request) {
             let tab = query_value(&query, "tab").parse::<u64>().unwrap_or(0);
             match engine.browser_page(tab) {
                 Some((url, html)) => {
+                    // Modules that stand alone are written into the page: the frame's origin is opaque.
+                    let html = crate::page_proxy::prepare(&html, &url);
                     let _ = request.respond(json_response(&serde_json::json!({"url":url,"html":html}))
                         .with_header(header("cache-control", "no-store")));
                 }

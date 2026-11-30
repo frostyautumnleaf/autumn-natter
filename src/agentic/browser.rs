@@ -130,6 +130,12 @@ pub fn open_page(chat: &str, url: &str, new_tab: bool) -> Result<Seen, String> {
 }
 
 fn step(chat: &str, direction: isize, watch: &crate::util::Watch) -> Result<Seen, String> {
+    let fetched = step_fetch(chat, direction)?;
+    arrive(chat, fetched, watch)
+}
+
+/// The page a step leads to, fetched and kept as the tab's, with nothing asked of the panel.
+pub fn step_fetch(chat: &str, direction: isize) -> Result<Seen, String> {
     let sessions = BROWSERS.get_or_init(|| Mutex::new(HashMap::new()));
     let (target, next) = {
         let held = sessions.lock().map_err(|_| String::from("The browser session is busy."))?;
@@ -173,7 +179,7 @@ fn step(chat: &str, direction: isize, watch: &crate::util::Watch) -> Result<Seen
         tab.revision = tab.revision.saturating_add(1);
         session.revision = session.revision.wrapping_add(1);
     }
-    arrive(chat, Seen { url: final_url, text: static_text(&text, &links), ..Default::default() }, watch)
+    Ok(Seen { url: final_url, text: static_text(&text, &links), ..Default::default() })
 }
 
 /// An action in the page itself, done by the page agent the panel runs in it.

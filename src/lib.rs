@@ -48,6 +48,7 @@ pub mod llama;
 pub mod logs;
 pub mod markdown;
 pub mod migrate;
+pub mod page_proxy;
 pub mod planning;
 pub mod mcp;
 pub mod proglog;

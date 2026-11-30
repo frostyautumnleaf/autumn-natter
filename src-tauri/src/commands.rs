@@ -1295,4 +1295,23 @@ mod tests {
         places.clear();
         let _ = std::fs::remove_dir_all(&place);
     }
+
+    // The scripts the native view is given for the page agent, written out so they can be run in
+    // a page by hand: the folder is named by AUTUMN_AGENT_SCRIPTS.
+    #[test]
+    fn the_scripts_for_the_page_agent_are_whole_javascript() {
+        let snapshot = agent_script(&json!({"op": "snapshot", "fullPage": true, "base": 1, "span": 1000}), 1.0, 1.0).unwrap();
+        let evaluate = agent_script(
+            &json!({"op": "evaluate", "id": "s1", "doc": "r2", "script": "return document.title;"}),
+            1.0,
+            1.0,
+        )
+        .unwrap();
+        assert!(snapshot.contains("agent.run(cmd)") && evaluate.contains("agent.evaluate("));
+        if let Some(folder) = std::env::var_os("AUTUMN_AGENT_SCRIPTS") {
+            let folder = std::path::PathBuf::from(folder);
+            std::fs::write(folder.join("snapshot.js"), snapshot).unwrap();
+            std::fs::write(folder.join("evaluate.js"), evaluate).unwrap();
+        }
+    }
 }

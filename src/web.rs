@@ -1003,6 +1003,12 @@ pub fn refused(text: &str) -> Value {
 // window send the same names, so the two go through here. Every call is answered with a small
 // JSON record, and the caller then reads the state again.
 pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
+    // The browser panel names its calls without the `/api/`, and the remote page puts a slash
+    // before them: "/browser_open" is the call "browser_open".
+    let path = match path.strip_prefix('/') {
+        Some(rest) if !rest.starts_with("api/") => rest,
+        _ => path,
+    };
     let value = serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!({}));
     match path {
         "/api/send" | "send" => {
@@ -1275,6 +1281,20 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
                 Ok(()) => done(),
                 Err(problem) => refused(&problem),
             }
+        }
+        // A page of the panel asks for something of its own site; the address of the page is the
+        // one of the tab, so a page cannot name another site's to be relayed to.
+        "/api/browser_request" | "browser_request" => {
+            let Some(page) = engine.browser_page_address() else {
+                return refused("There is no page open in this chat.");
+            };
+            crate::page_proxy::relay(&page, &value)
+        }
+        "/api/browser_cookie" | "browser_cookie" => {
+            if let Some(page) = engine.browser_page_address() {
+                crate::page_proxy::set_from_page(&page, &text_field(&value, "cookie"));
+            }
+            done()
         }
         "/api/browser_action_result" | "browser_action_result" => {
             let id = text_field(&value, "id");

@@ -75,6 +75,18 @@ pub fn browser_run(
     browser::run(name, raw, chat, workdir, watch, vision)
 }
 
+pub fn browser_step(chat: &str, action: &str) -> tools::Report {
+    let direction = match action {
+        "back" => -1,
+        "forward" => 1,
+        _ => 0,
+    };
+    match browser::step_fetch(chat, direction) {
+        Ok(_) => tools::Report { ok: true, output: String::new() },
+        Err(problem) => fail(&problem),
+    }
+}
+
 pub fn close_browser_tab(chat: &str, tab: u64) -> tools::Report {
     browser::close_tab(chat, Some(tab))
 }
