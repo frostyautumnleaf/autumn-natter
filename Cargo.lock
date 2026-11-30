@@ -328,6 +328,8 @@ version = "0.1.0"
 dependencies = [
  "ashpd 0.12.3",
  "base64 0.22.1",
+ "core-foundation",
+ "core-graphics",
  "dirs 6.0.0",
  "enigo",
  "flate2",
@@ -352,8 +354,10 @@ dependencies = [
  "wayland-client",
  "wayland-protocols-misc",
  "wayland-protocols-wlr",
+ "windows-sys 0.61.2",
  "x11rb",
  "xcap",
+ "zbus 5.19.0",
 ]
 
 [[package]]

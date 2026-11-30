@@ -423,6 +423,11 @@ impl Workspace {
         self.sync()
     }
 
+    /// The socket of the IPC of this workspace's sway, which lists its windows.
+    pub fn ipc_socket(&self) -> Option<PathBuf> {
+        crate::wayland_windows::sway_socket_in(&self.folder.0)
+    }
+
     pub fn position(&self) -> (i32, i32) {
         self.position
     }
@@ -698,6 +703,13 @@ Gtk.main()
             );
             std::thread::sleep(Duration::from_millis(25));
         }
+        // The window the workspace shows is told to the model, with its title, from sway's own list.
+        let looked = run(json!({"action":"screenshot"}));
+        assert!(
+            looked.report.output.contains("In front: <untrusted_screen_text>") && looked.report.output.contains("Independent Agent Pointer"),
+            "{}",
+            looked.report.output
+        );
         let socket = with_workspace(&chat.0, |workspace| Ok(workspace.socket.clone())).unwrap();
         assert!(fs::read_to_string(&events)
             .unwrap()

@@ -379,27 +379,68 @@ impl Backend for Desk<'_> {
 
     fn front_window(&self) -> FrontWindow {
         #[cfg(target_os = "linux")]
-        if !self.workspace && !crate::desktop::is_wayland() {
+        {
+            if self.workspace || crate::desktop::is_wayland() {
+                return self
+                    .wayland_windows()
+                    .and_then(|found| found.front)
+                    .map(|window| window_front(&window))
+                    .unwrap_or_default();
+            }
             return x11_windows::front();
         }
-        FrontWindow::default()
+        #[cfg(not(target_os = "linux"))]
+        crate::desk_windows::snapshot()
+            .and_then(|found| found.front)
+            .map(|window| window_front(&window))
+            .unwrap_or_default()
     }
 
     fn window_at(&self, x: f64, y: f64) -> Option<FrontWindow> {
         #[cfg(target_os = "linux")]
-        if !self.workspace && !crate::desktop::is_wayland() {
+        {
+            if self.workspace || crate::desktop::is_wayland() {
+                let found = self.wayland_windows()?;
+                return found
+                    .stack
+                    .iter()
+                    .find(|window| window_front(window).contains(x, y) && window.bounds.is_some())
+                    .map(window_front);
+            }
             return x11_windows::at(x, y);
         }
-        let _ = (x, y);
-        None
+        #[cfg(not(target_os = "linux"))]
+        {
+            #[cfg(windows)]
+            return crate::desk_windows::window_at(x, y).map(|window| window_front(&window));
+            #[cfg(not(windows))]
+            {
+                let found = crate::desk_windows::snapshot()?;
+                found
+                    .stack
+                    .iter()
+                    .find(|window| window_front(window).contains(x, y) && window.bounds.is_some())
+                    .map(window_front)
+            }
+        }
     }
 
     fn window_stack(&self) -> Option<Vec<WindowEntry>> {
         #[cfg(target_os = "linux")]
-        if !self.workspace && !crate::desktop::is_wayland() {
+        {
+            if self.workspace || crate::desktop::is_wayland() {
+                let found = self.wayland_windows()?;
+                return Some(
+                    found.stack.iter().filter_map(|w| Some((w.key.clone(), w.bounds?))).collect(),
+                );
+            }
             return x11_windows::stack();
         }
-        None
+        #[cfg(not(target_os = "linux"))]
+        {
+            let found = crate::desk_windows::snapshot()?;
+            Some(found.stack.iter().filter_map(|w| Some((w.key.clone(), w.bounds?))).collect())
+        }
     }
 
     fn resolve_app(&self, name: &str) -> String {
@@ -420,12 +461,88 @@ impl Backend for Desk<'_> {
         if let Some(shown) = launcher::open(name)? {
             return Ok(shown);
         }
-        let report = super::open_app(name, self.watch);
-        if report.ok {
-            Ok(name.to_string())
-        } else {
-            Err(report.output)
+        #[cfg(target_os = "macos")]
+        {
+            // A bare name is looked up among installed applications; a path would run any bundle.
+            if name.starts_with(['-', '.']) || name.contains(['/', ':']) {
+                return Err(String::from("give the application's name, such as Safari, not a path."));
+            }
+            let done = std::process::Command::new("/usr/bin/open")
+                .arg("-a")
+                .arg(name)
+                .output()
+                .map_err(|_| String::from("the application could not be opened."))?;
+            return if done.status.success() {
+                Ok(name.to_string())
+            } else {
+                Err(format!("no application named {name} was found on this Mac."))
+            };
         }
+        #[cfg(windows)]
+        return start_menu_app(name);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let report = super::open_app(name, self.watch);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            if report.ok {
+                Ok(name.to_string())
+            } else {
+                Err(report.output)
+            }
+        }
+    }
+}
+
+/// The application of the Start menu by that name, started; the name it has there.
+#[cfg(windows)]
+fn start_menu_app(name: &str) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    if name.contains(['\\', '/', ':', '"', '<', '>', '|']) || name.starts_with(['-', '.']) {
+        return Err(String::from("give the application's name as the Start menu shows it, not a path."));
+    }
+    const SCRIPT: &str = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; \
+        $n = $env:AUTUMN_COMPUTER_USE_APP; $apps = Get-StartApps; \
+        $a = $apps | Where-Object { $_.Name -eq $n } | Select-Object -First 1; \
+        if (-not $a) { $p = '*' + [WildcardPattern]::Escape($n) + '*'; \
+        $a = $apps | Where-Object { $_.Name -like $p } | Sort-Object { $_.Name.Length } | Select-Object -First 1 }; \
+        if (-not $a) { exit 3 }; \
+        Start-Process ('shell:AppsFolder\\' + $a.AppID); Write-Output $a.Name";
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| String::from("C:\\Windows"));
+    let shell = std::path::Path::new(&root).join("System32").join("WindowsPowerShell").join("v1.0").join("powershell.exe");
+    // The name travels in the environment, never in the script text.
+    let done = std::process::Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("AUTUMN_COMPUTER_USE_APP", name)
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|_| String::from("the application could not be opened."))?;
+    if !done.status.success() {
+        return Err(format!("no application named {name} was found in the Start menu."));
+    }
+    let said = String::from_utf8_lossy(&done.stdout);
+    Ok(said.trim().lines().last().unwrap_or(name).to_string())
+}
+
+fn window_front(window: &crate::desk_windows::Window) -> FrontWindow {
+    FrontWindow {
+        app: window.app.clone(),
+        app_id: window.app_id.clone(),
+        title: window.title.clone(),
+        pid: window.pid,
+        bounds: window.bounds,
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Desk<'_> {
+    /// The windows of the desktop this runs on, or of the private workspace.
+    fn wayland_windows(&self) -> Option<crate::wayland_windows::Windows> {
+        use crate::wayland_windows::{windows, Source};
+        if self.workspace {
+            let socket = crate::wayland_workspace::with_workspace(self.chat, |w| Ok(w.ipc_socket())).ok()??;
+            return windows(&Source::Sway(socket));
+        }
+        windows(&crate::wayland_windows::session_source()?)
     }
 }
 
