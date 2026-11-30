@@ -3342,12 +3342,17 @@ impl State {
             }
         }
         self.live_mut(chat_id).running = None;
-        // The result is shown once the check of its size has had its say: see `settle_results_in`.
-        self.live_mut(chat_id).unchecked.push(Unchecked {
-            id: id.to_string(),
-            output: output.to_string(),
-            ok,
-        });
+        // The result is shown once the check of its size has had its say: see
+        // `settle_results_in`. A run that is not part of an answer has no such check to wait for.
+        if self.live_mut(chat_id).generating {
+            self.live_mut(chat_id).unchecked.push(Unchecked {
+                id: id.to_string(),
+                output: output.to_string(),
+                ok,
+            });
+        } else {
+            self.corporate_finish_in(chat_id, id, output, ok);
+        }
         self.persist_in(chat_id);
         self.touch();
     }
