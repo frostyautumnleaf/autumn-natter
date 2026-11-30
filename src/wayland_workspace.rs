@@ -688,7 +688,7 @@ Gtk.main()
         assert!(opened
             .report
             .output
-            .contains("Agent Wayland workspace screenshot"));
+            .contains("Screenshot attached: 1008x616 pixels"));
         run(json!({"action":"open_app", "name": app}));
         let deadline = Instant::now() + Duration::from_secs(5);
         while !events.exists() {
@@ -706,20 +706,22 @@ Gtk.main()
             Some(socket.into_os_string()),
             std::env::var_os("WAYLAND_DISPLAY")
         );
-        run(json!({"action":"click", "x":200, "y":220}));
-        run(json!({"action":"drag", "x":300, "y":240, "to_x":460, "to_y":246}));
-        run(json!({"action":"scroll", "x":480, "y":240, "direction":"down", "amount":1}));
+        // The screenshot is 1008x616 for the 1280x800 workspace, so the points are chosen to land
+        // on whole workspace pixels: x 63 is 80, y 77 is 100.
+        run(json!({"action":"click", "x":252, "y":154}));
+        run(json!({"action":"drag", "x":252, "y":154, "to_x":378, "to_y":154}));
+        run(json!({"action":"scroll", "x":378, "y":185, "direction":"down", "amount":1}));
         run(json!({"action":"type", "text":"Independent ✓"}));
-        run(json!({"action":"press", "key":"backspace"}));
-        run(json!({"action":"press", "key":"ctrl+a"}));
+        run(json!({"action":"key", "keys":"backspace"}));
+        run(json!({"action":"key", "keys":"ctrl+a"}));
         run(json!({"action":"type", "text":"Agent workspace ready"}));
-        run(json!({"action":"press", "key":"enter"}));
+        run(json!({"action":"key", "keys":"enter"}));
         let result = run(json!({"action":"cursor"}));
-        assert!(result.report.output.contains("x=480, y=240"));
+        assert!(result.report.output.contains("The pointer is at (378, 185)."), "{}", result.report.output);
         let records = fs::read_to_string(&events).unwrap();
-        assert!(records.contains("down:200"), "{records}");
+        assert!(records.contains("down:320"), "{records}");
         assert!(
-            records.contains("down:300") && records.contains("up:460"),
+            records.contains("down:320") && records.contains("up:480"),
             "{records}"
         );
         assert!(records.contains("scroll"), "{records}");
