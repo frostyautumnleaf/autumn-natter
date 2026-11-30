@@ -207,10 +207,7 @@ fn live(chat: &str, workdir: &Path, request: &Value, watch: &crate::util::Watch)
     }
     let text = |key: &str| request[key].as_str().unwrap_or("").to_string();
     match request["op"].as_str().unwrap_or("") {
-        "screenshot" => {
-            let result = live_action(chat, json!({"action": "screenshot"}), watch)?;
-            live_seen(chat, result)
-        }
+        "screenshot" => screenshot(chat, watch),
         "snapshot" => {
             let mut op = json!({"op": "snapshot", "fullPage": request["full_page"] == true});
             if let Some(reference) = request["ref"].as_str() {
@@ -233,7 +230,8 @@ fn live(chat: &str, workdir: &Path, request: &Value, watch: &crate::util::Watch)
             let clicked = if let Some(reference) = request["ref"].as_str() {
                 agent(chat, json!({"op": "click", "ref": reference, "directLinks": true}), watch)?
             } else {
-                let at = json!({"ref": "", "x": request["x"], "y": request["y"], "shot": true});
+                let (px, py) = page_point(chat, request["x"].as_f64().unwrap_or(0.0), request["y"].as_f64().unwrap_or(0.0), watch)?;
+                let at = json!({"ref": "", "x": px, "y": py});
                 let mut described = json!({"op": "describe"});
                 merge_into(&mut described, &at);
                 let seen = agent(chat, described, watch)?;
@@ -392,8 +390,8 @@ fn observe(chat: &str, note: Option<String>, op: Value, watch: &crate::util::Wat
 fn on_screen(chat: &str, request: &Value, prefix: &str, scroll: bool, watch: &crate::util::Watch) -> Result<(f64, f64, bool), String> {
     let (rx, ry, rr) = (format!("{prefix}x"), format!("{prefix}y"), format!("{prefix}ref"));
     if let (Some(x), Some(y)) = (request[rx.as_str()].as_f64(), request[ry.as_str()].as_f64()) {
-        // A point is in the pixels of the latest screenshot; the command says so.
-        return Ok((x, y, true));
+        let (x, y) = page_point(chat, x, y, watch)?;
+        return Ok((x, y, false));
     }
     let reference = request[rr.as_str()].as_str().unwrap_or("");
     let found = agent(chat, json!({"op": "locate", "ref": reference, "scroll": scroll}), watch)?;
@@ -401,6 +399,155 @@ fn on_screen(chat: &str, request: &Value, prefix: &str, scroll: bool, watch: &cr
         (Some(x), Some(y)) => Ok((x, y, false)),
         _ => Err(format!("{reference} is not on screen; scroll to it first.")),
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screenshots: what was drawn, where, and how a point read off it maps back to the page
+
+/// The page and the viewport a screenshot was taken of, and how its pixels map to the page's:
+/// valid only for that page and viewport (from Unsloth Studio's executor.ts `ShotView`).
+#[derive(Clone, Debug, PartialEq)]
+struct ShotView {
+    url: String,
+    width: Option<u64>,
+    height: Option<u64>,
+    scroll_x: Option<i64>,
+    scroll_y: Option<i64>,
+    scrolls: Option<u64>,
+    doc: Option<String>,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+static SHOTS: OnceLock<Mutex<HashMap<String, ShotView>>> = OnceLock::new();
+
+fn shots() -> &'static Mutex<HashMap<String, ShotView>> {
+    SHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+const MAX_SHOT_EDGE: f64 = 1024.0;
+const STALE_SHOT: &str = "the page changed since the screenshot those x and y come from; take a new one.";
+
+fn view_of(answer: &Value) -> (Option<u64>, Option<u64>, Option<i64>, Option<i64>, Option<u64>, Option<String>) {
+    (
+        answer["width"].as_u64(),
+        answer["height"].as_u64(),
+        answer["scrollX"].as_i64(),
+        answer["scrollY"].as_i64(),
+        answer["scrolls"].as_u64(),
+        answer["doc"].as_str().map(str::to_string),
+    )
+}
+
+/// A point read off the latest screenshot, in the page's pixels. With no screenshot taken, the
+/// point is the page's own; one taken of another page or viewport is refused.
+fn page_point(chat: &str, x: f64, y: f64, watch: &crate::util::Watch) -> Result<(f64, f64), String> {
+    let shot = shots().lock().ok().and_then(|held| held.get(chat).cloned());
+    let Some(shot) = shot else { return Ok((x, y)) };
+    if shot.url != current_url(chat) {
+        return Err(STALE_SHOT.to_string());
+    }
+    let status = agent(chat, json!({"op": "status"}), watch)?;
+    let (width, height, scroll_x, scroll_y, scrolls, doc) = view_of(&status);
+    let same = width == shot.width
+        && height == shot.height
+        && scroll_x == shot.scroll_x
+        && scroll_y == shot.scroll_y
+        && scrolls == shot.scrolls
+        && doc == shot.doc;
+    if !same {
+        return Err(STALE_SHOT.to_string());
+    }
+    Ok((x * shot.scale_x, y * shot.scale_y))
+}
+
+fn png_data_url(image: &image::RgbaImage) -> Option<String> {
+    use base64::Engine as _;
+    let mut bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut bytes, image.width(), image.height());
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(image.as_raw()).ok()?;
+    }
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// The picture at the page's own size, or smaller to fit the longest edge Unsloth allows, so the x
+/// and y read off it map back; and the scale of each axis, which round apart.
+fn at_point_scale(image: image::RgbaImage, css: (f64, f64)) -> (image::RgbaImage, f64, f64) {
+    let fit = (MAX_SHOT_EDGE / css.0.max(css.1)).min(1.0);
+    let width = ((css.0 * fit).round() as u32).max(1);
+    let height = ((css.1 * fit).round() as u32).max(1);
+    if (width, height) == (image.width(), image.height()) {
+        return (image.clone(), css.0 / f64::from(image.width()), css.1 / f64::from(image.height()));
+    }
+    let scaled = image::imageops::resize(&image, width, height, image::imageops::FilterType::Lanczos3);
+    (scaled, css.0 / f64::from(width), css.1 / f64::from(height))
+}
+
+/// browser_screenshot: what the user typed into card, code and password fields stays out of the
+/// picture, as out of the text, and the picture is the size its points map back from.
+fn screenshot(chat: &str, watch: &crate::util::Watch) -> Result<Seen, String> {
+    let url = current_url(chat);
+    let masked = agent(chat, json!({"op": "mask", "on": true}), watch)
+        .map_err(|_| String::from("the page could not be prepared for a screenshot; use browser_snapshot."))?;
+    std::thread::sleep(Duration::from_millis(100));
+    let taken = live_action(chat, json!({"action": "screenshot"}), watch);
+    let _ = agent(chat, json!({"op": "mask", "on": false}), watch);
+    let result = taken?;
+    if result["ok"].as_bool() != Some(true) {
+        return Err(result["error"].as_str().unwrap_or("the screenshot failed.").to_string());
+    }
+    // A page that moved during the capture is one nobody checked or masked: no picture of it.
+    if current_url(chat) != url {
+        return Err(String::from("the page changed while the screenshot was taken; take a snapshot first."));
+    }
+    let data = result["image"].as_str().ok_or_else(|| String::from("the screenshot failed."))?;
+    let encoded = data.split_once(',').map(|(_, rest)| rest).unwrap_or("");
+    let bytes = {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(encoded).map_err(|_| String::from("the screenshot was not a readable image."))?
+    };
+    let image = image::load_from_memory(&bytes).map_err(|_| String::from("the screenshot was not a readable image."))?.to_rgba8();
+    if u64::from(image.width()) * u64::from(image.height()) > 8_000_000 {
+        return Err(String::from("the screenshot was not a readable image."));
+    }
+    let css = (
+        masked["width"].as_f64().filter(|w| *w >= 1.0).unwrap_or(f64::from(image.width())),
+        masked["height"].as_f64().filter(|h| *h >= 1.0).unwrap_or(f64::from(image.height())),
+    );
+    let (scaled, scale_x, scale_y) = at_point_scale(image, css);
+    let Some(url_data) = png_data_url(&scaled) else {
+        return Err(String::from("the screenshot was not a readable image."));
+    };
+    let Some(attachment) = browser_screenshot_attachment(&url_data) else {
+        return Err(String::from("the screenshot was not a readable image."));
+    };
+    let (width, height, scroll_x, scroll_y, scrolls, doc) = view_of(&masked);
+    if let Ok(mut held) = shots().lock() {
+        held.insert(
+            chat.to_string(),
+            ShotView { url: url.clone(), width, height, scroll_x, scroll_y, scrolls, doc, scale_x, scale_y },
+        );
+        if held.len() > 64 {
+            if let Some(old) = held.keys().find(|key| key.as_str() != chat).cloned() {
+                held.remove(&old);
+            }
+        }
+    }
+    if let Ok(mut sessions) = BROWSERS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
+        if let Some(session) = sessions.get_mut(chat) {
+            session.screenshot = Some(attachment);
+        }
+    }
+    Ok(Seen {
+        url,
+        title: result["title"].as_str().unwrap_or("").to_string(),
+        picture: Some((scaled.width(), scaled.height())),
+        ..Default::default()
+    })
 }
 
 fn drag(chat: &str, request: &Value, watch: &crate::util::Watch) -> Result<Seen, String> {
@@ -494,31 +641,6 @@ fn evaluate(chat: &str, script: &str, watch: &crate::util::Watch) -> Result<Seen
     }
     let title = agent(chat, json!({"op": "status"}), watch).ok().and_then(|s| s["title"].as_str().map(str::to_string)).unwrap_or_default();
     Ok(Seen { url: now, title, text: outcome, ..Default::default() })
-}
-
-/// What a screenshot of the panel's page came back with.
-fn live_seen(chat: &str, result: Value) -> Result<Seen, String> {
-    if result["ok"].as_bool() != Some(true) {
-        return Err(result["error"].as_str().unwrap_or("the browser could not do that.").to_string());
-    }
-    let mut seen = Seen::default();
-    if let Some(data) = result["image"].as_str() {
-        let Some(image) = browser_screenshot_attachment(data) else {
-            return Err(String::from("the screenshot was not a readable image."));
-        };
-        seen.picture = Some((
-            result["width"].as_u64().unwrap_or(0) as u32,
-            result["height"].as_u64().unwrap_or(0) as u32,
-        ));
-        if let Ok(mut sessions) = BROWSERS.get_or_init(|| Mutex::new(HashMap::new())).lock() {
-            if let Some(session) = sessions.get_mut(chat) {
-                session.screenshot = Some(image);
-            }
-        }
-    }
-    seen.url = current_url(chat);
-    seen.title = result["title"].as_str().unwrap_or("").to_string();
-    Ok(seen)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1083,6 +1205,35 @@ fn browser_screenshot_attachment(data: &str) -> Option<crate::attach::Incoming> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screenshot_is_fitted_so_its_points_map_back() {
+        let big = image::RgbaImage::new(2000, 1000);
+        let (scaled, sx, sy) = at_point_scale(big, (2000.0, 1000.0));
+        assert_eq!((scaled.width(), scaled.height()), (1024, 512));
+        assert!((sx - 2000.0 / 1024.0).abs() < 1e-9 && (sy - 1000.0 / 512.0).abs() < 1e-9);
+        // A hi-dpi capture of a small page is brought down to the page's own size.
+        let (same, sx, _) = at_point_scale(image::RgbaImage::new(1600, 800), (800.0, 400.0));
+        assert_eq!((same.width(), same.height()), (800, 400));
+        assert!((sx - 1.0).abs() < 1e-9);
+        // Width and height round apart, so each axis keeps its own scale.
+        let (odd, sx, sy) = at_point_scale(image::RgbaImage::new(3000, 1001), (3000.0, 1001.0));
+        assert_eq!((odd.width(), odd.height()), (1024, 342));
+        assert!((sx - 3000.0 / 1024.0).abs() < 1e-9 && (sy - 1001.0 / 342.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_point_is_the_pages_own_until_a_screenshot_says_otherwise() {
+        let watch = crate::util::Watch::unbounded();
+        let chat = crate::store::new_id();
+        assert_eq!(page_point(&chat, 10.0, 20.0, &watch).unwrap(), (10.0, 20.0));
+        shots().lock().unwrap().insert(
+            chat.clone(),
+            ShotView { url: String::from("https://example.test/"), width: Some(1), height: Some(1), scroll_x: Some(0), scroll_y: Some(0), scrolls: Some(0), doc: None, scale_x: 2.0, scale_y: 2.0 },
+        );
+        // The chat shows no such page now, so the screenshot is of another one.
+        assert_eq!(page_point(&chat, 10.0, 20.0, &watch).unwrap_err(), STALE_SHOT);
+    }
 
     #[test]
     fn lines_are_numbered_and_the_rest_is_pointed_to() {
