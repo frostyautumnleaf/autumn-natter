@@ -28,6 +28,8 @@ pub mod db;
 #[cfg(target_os = "linux")]
 mod agent_pointer;
 #[cfg(target_os = "linux")]
+pub mod pipewire_capture;
+#[cfg(target_os = "linux")]
 mod wayland_windows;
 #[cfg(target_os = "linux")]
 mod wayland_workspace;

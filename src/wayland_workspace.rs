@@ -759,4 +759,80 @@ Gtk.main()
         crate::agentic::close_computer_workspace(&chat.0);
         assert!(!is_open(&chat.0));
     }
+
+    /// The picture a tool returns is the screen after the action, not the screen when it was
+    /// sent: the page here changes colour 250 ms after a press, and the picture that comes back
+    /// from the click already has the new colour.
+    #[test]
+    #[ignore = "requires Sway, grim, and GTK 3 Python bindings"]
+    fn the_picture_after_a_click_shows_what_the_click_did() {
+        let folder = RuntimeFolder::start().unwrap();
+        let app = folder.0.join("slow-colour-app");
+        fs::write(&app, r#"#!/usr/bin/python3
+import gi
+gi.require_version('Gtk', '3.0')
+from gi.repository import Gtk, Gdk, GLib
+
+window = Gtk.Window(title='Slow colour')
+area = Gtk.EventBox()
+area.set_name('area')
+area.add(Gtk.Label(label='press me'))
+provider = Gtk.CssProvider()
+def paint(colour):
+    provider.load_from_data(('#area { background: %s; color: white; }' % colour).encode())
+paint('#1a476f')
+area.get_style_context().add_provider(provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+def pressed(*_):
+    GLib.timeout_add(250, lambda: (paint('#d01010'), False)[1])
+area.connect('button-press-event', pressed)
+window.add(area)
+window.show_all()
+window.fullscreen()
+Gtk.main()
+"#).unwrap();
+        fs::set_permissions(&app, fs::Permissions::from_mode(0o700)).unwrap();
+        struct Close(String);
+        impl Drop for Close {
+            fn drop(&mut self) {
+                crate::agentic::close_computer_workspace(&self.0);
+            }
+        }
+        let chat = Close(crate::store::new_id());
+        let run = |action: serde_json::Value| {
+            let result = computer_run(
+                &action.to_string(),
+                &chat.0,
+                crate::store::ComputerTarget::Workspace,
+                true,
+                &Watch::new(Duration::from_secs(20)),
+            );
+            assert!(result.report.ok, "{}: {}", action, result.report.output);
+            result
+        };
+        let centre = |result: &crate::agentic::ComputerResult| -> [u8; 3] {
+            let data = &result.image.as_ref().expect("a picture came back").data;
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, data.split_once(',').unwrap().1).unwrap();
+            let image = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            image.get_pixel(image.width() / 4, image.height() / 4).0
+        };
+        run(json!({"action":"screenshot"}));
+        run(json!({"action":"open_app", "name": app}));
+        // The page takes a moment to appear.
+        let started = Instant::now();
+        let blue = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let shot = run(json!({"action":"screenshot"}));
+            let looked = centre(&shot);
+            if looked[2] > looked[0] + 30 {
+                break looked;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the page never turned blue: {looked:?}");
+        };
+        assert!(blue[2] > blue[0], "the page starts blue: {blue:?}");
+        // The middle of the screenshot is the middle of the page, whichever the mode.
+        let after = run(json!({"action":"click", "x": 504, "y": 308}));
+        let red = centre(&after);
+        assert!(red[0] > 150 && red[2] < 100, "the picture after the click shows the new colour, not the old one: {red:?}");
+    }
 }

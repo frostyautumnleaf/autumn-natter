@@ -258,6 +258,9 @@ mod platform {
     }
 
     struct PortalDesktop {
+        screencast: ashpd::desktop::screencast::Screencast<'static>,
+        // Reads the frames of the shared screens from PipeWire; started when one is first wanted.
+        grabber: Option<crate::pipewire_capture::Grabber>,
         remote: RemoteDesktop<'static>,
         session: Session<'static, RemoteDesktop<'static>>,
         streams: Vec<PortalStream>,
@@ -341,6 +344,8 @@ mod platform {
                     ));
                 }
                 Ok::<_, String>(Self {
+                    screencast,
+                    grabber: None,
                     remote,
                     session,
                     streams,
@@ -352,6 +357,27 @@ mod platform {
             })?;
             mark_wayland_primary(&mut portal.streams, wayland_primary_position());
             Ok(portal)
+        }
+
+        /// The newest frame of a shared screen, read from PipeWire.
+        fn grab(&mut self, display: u32) -> Result<(DisplayInfo, RgbaImage), String> {
+            crate::pipewire_capture::available()?;
+            let stream = self.active_stream(display)?;
+            let Self { screencast, session, grabber, streams, .. } = self;
+            let mut open_fd = || {
+                futures::executor::block_on(screencast.open_pipe_wire_remote(&*session)).map_err(portal_error)
+            };
+            if grabber.is_none() {
+                let nodes: Vec<u32> = streams.iter().map(|one| one.node).collect();
+                let sizes: Vec<(u32, u32, u32)> =
+                    streams.iter().map(|one| (one.node, one.display.width, one.display.height)).collect();
+                *grabber = Some(crate::pipewire_capture::Grabber::new(nodes, sizes, &mut open_fd));
+            }
+            let image = grabber
+                .as_mut()
+                .expect("the grabber was made")
+                .grab(stream.node, 3.0, &mut open_fd)?;
+            Ok((stream.display, image))
         }
 
         fn active_stream(&self, display: u32) -> Result<PortalStream, String> {
@@ -522,6 +548,16 @@ mod platform {
     }
 
     fn wayland_capture_display(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
+        // The frames of the shared screen itself, as the screen shows them now.
+        match with_portal(false, |portal| portal.grab(id)) {
+            Ok(frame) => return Ok(frame),
+            Err(why) => {
+                // Where PipeWire cannot be read, the screenshot portal still gives the screen.
+                if std::env::var_os("AUTUMN_PIPEWIRE_DEBUG").is_some() {
+                    eprintln!("PipeWire capture failed: {why}");
+                }
+            }
+        }
         let (display, streams) = with_portal(false, |portal| {
             Ok((portal.active_stream(id)?.display, portal.streams.clone()))
         })?;
