@@ -541,6 +541,13 @@ mod platform {
             .map_err(|problem| format!("The Wayland screenshot could not be decoded: {problem}"))
     }
 
+    /// The frame of a shared screen from PipeWire alone, with no fallback: for the test that
+    /// must know the stream itself was read.
+    #[cfg(test)]
+    pub fn wayland_pipewire_only(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
+        with_portal(false, |portal| portal.grab(id))
+    }
+
     pub fn wayland_displays(start_session: bool) -> Result<Vec<DisplayInfo>, String> {
         with_portal(start_session, |portal| {
             Ok(portal.streams.iter().map(|stream| stream.display).collect())
@@ -844,3 +851,6 @@ pub fn is_wayland() -> bool {
 pub use platform::{
     wayland_button, wayland_displays, wayland_key, wayland_pointer, wayland_scroll,
 };
+
+#[cfg(all(target_os = "linux", test))]
+pub use platform::wayland_pipewire_only;

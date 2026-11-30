@@ -777,7 +777,7 @@ mod tests {
     #[ignore = "asks the user to share the screen"]
     fn the_shared_screen_is_read_from_pipewire() {
         let displays = crate::desktop::wayland_displays(true).expect("the screen was shared");
-        let (display, image) = crate::desktop::capture_display(displays[0].id).expect("a frame");
+        let (display, image) = crate::desktop::wayland_pipewire_only(displays[0].id).expect("a frame from PipeWire itself, not the screenshot portal");
         eprintln!("{}x{} display, {}x{} frame", display.width, display.height, image.width(), image.height());
         assert!(image.pixels().take(100_000).any(|p| p.0 != image.get_pixel(0, 0).0), "a picture of more than one colour");
     }
