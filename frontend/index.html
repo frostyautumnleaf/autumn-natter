@@ -1025,6 +1025,19 @@ body.home .gridbg, body.home .fall { display: none; }
 .turn:has(.answer-end:hover) .stamp { opacity: 0; height: 0; margin-top: 0; }
 .turn.t-you .stamp { padding-right: 2px; }
 /*
+ * Inside the block of the work ("Working for" / "Worked for") the line of the time and the markers
+ * is laid over the gap under a message and takes no space, so pointing at anything in the block
+ * never moves what is below it. */
+.work-turn-body > .turn { position: relative; }
+.work-turn-body > .turn .stamp,
+.work-turn-body > .turn:hover .stamp,
+.work-turn-body > .turn:has(.answer-end:hover) .stamp {
+  position: absolute; left: 0; right: 0; top: 100%; height: 15px; margin-top: 0;
+  z-index: 2; pointer-events: none; transition: opacity 160ms;
+}
+.work-turn-body > .turn:hover .stamp { opacity: 1; pointer-events: auto; }
+.work-turn-body > .turn:has(.answer-end:hover) .stamp { opacity: 0; pointer-events: none; }
+/*
  * What the user may do with a message. The markers are in the line where the time of the
  * message remains, and that line opens when the pointer goes over the message, as the time of
  * it alone did before. A marker is a button and not a part of a word, so the line stays open
