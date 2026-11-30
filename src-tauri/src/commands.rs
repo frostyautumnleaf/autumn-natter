@@ -424,6 +424,10 @@ pub async fn browser_window_action(
     let (scale_x, scale_y) = browser_viewport(&label).zip(screenshot_size)
         .map(|(rect, (width, height))| (rect.width / f64::from(width), rect.height / f64::from(height)))
         .unwrap_or((1.0, 1.0));
+    if action["agent"].is_object() {
+        let script = agent_script(&action["agent"], scale_x, scale_y)?;
+        return evaluate_browser_action(&view, script);
+    }
     let script = browser_action_script(&action, None, scale_x, scale_y)?;
     let result = evaluate_browser_action(&view, script)?;
     let Some(url) = result["download_request"].as_str().filter(|_| action["action"] == "click") else {
@@ -678,6 +682,36 @@ fn encode_browser_png(image: &image::RgbaImage, max_edge: u32) -> Result<(Vec<u8
             .map_err(|problem| problem.to_string())?;
     }
     Ok((bytes, shot_width, shot_height))
+}
+
+// A command for the page agent of Unsloth Studio, run in the page. The agent is put into the page
+// the first time it is asked, and answers the same way every time after.
+fn agent_script(command: &Value, scale_x: f64, scale_y: f64) -> Result<String, String> {
+    let source = include_str!("../../frontend/page-agent.js");
+    let evaluate = command["op"] == "evaluate";
+    let words = serde_json::to_string(command).map_err(|problem| problem.to_string())?;
+    // A script is put in as a function, for the page's own rules may refuse to compile one.
+    let call = if evaluate {
+        let script = command["script"].as_str().unwrap_or("");
+        format!(
+            "return JSON.stringify(agent.evaluate(String(cmd.id||''),cmd.doc,async function(){{{script}\n}}));"
+        )
+    } else {
+        String::from("return JSON.stringify(agent.run(cmd));")
+    };
+    Ok(format!(
+        r#"(function(cmd,sx,sy){{
+          if(cmd.shot===true){{
+            for(const k of ['x','to_x'])if(Number.isFinite(+cmd[k]))cmd[k]=Number(cmd[k])*sx;
+            for(const k of ['y','to_y'])if(Number.isFinite(+cmd[k]))cmd[k]=Number(cmd[k])*sy;
+          }}
+          const key=Symbol.for('unsloth.agent');
+          if(!Object.prototype.hasOwnProperty.call(window,key)){{ {source}
+          }}
+          const agent=window[key];
+          {call}
+        }})({words},{scale_x},{scale_y})"#
+    ))
 }
 
 fn browser_action_script(

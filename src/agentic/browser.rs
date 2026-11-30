@@ -53,29 +53,6 @@ fn dispatch(request: &Value, chat: &str, workdir: &Path, watch: &crate::util::Wa
     }
 }
 
-/// What the page agent is told: the same request, with the key in the form it knows.
-fn agent_action(request: &Value) -> Value {
-    let mut action = request.clone();
-    if let Some(object) = action.as_object_mut() {
-        if let Some(op) = object.remove("op") {
-            object.insert(String::from("action"), op);
-        }
-        if let Some(key) = object.get("key").and_then(Value::as_str).map(str::to_string) {
-            let mapped = match key.as_str() {
-                "ArrowDown" => String::from("down"),
-                "ArrowUp" => String::from("up"),
-                "ArrowLeft" => String::from("left"),
-                "ArrowRight" => String::from("right"),
-                "PageDown" => String::from("pagedown"),
-                "PageUp" => String::from("pageup"),
-                other => other.to_lowercase(),
-            };
-            object.insert(String::from("key"), json!(mapped));
-        }
-    }
-    action
-}
-
 // ---------------------------------------------------------------------------------------------
 // Pages
 
@@ -100,17 +77,18 @@ fn navigate(chat: &str, url: &str, watch: &crate::util::Watch) -> Result<Seen, S
     arrive(chat, stored, watch)
 }
 
-/// The page as the panel shows it now: its elements with refs, or what was fetched when the panel
-/// does not answer.
+/// The page as the panel shows it now: read by the page agent once it has settled, or what was
+/// fetched when the panel does not answer.
 fn arrive(chat: &str, fetched: Seen, watch: &crate::util::Watch) -> Result<Seen, String> {
     if watch.expired() {
         return Ok(fetched);
     }
     let looked = crate::util::Watch::new(SNAPSHOT_WAIT);
-    match live_action(chat, json!({"action": "snapshot", "full_page": false}), &looked) {
-        Ok(result) => live_seen(chat, result).or(Ok(fetched)),
-        Err(_) => Ok(fetched),
+    if wait_ready(chat, &looked).is_err() {
+        return Ok(fetched);
     }
+    settle(chat, &looked);
+    observe(chat, None, json!({"op": "snapshot"}), &looked).or(Ok(fetched))
 }
 
 pub fn open_page(chat: &str, url: &str, new_tab: bool) -> Result<Seen, String> {
@@ -198,7 +176,7 @@ fn step(chat: &str, direction: isize, watch: &crate::util::Watch) -> Result<Seen
     arrive(chat, Seen { url: final_url, text: static_text(&text, &links), ..Default::default() }, watch)
 }
 
-/// An action in the page itself, done by the agent the panel runs in it.
+/// An action in the page itself, done by the page agent the panel runs in it.
 fn live(chat: &str, workdir: &Path, request: &Value, watch: &crate::util::Watch) -> Result<Seen, String> {
     let on_file = BROWSERS
         .get_or_init(|| Mutex::new(HashMap::new()))
@@ -221,19 +199,301 @@ fn live(chat: &str, workdir: &Path, request: &Value, watch: &crate::util::Watch)
             )),
         };
     }
-    let result = live_action(chat, agent_action(request), watch)?;
-    live_seen(chat, result)
+    let text = |key: &str| request[key].as_str().unwrap_or("").to_string();
+    match request["op"].as_str().unwrap_or("") {
+        "screenshot" => {
+            let result = live_action(chat, json!({"action": "screenshot"}), watch)?;
+            live_seen(chat, result)
+        }
+        "snapshot" => {
+            let mut op = json!({"op": "snapshot", "fullPage": request["full_page"] == true});
+            if let Some(reference) = request["ref"].as_str() {
+                op["ref"] = json!(reference);
+            }
+            observe(chat, None, op, watch)
+        }
+        "find" => observe(chat, None, json!({"op": "find", "query": text("query")}), watch),
+        "scroll" => {
+            let mut op = json!({"op": "scroll", "direction": text("direction")});
+            if let Some(reference) = request["ref"].as_str() {
+                op["ref"] = json!(reference);
+            }
+            let before = current_url(chat);
+            let moved = agent(chat, op, watch)?;
+            after(chat, &before, moved["note"].as_str(), watch)
+        }
+        "click" => {
+            let before = current_url(chat);
+            let clicked = if let Some(reference) = request["ref"].as_str() {
+                agent(chat, json!({"op": "click", "ref": reference, "directLinks": true}), watch)?
+            } else {
+                let at = json!({"ref": "", "x": request["x"], "y": request["y"], "shot": true});
+                let mut described = json!({"op": "describe"});
+                merge_into(&mut described, &at);
+                let seen = agent(chat, described, watch)?;
+                let mut click = json!({
+                    "op": "click",
+                    "expect": seen["hit"].as_str().unwrap_or(""),
+                    "sig": seen["sig"].as_str().unwrap_or(""),
+                    "directLinks": true,
+                });
+                merge_into(&mut click, &at);
+                agent(chat, click, watch)?
+            };
+            if let Some(url) = clicked["navigate"].as_str() {
+                // A link: the tab goes there, and the page is read as it is after that.
+                let address = browser_tools::normalize_navigation_url(url)?;
+                let stored = open_page(chat, &address, false)?;
+                return arrive(chat, stored, watch);
+            }
+            after(chat, &before, clicked["note"].as_str(), watch)
+        }
+        "type" => {
+            let before = current_url(chat);
+            let typed = agent(
+                chat,
+                json!({"op": "type", "ref": text("ref"), "text": text("text"), "submit": request["submit"] == true}),
+                watch,
+            )?;
+            after(chat, &before, typed["note"].as_str(), watch)
+        }
+        "select" => {
+            let before = current_url(chat);
+            let chosen = agent(chat, json!({"op": "select", "ref": text("ref"), "value": text("value")}), watch)?;
+            after(chat, &before, chosen["note"].as_str(), watch)
+        }
+        "press" => {
+            let before = current_url(chat);
+            let pressed = agent(chat, json!({"op": "press", "key": text("key")}), watch)?;
+            after(chat, &before, pressed["note"].as_str(), watch)
+        }
+        "move" => {
+            let before = current_url(chat);
+            let at = on_screen(chat, request, "", true, watch)?;
+            let moved = agent(chat, json!({"op": "pointer", "phase": "move", "x": at.0, "y": at.1, "shot": at.2}), watch)?;
+            after(chat, &before, moved["note"].as_str(), watch)
+        }
+        "drag" => drag(chat, request, watch),
+        "evaluate" => evaluate(chat, &text("script"), watch),
+        other => Err(format!("unknown browser action {other}.")),
+    }
 }
 
+fn merge_into(into: &mut Value, extra: &Value) {
+    if let (Some(into), Some(extra)) = (into.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            into.insert(key.clone(), value.clone());
+        }
+    }
+}
+
+fn current_url(chat: &str) -> String {
+    let active = browser_state(chat)["active"].as_u64().unwrap_or(1);
+    browser_page(chat, active).map(|(url, _)| url).unwrap_or_default()
+}
+
+static NEXT_BASE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+const REF_SPAN: u64 = 1_000_000;
+
+/// One command for the page agent, and its answer. The refs of each page start from a number of
+/// their own, so a ref kept from the last page misses rather than landing on what has that number.
+fn agent(chat: &str, mut command: Value, watch: &crate::util::Watch) -> Result<Value, String> {
+    let base = NEXT_BASE.fetch_add(REF_SPAN, std::sync::atomic::Ordering::Relaxed) % (REF_SPAN * 2000) + 1;
+    command["base"] = json!(base);
+    command["span"] = json!(REF_SPAN);
+    command["cursor"] = json!(true);
+    command["cursorColor"] = json!("rgb(255, 152, 46)");
+    let answer = live_action(chat, json!({"agent": command}), watch)?;
+    if answer["ok"].as_bool() == Some(true) {
+        Ok(answer)
+    } else {
+        Err(answer["error"].as_str().unwrap_or("the page could not be read.").to_string())
+    }
+}
+
+/// Until the page answers: it may still be mounting after a navigation.
+fn wait_ready(chat: &str, watch: &crate::util::Watch) -> Result<(), String> {
+    let started = std::time::Instant::now();
+    loop {
+        match agent(chat, json!({"op": "status"}), watch) {
+            Ok(_) => return Ok(()),
+            Err(why) => {
+                if watch.expired() || started.elapsed() > Duration::from_secs(8) {
+                    return Err(format!(
+                        "the page is not answering; it may still be loading, or it is not a web page. Try browser_snapshot again. ({why})"
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
+const SETTLE_QUIET_MS: u64 = 350;
+const SETTLE_MAX: Duration = Duration::from_millis(3000);
+
+/// Until the page has been quiet for a moment after an action.
+fn settle(chat: &str, watch: &crate::util::Watch) {
+    std::thread::sleep(Duration::from_millis(120));
+    let started = std::time::Instant::now();
+    while !watch.expired() {
+        match agent(chat, json!({"op": "status"}), watch) {
+            Ok(status) => {
+                if status["quietMs"].as_u64().unwrap_or(0) >= SETTLE_QUIET_MS {
+                    return;
+                }
+            }
+            Err(_) => return,
+        }
+        if started.elapsed() >= SETTLE_MAX {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// What the page says after an action: once it has settled, and wherever it went.
+fn after(chat: &str, before: &str, note: Option<&str>, watch: &crate::util::Watch) -> Result<Seen, String> {
+    settle(chat, watch);
+    let now = current_url(chat);
+    if !now.is_empty() && now != before {
+        // The page moved on its own: it is read as it is where it landed.
+        wait_ready(chat, watch)?;
+        settle(chat, watch);
+    }
+    observe(chat, note.map(str::to_string), json!({"op": "snapshot"}), watch)
+}
+
+/// The page read by the agent, as the model is told it.
+fn observe(chat: &str, note: Option<String>, op: Value, watch: &crate::util::Watch) -> Result<Seen, String> {
+    let answer = agent(chat, op, watch)?;
+    let status = agent(chat, json!({"op": "status"}), watch).unwrap_or(Value::Null);
+    let joined: Vec<String> = [note, answer["note"].as_str().map(str::to_string)]
+        .into_iter()
+        .flatten()
+        .filter(|one| !one.is_empty())
+        .collect();
+    Ok(Seen {
+        url: current_url(chat),
+        title: status["title"].as_str().unwrap_or("").to_string(),
+        text: answer["text"].as_str().unwrap_or("").to_string(),
+        note: joined.join(" "),
+        ..Default::default()
+    })
+}
+
+/// Where on the page a ref or a point is, in the page's own pixels.
+fn on_screen(chat: &str, request: &Value, prefix: &str, scroll: bool, watch: &crate::util::Watch) -> Result<(f64, f64, bool), String> {
+    let (rx, ry, rr) = (format!("{prefix}x"), format!("{prefix}y"), format!("{prefix}ref"));
+    if let (Some(x), Some(y)) = (request[rx.as_str()].as_f64(), request[ry.as_str()].as_f64()) {
+        // A point is in the pixels of the latest screenshot; the command says so.
+        return Ok((x, y, true));
+    }
+    let reference = request[rr.as_str()].as_str().unwrap_or("");
+    let found = agent(chat, json!({"op": "locate", "ref": reference, "scroll": scroll}), watch)?;
+    match (found["x"].as_f64(), found["y"].as_f64()) {
+        (Some(x), Some(y)) => Ok((x, y, false)),
+        _ => Err(format!("{reference} is not on screen; scroll to it first.")),
+    }
+}
+
+fn drag(chat: &str, request: &Value, watch: &crate::util::Watch) -> Result<Seen, String> {
+    let before = current_url(chat);
+    let scroll = request["ref"].is_string() && request["to_ref"].is_string();
+    let from = on_screen(chat, request, "", scroll, watch)?;
+    let end = on_screen(chat, request, "to_", scroll, watch)?;
+    let from = if scroll { on_screen(chat, request, "", false, watch).map_err(|_| String::from("the start and end don't fit on screen together; drag by x and y, or in shorter steps."))? } else { from };
+    let described = agent(chat, json!({"op": "describe", "ref": "", "x": from.0, "y": from.1, "shot": from.2}), watch)?;
+    let down = agent(
+        chat,
+        json!({"op": "pointer", "phase": "down", "x": from.0, "y": from.1, "shot": from.2,
+               "expect": described["hit"].as_str().unwrap_or(""), "sig": described["sig"].as_str().unwrap_or("")}),
+        watch,
+    )?;
+    let _ = down;
+    // Paced like a hand: pages often take one move per frame, or wait for a distance before a drag starts.
+    let steps = (((end.0 - from.0).hypot(end.1 - from.1) / 20.0).round() as i64).clamp(5, 25);
+    let mut at = from;
+    for step in 1..=steps {
+        if watch.expired() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+        let next = if step == steps {
+            end
+        } else {
+            (from.0 + (end.0 - from.0) * step as f64 / steps as f64, from.1 + (end.1 - from.1) * step as f64 / steps as f64, end.2)
+        };
+        if agent(chat, json!({"op": "pointer", "phase": "move", "x": next.0, "y": next.1, "shot": end.2}), watch).is_err() {
+            break;
+        }
+        at = next;
+    }
+    let cancel = |why: &str| -> Result<Seen, String> {
+        let _ = agent(chat, json!({"op": "pointer", "phase": "cancel", "x": from.0, "y": from.1, "shot": from.2}), watch);
+        Err(why.to_string())
+    };
+    if watch.expired() {
+        return cancel("it was stopped.");
+    }
+    if (at.0, at.1) != (end.0, end.1) {
+        return cancel("the drag stopped short; take a snapshot to see where things are.");
+    }
+    let target = agent(chat, json!({"op": "describe", "ref": "", "x": end.0, "y": end.1, "shot": end.2}), watch);
+    let Ok(target) = target else {
+        return cancel("nothing is at the drag's end.");
+    };
+    let up = agent(
+        chat,
+        json!({"op": "pointer", "phase": "up", "x": end.0, "y": end.1, "shot": end.2,
+               "expect": target["hit"].as_str().unwrap_or(""), "sig": target["sig"].as_str().unwrap_or("")}),
+        watch,
+    );
+    match up {
+        Ok(done) => after(chat, &before, done["note"].as_str(), watch),
+        Err(why) => cancel(&why),
+    }
+}
+
+const SCRIPT_WAIT: Duration = Duration::from_secs(15);
+
+fn evaluate(chat: &str, script: &str, watch: &crate::util::Watch) -> Result<Seen, String> {
+    let before = current_url(chat);
+    let status = agent(chat, json!({"op": "status"}), watch)?;
+    let doc = status["doc"].as_str().unwrap_or("").to_string();
+    if doc.is_empty() {
+        return Err(String::from("the page is not answering; take a snapshot."));
+    }
+    let id = format!("s{:x}{:x}", crate::store::now_secs(), NEXT_BASE.load(std::sync::atomic::Ordering::Relaxed));
+    agent(chat, json!({"op": "evaluate", "id": id, "doc": doc, "script": script}), watch)
+        .map_err(|why| format!("the script did not run: the page changed, or it has a syntax error. ({why})"))?;
+    let mut outcome = format!("Still running after {} s; its result is lost.", SCRIPT_WAIT.as_secs());
+    let until = std::time::Instant::now() + SCRIPT_WAIT;
+    while std::time::Instant::now() < until && !watch.expired() {
+        if current_url(chat) != before {
+            outcome = String::from("The page moved on before the script finished.");
+            break;
+        }
+        let answer = agent(chat, json!({"op": "evaluated", "id": id}), watch)?;
+        if answer["pending"] != true {
+            outcome = answer["text"].as_str().unwrap_or("").to_string();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    settle(chat, watch);
+    let now = current_url(chat);
+    if !now.is_empty() && now != before {
+        return arrive(chat, Seen { url: now, note: outcome.chars().take(900).collect(), ..Default::default() }, watch);
+    }
+    let title = agent(chat, json!({"op": "status"}), watch).ok().and_then(|s| s["title"].as_str().map(str::to_string)).unwrap_or_default();
+    Ok(Seen { url: now, title, text: outcome, ..Default::default() })
+}
+
+/// What a screenshot of the panel's page came back with.
 fn live_seen(chat: &str, result: Value) -> Result<Seen, String> {
     if result["ok"].as_bool() != Some(true) {
         return Err(result["error"].as_str().unwrap_or("the browser could not do that.").to_string());
-    }
-    if let Some(url) = result["navigate"].as_str() {
-        // A followed link: the tab goes there, and the page is read as it is after that.
-        let address = browser_tools::normalize_navigation_url(url)?;
-        let stored = open_page(chat, &address, false)?;
-        return arrive(chat, stored, &crate::util::Watch::new(SNAPSHOT_WAIT));
     }
     let mut seen = Seen::default();
     if let Some(data) = result["image"].as_str() {
@@ -250,33 +510,8 @@ fn live_seen(chat: &str, result: Value) -> Result<Seen, String> {
             }
         }
     }
-    let active = browser_state(chat)["active"].as_u64().unwrap_or(1);
-    seen.url = browser_page(chat, active).map(|(url, _)| url).unwrap_or_default();
+    seen.url = current_url(chat);
     seen.title = result["title"].as_str().unwrap_or("").to_string();
-    seen.note = result["note"].as_str().unwrap_or("").to_string();
-    let mut text = result["text"].as_str().map(|text| text.chars().take(80_000).collect::<String>()).unwrap_or_default();
-    if let Some(items) = result["links"].as_array().filter(|items| !items.is_empty()) {
-        if !text.is_empty() {
-            text.push_str("\n\n");
-        }
-        let lines: Vec<String> = items
-            .iter()
-            .take(400)
-            .map(|item| {
-                let reference = item["ref"].as_str().unwrap_or("");
-                let role = item["role"].as_str().unwrap_or("element");
-                let name = item["name"].as_str().unwrap_or("");
-                let href = item["href"].as_str().unwrap_or("");
-                format!(
-                    "[{reference}] {role}{}{}",
-                    if name.is_empty() { String::new() } else { format!(" {}", serde_json::to_string(name).unwrap_or_default()) },
-                    if href.is_empty() { String::new() } else { format!(" <{href}>") },
-                )
-            })
-            .collect();
-        text.push_str(&lines.join("\n"));
-    }
-    seen.text = text;
     Ok(seen)
 }
 
@@ -595,8 +830,10 @@ fn edit_file(chat: &str, workdir: &Path, request: &Value) -> Result<Seen, String
 // Doing it in the page
 
 fn live_action(chat: &str, action: Value, watch: &crate::util::Watch) -> Result<Value, String> {
-    if let Err(problem) = validate_browser_action(&action) {
-        return Err(problem);
+    if action.get("agent").is_none() {
+        if let Err(problem) = validate_browser_action(&action) {
+            return Err(problem);
+        }
     }
     let sessions = BROWSERS.get_or_init(|| Mutex::new(HashMap::new()));
     let id = format!(
