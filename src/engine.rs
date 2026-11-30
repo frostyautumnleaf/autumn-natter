@@ -1522,6 +1522,10 @@ pub struct ChatLive {
     pub ctx_fresh: bool,
     // A response used an excerpt of a tool result that would not fit in the prompt.
     tool_result_shortened: bool,
+    // Tool runs that have returned but whose result has not gone through the check that
+    // shortens a result to fit the context window. The user is shown nothing of such a result
+    // until the check is done, so the text on the screen is the text the model is given.
+    unchecked: Vec<Unchecked>,
     // The moment the text of an answer began to come. The program measures the speed of the
     // writing itself when the server reports nothing of speed, and it cannot do that without a
     // beginning to measure from.
@@ -1752,6 +1756,8 @@ impl State {
     // through here: the waiting lists, the handoff summary and the settings read `busy`, so a
     // turn that cleared only its own marking would leave the program held busy for good.
     fn finish_answer(&mut self, chat: &str) {
+        // Nothing waits for a check of the size once the answer is over.
+        self.settle_results_in(chat, &[]);
         self.live_mut(chat).generating = false;
         self.busy = self.any_generating();
     }
@@ -3089,6 +3095,7 @@ impl State {
     fn finish_tool(&mut self, id: &str, output: &str, ok: bool) {
         let chat = self.open_id();
         self.finish_tool_in(&chat, id, output, ok);
+        self.settle_results_in(&chat, &[]);
     }
 
     // Put a question to the user and begin the wait. The text of the question, the answers the
@@ -3335,7 +3342,43 @@ impl State {
             }
         }
         self.live_mut(chat_id).running = None;
-        self.corporate_finish_in(chat_id, id, output, ok);
+        // The result is shown once the check of its size has had its say: see `settle_results_in`.
+        self.live_mut(chat_id).unchecked.push(Unchecked {
+            id: id.to_string(),
+            output: output.to_string(),
+            ok,
+        });
+        self.persist_in(chat_id);
+        self.touch();
+    }
+
+    // The results of the tools have been through the check of their size. Whatever the check cut
+    // out of the request is cut out of the chat as well, so the user reads what the model is
+    // given, and only now are the results shown.
+    fn settle_results_in(&mut self, chat_id: &str, cut: &[(String, String)]) {
+        let pending = std::mem::take(&mut self.live_mut(chat_id).unchecked);
+        if pending.is_empty() && cut.is_empty() {
+            return;
+        }
+        if let Some(chat) = self.chat_of_mut(chat_id) {
+            for message in chat.messages.iter_mut() {
+                if message.call_id.is_empty() {
+                    continue;
+                }
+                if let Some((_, text)) = cut.iter().find(|(call, _)| *call == message.call_id) {
+                    message.tool = text.clone();
+                }
+            }
+        }
+        for one in pending {
+            let output = self
+                .chat_of(chat_id)
+                .and_then(|chat| chat.messages.iter().find(|m| m.id == one.id))
+                .map(|m| m.tool.clone())
+                .filter(|text| text.contains(RESULT_TELL_HEAD))
+                .unwrap_or(one.output);
+            self.corporate_finish_in(chat_id, &one.id, &output, one.ok);
+        }
         self.persist_in(chat_id);
         self.touch();
     }
@@ -3373,6 +3416,7 @@ impl State {
     fn finish_tool_with(&mut self, id: &str, output: &str, ok: bool, pictures: Vec<Attachment>) {
         let chat = self.open_id();
         self.finish_tool_with_in(&chat, id, output, ok, pictures);
+        self.settle_results_in(&chat, &[]);
     }
 
     // Put a call that is running under a clock, and remember which block of the chat it is in.
@@ -4438,6 +4482,16 @@ impl State {
                         .iter()
                         .filter(|m| m.role != "Chapter")
                         .cloned()
+                        .map(|mut m| {
+                            // A result that has not been through the check of its size is not
+                            // shown yet.
+                            if self.live().unchecked.iter().any(|one| one.id == m.id) {
+                                m.tool = String::from("Running ...");
+                                m.failed = false;
+                                m.attachments = Vec::new();
+                            }
+                            m
+                        })
                         .collect()
                 })
                 .unwrap_or_default(),
@@ -10156,6 +10210,14 @@ const RESULT_HANDOFF_RESERVE: u64 = 512;
 // prints millions of lines. This ceiling applies only to copies of results sent to the model.
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
 
+// A tool run that returned and waits for the check of the size of its result.
+#[derive(Clone, Debug)]
+struct Unchecked {
+    id: String,
+    output: String,
+    ok: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultFit {
     Fits { shortened: bool },
@@ -10203,6 +10265,19 @@ fn put_tool_results(body: &mut Value, results: &[ResultBody], mut bytes: usize) 
         }
     }
     shortened
+}
+
+// The results of the request that were cut to fit, by the id of the call and the text now.
+fn cut_results(body: &mut Value) -> Vec<(String, String)> {
+    let mut made = Vec::new();
+    let Some(items) = body["messages"].as_array_mut() else { return made };
+    for item in items.iter_mut() {
+        let call = item["tool_call_id"].as_str().unwrap_or_default().to_string();
+        if let Some(text) = result_text(item).filter(|text| text.contains(RESULT_TELL_HEAD)) {
+            made.push((call, text.clone()));
+        }
+    }
+    made
 }
 
 fn estimated_prompt(body: &Value) -> u64 {
@@ -11243,11 +11318,21 @@ fn run_turn(
             guard.set_status("Stopped");
             break Ended::Halted;
         }
+        if !matches!(fitted, Some(ResultFit::Fits { .. })) {
+            if let Ok(mut guard) = state.lock() {
+                guard.settle_results_in(chat, &[]);
+            }
+        }
         let too_full = match fitted {
             Some(ResultFit::Fits { shortened }) => {
+                // What was cut from the request is cut from the chat, and the results are shown.
+                let cut = if shortened { cut_results(&mut body) } else { Vec::new() };
+                if let Ok(mut guard) = state.lock() {
+                    guard.settle_results_in(chat, &cut);
+                }
                 if shortened {
                     proglog::note(proglog::ROOM,
-                        "Tool results were shortened in the model request. The full results remain in the chat.");
+                        "Tool results were shortened to fit in the context window.");
                 }
                 false
             }
