@@ -5999,7 +5999,7 @@ function fillAgenticMenu(s) {
   el.agenticmenu.innerHTML = '';
   var held = s.tool_switches || {};
   el.agenticmenu.appendChild(toolLine('browser_use', 'Browser use',
-    'Search public pages, read their text and links, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
+    'Open public pages, read their text and links, click, type and scroll, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
   if (s.computer_use_available !== false) el.agenticmenu.appendChild(toolLine('computer_use', 'Computer use',
     'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.', held.computer_use === true));
   if (held.browser_use === true) {

@@ -451,7 +451,7 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(search::partial_words(raw), "the web"),
         ),
-        crate::agentic::BROWSER_NAME | crate::agentic::COMPUTER_NAME => (
+        name if crate::agentic::is_tool(name) => (
             crate::agentic::live_words(name, raw),
             String::new(),
             String::new(),
@@ -5494,7 +5494,7 @@ impl Engine {
             chat
         };
         let watch = crate::util::Watch::unbounded();
-        let made = crate::agentic::browser_run(&serde_json::json!({"action": action}).to_string(), &chat, std::path::Path::new("."), &watch, false);
+        let made = crate::agentic::browser_run("browser_navigate", &serde_json::json!({"url": action}).to_string(), &chat, std::path::Path::new("."), &watch, false);
         if !made.ok { return Err(made.output); }
         if let Ok(mut state) = self.state.lock() { state.touch(); }
         Ok(())
@@ -5509,13 +5509,7 @@ impl Engine {
             }
             chat
         };
-        let made = crate::agentic::browser_run(
-            &serde_json::json!({"action":"close_tab","tab":tab}).to_string(),
-            &chat,
-            std::path::Path::new("."),
-            &crate::util::Watch::unbounded(),
-            false,
-        );
+        let made = crate::agentic::close_browser_tab(&chat, tab);
         if !made.ok { return Err(made.output); }
         if let Ok(mut state) = self.state.lock() { state.touch(); }
         Ok(())
@@ -12479,7 +12473,7 @@ fn is_writing(call: &ToolCall) -> bool {
 // Every tool of a server of the user's own is outside that badge and its switches.
 fn group_of(name: &str) -> Option<&'static str> {
     match name {
-        crate::agentic::BROWSER_NAME => Some("browser_use"),
+        name if crate::agentic::is_browser(name) => Some("browser_use"),
         crate::agentic::COMPUTER_NAME => Some("computer_use"),
         crate::goal::CRITERIA_NAME | crate::goal::COMPLETE_NAME | crate::goal::PAUSE_NAME => {
             Some("goal")
@@ -12703,7 +12697,7 @@ fn offered(
     }
     let mut list: Vec<Value> = Vec::new();
     if switches.browser_use {
-        list.push(crate::agentic::browser_definition());
+        list.extend(crate::agentic::browser_definitions());
     }
     if switches.computer_use {
         list.push(crate::agentic::computer_definition(switches.computer_target));
@@ -12896,7 +12890,7 @@ fn run_program_tool(
     // tool names when it has no file of its own.
     let shown = if target.is_empty() { shown } else { target };
     let doing = match call.name.as_str() {
-        crate::agentic::BROWSER_NAME => "Using the browser",
+        name if crate::agentic::is_browser(name) => "Using the browser",
         crate::agentic::COMPUTER_NAME => "Using the computer",
         name if mcp::is_tool(name) => "A tool of a server",
         editfile::EDIT_NAME => "Editing a file",
@@ -12940,20 +12934,21 @@ fn run_program_tool(
         guard.set_status(&text);
         id
     };
-    if call.name == crate::agentic::BROWSER_NAME {
+    if crate::agentic::is_browser(&call.name) {
         let enabled = state
             .lock()
             .ok()
             .and_then(|guard| guard.chat_of(chat).map(|one| one.meta.tools.browser_use))
             .unwrap_or(false);
         let words = call.arguments.clone();
+        let browser_name = call.name.clone();
         let chat_id = chat.to_string();
         let browser_workdir = workdir.to_path_buf();
         let browser_watch = watch.clone();
         let vision = state.lock().map(|guard| guard.pictures_can_go_in(chat)).unwrap_or(false);
         let made = if enabled {
             match crate::util::within(&watch, move || {
-                crate::agentic::browser_run(&words, &chat_id, &browser_workdir, &browser_watch, vision)
+                crate::agentic::browser_run(&browser_name, &words, &chat_id, &browser_workdir, &browser_watch, vision)
             }) {
                 Some(made) => made,
                 None => tools::Report {
@@ -16231,7 +16226,7 @@ mod tests {
                 ),
                 (crate::agentic::COMPUTER_NAME, "zoom", "desktop-zoom.png"),
                 (
-                    crate::agentic::BROWSER_NAME,
+                    "browser_screenshot",
                     "screenshot",
                     "browser-screenshot.png",
                 ),
