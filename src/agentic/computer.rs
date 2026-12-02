@@ -898,11 +898,13 @@ mod tests {
         log: RefCell<Vec<String>>,
         paint: RefCell<u8>,
         front: FrontWindow,
+        origin: (f64, f64),
+        pointer: RefCell<(f64, f64)>,
     }
 
     impl Fake {
         fn new() -> Fake {
-            Fake { log: RefCell::new(Vec::new()), paint: RefCell::new(10), front: FrontWindow::default() }
+            Fake { log: RefCell::new(Vec::new()), paint: RefCell::new(10), front: FrontWindow::default(), origin: (0.0, 0.0), pointer: RefCell::new((0.0, 0.0)) }
         }
         fn said(&self) -> Vec<String> {
             self.log.borrow().clone()
@@ -911,20 +913,22 @@ mod tests {
 
     impl Backend for Fake {
         fn displays(&self) -> Result<Vec<Display>, String> {
-            Ok(vec![Display { index: 1, id: 1, x: 0.0, y: 0.0, width: 560.0, height: 280.0, primary: true }])
+            Ok(vec![Display { index: 1, id: 1, x: self.origin.0, y: self.origin.1, width: 560.0, height: 280.0, primary: true }])
         }
         fn capture(&self, display: &Display) -> Result<RgbaImage, String> {
             let shade = *self.paint.borrow();
             Ok(RgbaImage::from_pixel(display.width as u32, display.height as u32, image::Rgba([shade, shade, shade, 255])))
         }
-        fn cursor(&self) -> Result<(f64, f64), String> { Ok((0.0, 0.0)) }
+        fn cursor(&self) -> Result<(f64, f64), String> { Ok(*self.pointer.borrow()) }
         fn draws_pointer(&self) -> bool { false }
         fn move_to(&mut self, x: f64, y: f64) -> Result<(), String> {
             self.log.borrow_mut().push(format!("move {x} {y}"));
+            *self.pointer.borrow_mut() = (x, y);
             Ok(())
         }
         fn click(&mut self, x: f64, y: f64, button: &str, count: u8, mods: &[&str]) -> Result<(), String> {
             self.log.borrow_mut().push(format!("click {x} {y} {button} {count} {}", mods.join("+")));
+            *self.pointer.borrow_mut() = (x, y);
             // The page answers a click by lighting up.
             *self.paint.borrow_mut() = 200;
             Ok(())
@@ -1037,6 +1041,25 @@ mod tests {
         assert!(made.text.contains("own window is in front"), "{}", made.text);
         assert!(is_own_window(&FrontWindow { title: String::from("Chat - Autumn Natter"), ..Default::default() }));
         assert!(!is_own_window(&FrontWindow { title: String::from("Autumn Natterjack toads"), ..Default::default() }));
+    }
+
+    #[test]
+    fn positions_told_to_the_model_are_those_of_the_screenshot_on_any_display() {
+        // A second monitor, whose desktop positions start at 1920, in pixels and on the grid.
+        for grid in [false, true] {
+            let chat = format!("pos-{grid}");
+            let mut desk = Fake::new();
+            desk.origin = (1920.0, 0.0);
+            call(&chat, &mut desk, json!({"action": "screenshot"}), grid);
+            let (x, y) = if grid { (250.0, 750.0) } else { (140.0, 210.0) };
+            let clicked = call(&chat, &mut desk, json!({"action": "click", "x": x, "y": y}), grid);
+            assert!(clicked.ok, "{}", clicked.text);
+            // 140 of 560 and 210 of 280 is a quarter across and three quarters down.
+            assert_eq!(desk.said(), ["click 2060 210 left 1 "], "the click lands on the desktop");
+            let told = call(&chat, &mut desk, json!({"action": "cursor"}), grid);
+            let want = if grid { "The pointer is at (250, 750)." } else { "The pointer is at (140, 210)." };
+            assert!(told.text.contains(want), "{}", told.text);
+        }
     }
 
     #[test]
