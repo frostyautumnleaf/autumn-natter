@@ -654,8 +654,8 @@ pub fn graphs_of_a_spread_model(gpus: &[Gpu]) -> bool {
 // command line: the tools of the chat, the thinking mode, and the keeping of the thinking of
 // the earlier turns. `thinking_kwargs` is the other half of that.
 //
-// With `send_default_args` off, only the four words of the connection go out: the model, its
-// name, the address and the port. Nothing else of this program is named to the server then, and
+// With `send_default_args` off, only the three words of the connection go out: the model, the
+// address and the port. Nothing else of this program is named to the server then, and
 // the command line is those four words and the extra arguments of the user.
 pub fn build_args(
     _binary: &Path,
@@ -669,8 +669,6 @@ pub fn build_args(
     let mut args: Vec<String> = vec![
         "--model".into(),
         model.path.display().to_string(),
-        "--alias".into(),
-        model.name.clone(),
         // The server must not answer on the network.
         "--host".into(),
         "127.0.0.1".into(),
@@ -687,7 +685,7 @@ pub fn build_args(
     // tab when the switch is on.
     if !settings.send_default_args {
         notes.push(String::from(
-            "The default arguments are off, so the server is given only the model, its name, the address and the port. Nothing of the Model tab is requested, and the conversations are not kept.",
+            "The default arguments are off, so the server is given only the model, the address and the port. Nothing of the Model tab is requested, and the conversations are not kept.",
         ));
         for part in util::split_args(&settings.extra_args) {
             args.push(part);
@@ -1769,7 +1767,7 @@ mod tests {
             &mut notes,
         );
         let want: Vec<String> = [
-            "--model", "/models/one.gguf", "--alias", "one", "--host", "127.0.0.1", "--port",
+            "--model", "/models/one.gguf", "--host", "127.0.0.1", "--port",
             "8080", "--device", "none", "-ngl", "0", "--jinja",
         ]
             .into_iter()
@@ -1801,7 +1799,6 @@ mod tests {
         );
         for word in [
             "--model",
-            "--alias",
             "--host",
             "--port",
             "--no-webui",
@@ -1816,6 +1813,7 @@ mod tests {
             assert!(args.iter().any(|a| a == word), "{} goes out", word);
         }
         assert!(notes.is_empty());
+        assert!(!args.iter().any(|a| a == "--alias"), "the name of the model is not sent");
         assert!(ModelSettings::default().send_default_args);
     }
 

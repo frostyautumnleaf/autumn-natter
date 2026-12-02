@@ -268,10 +268,10 @@ pub struct ModelSettings {
     pub load_index: usize,
     pub extra_args: String,
     // Send the arguments this program builds from the fields above. With the switch off, only
-    // the text that connect the program to a server go out: the model, its name, the address
+    // the text that connect the program to a server go out: the model, the address
     // and the port. A server of another build that knows none of the arguments of this program
     // is then run with a command line of the user's own, put into the field of the extra
-    // arguments. The extra arguments are still sent last, so they win over the four words of
+    // arguments. The extra arguments are still sent last, so they win over the three words of
     // the connection, the model above all.
     pub send_default_args: bool,
     // How much of the cards the model may work in, as a share of what the cards hold together:
