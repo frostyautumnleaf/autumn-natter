@@ -344,10 +344,26 @@ function updateCorporateAnswer(turn, run, state) {
 
 // Live turns use the time seen by this page. Older saved turns have no total duration field, so
 // their available thinking intervals provide the best duration the chat record can report.
+// Milliseconds the work of these messages took, from the moments the program stamped on them: a
+// page opened again has no clock of its own to go by. The last piece of work adds its thinking.
+function stampedSpan(messages, active) {
+  const stamps = (messages || []).map(message => Number(message.when_secs) || 0).filter(Boolean);
+  if (!stamps.length) { return null; }
+  const first = Math.min(...stamps);
+  if (active) { return Math.max(0, Date.now() - first * 1000); }
+  const last = messages[messages.length - 1] || {};
+  return Math.max(0, (Math.max(...stamps) - first) * 1000 + (Number(last.reasoning_ms) || 0));
+}
+
 function workingDuration(key, active, messages) {
   const now = performance.now();
   if (active) {
-    if (!workStarted.has(key)) { workStarted.set(key, now); }
+    if (!workStarted.has(key)) {
+      // Seen first by a page that was opened or refreshed mid-work: the work began earlier.
+      const earlier = stampedSpan(messages, true);
+      if (earlier !== null && !workElapsed.has(key)) { workElapsed.set(key, earlier); }
+      workStarted.set(key, now);
+    }
     return (workElapsed.get(key) || 0) + now - workStarted.get(key);
   }
   if (workStarted.has(key)) {
@@ -355,6 +371,8 @@ function workingDuration(key, active, messages) {
     workStarted.delete(key);
   }
   if (workElapsed.has(key)) { return workElapsed.get(key); }
+  const stamped = stampedSpan(messages, false);
+  if (stamped !== null) { return stamped; }
   return (messages || []).reduce((total, message) =>
     total + (Number(message.reasoning_ms) || 0), 0);
 }

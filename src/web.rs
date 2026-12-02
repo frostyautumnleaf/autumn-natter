@@ -232,6 +232,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                     })).collect::<Vec<Value>>(),
                 })),
                 "when": store::format_clock(m.when),
+                // The same moment in seconds, so a page opened again can tell how long work took.
+                "when_secs": m.when,
                 // A summarisation carries the two numbers of the space it was for, and the
                 // day as well as the hour, for the card of it is read long after the
                 // conversation was cut.
