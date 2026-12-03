@@ -53,8 +53,8 @@
 //     puts the pace of the log on manual, which is how the button of Refresh is
 //     checked remaining live; the other two paces leave it greyed
 //   AN_THEME=corporate node page-shot.js home-pale p.png
-//     draws the scene in one of the six themes: light, dark, silver, corporate,
-//     neon or glass. A name that ends in -dark, -silver, -corporate, -neon or -glass does the same,
+//     draws the scene in one of the five themes: light, dark, silver, corporate
+//     or neon. A name that ends in -dark, -silver, -corporate or -neon does the same,
 //     and -pale asks for the pale one
 //   AN_LOGKIND=program node page-shot.js sheet-logs p.png
 //     reads the log of the program instead of the output of llama.cpp, which is
@@ -1348,9 +1348,8 @@ async function main() {
   else if (name.endsWith('-silver')) { theme = 'silver'; name = name.slice(0, -7); }
   else if (name.endsWith('-corporate')) { theme = 'corporate'; name = name.slice(0, -10); }
   else if (name.endsWith('-neon')) { theme = 'neon'; name = name.slice(0, -5); }
-  else if (name.endsWith('-glass')) { theme = 'glass'; name = name.slice(0, -6); }
   else if (name.endsWith('-pale')) { theme = 'light'; name = name.slice(0, -5); }
-  if (theme && ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'].indexOf(theme) < 0) { theme = 'light'; }
+  if (theme && ['light', 'dark', 'silver', 'corporate', 'neon'].indexOf(theme) < 0) { theme = 'light'; }
   const isSheet = name === 'sheet-program' || name === 'sheet-model' || name === 'sheet-logs' || name === 'sheet-mcp';
   const state = scene(isSheet ? 'chat' : name, dark, theme);
   CONFIG.theme = theme || 'light';

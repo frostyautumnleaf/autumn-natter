@@ -9,7 +9,7 @@ const puppeteer = require('puppeteer');
 
 const PAGE = process.env.AN_PAGE || path.join(__dirname, '..', 'frontend', 'index.html');
 const USE_FETCH = process.env.AN_FETCH === '1';
-const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'];
+const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon'];
 const ONLY = process.env.AN_SKIN ? process.env.AN_SKIN.split(',') : null;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

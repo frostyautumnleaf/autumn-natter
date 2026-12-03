@@ -21,7 +21,7 @@ const PAGES = process.env.AN_PAGE
     { name: 'the browser page', tag: 'web', file: path.join(__dirname, '..', 'web', 'page.html') }
   ];
 
-const THEMES = ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'];
+const THEMES = ['light', 'dark', 'silver', 'corporate', 'neon'];
 const FIELDS = ['.bar .field.tagged', '.bar .field:not(.tagged)'];
 const shell = process.env.AN_SHELL_BIN || '';
 const shots = process.argv[2] === 'shots';

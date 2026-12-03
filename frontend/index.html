@@ -105,7 +105,8 @@ body.silver {
   --accent-soft: rgba(255, 255, 255, .10);
   --accent-line: rgba(255, 255, 255, .30);
 
-  --bg: #1e1e1e; --fade-top: rgba(30,30,30,1); --fade-out: rgba(30,30,30,0);
+  --bg: #1f1f1f; --fade-top: rgba(31,31,31,1); --fade-out: rgba(31,31,31,0);
+  --side-bg: #242424; --composer-bg: #333333;
   --surface: #2a2a2a; --surface-2: #333333; --surface-3: #3d3d3d;
   --line: #454545; --line-soft: #3a3a3a; --line-strong: #606060;
   --text: #ffffff; --text-2: #e4e4e4; --dim: #ababab; --faint: #8d8d8d;
@@ -189,7 +190,7 @@ body.silver, body.corporate { --hunk-add: #a9d3a4; --hunk-cut: #e8a79f; }
  * usual pale grey. */
 :root { color-scheme: light; }
 body.dark { color-scheme: dark; }
-body.silver, body.corporate, body.neon, body.glass { color-scheme: dark; }
+body.silver, body.corporate, body.neon { color-scheme: dark; }
 
 /*
  * The two steps of colour the grid of the background is drawn with. The first is the hairline of
@@ -519,9 +520,33 @@ textarea, input { font: inherit; color: inherit; }
 .bar {
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
   height: var(--bar-h); padding: 0 12px;
-  background: var(--surface); border-bottom: 1px solid var(--line);
+  /* The top bar and the side bar are one piece, and of one colour. */
+  background: var(--side-bg, var(--surface)); border-bottom: 1px solid var(--line);
   position: relative; z-index: 20;
 }
+
+/*
+ * The window of the program has no title bar of the system: the top bar is it. The buttons of
+ * the window stand at its right end, over everything, so the window can be closed while a sheet
+ * is open. A page in a browser has the buttons of the browser and draws none of this. */
+.winctl { display: none; position: fixed; top: 0; right: 0; z-index: 95; height: var(--bar-h);
+  align-items: center; gap: 2px; padding-right: 8px; }
+body.windowed .winctl { display: flex; }
+body.windowed header.bar { padding-right: 117px; }
+body.windowed header.bar, body.windowed .side-top { user-select: none; -webkit-user-select: none; }
+.winrule { width: 1px; height: 24px; margin-right: 6px; background: var(--line); }
+.winbtn { width: 30px; height: 30px; display: inline-flex; align-items: center;
+  justify-content: center; border-radius: var(--r-s); color: var(--dim); }
+.winbtn:hover { background: var(--hover); color: var(--ink); }
+.winbtn.close:hover { background: #c0392b; color: #ffffff; }
+.winbtn svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5;
+  stroke-linecap: round; stroke-linejoin: round; }
+.winbtn .leave, .winbtn.full .enter { display: none; }
+.winbtn.full .leave { display: inline; }
+html.edge-ns, html.edge-ns * { cursor: ns-resize !important; }
+html.edge-ew, html.edge-ew * { cursor: ew-resize !important; }
+html.edge-nwse, html.edge-nwse * { cursor: nwse-resize !important; }
+html.edge-nesw, html.edge-nesw * { cursor: nesw-resize !important; }
 
 .brand { display: flex; align-items: center; gap: 9px; flex: 0 0 auto; padding-right: 2px; }
 .brand .mark { width: 21px; height: 21px; display: block; }
@@ -1289,10 +1314,10 @@ body.corpwork .think, body.corpwork .tool, body.corpwork .thinkwrap { display: n
 .corporate-message + .corporate-message { margin-top: 14px; }
 .work { margin: 14px 0; }
 .work { --work-text: var(--ink-leaf); }
-body:not(.dark):not(.silver):not(.corporate):not(.neon):not(.glass) .work { --work-text: #242424; }
+body:not(.dark):not(.silver):not(.corporate):not(.neon) .work { --work-text: #242424; }
 body.dark .work { --work-text: #ffffff; }
 .work-turn { --work-text: var(--ink-leaf); margin: 14px 0; }
-body:not(.dark):not(.silver):not(.corporate):not(.neon):not(.glass) .work-turn { --work-text: #242424; }
+body:not(.dark):not(.silver):not(.corporate):not(.neon) .work-turn { --work-text: #242424; }
 body.dark .work-turn { --work-text: #ffffff; }
 .work-turn > .work-turn-head { display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 7px 8px; border: 0; background: none; color: var(--work-text); text-align: left;
@@ -1938,7 +1963,7 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
   /*
    * The box is with sharp corners. It is a slab the text is written on, and a round at its
    * footer only made a seam against the row of badges. */
-  border: 1px solid var(--line); border-radius: 0; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 0; background: var(--composer-bg, var(--surface));
   box-shadow: var(--shadow-1); transition: border-color 160ms, box-shadow 160ms;
 }
 /*
@@ -2902,7 +2927,7 @@ body.sideopen .main { left: var(--side-w); }
 .side {
   position: absolute; top: 0; bottom: 0; left: 0; width: var(--side-w);
   display: flex; flex-direction: column; min-width: 0;
-  background: var(--surface);
+  background: var(--side-bg, var(--surface));
   z-index: 40;
   transform: translateX(-100%);
   transition: transform var(--t-move);
@@ -2922,7 +2947,7 @@ body.sideopen .main { left: var(--side-w); }
   width: var(--r-m); height: var(--r-m); pointer-events: none;
   background: radial-gradient(circle at 100% 100%,
     transparent calc(var(--r-m) - 1px), var(--line) calc(var(--r-m) - 1px) var(--r-m),
-    var(--surface) calc(var(--r-m) + 1px));
+    var(--side-bg, var(--surface)) calc(var(--r-m) + 1px));
 }
 /*
  * The corner, the hairline and the grip reach past the edge of the side bar, and the side bar
@@ -3356,24 +3381,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   25% { color: var(--accent); background: var(--accent-soft); }
   100% { color: inherit; background: none; }
 }
-
-/* The Glass skin lifts controls and bars above the page with a translucent, blurred surface. */
-body.glass { --bg: #17202a; --surface: rgba(38, 49, 62, .72); --surface-2: rgba(44, 57, 72, .62); --surface-3: rgba(60, 75, 92, .68); --line: rgba(255,255,255,.12); --line-strong: rgba(255,255,255,.2); --text: #f5f8fc; --text-2: #d6e0eb; --strong: #fff; --accent: #0a84ff; --hover: rgba(255,255,255,.1); --grid: rgba(125,190,255,.055); --grid-mark: rgba(125,190,255,.16); --shadow: 0 14px 38px rgba(0,0,0,.26); color-scheme: dark; }
-body.glass .menu, body.glass .sheet, body.glass #box, body.glass header, body.glass .timeline, body.glass .field, body.glass .btn { backdrop-filter: blur(14px) saturate(180%); -webkit-backdrop-filter: blur(14px) saturate(180%); border-color: transparent; box-shadow: inset 0 1px rgba(255,255,255,.22), inset 0 -1px rgba(255,255,255,.08), 0 8px 28px rgba(0,0,0,.2); }
-body.glass .field-menu { backdrop-filter: blur(14px) saturate(180%); -webkit-backdrop-filter: blur(14px) saturate(180%); background: rgba(40,52,67,.72); border-color: transparent; border-radius: 24px; box-shadow: inset 0 1px rgba(255,255,255,.22), inset 0 -1px rgba(255,255,255,.08), 0 8px 28px rgba(0,0,0,.2); }
-body.glass .field-menu button { border-radius: 999px; }
-body.glass .field-menu button[aria-selected="true"] { color: var(--text); background: rgba(255,255,255,.16); box-shadow: inset 0 1px rgba(255,255,255,.24), 0 4px 14px rgba(0,0,0,.14); }
-body.glass .badge, body.glass .btn, body.glass .menu button { border-radius: 999px; transition: transform .22s cubic-bezier(.2,.8,.2,1), background .18s ease; }
-body.glass .badge:hover, body.glass .btn:hover, body.glass .menu button:hover { transform: scale(1.025); }
-body.glass .badge:active, body.glass .btn:active, body.glass .menu button:active { transform: scale(.97); }
-body.glass header { margin: 6px 10px; border-radius: 24px; background: rgba(37,48,61,.72); }
-body.glass #box { border-radius: 28px; background: rgba(37,48,61,.48); }
-body.glass .badge { border-color: transparent; background: transparent; box-shadow: none; }
-body.glass .badge:hover { background: rgba(255,255,255,.12); }
-body.glass .seg button.on, body.glass .menu button.now { color: var(--text); background: rgba(255,255,255,.16); box-shadow: inset 0 1px rgba(255,255,255,.24), 0 4px 14px rgba(0,0,0,.14); }
-body.glass .seg button.on { border-radius: 999px; }
-body.glass .send, body.glass #send { color: #fff; background: rgba(10,132,255,.84); border-color: transparent; }
-body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-radius: 24px; }
 </style>
 </head>
 <body>
@@ -3493,6 +3500,23 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
     <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.7" y="2.2" width="8.5" height="6.8" rx="1.1"/><path d="M4.4 12.1h3.1M5.95 9v3.1M10.8 5.2h1.4a2.1 2.1 0 0 1 2.1 2.1v1.1a2.1 2.1 0 0 1-2.1 2.1h-1.1M11.2 8.4l-1.7 2 1.7 2"/></svg>
   </button>
 </header>
+
+<!-- The buttons of the window, which has no title bar of the system. -->
+<div class="winctl" id="winctl">
+  <span class="winrule"></span>
+  <button class="winbtn" id="winMin" type="button" title="Minimize" aria-label="Minimize">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+  </button>
+  <button class="winbtn" id="winFull" type="button" title="Full screen" aria-label="Full screen">
+    <svg viewBox="0 0 16 16" aria-hidden="true">
+      <path class="enter" d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>
+      <path class="leave" d="M6 3v3H3M13 6h-3V3M10 13v-3h3M3 10h3v3"/>
+    </svg>
+  </button>
+  <button class="winbtn close" id="winClose" type="button" title="Close" aria-label="Close">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  </button>
+</div>
 
 <div class="area" id="area">
 
@@ -3873,14 +3897,13 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
 
         <div class="sec">Appearance</div>
         <div class="fld wide"><span class="lbl">Theme</span>
-          <span class="sub">The colours the page is drawn in. Light is the pale ground of the program, Dark the warm near-black, Silver and Corporate the two neutral ladders, Neon a blue-black with lit hairlines, and Glass a translucent material raised above the page. The theme changes at once.</span>
+          <span class="sub">The colours the page is drawn in. Light is the pale ground of the program, Dark the warm near-black, Silver and Corporate the two neutral ladders, and Neon a blue-black with lit hairlines. The theme changes at once.</span>
           <div class="ctl"><div class="seg" id="fTheme" role="group" aria-label="Which theme to draw the page in">
               <button class="on" id="fThemeLight" type="button">Light</button>
               <button id="fThemeDark" type="button">Dark</button>
               <button id="fThemeSilver" type="button">Silver</button>
               <button id="fThemeCorporate" type="button">Corporate</button>
               <button id="fThemeNeon" type="button">Neon</button>
-              <button id="fThemeGlass" type="button">Glass</button>
             </div></div></div>
         <div class="fld wide"><span class="lbl">Pixel-art look</span>
           <span class="sub">Draw the theme in pixel-art form: no rounded corner, no blur, every shadow a flat block, and the text in a fixed-width font. The colours are the colours of the theme, so each theme has a standard look and a pixel-art one. The look changes at once.</span>
@@ -4498,6 +4521,74 @@ var touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').match
 document.body.classList.toggle('touch', touch);
 var reduce = !!(window.matchMedia
   && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+// The window of the program is drawn with no title bar of the system, so the page gives it one:
+// the top bar and the head of the side bar move it, a second press fills the screen with it or
+// gives its size back, and the buttons at the right end minimize it, make it full screen and
+// close it. On Linux its edges are sized from here too, for the web view is wrapped for the
+// browser panel and the sizing Tauri does of a window without a frame does not reach it there.
+(function windowChrome() {
+  var api = window.__TAURI__ && window.__TAURI__.window;
+  if (!inWindow || !api) { return; }
+  var win = api.getCurrentWindow();
+  var button = function (id) { return document.getElementById(id); };
+  // True while the window fills the screen either way, when its edges size nothing.
+  var held = false;
+  document.body.classList.add('windowed');
+
+  function look() {
+    Promise.all([win.isFullscreen(), win.isMaximized()]).then(function (is) {
+      held = is[0] || is[1];
+      var full = button('winFull');
+      full.classList.toggle('full', is[0]);
+      full.setAttribute('data-tip', is[0] ? 'Leave full screen' : 'Full screen');
+      full.setAttribute('aria-label', is[0] ? 'Leave full screen' : 'Full screen');
+    });
+  }
+  button('winMin').addEventListener('click', function () { win.minimize(); });
+  button('winFull').addEventListener('click', function () {
+    win.isFullscreen().then(function (on) { return win.setFullscreen(!on); }).then(look);
+  });
+  button('winClose').addEventListener('click', function () { win.close(); });
+  window.addEventListener('resize', look);
+  look();
+
+  var CURSORS = { North: 'ns', South: 'ns', East: 'ew', West: 'ew', NorthWest: 'nwse',
+    SouthEast: 'nwse', NorthEast: 'nesw', SouthWest: 'nesw' };
+  var sizes = /Linux/.test(window.navigator.platform);
+  var shown = '';
+  function edgeAt(event) {
+    if (!sizes || held) { return ''; }
+    var near = 5;
+    var upright = event.clientY < near ? 'North'
+      : (event.clientY >= window.innerHeight - near ? 'South' : '');
+    var across = event.clientX < near ? 'West'
+      : (event.clientX >= window.innerWidth - near ? 'East' : '');
+    return upright + across;
+  }
+  document.addEventListener('mousemove', function (event) {
+    var want = CURSORS[edgeAt(event)] || '';
+    if (want === shown) { return; }
+    if (shown) { document.documentElement.classList.remove('edge-' + shown); }
+    if (want) { document.documentElement.classList.add('edge-' + want); }
+    shown = want;
+  }, true);
+  document.addEventListener('mousedown', function (event) {
+    if (event.button !== 0) { return; }
+    var edge = edgeAt(event);
+    if (edge) {
+      event.preventDefault();
+      event.stopPropagation();
+      win.startResizeDragging(edge);
+      return;
+    }
+    var target = event.target;
+    if (!target.closest || !target.closest('header.bar, .side-top')
+        || target.closest('button, a, input, select, textarea, .field, .meter-box')) { return; }
+    event.preventDefault();
+    if (event.detail === 2) { win.toggleMaximize().then(look); } else { win.startDragging(); }
+  }, true);
+})();
 
 // The ask for few movements is read once, when the page is created, and the setting of the system
 // can move while the program is running: the ask is turned on, or turned off again. Everything
@@ -8885,7 +8976,7 @@ function welcomeMock(kind) {
     return box;
   }
   // The five themes: the background of the page and the text upon it.
-  var grounds = { light: '#f2f0ec', dark: '#1a1a1c', silver: '#2b2b2b', corporate: '#0d0d0d', neon: '#0a0c1c' };
+  var grounds = { light: '#f2f0ec', dark: '#1a1a1c', silver: '#1f1f1f', corporate: '#0d0d0d', neon: '#0a0c1c' };
   var inks = { light: '#232323', dark: '#e8e8e8', silver: '#dcdcdc', corporate: '#e6e6e6', neon: '#cfe4ff' };
   var box2 = document.createElement('div');
   box2.innerHTML = '<span class="wswatch" style="background:' + grounds[kind] + '">'
@@ -8977,14 +9068,13 @@ function drawWelcome() {
   long.appendChild(longOpts);
   screen.appendChild(long);
 
-  var themePart = welcomePart('The theme of the pages', 'Pale, dark, the grey and white of the silver theme, the near black of the corporate one, the lit blue-black of the neon one, or a translucent glass surface.');
+  var themePart = welcomePart('The theme of the pages', 'Pale, dark, the grey and white of the silver theme, the near black of the corporate one, or the lit blue-black of the neon one.');
   var themeCards = make('div', 'wcards');
   themeCards.appendChild(welcomeCard('theme', 'light', 'light', 'Light', ''));
   themeCards.appendChild(welcomeCard('theme', 'dark', 'dark', 'Dark', ''));
   themeCards.appendChild(welcomeCard('theme', 'silver', 'silver', 'Silver', ''));
   themeCards.appendChild(welcomeCard('theme', 'corporate', 'corporate', 'Corporate', ''));
   themeCards.appendChild(welcomeCard('theme', 'neon', 'neon', 'Neon', ''));
-  themeCards.appendChild(welcomeCard('theme', 'glass', 'glass', 'Glass', ''));
   themePart.appendChild(themeCards);
   var artOpts = make('div', 'wopts');
   artOpts.appendChild(welcomeTick('theme_pixel', 'Pixel-art look',
@@ -15304,7 +15394,7 @@ function showSetTab(tab) {
 var themeWord = 'light';   // the theme the page is in
 
 // The five themes, in the order the settings panel and the marker of the browser page step through them.
-var THEMES = ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'];
+var THEMES = ['light', 'dark', 'silver', 'corporate', 'neon'];
 
 // The word of a theme out of any text: one of the five remains, and anything else is the pale
 // theme, which is the one a new set of settings is on.
@@ -15376,7 +15466,6 @@ function showTheme(word) {
   document.body.classList.toggle('silver', themeWord === 'silver');
   document.body.classList.toggle('corporate', themeWord === 'corporate');
   document.body.classList.toggle('neon', themeWord === 'neon');
-  document.body.classList.toggle('glass', themeWord === 'glass');
   // The colour of what falls behind the text is extracted from the theme, so a new theme is
   // given new leaves. The state is read again and again while the program runs, so this is only
   // requested when the theme really moved.
@@ -16754,7 +16843,6 @@ byId('fThemeDark').addEventListener('click', function () { chooseTheme('dark'); 
 byId('fThemeSilver').addEventListener('click', function () { chooseTheme('silver'); });
 byId('fThemeCorporate').addEventListener('click', function () { chooseTheme('corporate'); });
 byId('fThemeNeon').addEventListener('click', function () { chooseTheme('neon'); });
-byId('fThemeGlass').addEventListener('click', function () { chooseTheme('glass'); });
 byId('fThemeStandard').addEventListener('click', function () { chooseThemeArt(false); });
 byId('fThemePixel').addEventListener('click', function () { chooseThemeArt(true); });
 byId('fBackgroundNone').addEventListener('click', function () { chooseBackground('none'); });

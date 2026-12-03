@@ -27,7 +27,7 @@ const USE_FETCH = process.env.AN_FETCH === '1';
 const SHOTS = process.env.AN_THEME_SHOTS === '1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'];
+const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon'];
 
 function said(id, role, body) {
   return {
@@ -406,9 +406,6 @@ async function main() {
     });
     if (welcome.cards.indexOf('Neon') < 0) {
       note('the welcome screen does not propose the fifth theme: ' + JSON.stringify(welcome.cards));
-    }
-    if (welcome.cards.indexOf('Glass') < 0) {
-      note('the welcome screen does not propose the sixth theme: ' + JSON.stringify(welcome.cards));
     }
     if (!welcome.hasForm) {
       note('the welcome screen holds no marker of the pixel-art form');

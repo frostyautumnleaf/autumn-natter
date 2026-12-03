@@ -28,7 +28,7 @@ if (!URL) {
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const THEMES = ['light', 'dark', 'silver', 'corporate', 'neon', 'glass'];
+const THEMES = ['light', 'dark', 'silver', 'corporate', 'neon'];
 
 // Watch what the page is drawn in, once a frame: a theme that flickers back for a few hundred
 // milliseconds is over between two polls and must not be missed.

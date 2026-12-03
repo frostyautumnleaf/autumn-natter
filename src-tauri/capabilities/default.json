@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window may call the engine and listen for its state.",
+  "description": "The main window may call the engine, listen for its state, and be moved, sized and closed by its own title bar.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-set-fullscreen", "core:window:allow-is-fullscreen", "core:window:allow-is-maximized", "core:window:allow-close", "core:window:allow-start-dragging", "core:window:allow-start-resize-dragging"]
 }
