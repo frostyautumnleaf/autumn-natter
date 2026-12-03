@@ -4511,12 +4511,36 @@ var stick = true;      // the words of the chat are followed while true
 var lastChat = '';     // the chat the thread shows, to know which way it went
 var lastIds = [];      // the chats of the draw before this one, for the same reason
 
+// The program may have been built again while this page stayed open, with other styles and
+// scripts. The page then loads itself anew, once for each build, and keeps the words in the box.
+var BUILD = (document.querySelector('meta[name="natter-build"]') || {}).content || '';
+
+function loadAnewIfOld(s) {
+  if (!BUILD || !s.build || s.build === BUILD) { return false; }
+  try {
+    if (window.sessionStorage.getItem('natter-reloaded') === s.build) { return false; }
+    window.sessionStorage.setItem('natter-reloaded', s.build);
+    window.sessionStorage.setItem('natter-draft', el.draft.value);
+  } catch (error) { return false; }
+  window.location.reload();
+  return true;
+}
+
+(function putDraftBack() {
+  try {
+    var kept = window.sessionStorage.getItem('natter-draft');
+    window.sessionStorage.removeItem('natter-draft');
+    if (kept && el.draft) { el.draft.value = kept; }
+  } catch (error) { /* A browser that keeps nothing has nothing to put back. */ }
+})();
+
 function poll() {
   if (pending) { return; }
   pending = true;
-  fetch('/api/state?since=' + rev)
+  fetch('/api/state?since=' + rev, { cache: 'no-store' })
     .then(function (r) { return r.json(); })
     .then(function (s) {
+      if (loadAnewIfOld(s)) { return; }
       rev = s.rev;
       if (!s.unchanged) { draw(s); }
       schedule(!!s.generating);

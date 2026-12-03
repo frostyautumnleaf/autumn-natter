@@ -40,7 +40,7 @@ Build flags
     --check                  run cargo check instead of a full build
     --build-only             stop after building
     --offline                build with no network, from a vendored copy
-    --force-build            rebuild even if the binary already exists
+    --force-build            build the program again from clean
 
 Toolchain flags
     --use-system-toolchain   reuse a cargo already on PATH. Saves a few hundred

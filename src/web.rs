@@ -17,6 +17,44 @@ use crate::util;
 // The page itself. See web/page.html.
 pub const PAGE: &str = include_str!("../web/page.html");
 
+// A mark of every file the remote page is made of. A page left open while the program was built
+// again compares the mark it came with to the one the state carries, and loads itself anew.
+pub fn build_id() -> &'static str {
+    static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        use std::hash::{Hash, Hasher};
+        let mut mark = std::collections::hash_map::DefaultHasher::new();
+        [
+            PAGE,
+            include_str!("../frontend/markdown.js"),
+            include_str!("../frontend/corporate.js"),
+            include_str!("../frontend/agentic-browser.js"),
+            include_str!("../frontend/agent-pointer.js"),
+            include_str!("../frontend/page-agent.js"),
+        ]
+        .hash(&mut mark);
+        format!("{:016x}", mark.finish())
+    });
+    &ID
+}
+
+// The page as it is served: marked with the build, and with every script it loads asked for by
+// that mark, so a script kept from an earlier build is never taken for one of this.
+pub fn page() -> String {
+    let id = build_id();
+    let mut parts = PAGE.split("<script src=\"");
+    let mut out = String::from(parts.next().unwrap_or_default());
+    for part in parts {
+        let (address, rest) = part.split_once('"').unwrap_or((part, ""));
+        let file = address.split('?').next().unwrap_or(address);
+        out.push_str(&format!("<script src=\"{file}?v={id}\"{rest}"));
+    }
+    out.replacen(
+        "<head>",
+        &format!("<head>\n<meta name=\"natter-build\" content=\"{id}\">"),
+        1,
+    )
+}
+
 // Saved work can live on the assistant message following the tool. Index it by the
 // program's message id so it supplies presentation details for that exact execution.
 fn index_work<'a>(work: &'a [WorkBlock], index: &mut std::collections::HashMap<&'a str, &'a WorkBlock>) {
@@ -70,7 +108,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     let rev = snap.rev.rotate_left(17)
         ^ crate::agentic::browser_revision(&snap.chat_id);
     if since == Some(rev) {
-        return json!({ "unchanged": true, "rev": rev });
+        return json!({ "unchanged": true, "rev": rev, "build": build_id() });
     }
     let models: Vec<Value> = snap
         .models
@@ -277,6 +315,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         .collect();
     json!({
         "rev": rev,
+        "build": build_id(),
         "unchanged": false,
         "model": {
             "id": snap.model_id,
@@ -1584,6 +1623,20 @@ fn flag(value: &Value, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // A served page names the build it is of, and asks for every script by it.
+    #[test]
+    fn the_served_page_cannot_be_taken_for_an_earlier_one() {
+        let page = super::page();
+        let id = super::build_id();
+        assert!(page.contains(&format!("<meta name=\"natter-build\" content=\"{id}\">")));
+        let scripts: Vec<&str> = page.split("<script src=\"").skip(1).collect();
+        assert!(scripts.len() >= 4);
+        for one in scripts {
+            let address = one.split('"').next().unwrap();
+            assert!(address.ends_with(&format!("?v={id}")), "{address}");
+        }
+    }
+
     use super::*;
 
     #[cfg(target_os = "linux")]

@@ -18531,10 +18531,16 @@ mod tests {
     // FILL until the conversation it is sent holds a handoff summary.
     #[cfg(unix)]
     const FAKE_SERVER: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 if '--port' not in sys.argv:
     sys.exit(0)
+# The check may end without stopping this server, so it ends with the program that started it.
+def watch(parent=os.getppid()):
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'asked.jsonl')
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass

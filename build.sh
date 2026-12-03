@@ -37,7 +37,7 @@ Autumn Natter build. Installs the toolchain locally and builds.
 
 Build flags
     --offline                  build with no network, from a vendored copy
-    --force-build              rebuild even if the binary already exists
+    --force-build              build the program again from clean
 
 Toolchain flags
     --use-system-toolchain     reuse a cargo already on PATH
@@ -276,19 +276,16 @@ if [ "$MODE" = "check" ]; then
   exit 0
 fi
 
-# Only skip if the binary exists and --force-build was not given. Cargo's incremental build
-# makes a no-change rebuild fast.
-if [ -x "$BIN" ] && [ "$FORCE_BUILD" = 0 ]; then
-  # Check if any source file is newer than the binary.
-  NEED_BUILD=0
-  if find src Cargo.toml build.rs -newer "$BIN" -print -quit 2>/dev/null | grep -q .; then
-    NEED_BUILD=1
+# Cargo is always asked. It knows every file the program is made of, the pages and the window
+# among them, and does nothing when none of them changed. A check of our own for newer files
+# looked at src/ alone, so a change to a page or to the window was never built.
+if [ "$FORCE_BUILD" = 1 ]; then
+  step "Cleaning the program, so that it is built again"
+  if [ "$PROFILE" = "release" ]; then
+    cargo clean --release -p autumn-natter -p autumn-natter-core
+  else
+    cargo clean -p autumn-natter -p autumn-natter-core
   fi
-  if [ "$NEED_BUILD" = 0 ]; then
-    ok "$BIN already exists and is up to date"
-    exit 0
-  fi
-  say "    source changed since last build, rebuilding"
 fi
 
 if [ "$FAST" = 1 ]; then

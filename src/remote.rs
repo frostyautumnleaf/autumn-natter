@@ -106,35 +106,35 @@ fn handle(engine: &Engine, mut request: Request) {
     match (method.as_str(), path.as_str()) {
         ("GET", "/") => {
             let _ = request.respond(
-                Response::from_string(web::PAGE)
+                Response::from_string(web::page())
                     .with_header(content_type("text/html; charset=utf-8"))
-                    .with_header(header("cache-control", "no-cache")),
+                    .with_header(header("cache-control", "no-store")),
             );
         }
         ("GET", "/frontend/markdown.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/markdown.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
-                .with_header(header("cache-control", "no-cache")));
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/frontend/corporate.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/corporate.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
-                .with_header(header("cache-control", "no-cache")));
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/agentic-browser.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/agentic-browser.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
-                .with_header(header("cache-control", "no-cache")));
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/page-agent.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/page-agent.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
-                .with_header(header("cache-control", "no-cache")));
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/agent-pointer.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/agent-pointer.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
-                .with_header(header("cache-control", "no-cache")));
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/autumn-natter.svg") | ("GET", "/favicon.ico") => {
             let _ = request.respond(

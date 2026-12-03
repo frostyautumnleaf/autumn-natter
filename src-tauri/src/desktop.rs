@@ -80,6 +80,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
             #[cfg(target_os = "linux")]
             commands::install_browser_overlay(&window)?;
             watch_the_drop(&window);
+            forget_cached_files(&window);
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -129,6 +130,25 @@ fn calm_the_web_view_on_wayland() {
 // The web view of the other systems does not have this problem.
 #[cfg(not(target_os = "linux"))]
 fn calm_the_web_view_on_wayland() {}
+
+// The page is inside the program, so an earlier build has nothing to give a later one. What the
+// web view cached is forgotten as the window opens all the same, so that no style or script of
+// an earlier build can be drawn. Only the cache goes: settings and cookies stay.
+#[cfg(target_os = "linux")]
+fn forget_cached_files(window: &tauri::WebviewWindow) {
+    use webkit2gtk::{WebContextExt, WebViewExt};
+    let asked = window.with_webview(|place| {
+        if let Some(context) = place.inner().context() {
+            context.clear_cache();
+        }
+    });
+    if let Err(problem) = asked {
+        eprintln!("autumn-natter: the cache of the web view was not cleared: {problem}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn forget_cached_files(_window: &tauri::WebviewWindow) {}
 
 // ---------------------------------------------------------------- a file let go
 //
