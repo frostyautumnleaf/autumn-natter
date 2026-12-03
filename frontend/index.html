@@ -1084,6 +1084,14 @@ ol.marks li::marker { color: var(--ink-leaf); font-weight: 600; }
 .quote > :first-child { margin-top: 0; }
 .quote > :last-child { margin-bottom: 0; }
 .quote .quote { border-left-color: var(--line-strong); }
+/* The corporate display and the seamless chat have no rule down the left of anything of the
+ * markdown, and keep no room for one. A list keeps only the room of its markers. */
+body.corpwork .h::before, body.seamless .h::before { display: none; }
+body.corpwork .quote, body.seamless .quote { border-left: 0; padding-left: 0; }
+body.corpwork ul.marks, body.corpwork ol.marks,
+body.seamless ul.marks, body.seamless ol.marks { border-left: 0; }
+body.corpwork ul.marks, body.seamless ul.marks { padding-left: 18px; }
+body.corpwork ol.marks, body.seamless ol.marks { padding-left: 26px; }
 
 /*
  * A table of the markdown. It is on a background of its own, as a block of code does, with the
