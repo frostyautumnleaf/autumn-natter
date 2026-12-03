@@ -17725,7 +17725,9 @@ function tipPlace(one) {
 function tipPutBack() {
   if (tipTimer) { clearTimeout(tipTimer); tipTimer = null; }
   tipOwner = null; tipWords = '';
-  if (tipBox) { tipBox.classList.remove('on'); tipBox.textContent = ''; }
+  // The text stays in the box while it fades: emptied at once, an empty box would be seen. The
+  // next tooltip writes its own over it.
+  if (tipBox) { tipBox.classList.remove('on'); }
 }
 
 function tipShow() {
