@@ -12,7 +12,7 @@
     bar      the model, the repository, the name of the chat, the context
              meter, and the markers for the two windows of settings
     stage    the chat in use
-    dock     the chat composer with its badges, and the line of state
+    dock     the chat composer, and the badges under it
     sheet    the settings, in three tabs, over the window
 
   With no chat open the marker, the line for this hour and the chat composer remain
@@ -578,6 +578,11 @@ textarea, input { font: inherit; color: inherit; }
 }
 .field-menu button:hover, .field-menu button:focus-visible { background: var(--hover); color: var(--ink); }
 .field-menu button[aria-selected="true"] { color: var(--ink); font-weight: 650; }
+/* A part of its own at the foot of a list, kept in sight while a long list is moved. */
+.field-menu .menu-part { position: sticky; bottom: -5px; margin: 5px -5px -5px; padding: 5px;
+  background: var(--surface-3); border-top: 1px solid var(--line-strong); }
+.field-menu .menu-action { display: flex; align-items: center; gap: 7px; }
+.field-menu .menu-action .svg { width: 13px; height: 13px; flex: 0 0 auto; }
 .field.tagged select { padding-right: 70px; }
 .tag {
   flex: 0 0 auto; font-size: 10.5px; font-weight: 650; letter-spacing: .06em;
@@ -1585,8 +1590,7 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
 
 /* ------------------------------------------------------------------ dock */
 /*
- * The chat composer, and the line of state under it. The box holds its badges in a row of their
- * own, so no part of the box is left empty. */
+ * The chat composer, and the row of badges under it. */
 /*
  * The question the model has put to the user. It is above the chat composer, in a card of its
  * own: the question and the reason for it at the top, the answers the model proposed under
@@ -1909,7 +1913,7 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
 /*
  * On the first screen the chat composer is with the marker and the text over it, and the group
  * as a whole is put in the middle of the space: the space over the marker and the space under
- * the line of state are the same. The space under the line of state answers the 20px of space
+ * the badges are the same. The space under the badges answers the 20px of space
  * over the marker, so the space from the top of the group to the top of the window matches the
  * space from the bottom of the group to the bottom of the window. */
 body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
@@ -2051,8 +2055,14 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
   font-size: 11.5px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums;
 }
 .gauge .what { font-size: 11px; color: var(--dim); white-space: nowrap; }
+/* The marker of adding, the words, and on a phone the marker of sending, in one row. They keep
+ * to the foot of the row as the words take more lines. */
+.draft-row { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px; }
+.draft-row > .menuwrap { flex: 0 0 auto; margin-bottom: 4px; }
+body:not(.touch) #send { display: none; }
 #draft {
-  display: block; width: 100%; min-height: 26px; max-height: 40vh; padding: 13px 15px 4px;
+  display: block; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 35px; max-height: 40vh;
+  padding: 6px 7px;
   background: none; border: 0; resize: none; font-size: 15px; line-height: 1.5;
   overflow-y: auto; scrollbar-width: thin;
 }
@@ -2432,7 +2442,7 @@ img.pic { animation: plate-in 180ms ease-out; }
   background: var(--plate-mark); }
 .bubble .part.file .mark .svg { width: 15px; height: 15px; }
 .bubble .part.file .nm { font-size: 12px; }
-.dock-row { padding: 6px 8px 8px 10px; }
+.dock-row { padding: 7px 0 0; }
 /*
  * The badges are set out over the whole breadth of the box: the badges that let the model run
  * on the computer and the web are at the left, the sandbox badge is above the middle of the
@@ -2619,21 +2629,13 @@ img.pic { animation: plate-in 180ms ease-out; }
   opacity: 0; transition: opacity 120ms; white-space: pre-line; }
 .tip.on { opacity: 1; }
 
-/* The line of state under the box. */
-.state-line { display: flex; align-items: center; gap: 9px; padding: 9px 4px 0; }
-.pulse { width: 7px; height: 7px; border-radius: 999px; background: var(--faint); flex: 0 0 auto;
-  opacity: .55; }
-.pulse.busy { background: var(--accent); opacity: 1; animation: beat 1.1s ease-in-out infinite; }
-.pulse.busy.stop { background: var(--strong); }
-@keyframes beat { 50% { opacity: .32; } }
-.status { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; }
-.status.hot { color: var(--ink); font-weight: 600; }
 /*
- * The speed of the work. The numbers of it line up as they change, so the line does not shift
- * under the user's eye. */
-.rate { font-size: 11.5px; color: var(--faint); white-space: nowrap;
+ * The speeds of the model, one over the other beside the context meter. The numbers line up as
+ * they change, so the line does not shift under the user's eye. */
+.rate { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end;
+  font-size: 10.5px; line-height: 1.35; color: var(--faint); white-space: nowrap;
   font-variant-numeric: tabular-nums; }
+.rate > span:empty { display: none; }
 .quiet {
   display: inline-flex; align-items: center; gap: 6px; height: 27px; padding: 0 11px;
   border-radius: 999px; border: 1px solid var(--line); background: var(--surface);
@@ -2844,7 +2846,7 @@ pre.code.line {
   .hello .greet { font-size: 15.5px; }
 }
 @media (max-width: 560px) {
-  .meter-box { display: none; }
+  .meter-box, .rate { display: none; }
   .rule { display: none; }
 }
 
@@ -2859,7 +2861,7 @@ pre.code.line {
   .steps .srail { scroll-behavior: auto; }
   .ask { animation: none; }
   .look { animation: none; }
-  .caret, .ink, .link.fade, .pulse.busy, .state.run, .state.write,
+  .caret, .ink, .link.fade, .state.run, .state.write,
   .gauge .spin { animation: none; }
   img.pic { animation: none; }
   .flycard { display: none; }
@@ -3409,7 +3411,18 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <select class="choice-source" id="model" tabindex="-1" aria-hidden="true"></select>
     <span class="tag" id="kind"></span>
     <svg class="svg arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-    <div class="field-menu" id="modelMenu" role="listbox" aria-label="Models"></div>
+    <div class="field-menu" id="modelMenu" role="listbox" aria-label="Models">
+      <!--   The loaded model goes away here, and only the memory it holds goes with it: the choice
+        of the model is kept, and the next message loads the same model again. The part is at the
+        foot of the list, and there only while a model is loaded. -->
+      <div class="menu-part hidden" id="unloadpart">
+        <button class="menu-action hidden" id="unloadmodel" type="button"
+          title="Send the loaded model away. Its memory goes back to the computer, and it loads again with the next message.">
+          <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4v6.4M5.2 6 8 8.8 10.8 6M3.2 12.8h9.6"/></svg>
+          Unload model
+        </button>
+      </div>
+    </div>
   </div>
 
   <div class="field" title="The repository the chats of this window belong to. A tool command runs in that directory.">
@@ -3428,6 +3441,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     
   </div>
 
+  <!--   The speeds of the model, in tokens to the second: reading what was sent, and writing. -->
+  <div class="rate hidden" id="rate">
+    <span class="rate-read" title="Tokens of the text sent to the model that are processed per second."></span>
+    <span class="rate-write" title="Tokens the model writes per second."></span>
+  </div>
   <div class="meter-box" id="ctx" title="Tokens the model keeps in mind for this chat">
     <div class="row1">
       <span class="num" id="ctxtext"><span class="roll" id="ctxused">0</span><span id="ctxtail"> of 0</span></span>
@@ -3640,105 +3658,88 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         </div>
       </div>
       <div class="parts hidden" id="parts"></div>
-      <textarea id="draft" rows="1" spellcheck="false"
+      <div class="draft-row">
+        <div class="menuwrap" id="pluswrap">
+          <button class="badge only" id="plus" title="Add a file to this message, or add sources the model may search.">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>
+          </button>
+          <div class="menu hidden" id="plusmenu">
+            <button id="plusattach" type="button"><span class="word">Add attachments</span></button>
+            <button id="plussources" type="button"><span class="word">Add RAG sources</span></button>
+          </div>
+          <input id="pickfiles" type="file" multiple hidden>
+        </div>
+        <textarea id="draft" rows="1" spellcheck="false"
         placeholder="Write a message for the model"></textarea>
-      <div class="dock-row">
-        <div class="badges" id="badges">
-          <div class="b-left" id="bleft">
-            <div class="menuwrap" id="pluswrap">
-              <button class="badge only" id="plus" title="Add a file to this message, or add sources the model may search.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.4v9.2M3.4 8h9.2"/></svg>
-              </button>
-              <div class="menu hidden" id="plusmenu">
-                <button id="plusattach" type="button"><span class="word">Add attachments</span></button>
-                <button id="plussources" type="button"><span class="word">Add RAG sources</span></button>
-              </div>
-              <input id="pickfiles" type="file" multiple hidden>
-            </div>
-            <div class="menuwrap" id="codewrap">
-              <button class="badge" id="code" title="Let the model use the tools of the program. The badge is the switch over all of them: with the badge off, no tool is proposed at all. Click the arrow beside the name to choose which tools the model may reach.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 4.2a0.67 0.67 0 0 0 0 0.94l1.07 1.07a0.67 0.67 0 0 0 0.94 0l2.51-2.51a4 4 0 0 1-5.29 5.29l-4.61 4.61a1.41 1.41 0 1 1-2-2l4.61-4.61a4 4 0 0 1 5.29-5.29l-2.51 2.51z"/></svg>
-                <span id="codetext">Tools</span>
-                <svg class="svg down" id="codemenu-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-              </button>
-              <div class="menu hidden" id="codemenu"></div>
-            </div>
-            <button class="badge" id="rag" title="Retrieval: let the model search the sources of this working directory.">
-              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 2.9h4.9l2.2 2.2v2.3M3.6 13.1h5.2M3.6 2.9v10.2"/><circle cx="10.5" cy="10.4" r="2.5"/><path d="M12.4 12.3 14.1 14"/></svg>
-              <span id="ragtext">RAG</span>
+        <button class="send" id="send" title="Send the message">
+          <!--   One place carries the two markers of the box: the way out, while there is something
+          to send, and the mark of the stop, while an answer is being written. The stop is the same X
+          the program draws wherever a thing is taken off. A square reads as a thing that is there,
+          and stopping an answer is a thing done to it. -->
+          <svg class="svg" viewBox="0 0 16 16" aria-hidden="true">
+            <path class="mark-send" d="M8 12.4V3.6M4.4 7.2 8 3.6l3.6 3.6"/>
+            <path class="mark-stop" d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+    <div class="dock-row">
+      <div class="badges" id="badges">
+        <div class="b-left" id="bleft">
+          <div class="menuwrap" id="codewrap">
+            <button class="badge" id="code" title="Let the model use the tools of the program. The badge is the switch over all of them: with the badge off, no tool is proposed at all. Click the arrow beside the name to choose which tools the model may reach.">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.8 4.2a0.67 0.67 0 0 0 0 0.94l1.07 1.07a0.67 0.67 0 0 0 0.94 0l2.51-2.51a4 4 0 0 1-5.29 5.29l-4.61 4.61a1.41 1.41 0 1 1-2-2l4.61-4.61a4 4 0 0 1 5.29-5.29l-2.51 2.51z"/></svg>
+              <span id="codetext">Tools</span>
+              <svg class="svg down" id="codemenu-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
             </button>
-            <button class="badge" id="search" title="Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.">
-              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6"/></svg>
-              <span id="searchtext">Search</span>
-            </button>
-            <div class="menuwrap" id="agenticwrap">
-              <button class="badge" id="agentic" title="Choose Browser use or Computer use for this chat.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1"/></svg>
-                <span id="agentictext">Agentic</span>
-                <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-              </button>
-              <div class="menu hidden" id="agenticmenu"></div>
-            </div>
-            <div class="menuwrap" id="mcpwrap">
-              <button class="badge" id="mcp" title="The user's own servers, reached over MCP. Click to switch one on or off for this chat. A server runs in the program, not in the sandbox of a command.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14"/></svg>
-                <span id="mcptext">MCP</span>
-                <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-              </button>
-              <div class="menu hidden" id="mcpmenu"></div>
-            </div>
+            <div class="menu hidden" id="codemenu"></div>
           </div>
-          <div class="b-mid" id="bmid">
-            <div class="menuwrap" id="sandboxwrap">
-              <button class="badge" id="sandbox" title="What a command of this chat may reach. Click to open the settings of the sandbox.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9 13.3 4v4.3c0 3.1-2 5-5.3 5.9-3.3-.9-5.3-2.8-5.3-5.9V4z"/></svg>
-                <span id="sandboxtext">Sandbox</span>
-                <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-              </button>
-              <div class="menu hidden" id="sandboxmenu"></div>
-            </div>
-          </div>
-          <div class="b-right" id="bright">
-            <div class="menuwrap" id="thinkwrap">
-              <button class="badge" id="think" title="The thinking shown by the model before its answer. Click to choose a different mode.">
-                <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a4 4 0 0 1 2.4 7.2v1.3H5.6V9.4A4 4 0 0 1 8 2.2zM6.3 13.3h3.4"/></svg>
-                <span id="thinktext">Thinking: Disabled</span>
-                <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-              </button>
-              <div class="menu hidden" id="thinkmenu"></div>
-            </div>
-            <button class="send" id="send" title="Send the message">
-              <!--   One place carries the two markers of the box: the way out, while there is something
-              to send, and the mark of the stop, while an answer is being written. The stop is the same X
-              the program draws wherever a thing is taken off. A square reads as a thing that is there,
-              and stopping an answer is a thing done to it. -->
-              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true">
-                <path class="mark-send" d="M8 12.4V3.6M4.4 7.2 8 3.6l3.6 3.6"/>
-                <path class="mark-stop" d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/>
-              </svg>
+          <button class="badge" id="rag" title="Retrieval: let the model search the sources of this working directory.">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 2.9h4.9l2.2 2.2v2.3M3.6 13.1h5.2M3.6 2.9v10.2"/><circle cx="10.5" cy="10.4" r="2.5"/><path d="M12.4 12.3 14.1 14"/></svg>
+            <span id="ragtext">RAG</span>
+          </button>
+          <button class="badge" id="search" title="Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6"/></svg>
+            <span id="searchtext">Search</span>
+          </button>
+          <div class="menuwrap" id="agenticwrap">
+            <button class="badge" id="agentic" title="Choose Browser use or Computer use for this chat.">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1"/></svg>
+              <span id="agentictext">Agentic</span>
+              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
             </button>
+            <div class="menu hidden" id="agenticmenu"></div>
+          </div>
+          <div class="menuwrap" id="mcpwrap">
+            <button class="badge" id="mcp" title="The user's own servers, reached over MCP. Click to switch one on or off for this chat. A server runs in the program, not in the sandbox of a command.">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14"/></svg>
+              <span id="mcptext">MCP</span>
+              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
+            </button>
+            <div class="menu hidden" id="mcpmenu"></div>
+          </div>
+        </div>
+        <div class="b-mid" id="bmid">
+          <div class="menuwrap" id="sandboxwrap">
+            <button class="badge" id="sandbox" title="What a command of this chat may reach. Click to open the settings of the sandbox.">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.9 13.3 4v4.3c0 3.1-2 5-5.3 5.9-3.3-.9-5.3-2.8-5.3-5.9V4z"/></svg>
+              <span id="sandboxtext">Sandbox</span>
+              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
+            </button>
+            <div class="menu hidden" id="sandboxmenu"></div>
+          </div>
+        </div>
+        <div class="b-right" id="bright">
+          <div class="menuwrap" id="thinkwrap">
+            <button class="badge" id="think" title="The thinking shown by the model before its answer. Click to choose a different mode.">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a4 4 0 0 1 2.4 7.2v1.3H5.6V9.4A4 4 0 0 1 8 2.2zM6.3 13.3h3.4"/></svg>
+              <span id="thinktext">Thinking: Disabled</span>
+              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
+            </button>
+            <div class="menu hidden" id="thinkmenu"></div>
           </div>
         </div>
       </div>
-    </div>
-    <div class="state-line">
-      <span class="pulse" id="dot"></span>
-      <span class="status" id="status"></span>
-      <!--   The speed of the work, in tokens of the conversation to the second. It remains next to the
-        text of the state, for the two read as one line: what the program is doing now, and how fast
-        it is doing it. -->
-      <span class="rate hidden" id="rate"></span>
-      <span class="grow"></span>
-      <!--   The model goes away here, and only the memory it holds goes with it: the choice of the
-        model is kept, and the next message loads the same model again. The button stands on the
-        line of state and shows while a model is loaded, which is not the same question as which
-        model the settings name. A new chat is started from the head of the side bar, and this row
-        has room for the one thing that costs the computer something to undo. -->
-      <button class="quiet hidden" id="unloadmodel"
-        title="Send the loaded model away. Its memory goes back to the computer, and it loads again with the next message.">
-        <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.4v6.4M5.2 6 8 8.8 10.8 6M3.2 12.8h9.6"/></svg>
-        Unload model
-      </button>
     </div>
   </div>
 
@@ -4418,8 +4419,8 @@ window.addEventListener('autumn-agentic-action', function (event) {
 
 // The parts of the page that stay in place. Their text is written again on every draw.
 var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo', 'repoChoice', 'repoChoiceText', 'repoMenu', 'newrepo', 'title', 'ctx', 'ctxtext', 'ctxused', 'ctxtail', 'ctxpct', 'ctxpctnum', 'ctxfill', 'ctxcut',
-  'stage', 'thread', 'col', 'greet', 'homenote', 'dot', 'status', 'rate',
-  'unloadmodel', 'settingsbtn', 'themebtn', 'timeline', 'userline',
+  'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
+  'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'timeline', 'userline',
   'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'search', 'searchtext', 'agentic', 'agentictext', 'agenticwrap', 'agenticmenu', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
   'mcp', 'mcptext', 'mcpwrap', 'mcpmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
@@ -4446,10 +4447,12 @@ if (el.plusmenu && el.rag) {
   if (el.mcpwrap) { el.plusmenu.appendChild(el.mcpwrap); }
 }
 
-// A touch screen leans on the round marker for send and for stop. A keyboard screen leans on
-// Enter, and sees the marker too, because a marker that is not drawn cannot be found.
-var touch = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches)
-  || ('ontouchstart' in window);
+// A phone or a tablet, where the finger is the pointer, leans on the round marker for send and
+// for stop. Elsewhere Enter sends, Escape stops, and the marker is not drawn. A screen that can
+// be touched beside a mouse is of the second kind, so the web view saying it knows of touches
+// settles nothing.
+var touch = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+document.body.classList.toggle('touch', touch);
 var reduce = !!(window.matchMedia
   && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
@@ -4612,16 +4615,7 @@ function draw(s) {
   showPlanning(s);
   keepCommandWithChat(s);
 
-  // The line of state. The marker pulses while the program is at work, and it goes red while an
-  // answer can still be stopped.
-  var busy = !!s.generating || !!s.busy;
-  el.dot.className = 'pulse' + (busy ? ' busy' : '') + (s.generating ? ' stop' : '');
-  el.status.textContent = s.status;
-  el.status.className = 'status' + (s.generating ? ' hot' : '');
-  // The button that sends the model away shows while a model stands loaded in a run. The word
-  // comes from the program and not from the settings, so a model that is still being sent away
-  // while an answer is on the way keeps the button on until the memory is truly given back.
-  el.unloadmodel.classList.toggle('hidden', !s.model.loaded);
+  drawUnload(s);
   // The leaves of the background fall only while an answer is being written. The going is asked
   // after again with every look at the state, so a chat that returned, or a window that was
   // created bigger, is followed at once.
@@ -6119,27 +6113,42 @@ function drawBadges(s) {
   fitBadgesSoon();
 }
 
-// The speed of the work, put next to the text of the state. Two types of work are at hand while
-// an answer arrives: the text that was sent is reads over, and then the model writes. The meter
-// above the chat composer means the first of them, so the number that goes beside the state is
-// the number of the reading while the meter remains, and the number of the writing after it. A
-// server that shows nothing of speed leaves the number away, rather than show one that was
-// created up.
+// The part at the foot of the list of models that sends the loaded model away. The word of a
+// model being loaded comes from the program and not from the settings, so a model that is still
+// being sent away while an answer is on the way keeps the button until the memory is truly given
+// back. The list is made again when the models change, so the part is put back at its foot.
+function drawUnload(s) {
+  var loaded = !!(s.model && s.model.loaded);
+  if (el.unloadpart.parentNode !== el.modelMenu || el.modelMenu.lastElementChild !== el.unloadpart) {
+    el.modelMenu.appendChild(el.unloadpart);
+  }
+  el.unloadpart.classList.toggle('hidden', !loaded);
+  el.unloadmodel.classList.toggle('hidden', !loaded);
+}
+
+// The speeds of the work, beside the context meter. A server reports the speed of reading what
+// was sent and then the speed of writing, and starts both again at each step of an answer, so
+// the last number of each is kept for its chat until another takes its place. A server that shows
+// nothing of speed leaves the place empty, rather than show a number that was made up.
+var lastRates = {};
+
 function drawRate(s) {
   var node = el.rate;
   if (!node) { return; }
   var made = s.progress || {};
-  var reading = !!made.active;
-  var per = Number(reading ? made.reading : made.writing) || 0;
-  if (!s.generating || per < 0.05) {
-    node.classList.add('hidden');
-    return;
+  var chat = (s.chat && s.chat.id) || '';
+  var held = lastRates[chat] || (lastRates[chat] = { reading: 0, writing: 0 });
+  var parts = [['reading', 'rate-read', ' tok/s prompt'], ['writing', 'rate-write', ' tok/s gen']];
+  var any = false;
+  for (var n = 0; n < parts.length; n++) {
+    var per = Number(made[parts[n][0]]) || 0;
+    if (per >= 0.05) { held[parts[n][0]] = per; }
+    var line = node.querySelector('.' + parts[n][1]);
+    var words = held[parts[n][0]] ? rateWords(held[parts[n][0]]) + parts[n][2] : '';
+    if (line.textContent !== words) { line.textContent = words; }
+    any = any || !!words;
   }
-  node.textContent = rateWords(per) + ' tok/s ' + (reading ? 'reading' : 'writing');
-  node.title = reading
-    ? 'Tokens of the text sent to the model that are processed per second.'
-    : 'Tokens the model is writing in a second.';
-  node.classList.remove('hidden');
+  node.classList.toggle('hidden', !any);
 }
 
 // The number of a speed: to one decimal while it is small, and whole once it is over ten, for
@@ -6249,7 +6258,8 @@ function wireBarChoice(trigger, menu) {
     if (!trigger.parentNode.contains(event.relatedTarget)) { closeBarChoices(); }
   });
   menu.addEventListener('keydown', function (event) {
-    var choices = Array.prototype.slice.call(menu.querySelectorAll('[role="option"]'));
+    var choices = Array.prototype.slice.call(
+      menu.querySelectorAll('[role="option"], .menu-action:not(.hidden)'));
     if (!choices.length) { return; }
     var at = choices.indexOf(document.activeElement);
     if (event.key === 'Escape') {
@@ -13344,7 +13354,11 @@ el.send.addEventListener('click', function () {
 });
 // Send the loaded model away. The model of the choice is kept, so the button is not a way of
 // un-choosing a model: it only gives the memory back until the next message needs it.
-el.unloadmodel.addEventListener('click', function () { post('/api/unload_model'); });
+el.unloadmodel.addEventListener('click', function () {
+  closeBarChoices();
+  el.modelChoice.focus();
+  post('/api/unload_model');
+});
 // A new window size changes the form of the top bar, the width of the row, and the space the
 // chat has for itself.
 window.addEventListener('resize', function () {

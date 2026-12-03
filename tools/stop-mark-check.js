@@ -315,6 +315,8 @@ async function main() {
       // that answer, and for nothing else. A press that sent the text of the box as well would
       // put a message into a chat that is still being answered.
       await page.evaluate(function () { window.__posts.length = 0; });
+      // The marker of sending is drawn only where the finger is the pointer.
+      await page.evaluate(function () { document.body.classList.add('touch'); });
       await page.click('#send');
       await sleep(350);
       const stopped = await page.evaluate(function () { return window.__asks(); });
@@ -340,6 +342,8 @@ async function main() {
       const after = await page.evaluate(theLook);
       for (const bad of faultsOf(tag, after, false)) { trouble++; console.log('  ERROR: ' + bad); }
       await page.evaluate(function () { window.__posts.length = 0; });
+      // The marker of sending is drawn only where the finger is the pointer.
+      await page.evaluate(function () { document.body.classList.add('touch'); });
       await page.click('#send');
       await sleep(350);
       const sent = await page.evaluate(function () { return window.__asks(); });

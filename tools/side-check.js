@@ -82,7 +82,7 @@ const LISTS = {
     const hello = document.querySelector('.hello').getBoundingClientRect();
     const dock = document.getElementById('dock').getBoundingClientRect();
     const mark = document.querySelector('.hello .mark').getBoundingClientRect();
-    const line = document.querySelector('.state-line').getBoundingClientRect();
+    const line = document.querySelector('.dock-row').getBoundingClientRect();
     return {
       win: D,
       sideRows: document.querySelectorAll('#sideBody .srow').length,
