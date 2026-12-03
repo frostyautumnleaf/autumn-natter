@@ -284,7 +284,9 @@ function updateCorporateCard(card, part) {
   corporateMainMark(header, body, title);
 
   const hasDetails = body.childElementCount > 0;
-  header.querySelector('.wfold').style.visibility = hasDetails ? '' : 'hidden';
+  // A card of a thought alone has nothing to fold, so its arrow takes no room: the bulb then
+  // stands where the arrow of the cards around it stands.
+  header.querySelector('.wfold').style.display = hasDetails ? '' : 'none';
   header.tabIndex = hasDetails ? 0 : -1;
   header.style.cursor = hasDetails ? '' : 'default';
   if (hasDetails) {
