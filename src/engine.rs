@@ -7589,10 +7589,6 @@ fn run_send(
     cancel: &Arc<AtomicBool>,
     sent: SentMessage,
     chat: &str) {
-    if sent.summarise {
-        summarise_now(state, server, cancel, chat);
-        return;
-    }
     // The turn begins with the conversation as it is now, and whether a handoff summary is wanted
     // is weighed on that conversation and nothing else: what a summary means is behind its marker
     // from the moment it is written, and only the text of the answer that comes after it can ask
@@ -7602,7 +7598,18 @@ fn run_send(
     if let Ok(mut guard) = state.lock() {
         guard.live_mut(chat).room_spent = false;
     }
-    let mut turn = Turn::Sent(sent);
+    // `/summarise` has no message of its own: the summary is written, and the model goes on from
+    // it as it does after a summary the program asked for itself. A goal that waits for the user
+    // goes on waiting.
+    let mut turn = if sent.summarise {
+        let made = summarise_now(state, server, cancel, chat);
+        if !made || cancel.load(Ordering::Relaxed) || goal_state(state, chat).1 {
+            return;
+        }
+        Turn::Continue
+    } else {
+        Turn::Sent(sent)
+    };
     // How many times the model has been asked to go on with its work after a handoff summary of
     // this one send.
     let mut goings_on = 0usize;
@@ -9781,19 +9788,18 @@ fn worth_summarising(chat: &Chat) -> bool {
         .any(|one| one.role == "Assistant" || one.role == "Tool")
 }
 
-// The summary the user asked for with `/summarise`. The work is not taken up after it, for the
-// user asked for the summary and for nothing else.
+// The summary the user asked for with `/summarise`. True when it was written.
 fn summarise_now(
     state: &Arc<Mutex<State>>,
     server: &ServerSlot,
     cancel: &Arc<AtomicBool>,
-    chat: &str) {
+    chat: &str) -> bool {
     let owed = state
         .lock()
         .map(|guard| guard.handoff_owed_in(chat))
         .unwrap_or(false);
     let made = run_handoff(state, server, cancel, chat);
-    let Ok(mut guard) = state.lock() else { return };
+    let Ok(mut guard) = state.lock() else { return false };
     // A summary that did not come leaves no marker, unless one was owed already: a chat the user
     // only asked to shorten goes on as it was, and is not held for a summary it can do without.
     if !made && !owed {
@@ -9803,7 +9809,10 @@ fn summarise_now(
             }
         }
     }
-    abandon_turn(&mut guard, chat);
+    if !made {
+        abandon_turn(&mut guard, chat);
+    }
+    made
 }
 
 // Ask the model for the handoff summary of the chat that is open, and write it into the marker
@@ -18515,6 +18524,150 @@ mod tests {
         let mark = state.begin_summary();
         state.finish_summary(&mark, "what was done", 7000, 10, "");
         assert!(!worth_summarising(state.chat().unwrap()));
+    }
+
+    // A server that speaks as llama-server does, as far as a turn and a summary need it. It
+    // writes down what it was asked, and reports a nearly full context for a prompt that says
+    // FILL until the conversation it is sent holds a handoff summary.
+    #[cfg(unix)]
+    const FAKE_SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if '--port' not in sys.argv:
+    sys.exit(0)
+LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'asked.jsonl')
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def give(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/props':
+            self.give({'default_generation_settings': {'n_ctx': 8192}, 'total_slots': 1})
+        elif self.path == '/slots':
+            self.give([])
+        else:
+            self.give({'status': 'ok'})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'] or 0)) or b'{}')
+        if self.path == '/tokenize':
+            return self.give({'tokens': list(range(len(str(asked.get('content', ''))) // 4))})
+        if self.path == '/apply-template':
+            return self.give({'prompt': json.dumps(asked.get('messages', []))})
+        if self.path != '/v1/chat/completions':
+            return self.give({})
+        messages = asked.get('messages', [])
+        last = str(messages[-1].get('content', ''))
+        everything = json.dumps(messages)
+        summary = last.startswith('Write a handoff summary')
+        with open(LOG, 'a') as log:
+            log.write(json.dumps({'summary': summary,
+                'compacted': '[The session was compacted' in everything}) + '\n')
+        full = 'FILL' in everything and '[The session was compacted' not in everything
+        words = 'what was done' if summary else 'an answer'
+        ran = any(one.get('role') == 'tool' for one in messages)
+        call = 'TOOL' in everything and not summary and not ran and '[The session was compacted' not in everything
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        delta = {'content': words}
+        if call:
+            delta = {'tool_calls': [{'index': 0, 'id': 'c1', 'type': 'function',
+                     'function': {'name': 'run_terminal', 'arguments': '{"command":"echo hi"}'}}]}
+        for piece in [{'choices': [{'index': 0, 'delta': delta}]},
+                      {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls' if call else 'stop'}]},
+                      {'choices': [], 'usage': {'prompt_tokens': 7800 if full else 200,
+                                                'completion_tokens': 5}}]:
+            self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
+"#;
+
+    // Both ways to a summary - the one the program takes when the context fills, and the one
+    // asked for with `/summarise` - are followed by the model going on from the summary.
+    #[cfg(unix)]
+    #[test]
+    fn the_model_goes_on_after_either_kind_of_summary() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        for (name, first, compaction) in [
+            ("auto", "FILL the context", config::COMPACTION_HANDOFF),
+            ("after-a-tool", "FILL with a TOOL", config::COMPACTION_HANDOFF),
+            ("asked", "hello", config::COMPACTION_HANDOFF),
+            ("asked-off", "hello", config::COMPACTION_OFF),
+        ] {
+            let room = std::env::current_dir().unwrap().join("uidata/fake-llama").join(name);
+            let _ = std::fs::remove_dir_all(&room);
+            std::fs::create_dir_all(room.join("models")).unwrap();
+            let binary = room.join("llama-server");
+            std::fs::write(&binary, FAKE_SERVER).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+            let engine = Engine::start(Config {
+                llama_dir: room.display().to_string(),
+                models_dir: room.join("models").display().to_string(),
+                chat_compaction: String::from(compaction),
+                ..Config::default()
+            });
+            let asked = || -> Vec<(bool, bool)> {
+                std::fs::read_to_string(room.join("asked.jsonl"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                    .map(|one| (one["summary"] == json!(true), one["compacted"] == json!(true)))
+                    .collect()
+            };
+            let settle = |requests: usize| {
+                let until = Instant::now() + Duration::from_secs(40);
+                while Instant::now() < until {
+                    if asked().len() >= requests && !engine.snapshot().generating {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                std::thread::sleep(Duration::from_millis(500));
+            };
+            engine.set_code(true);
+            engine.prompt(String::from(first), Vec::new());
+            if name.starts_with("asked") {
+                settle(1);
+                engine.prompt(String::from("/summarise"), Vec::new());
+            }
+            // The answer that ran a tool asks the model once more before it is over.
+            let tool = name == "after-a-tool";
+            settle(if tool { 4 } else { 3 });
+            let snap = engine.snapshot();
+            let roles: Vec<&str> = snap
+                .messages
+                .iter()
+                .filter(|one| one.role != "Note")
+                .map(|one| one.role.as_str())
+                .collect();
+            engine.shutdown();
+            let mut expected = vec![(false, false), (true, false), (false, true)];
+            if tool {
+                expected.insert(0, (false, false));
+            }
+            assert_eq!(
+                asked(),
+                expected,
+                "{name}: {roles:?} {}",
+                snap.status
+            );
+            let mut expected = vec!["You", "Assistant", "Summary", "Assistant"];
+            if tool {
+                expected.insert(1, "Tool");
+            }
+            assert_eq!(roles, expected, "{name}");
+        }
     }
 
     // The page draws no line of state, so a chat that could not be written says so in itself.

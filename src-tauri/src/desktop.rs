@@ -100,28 +100,28 @@ pub fn run(cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
-// WebKitGTK draws with a GPU path called the DMABUF renderer by default. On Wayland it asks the
-// compositor to share buffers in a way that some of them refuse. The compositor then closes the
-// connection, and GDK ends the run with "Error 71 (Protocol error) dispatching to Wayland
-// display". Turning that path off makes WebKitGTK draw through shared memory instead, which
-// every compositor accepts. It costs a little speed, and it is the fix the compositors and
-// NVIDIA drivers request. A few compositors also want accelerated compositing off, so both are
-// set. Nothing is changed when the user already chose a value, and X11 is skipped.
+// WebKitGTK draws the page with the GPU and shares the buffers with the compositor. With the
+// NVIDIA driver, explicit sync makes some Wayland compositors close that connection, and GDK ends
+// the run with "Error 71 (Protocol error) dispatching to Wayland display". Turning explicit sync
+// off cures it and the GPU goes on drawing.
+//
+// The DMABUF renderer and accelerated compositing are left on. Turning them off also cures the
+// error, but then all of the page is drawn on the processor, and the window crawls where the same
+// page in a browser does not. A user whose compositor still refuses can start the program with
+// WEBKIT_DISABLE_DMABUF_RENDERER=1. Nothing is changed when the user already chose a value, and
+// X11 is skipped.
 #[cfg(target_os = "linux")]
 fn calm_the_web_view_on_wayland() {
-    if std::env::var_os("WAYLAND_DISPLAY").is_none() {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none()
+        || !std::path::Path::new("/proc/driver/nvidia/version").exists()
+    {
         return;
     }
-    for (key, value) in [
-        ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
-        ("WEBKIT_DISABLE_COMPOSITING_MODE", "1"),
-    ] {
-        if std::env::var_os(key).is_none() {
-            // SAFETY: the call runs before any thread starts and before GTK reads the
-            // environment, so no other code checks these keys.
-            unsafe {
-                std::env::set_var(key, value);
-            }
+    if std::env::var_os("__NV_DISABLE_EXPLICIT_SYNC").is_none() {
+        // SAFETY: the call runs before any thread starts and before GTK reads the environment,
+        // so no other code checks this key.
+        unsafe {
+            std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
         }
     }
 }

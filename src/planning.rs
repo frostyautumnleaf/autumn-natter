@@ -383,7 +383,7 @@ pub fn asked_as_program(text: &str) -> bool {
 
 // The word that has the conversation summarised at once, whatever the Compaction setting says.
 pub const SUMMARISE_WORD: &str = "/summarise";
-pub const SUMMARISE_WORDS: &str = "Summarise this chat now with a handoff summary, whatever the Compaction setting says. The messages before the summary are left out of what the model is sent from then on, and nothing is removed from the chat you see.";
+pub const SUMMARISE_WORDS: &str = "Summarise this chat now with a handoff summary, whatever the Compaction setting says. The messages before the summary are left out of what the model is sent from then on, the model goes on with the work from the summary, and nothing is removed from the chat you see.";
 
 // The command a message begins with, and the text left when it is removed. Only the first word
 // of a message is a command, and only when it begins with the marker of one. A message that is

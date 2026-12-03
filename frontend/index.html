@@ -866,8 +866,8 @@ body.home .gridbg, body.home .fall { display: none; }
 /* The two lines beside the count are waves: the colour of the line, cut by the shape of a wave. */
 .sumhead::before, .sumhead::after {
   content: ""; flex: 1 1 0; height: 8px; background: var(--line-strong);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 4Q4 0 8 4T16 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 16px 8px repeat-x;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 4Q4 0 8 4T16 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 16px 8px repeat-x;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='8'%3E%3Cpath d='M0 4Q8 0 16 4T32 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 32px 8px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='8'%3E%3Cpath d='M0 4Q8 0 16 4T32 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 32px 8px repeat-x;
 }
 /*
  * The count of the summarisation is only text: no plate behind them and no marker round them,
@@ -2065,11 +2065,12 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
   font-size: 11.5px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums;
 }
 .gauge .what { font-size: 11px; color: var(--dim); white-space: nowrap; }
-/* The marker of adding, the words, and on a phone the marker of sending, in one row. They keep
+/* The marker of adding, the words, and the marker of sending or stopping, in one row. The last is
+ * drawn on a phone, and elsewhere only while there is an answer to stop. They keep
  * to the foot of the row as the words take more lines. */
 .draft-row { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px; }
 .draft-row > .menuwrap { flex: 0 0 auto; margin-bottom: 4px; }
-body:not(.touch) #send { display: none; }
+body:not(.touch) #send:not(.stop) { display: none; }
 #draft {
   display: block; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 35px; max-height: 40vh;
   padding: 6px 7px;
