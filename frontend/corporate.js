@@ -397,7 +397,7 @@ function workingLabel(key, active, messages) {
 
 function updateWorkingClock() {
   let active = false;
-  for (const node of document.querySelectorAll('.work-turn[data-active="true"]')) {
+  for (const node of document.querySelectorAll('.work-turn[data-active="true"]:not(.thought-only)')) {
     const key = node.dataset.workKey;
     if (!workStarted.has(key)) { continue; }
     active = true;
@@ -444,6 +444,7 @@ function workingDisclosure(key) {
       + (shut ? ', expand work' : ', collapse work'));
   }
   header.addEventListener('click', function () {
+    if (node.classList.contains('thought-only')) { return; }
     workFolded.set(key, !node.classList.contains('shut'));
     apply();
   });
@@ -493,27 +494,83 @@ function hasRecordedActivity(work) {
     ? hasRecordedActivity(one.sub) : one.tool !== 'finish_answer');
 }
 
-function hasWorkActivity(messages, state) {
+// True once something has been called: a thought, however long, is not that.
+function hasToolActivity(messages, state) {
   if (state.running || state.summarising || (state.tool_previews || []).length) { return true; }
-  return messages.some(message => message.role === 'Tool' || message.role === 'Summary'
-    || String(message.reasoning || '').trim()
-    || (message.tools || []).length > 0
-    || hasRecordedActivity(message.work)
-    || (String(message.work_head || '').trim()
-      && message.work_head !== 'Done' && message.work_head !== 'Thinking'));
+  return messages.some(message => {
+    const head = String(message.work_head || '').trim();
+    return message.role === 'Tool' || message.role === 'Summary'
+      || (message.tools || []).length > 0
+      || hasRecordedActivity(message.work)
+      || (head && head !== 'Done' && head !== 'Thinking' && !head.startsWith('Thought for '));
+  });
+}
+
+function hasWorkActivity(messages, state) {
+  return hasToolActivity(messages, state)
+    || messages.some(message => String(message.reasoning || '').trim()
+      || String(message.work_head || '').startsWith('Thought for '));
+}
+
+function directEntry(messages, from) {
+  const direct = [];
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.id !== 'live' || String(message.body || '').length > 0
+        || String(message.reasoning || '').trim()) {
+      direct.push({ kind: 'message', message, index: from + index });
+    }
+  }
+  return direct;
+}
+
+// The corporate display of a turn that has thought and called nothing: the block says only that
+// the model is thinking, or how long it thought, and its words stand under it. A call turns the
+// same block into the block of work.
+function thoughtEntry(messages, key, from, to, active) {
+  const ending = active ? null : endPlan(messages, [{ from: 0, to: messages.length }], false)[0];
+  const live = messages.find(message => message.id === 'live');
+  const thinking = Boolean(active && live && !live.reasoning_done
+    && String(live.reasoning || '').trim());
+  const ms = messages.reduce((total, message) => total + (Number(message.reasoning_ms) || 0), 0);
+  const entries = [{ kind: 'thought', key, active, thinking, ms, from, to: from }];
+  let last = null;
+  messages.forEach((message, index) => {
+    if (message.role !== 'Assistant') {
+      entries.push({ kind: 'message', message, index: from + index });
+      return;
+    }
+    // The places the model thought between its words still split them.
+    const body = String(message.body || '');
+    const pieces = [];
+    let start = 0;
+    for (const end of [...(message.thought_offsets || []), body.length]) {
+      if (end < start || end > body.length) { continue; }
+      if (body.slice(start, end).trim()) { pieces.push(body.slice(start, end)); }
+      start = end;
+    }
+    // A saved answer keeps its line of actions even when it never got as far as words.
+    if (message.id === 'live' && !pieces.length) { return; }
+    last = { kind: 'final', key: 'final:' + message.id, message, source: message,
+      pieces: pieces.length ? pieces : [''], index: from + index, ending: null };
+    entries.push(last);
+  });
+  if (last) { last.ending = ending; }
+  return entries;
 }
 
 function workingEntry(messages, key, from, to, active, processing, state) {
-  if (!hasWorkActivity(messages, state)) {
-    const direct = [];
-    for (let index = 0; index < messages.length; index++) {
-      const message = messages[index];
-      if (message.id !== 'live' || String(message.body || '').length > 0
-          || String(message.reasoning || '').trim()) {
-        direct.push({ kind: 'message', message, index: from + index });
-      }
+  if (chatting.corporate) {
+    // What is running now belongs to the turn being answered and to no earlier one.
+    const now = active ? state : {};
+    if (!hasToolActivity(messages, now)) {
+      return messages.some(message => message.role === 'Assistant'
+          && String(message.reasoning || '').trim())
+        ? thoughtEntry(messages, key, from, to, active)
+        : directEntry(messages, from);
     }
-    return direct;
+  } else if (!hasWorkActivity(messages, state)) {
+    return directEntry(messages, from);
   }
   const ending = active ? null : endPlan(messages, [{ from: 0, to: messages.length }], false)[0];
   let finalAt = -1;
@@ -726,6 +783,13 @@ function workingNode(box, item, state) {
   if (!node) { node = workingDisclosure(key); }
   const status = node.querySelector('.work-turn-state');
   node.dataset.active = String(Boolean(item.active));
+  if (node.classList.contains('thought-only')) {
+    // The thought has led to a call: the heading becomes a block that can be opened.
+    node.classList.remove('thought-only');
+    node.firstElementChild.removeAttribute('tabindex');
+    node.firstElementChild.setAttribute('aria-expanded',
+      String(!node.classList.contains('shut')));
+  }
   node.classList.toggle('corp-work-turn', Boolean(chatting.corporate));
   node.classList.toggle('processing', Boolean(chatting.corporate && item.processing));
   status.textContent = label;
@@ -740,22 +804,64 @@ function workingNode(box, item, state) {
   return node;
 }
 
+function thoughtNode(box, item) {
+  const key = item.key + ':' + (cur && cur.chat && cur.chat.id || '');
+  let node = Array.from(box.children).find(child => child.dataset.viewKey === 'work:' + key);
+  if (!node) { node = workingDisclosure(key); }
+  // Should a call follow, the time of the work counts the thought that led to it.
+  if (item.active) {
+    if (!workStarted.has(key)) {
+      workElapsed.set(key, item.ms);
+      workStarted.set(key, performance.now());
+    }
+  } else if (workStarted.delete(key)) {
+    workElapsed.set(key, item.ms);
+  }
+  const label = (item.thinking ? 'Thinking' : 'Thought')
+    + (item.ms ? ' for ' + spanWords(Math.max(1000, item.ms)) : '');
+  node.classList.add('corp-work-turn', 'thought-only');
+  node.classList.remove('processing');
+  node.dataset.active = String(item.thinking);
+  node.dataset.from = String(item.from);
+  node.dataset.to = String(item.to);
+  const header = node.firstElementChild;
+  header.tabIndex = -1;
+  header.removeAttribute('aria-expanded');
+  header.setAttribute('aria-label', label);
+  header.querySelector('.work-turn-state').textContent = label;
+  node.lastElementChild.replaceChildren();
+  const current = header.querySelector('.work-turn-mark');
+  if (item.thinking) { current?.remove(); }
+  else if (!current?.classList.contains('bulb')) {
+    current?.remove();
+    header.insertBefore(mark(THINK_MARK, 'work-turn-mark bulb'),
+      header.querySelector('.work-turn-state'));
+  }
+  return node;
+}
+
 function corporateFinalNode(box, item) {
   let node = Array.from(box.children).find(child => child.dataset.viewKey === item.key);
   if (!node) {
     node = make('div', 'turn t-ai');
     node.dataset.viewKey = item.key;
-    const prose = make('div', 'corporate-message');
-    prose.append(make('div', 'plain answer-words'));
-    node.append(prose);
   }
   node.className = 'turn t-ai';
   node.dataset.from = String(item.index);
   node.dataset.to = String(item.index + 1);
-  const prose = node.firstElementChild;
-  updateCorporateProse(prose, {
-    text: item.message.body || '', message: item.source, actions: true
-  });
+  const pieces = item.pieces || [item.message.body || ''];
+  const proses = Array.from(node.children)
+    .filter(child => child.classList.contains('corporate-message'));
+  while (proses.length > pieces.length) { proses.pop().remove(); }
+  while (proses.length < pieces.length) {
+    const prose = make('div', 'corporate-message');
+    prose.append(make('div', 'plain answer-words'));
+    node.insertBefore(prose, node.querySelector(':scope > .answer-end'));
+    proses.push(prose);
+  }
+  pieces.forEach((text, n) => updateCorporateProse(proses[n], {
+    text, message: item.source, actions: n === pieces.length - 1
+  }));
   placeEnd(node, item.ending);
   return node;
 }
@@ -780,6 +886,8 @@ function drawWorkingThread(state, items) {
     if (item.kind === 'message') {
       ordered.push(workingSingleNode(box, 'message:' + item.message.id,
         item.message, item.index));
+    } else if (item.kind === 'thought') {
+      ordered.push(thoughtNode(box, item));
     } else if (item.kind === 'working') {
       ordered.push(workingNode(box, item, state));
       if (item.ending) {

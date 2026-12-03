@@ -1277,6 +1277,10 @@ body.dark .work-turn { --work-text: #ffffff; }
 .work-turn.processing .brain-paper { display: inline-flex; }
 .work-turn.shut > .work-turn-head .work-turn-fold { transform: rotate(-90deg); }
 .work-turn.shut > .work-turn-body { display: none; }
+.work-turn.thought-only > .work-turn-head { cursor: default; }
+.work-turn.thought-only > .work-turn-head:hover { background: none; }
+.work-turn.thought-only .work-turn-fold,
+.work-turn.thought-only > .work-turn-body { display: none; }
 .work-turn-state { color: var(--dim); font-weight: 600; }
 .work-turn-body { min-width: 0; margin-left: 6px; padding: 2px 0 2px 14px;
   border-left: 1px solid var(--line); }
@@ -4398,7 +4402,7 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
     </div>
   </div>
 </div>
-<script src="corporate.js?v=11"></script>
+<script src="corporate.js?v=12"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=8"></script>
 <script>'use strict';

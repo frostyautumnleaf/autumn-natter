@@ -137,21 +137,29 @@ const puppeteer = require('puppeteer');
       function heading() { return cards()[0].querySelector('.wtitle').textContent; }
       state.messages = [message('search-user', 'You', 'Search for the release notes.')];
       state.live = '';
+      state.live_work_head = 'Thinking';
       state.generating = true;
       state.reasoning = 'Planning the search.';
       state.tool_previews = [];
       state.reasoning_phase_ms = 4000;
       drawThread(state);
-      check(cards().length === 0, 'a short thought should not get a block of its own');
-      state.reasoning_phase_ms = 6000;
-      drawThread(state);
-      check(heading() === 'Thinking', 'thinking past five seconds should be named');
+      const thoughtBlock = el.col.querySelector('.work-turn');
+      check(cards().length === 0 && thoughtBlock.classList.contains('thought-only')
+        && thoughtBlock.querySelector('.work-turn-state').textContent.startsWith('Thinking'),
+        'a turn that begins with a thought should begin as a thinking block');
       check(dotsVisible() && !processingVisible(),
-        'ordinary live work should show the main heading dots');
+        'thinking should show the main heading dots');
 
       const search = { id: 'search', tool: 'web_search', head: 'Searching the web for release notes' };
       state.tool_previews = [search];
       drawThread(state);
+      check(el.col.querySelector('.work-turn') === thoughtBlock
+        && !thoughtBlock.classList.contains('thought-only')
+        && thoughtBlock.querySelector('.work-turn-state').textContent.startsWith('Working for'),
+        'a call should turn the thinking block into a working one');
+      if (thoughtBlock.classList.contains('shut')) {
+        thoughtBlock.querySelector('.work-turn-head').click();
+      }
       check(heading() === search.head && dotsVisible() && !processingVisible(),
         'writing a tool call should keep the main heading dots');
 

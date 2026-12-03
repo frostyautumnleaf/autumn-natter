@@ -267,7 +267,11 @@ fs.mkdirSync(shotDir, { recursive: true });
 
     await page.evaluate(() => {
       drawWorkState(workState([
-        workMessage('corp-thinking-user', 'You', 'Think this through first.')
+        workMessage('corp-thinking-user', 'You', 'Think this through first.'),
+        workMessage('corp-thinking-tool', 'Tool', 'Search results', {
+          activity: { id: 'corp-thinking-tool', head: 'Searched the web', tool: 'web_search',
+            done: true, failed: false, lines: [], output: 'Result' }
+        })
       ], true, { generating: true, reasoning: 'I am considering the request.',
         reasoning_ms: 6100, reasoning_phase_ms: 6100, reasoning_done: false }));
       const main = el.col.querySelector('.work-turn');

@@ -110,8 +110,10 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
       'the main work block should start collapsed');
     const [legacy] = cards(box);
     check(cards(box).length === 1, 'only work gets a card, never a thought alone');
-    check(title(legacy).includes('Created files (3)') && !box.textContent.includes('Thought for'),
+    check(title(legacy).includes('Created files (3)') && !title(legacy).includes('Thought for'),
       'headings must describe their own activity');
+    check(box.querySelector('.work-turn.thought-only .work-turn-state').textContent
+      === 'Thought for 12 seconds', 'an answer of thought alone should say how long it thought');
     check(box.querySelector('.work-turn .answer-words').textContent === talk[1].body
       && Array.from(box.querySelectorAll('.answer-words'), node => node.textContent)
         .join('|') === [talk[1].body, talk[3].body, talk[5].body].join('|'),
@@ -137,47 +139,54 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
     }
     look(state(start, CHAT, { generating: true, reasoning: 'Private thought', thought_offsets: [0],
       reasoning_phase_ms: 2000 }));
-    check(cards(box).length === 0, 'a short thought should not get a block of its own');
+    function thought() {
+      const block = box.querySelector('.work-turn.thought-only');
+      return block ? block.querySelector('.work-turn-state').textContent : '';
+    }
+    check(cards(box).length === 0 && thought() === 'Thinking',
+      'a turn that begins with a thought should begin as a thinking block');
+    const firstBlock = box.querySelector('.work-turn');
     look(state(start, CHAT, { generating: true, reasoning: 'Private thought', thought_offsets: [0],
-      reasoning_phase_ms: 6000 }));
-    const active = cards(box)[0];
-    check(title(active).includes('Thinking') && !active.textContent.includes('Private thought'),
-      'long thinking should be named without exposing thoughts');
+      reasoning_ms: 6000, reasoning_phase_ms: 6000 }));
+    check(thought() === 'Thinking for 6 seconds' && !box.textContent.includes('Private thought'),
+      'thinking should be named without exposing thoughts');
     look(state(start, CHAT, { generating: true, live: firstWords, reasoning: 'Private thought',
       reasoning_done: true, reasoning_ms: 6300, reasoning_phase_ms: 6300, thought_offsets: [0] }));
     const firstProse = phases()[0];
-    check(cards(box).length === 0 && firstProse.textContent === firstWords,
-      'a finished thought should leave no block: '
+    check(cards(box).length === 0 && firstProse.textContent === firstWords
+      && thought() === 'Thought for 6 seconds' && box.querySelector('.work-turn') === firstBlock,
+      'a response should turn the thinking block into a thought one: '
       + phases().map(node => node.classList.contains('work') ? title(node) : node.textContent).join('|'));
 
     const offsets = [0, firstWords.length];
     look(state(start, CHAT, { generating: true, live: firstWords, reasoning: 'Private thought again',
       thought_offsets: offsets, reasoning_phase_ms: 7000 }));
-    const resumed = phases()[1];
-    check(phases()[0] === firstProse && title(resumed).includes('Thinking'),
-      'long thinking after words should be named after the message');
+    check(phases()[0] === firstProse && phases().length === 1 && thought() === 'Thinking',
+      'thinking again should be named on the same block');
     const finalWords = 'Here is the **answer**.';
     look(state(start, CHAT, { generating: true, live: firstWords + finalWords,
       reasoning: 'Private thought again', reasoning_done: true, thought_offsets: offsets }));
     const finalProse = phases()[1];
     check(cards(box).length === 0 && finalProse.querySelector('strong').textContent === 'answer',
-      'the final response should stream with no thinking block left');
+      'the final response should stream outside the thought block');
     const saved = said(41, 'Assistant', firstWords + finalWords,
       { reasoning: 'Private thought again', thought_offsets: offsets });
     look(state(start.concat(saved), CHAT));
     const savedFinal = phases()[1];
-    check(phases()[0] === firstProse && cards(box).length === 0
-      && savedFinal !== finalProse && savedFinal.querySelector('.answer-words').textContent
+    check(phases()[0].textContent === firstWords && cards(box).length === 0
+      && savedFinal.querySelector('.answer-words').textContent
         === 'Here is the answer.',
-      'saving the answer must move only the final words outside');
+      'saving the answer must keep its words outside the thought block');
     check(!box.textContent.includes('Private thought'), 'the saved answer exposed private reasoning');
     const editButton = savedFinal.querySelector('button');
     editButton.click();
-    check(savedFinal.querySelector('textarea').value === saved.body,
+    const editing = phases()[0];
+    check(editing.querySelector('textarea').value === saved.body && savedFinal.hidden,
       'editing should open the complete stored message');
-    savedFinal.querySelector('.answer-edit-acts button:last-child').click();
-    check(savedFinal.querySelector('.answer-words').textContent === 'Here is the answer.',
-      'closing the editor should restore the final answer');
+    editing.querySelector('.answer-edit-acts button:last-child').click();
+    check(editing.querySelector('.answer-words').textContent === firstWords && !savedFinal.hidden
+      && savedFinal.querySelector('.answer-words').textContent === 'Here is the answer.',
+      'closing the editor should restore the answer');
 
     look(state(start.concat(said(42, 'Assistant', 'No tools were needed.')), CHAT));
     check(cards(box).length === 0 && box.querySelector('.answer-words').textContent === 'No tools were needed.',
