@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::command_words;
 use crate::display;
 use crate::download;
 use crate::editfile;
@@ -27,6 +28,10 @@ pub const FINISH_NAME: &str = "finish_answer";
 pub struct WorkBlock {
     // The header of the block, as it is shown.
     pub head: String,
+    // The header the block takes once its call returns, where that is not the same text in the
+    // past: a command said in words, from all of the command and not the part the block keeps.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub done_head: String,
     // The short lines under the header.
     #[serde(default)]
     pub lines: Vec<String>,
@@ -326,6 +331,9 @@ pub fn head_of(name: &str, args: &Value) -> String {
             return reading_head(&files, false);
         }
     }
+    if let Some(said) = said_of(name, args) {
+        return one_line(said.doing);
+    }
     let word = doing_word(name);
     let what = short_of(name, args);
     if what.is_empty() {
@@ -333,6 +341,21 @@ pub fn head_of(name: &str, args: &Value) -> String {
     } else {
         format!("{} {}", word, what)
     }
+}
+
+// The header of a saved run of a command, from the arguments it was called with.
+pub fn command_head(arguments: &str, done: bool) -> Option<String> {
+    let args: Value = serde_json::from_str(arguments).ok()?;
+    let said = said_of(tools::TOOL_NAME, &args)?;
+    Some(one_line(if done { said.done } else { said.doing }))
+}
+
+// A command of the terminal in words, read from all of it.
+fn said_of(name: &str, args: &Value) -> Option<command_words::Said> {
+    if name != tools::TOOL_NAME {
+        return None;
+    }
+    command_words::describe(args.get("command").and_then(Value::as_str).unwrap_or_default())
 }
 
 // The summary of a call: what it works on, in a few words. Nothing returns for a call that
@@ -373,7 +396,10 @@ pub fn block_for(name: &str, id: &str, args: &Value) -> WorkBlock {
     let read_files = (name == tools::TOOL_NAME)
         .then(|| cat_files(&command))
         .flatten();
-    let head = if known(name) {
+    let said = said_of(name, args).filter(|_| read_files.is_none());
+    let head = if let Some(said) = &said {
+        one_line(said.doing.clone())
+    } else if known(name) {
         if let Some(files) = &read_files {
             reading_head(files, false)
         } else {
@@ -390,6 +416,7 @@ pub fn block_for(name: &str, id: &str, args: &Value) -> WorkBlock {
     };
     WorkBlock {
         head,
+        done_head: said.map(|said| one_line(said.done)).unwrap_or_default(),
         lines: Vec::new(),
         tool: String::from(name),
         id: String::from(id),
@@ -428,7 +455,12 @@ pub fn streaming_block(
         target
     }
     .trim();
-    let head = if known(name) {
+    let said = (name == tools::TOOL_NAME && read_files.is_none())
+        .then(|| command_words::describe(command))
+        .flatten();
+    let head = if let Some(said) = &said {
+        one_line(said.doing.clone())
+    } else if known(name) {
         if let Some(files) = &read_files {
             reading_head(files, false)
         } else {
@@ -449,6 +481,7 @@ pub fn streaming_block(
     };
     WorkBlock {
         head,
+        done_head: said.map(|said| one_line(said.done)).unwrap_or_default(),
         tool: String::from(name),
         id: String::from(id),
         call_id: String::from(call_id),
@@ -583,6 +616,10 @@ pub fn settle(block: &mut WorkBlock) {
             "Viewed image"
         };
         block.head = block.head.replacen(doing_word(&block.tool), word, 1);
+        return;
+    }
+    if !block.done_head.is_empty() {
+        block.head.clone_from(&block.done_head);
         return;
     }
     if known(&block.tool) {
@@ -879,7 +916,7 @@ mod tests {
         assert_eq!(made[0].sub[0].file, "f0.ts", "a call keeps its own file");
         assert!(made[0].done, "every call of the run returned");
         assert!(!made[1].group, "one run of a kind is no run of its kind");
-        assert_eq!(made[1].head, "Ran ls");
+        assert_eq!(made[1].head, "Listed files");
         assert!(!made[2].group, "one call of a kind is no run");
         // The answer header summarizes all file calls, including the one after another tool.
         assert_eq!(head_after(&made), "Created 3 files, Ran a command");

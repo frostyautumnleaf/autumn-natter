@@ -48,6 +48,13 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
     if block.reading && block.done && (!active || saved.is_none()) {
         corporate::finish_reads(std::slice::from_mut(&mut block));
     }
+    // A command is said in words from all of it, so that a chat saved before it was reads the
+    // same as one of now.
+    if m.tool_name == crate::tools::TOOL_NAME && !m.cancelled && !block.reading {
+        if let Some(head) = corporate::command_head(&m.tool_args, block.done) {
+            block.head = head;
+        }
+    }
     block
 }
 

@@ -21,6 +21,7 @@
 pub mod agentic;
 pub mod askuser;
 pub mod attach;
+pub mod command_words;
 pub mod config;
 pub mod contexts;
 pub mod corporate;

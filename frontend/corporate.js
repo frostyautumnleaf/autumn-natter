@@ -485,7 +485,7 @@ function workResultProcessing(messages, state, active) {
   if (!active || state.running || (state.tool_previews || []).length) { return false; }
   if (messages.some(message => message.id === 'live' && (message.tools || []).length)) { return false; }
   if (messages.some(message => message.role === 'Tool' && message.activity
-      && /^Running /.test(message.activity.head || ''))) { return false; }
+      && !message.activity.done)) { return false; }
   return messages.some(message => message.role === 'Tool' && message.activity && message.activity.done);
 }
 
