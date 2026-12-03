@@ -578,26 +578,6 @@ pub fn describe(action: &Action) -> String {
     }
 }
 
-/// The line the page shows while a call is being written or run.
-pub fn status_text(arguments: &Value) -> String {
-    let Ok(actions) = parse_actions(arguments) else {
-        return String::from("Using the computer");
-    };
-    let first = &actions[0];
-    let text = match first {
-        Action::Screenshot { .. } => String::from("Looking at the screen"),
-        Action::Zoom { .. } => String::from("Looking closer at the screen"),
-        Action::Type { .. } => String::from("Typing"),
-        Action::Wait { .. } => String::from("Waiting"),
-        other => describe(other),
-    };
-    if actions.len() > 1 {
-        format!("{text} (+{} more)", actions.len() - 1)
-    } else {
-        text
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -639,10 +619,5 @@ mod tests {
     fn words_of_an_action_match_the_originals() {
         assert_eq!(describe(&parse(json!({"action": "double_click", "x": 3.5, "y": 4}))[0]), "Double-click at (3.5, 4)");
         assert_eq!(describe(&parse(json!({"action": "key", "keys": "ctrl+a", "repeat": 2}))[0]), "Press ctrl+a x2");
-        assert_eq!(status_text(&json!({"action": "screenshot"})), "Looking at the screen");
-        assert_eq!(
-            status_text(&json!({"action": "click", "x": 1, "y": 2, "then": [{"action": "type", "text": "a"}]})),
-            "Click at (1, 2) (+1 more)"
-        );
     }
 }

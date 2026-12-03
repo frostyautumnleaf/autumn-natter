@@ -18716,6 +18716,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             let waiting = corporate::streaming_block(name, "1", "c", "", "");
             assert!(!waiting.head.starts_with(&bare), "{name} streams as {}", waiting.head);
         }
+        // An action on the computer is headed by what it does, in both tenses.
+        let click = json!({ "action": "click", "x": 1, "y": 2, "then": [{ "action": "type", "text": "a" }] });
+        let mut clicked = corporate::block_for(crate::agentic::COMPUTER_NAME, "1", &click);
+        assert_eq!(clicked.head, "Clicking (+1 more)");
+        corporate::settle(&mut clicked);
+        assert_eq!(clicked.head, "Clicked (+1 more)");
         let mut viewed = corporate::block_for(tasks::VIEW_ALL_NAME, "1", &json!({}));
         assert_eq!(viewed.head, "Viewing tasks");
         corporate::settle(&mut viewed);
