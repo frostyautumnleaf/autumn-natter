@@ -1319,7 +1319,12 @@ body.dark .work-turn { --work-text: #ffffff; }
 .work-turn.thought-only > .work-turn-head:hover { background: none; }
 .work-turn.thought-only .work-turn-fold,
 .work-turn.thought-only > .work-turn-body { display: none; }
-.work-turn-state { color: var(--dim); font-weight: 600; }
+.work-turn-state { color: var(--dim); font-weight: 600; flex: 0 0 auto; }
+/* The newest heading of the work, parted from the time by a rule. A long one is cut short. */
+.work-turn-latest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; padding-left: 9px; border-left: 1px solid var(--line-strong);
+  color: var(--dim); font-weight: 500; line-height: 16px; }
+.work-turn-latest:empty { display: none; }
 .work-turn-body { min-width: 0; margin-left: 6px; padding: 2px 0 2px 14px;
   border-left: 1px solid var(--line); }
 .work-turn-body > .turn:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
@@ -4440,7 +4445,7 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
   </div>
 </div>
 <script src="markdown.js?v=1"></script>
-<script src="corporate.js?v=16"></script>
+<script src="corporate.js?v=17"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=8"></script>
 <script>'use strict';

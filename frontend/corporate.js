@@ -432,7 +432,9 @@ function workingDisclosure(key) {
   dots.append(make('i'), make('i'), make('i'));
   header.append(fold, dots, processingMark());
   const status = make('span', 'work-turn-state');
-  header.append(status);
+  // While the work goes on: the heading of its newest block, so a shut block still says what is
+  // being done.
+  header.append(status, make('span', 'work-turn-latest'));
   const body = make('div', 'work-turn-body');
   node.dataset.active = 'false';
   node.append(header, body);
@@ -801,6 +803,16 @@ function corporateWorkRows(body, messages, state) {
   }
 }
 
+function workingLatest(header, body, shown) {
+  const titles = shown ? body.querySelectorAll('.work > .whead > .wtitle') : [];
+  const latest = header.querySelector('.work-turn-latest');
+  const words = titles.length ? titles[titles.length - 1].textContent : '';
+  if (latest.textContent !== words) {
+    latest.textContent = words;
+    latest.title = words;
+  }
+}
+
 function workingNode(box, item, state) {
   const key = item.key + ':' + (cur && cur.chat && cur.chat.id || '');
   const label = workingLabel(key, item.active, item.messages);
@@ -827,6 +839,7 @@ function workingNode(box, item, state) {
   if (chatting.corporate) { corporateWorkRows(body, item.messages, state); }
   else { plainWorkRows(body, item.messages); }
   workingMainMark(node.firstElementChild, body, Boolean(chatting.corporate));
+  workingLatest(node.firstElementChild, body, Boolean(chatting.corporate && item.active));
   return node;
 }
 
@@ -856,6 +869,7 @@ function thoughtNode(box, item) {
   header.setAttribute('aria-label', label);
   header.querySelector('.work-turn-state').textContent = label;
   node.lastElementChild.replaceChildren();
+  workingLatest(header, node.lastElementChild, false);
   const current = header.querySelector('.work-turn-mark');
   if (item.thinking) { current?.remove(); }
   else if (!current?.classList.contains('bulb')) {
