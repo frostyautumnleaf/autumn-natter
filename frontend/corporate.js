@@ -559,7 +559,22 @@ function thoughtEntry(messages, key, from, to, active) {
   return entries;
 }
 
+// A note from the program that opens or closes a turn is read whether the work is open or shut,
+// so it stands outside the block.
 function workingEntry(messages, key, from, to, active, processing, state) {
+  let head = 0, tail = messages.length;
+  while (head < tail && messages[head].role === 'Note') { head++; }
+  while (tail > head && messages[tail - 1].role === 'Note') { tail--; }
+  const note = (message, n) => ({ kind: 'message', message, index: from + n });
+  return [
+    ...messages.slice(0, head).map(note),
+    ...(tail > head ? turnEntry(messages.slice(head, tail), key, from + head, from + tail,
+      active, processing, state) : []),
+    ...messages.slice(tail).map((message, n) => note(message, tail + n))
+  ];
+}
+
+function turnEntry(messages, key, from, to, active, processing, state) {
   if (chatting.corporate) {
     // What is running now belongs to the turn being answered and to no earlier one.
     const now = active ? state : {};

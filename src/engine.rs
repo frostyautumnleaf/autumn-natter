@@ -2389,6 +2389,46 @@ impl State {
         }
     }
 
+    // A word about something that did not come off. The page draws no line of state, so it is
+    // said in the chat, as a model that could not be loaded is.
+    fn report_problem(&mut self, text: &str) {
+        let chat = self.open_id();
+        self.report_problem_in(&chat, text);
+    }
+
+    fn report_problem_in(&mut self, chat: &str, text: &str) {
+        self.set_status(text);
+        if self.add_problem_in(chat, text) {
+            self.persist_in(chat);
+        }
+    }
+
+    // Put the note at the end of the chat without writing the chat down. The same trouble met
+    // again before the user said anything more is said once. False when nothing was added, as
+    // when no chat of that name is in the memory.
+    fn add_problem_in(&mut self, chat_id: &str, text: &str) -> bool {
+        let Some(chat) = self.chat_of_mut(chat_id) else { return false };
+        let said = chat
+            .messages
+            .iter()
+            .rev()
+            .take_while(|one| one.role != "You")
+            .any(|one| one.role == "Note" && one.body == text);
+        if said {
+            return false;
+        }
+        chat.messages.push(Message {
+            id: store::new_id(),
+            role: "Note".to_string(),
+            body: text.to_string(),
+            failed: true,
+            when: store::now_secs(),
+            ..Default::default()
+        });
+        self.touch();
+        true
+    }
+
     // Say that the text of a chat could not be put down on the disk. The conversation goes on
     // where it is in the memory, and the file of the chat is the conversation as it was when it
     // was last read. The user is informed, and the log of the program records it too: a chat
@@ -2396,7 +2436,10 @@ impl State {
     // again.
     fn note_write_problem(&mut self, problem: &str) {
         proglog::note(proglog::STORE, problem);
-        self.set_status(&format!("The chat could not be kept on this computer: {}", problem));
+        let text = format!("The chat could not be kept on this computer: {}", problem);
+        self.set_status(&text);
+        let open = self.open_id();
+        self.add_problem_in(&open, &text);
     }
 
     // Say that the record of a repository could not be put down. The name of a repository and
@@ -2406,7 +2449,7 @@ impl State {
     // name, or with none.
     fn note_record_problem(&mut self, problem: &str) {
         proglog::note(proglog::STORE, problem);
-        self.set_status("The record of that repository could not be kept on this computer");
+        self.report_problem("The record of that repository could not be kept on this computer");
     }
 
     // The chat that is open.
@@ -5079,7 +5122,7 @@ impl Engine {
         // word of the command in front of it was written out manually, and nothing in the text
         // can say what it was to wait for.
         if planning::asked_as_program(&text) {
-            state.set_status(
+            state.report_problem_in(chat, 
                 "Choose /program in the chat composer, write the text to search for in the field above the message, and it goes into the waiting list",
             );
             return None;
@@ -5101,7 +5144,7 @@ impl Engine {
                     .chat_of(chat)
                     .is_some_and(|one| one.meta.goal.is_some())
                 {
-                    state.set_status("Complete or replace the active goal before starting planning mode");
+                    state.report_problem_in(chat, "Complete or replace the active goal before starting planning mode");
                     return None;
                 }
                 if state.start_planning_in(chat) {
@@ -5109,7 +5152,7 @@ impl Engine {
                         "Planning mode is on. The plan of this chat is kept in the chats database",
                     );
                 } else {
-                    state.set_status("Start a new chat first");
+                    state.report_problem_in(chat, "Start a new chat first");
                     return None;
                 }
                 if rest.trim().is_empty() && files.is_empty() {
@@ -5119,7 +5162,7 @@ impl Engine {
             }
             Some(planning::Command::Goal) => {
                 if state.planning_open_in(chat) {
-                    state.set_status("Release or leave planning mode before starting a goal");
+                    state.report_problem_in(chat, "Release or leave planning mode before starting a goal");
                     return None;
                 }
                 let objective = rest.trim();
@@ -5128,7 +5171,7 @@ impl Engine {
                         .chat_of(chat)
                         .and_then(|one| one.meta.goal.clone())
                     else {
-                        state.set_status("Write /goal followed by the goal you want completed");
+                        state.report_problem_in(chat, "Write /goal followed by the goal you want completed");
                         return None;
                     };
                     goal_change = Some(active.clone());
@@ -5156,17 +5199,17 @@ impl Engine {
         // and the chat goes on after it, so no word of the conversation is lost and no model is
         // asked to read a conversation it cannot hold.
         if state.handoff_owed_in(chat) {
-            state.set_status(
+            state.report_problem_in(chat, 
                 "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
             );
             return None;
         }
         if state.model_of(chat).is_none() {
-            state.set_status("Choose a model in the top bar first");
+            state.report_problem_in(chat, "Choose a model in the top bar first");
             return None;
         }
         if state.server_binary().is_none() {
-            state.set_status("llama-server was not found. Set its directory in the settings");
+            state.report_problem_in(chat, "llama-server was not found. Set its directory in the settings");
             return None;
         }
         if let Some(goal) = goal_change {
@@ -5379,7 +5422,7 @@ impl Engine {
             return;
         }
         if state.model().is_none() {
-            state.set_status("Choose a model in the top bar first");
+            state.report_problem("Choose a model in the top bar first");
             return;
         }
         // The summary was what was between the chat and its waiting messages, so they are asked
@@ -5583,7 +5626,7 @@ impl Engine {
             return;
         };
         if part == "computer_use" && on && !state.computer_use_available {
-            state.set_status("Computer use is available only in the desktop app");
+            state.report_problem("Computer use is available only in the desktop app");
             return;
         }
         if matches!(part, "browser_use" | "computer_use") {
@@ -6116,7 +6159,7 @@ impl Engine {
         };
         if enabled && !state.sandbox_available {
             let note = state.sandbox_note.clone();
-            state.set_status(&note);
+            state.report_problem(&note);
             return;
         }
         if let Some(chat) = state.chat_mut() {
@@ -6253,10 +6296,7 @@ impl Engine {
                 let text = format!("Repository {} is ready", repo.name);
                 state.set_status(&text);
             }
-            Err(problem) => {
-                let text = problem;
-                state.set_status(&text);
-            }
+            Err(problem) => state.report_problem(&problem),
         }
     }
 
@@ -6581,7 +6621,7 @@ impl Engine {
             .map(|one| one.generating || one.summarising)
             .unwrap_or(false)
         {
-            state.set_status(
+            state.report_problem(
                 "This chat is being answered. Wait for the answer to finish before the chat is removed",
             );
             return;
@@ -6791,13 +6831,13 @@ impl Engine {
             return;
         }
         if state.handoff_owed() {
-            state.set_status(
+            state.report_problem(
                 "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
             );
             return;
         }
         if state.model().is_none() {
-            state.set_status("Choose a model in the top bar first");
+            state.report_problem("Choose a model in the top bar first");
             return;
         }
         let Some(index) = state
@@ -6867,7 +6907,7 @@ impl Engine {
             return;
         }
         if state.handoff_owed() {
-            state.set_status(
+            state.report_problem(
                 "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
             );
             return;
@@ -6875,7 +6915,7 @@ impl Engine {
         // The rules of the conversation is checked in one place, so the proposal the page is
         // given and the request that follows it cannot drift apart.
         if let Err(problem) = state.answer_to_go_on_with(&id) {
-            state.set_status(problem);
+            state.report_problem(problem);
             return;
         }
         // The text to go on from must still be at the end of the conversation. The space
@@ -6883,7 +6923,7 @@ impl Engine {
         // means, and can have left a call the model requested remaining there instead.
         let open = ends_open(&state.build_history());
         if !open {
-            state.set_status(
+            state.report_problem(
                 "That answer is no longer at the end of the conversation, so it cannot be continued",
             );
             return;
@@ -6892,7 +6932,7 @@ impl Engine {
         // model is: a user who pressed a marker that this conversation cannot answer is
         // informed that first.
         if state.model().is_none() {
-            state.set_status("Choose a model in the top bar first");
+            state.report_problem("Choose a model in the top bar first");
             return;
         }
         // The marker of the stop goes off as the answer is continued: what comes now is the end
@@ -6916,7 +6956,7 @@ impl Engine {
             return;
         };
         if state.repo_working(&id) {
-            state.set_status(
+            state.report_problem(
                 "A chat of this repository is being answered. Wait for the answer to finish before its directory is moved",
             );
             return;
@@ -6929,7 +6969,7 @@ impl Engine {
                 let words = format!("The repository is named {} now", repo.name);
                 state.set_status(&words);
             }
-            Err(problem) => state.set_status(&problem),
+            Err(problem) => state.report_problem(&problem),
         }
     }
 
@@ -7004,7 +7044,7 @@ impl Engine {
                 "The repository {} cannot be removed while its answer is being written",
                 repo.name
             );
-            state.set_status(&words);
+            state.report_problem(&words);
             return;
         }
         // The key of the tasks is taken while the folder still remains, for it is the folder
@@ -7014,7 +7054,7 @@ impl Engine {
         // nothing away, and the repository is left where the user can see it
         // - which is a better answer than one whose chats vanished from under it.
         if let Err(problem) = state.store.delete_dir(&id) {
-            state.set_status(&problem);
+            state.report_problem(&problem);
             return;
         }
         let mut contexts = 0usize;
@@ -7644,7 +7684,7 @@ fn queue_step(state: &Arc<Mutex<State>>, chat: &str) -> Option<SentMessage> {
     if let Some(reason) = barred {
         if let Ok(mut guard) = state.lock() {
             guard.queue_hold_in(chat);
-            guard.set_status(&format!(
+            guard.report_problem_in(chat, &format!(
                 "A message of the waiting list was not sent, because {}. It remains in the list, \
                  which goes on again when that is dealt with",
                 reason
@@ -7696,7 +7736,7 @@ fn queued_back(
     words: &str,
 ) {
     let Some(row) = queued else {
-        state.set_status(words);
+        state.report_problem_in(chat, words);
         return;
     };
     let id = row.id;
@@ -7708,7 +7748,7 @@ fn queued_back(
             id, chat, words
         ),
     );
-    state.set_status(&format!(
+    state.report_problem_in(chat, &format!(
         "{}. The message that was waiting went back into the waiting list",
         words
     ));
@@ -9764,7 +9804,7 @@ fn run_handoff(
         }
         let Some(model) = guard.model_of(chat).clone() else {
             abandon_turn(&mut guard, chat);
-            guard.set_status("Choose a model in the top bar first");
+            guard.report_problem_in(chat, "Choose a model in the top bar first");
             return false;
         };
         guard.live_mut(chat).generating = true;
@@ -11966,7 +12006,12 @@ fn run_turn(
                 } else {
                     "The summarisation made no space, so the answer ends here"
                 };
-                guard.set_status(text);
+                // A summary that was never written says so on its own mark in the chat.
+                if guard.handoff_owed_in(chat) {
+                    guard.set_status(text);
+                } else {
+                    guard.report_problem_in(chat, text);
+                }
                 // Which rule ended the answer, and the numbers the rule was weighed on. The
                 // three of them are read differently on purpose: the conversation as it is now,
                 // the conversation with the report of the stopped call left out, and the
@@ -12272,7 +12317,11 @@ fn run_turn(
             } else {
                 "Ready"
             };
-            guard.set_status(text);
+            if !answer.stopped && !finished && !nothing_left {
+                guard.report_problem_in(chat, text);
+            } else {
+                guard.set_status(text);
+            }
             // An answer the user stopped leaves the conversation of the chat worked through in
             // the slot of the server as far as it came, and the server is idle now. That is a
             // moment to write the conversation out, for the next item that happens to the chat
@@ -13587,8 +13636,11 @@ fn ensure_server(
             if let Ok(mut state) = state.lock() {
                 state.model_loaded = true;
                 for note in notes {
-                    let text = note;
-                    state.set_status(&text);
+                    if llama::is_warning(&note) {
+                        state.report_problem_in(chat, &note);
+                    } else {
+                        state.set_status(&note);
+                    }
                 }
             }
             Ok(total)
@@ -18352,17 +18404,39 @@ mod tests {
         state.finish_summary(&mark, "", 7000, 0, "the server went away");
         assert!(state.handoff_owed());
         drop(state);
-        // A message now does not go out, and nothing is written into the chat.
+        // A message now does not go out: the chat gains only the note that says why, once.
+        engine.prompt(String::from("go on with the work"), Vec::new());
         engine.prompt(String::from("go on with the work"), Vec::new());
         let snap = engine.snapshot();
         assert!(snap.status.contains("never written"));
-        assert_eq!(snap.messages.len(), 3);
+        assert_eq!(snap.messages.len(), 4);
+        assert_eq!(snap.messages[3].role, "Note");
+        assert!(snap.messages[3].failed && snap.messages[3].body.contains("never written"));
         // A chat with no summary waiting records it, rather than asking a model for a summary
         // of nothing.
         engine.restart_handoff();
         // The summary of this chat is waiting, and no model is in the top bar, so the word of
         // the model is what the user is given.
         assert!(engine.snapshot().status.contains("Choose a model"));
+    }
+
+    // The page draws no line of state, so a chat that could not be written says so in itself.
+    #[test]
+    fn a_problem_of_writing_is_said_in_the_chat() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        add_message(&mut state, "You", "the first prompt");
+        state.note_write_problem("the disk is full");
+        add_message(&mut state, "Assistant", "the answer");
+        state.note_write_problem("the disk is full");
+        let chat = state.chat().unwrap();
+        let notes: Vec<_> = chat.messages.iter().filter(|one| one.role == "Note").collect();
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].failed);
+        assert_eq!(notes[0].body, "The chat could not be kept on this computer: the disk is full");
     }
 
     // ------------------------------------------------- a turn of nothing

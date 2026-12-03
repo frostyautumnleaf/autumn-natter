@@ -338,6 +338,18 @@ pub fn find_mtp(model: &Path) -> Option<PathBuf> {
     fallback
 }
 
+// The notes of a start that report something the user asked for and did not get.
+const NOT_KEPT_WORDS: &str = "The conversations the model has read through cannot be kept:";
+const NO_TEMPLATE_WORDS: &str =
+    "This model has no usable chat template, so no tool and no thinking mode is proposed";
+const NO_PROJECTOR_WORDS: &str = "No vision projector file next to";
+
+pub fn is_warning(note: &str) -> bool {
+    note.starts_with(NOT_KEPT_WORDS)
+        || note == NO_TEMPLATE_WORDS
+        || note.starts_with(NO_PROJECTOR_WORDS)
+}
+
 // The running llama-server process.
 pub struct Server {
     child: Child,
@@ -411,7 +423,8 @@ impl Server {
                 Ok(()) => slot_save_flags(dir),
                 Err(problem) => {
                     notes.push(format!(
-                        "The conversations the model has read through cannot be kept: the program directory could not be made ({})",
+                        "{} the program directory could not be made ({})",
+                        NOT_KEPT_WORDS,
                         problem
                     ));
                     Vec::new()
@@ -497,10 +510,7 @@ impl Server {
                     // the user would go out again as they are now, and the second attempt would
                     // say the same twice.
                     if attempt == 1 && template && problem.exited && settings.send_default_args {
-                        notes.push(
-                            "This model has no usable chat template, so no tool and no thinking mode is proposed"
-                                .to_string(),
-                        );
+                        notes.push(NO_TEMPLATE_WORDS.to_string());
                         template = false;
                         args = build_args(
                             binary,
@@ -837,7 +847,7 @@ pub fn build_args(
                 args.push("--mmproj".into());
                 args.push(path.display().to_string());
             }
-            None => notes.push(format!("No vision projector file next to {}", model.name)),
+            None => notes.push(format!("{} {}", NO_PROJECTOR_WORDS, model.name)),
         }
         // The space one image may take. 0 keeps the value inside the model file, so the
         // flag stays away.
