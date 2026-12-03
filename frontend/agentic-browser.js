@@ -10,18 +10,31 @@
       display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line);
       background: var(--bg); color: var(--text); }
     .agentic-browser-panel.hidden { display: none; }
-    .general-sidebar-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; overflow-x: auto; overflow-y: hidden;
-      min-height: 40px; padding: 4px 8px; border-bottom: 1px solid var(--line); background: transparent; scrollbar-width: thin; }
-    .general-sidebar-tab-wrap { display: inline-flex; flex: 0 0 auto; align-items: center; }
-    .general-sidebar-tab { display: inline-flex; align-items: center; max-width: 220px; height: 30px; padding: 0 10px;
-      border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-2);
-      font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
-    .general-sidebar-tab.active { border-color: var(--line); background: var(--surface); color: var(--ink); }
+    .gs-head { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; min-height: 44px;
+      padding: 5px 8px; border-bottom: 1px solid var(--line); }
+    .general-sidebar-tabs { flex: 0 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0;
+      overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+    .general-sidebar-tab-wrap { display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 76px;
+      max-width: 240px; height: 30px; padding-right: 4px; border-radius: 8px; color: var(--dim); }
+    .general-sidebar-tab-wrap:hover { background: var(--hover); }
+    .general-sidebar-tab-wrap.active { background: var(--surface-2); color: var(--ink); }
+    .general-sidebar-tab { display: inline-flex; flex: 1 1 auto; align-items: center; gap: 7px; min-width: 0;
+      height: 100%; padding: 0 4px 0 10px; border: 0; background: none; color: inherit; font: inherit;
+      font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+    .general-sidebar-tab svg, .gs-icon svg { width: 14px; height: 14px; flex: 0 0 auto; fill: none;
+      stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
     .general-sidebar-tab-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    .general-sidebar-tab-close { flex: 0 0 auto; width: 18px; height: 18px; padding: 0; border: 0;
-      border-radius: 4px; background: transparent; color: var(--text-2); cursor: pointer; }
+    .general-sidebar-tab-wrap.preview .general-sidebar-tab-label { font-style: italic; }
+    .general-sidebar-tab-close { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0;
+      border-radius: 5px; background: transparent; color: var(--dim); cursor: pointer; }
     .general-sidebar-tab-close:hover { background: var(--hover); color: var(--ink); }
     .general-sidebar-spacer { flex: 1 0 8px; }
+    .gs-icon { flex: 0 0 auto; display: grid; place-items: center; width: 30px; height: 30px; border: 0;
+      border-radius: 999px; background: none; color: var(--text-2); cursor: pointer; }
+    .gs-icon:hover, .gs-icon.on { background: var(--surface-2); color: var(--ink); }
+    .chat-layout.gs-expanded > .chat-layout-content { display: none; }
+    .chat-layout.gs-expanded > .agentic-browser-panel { flex: 1 1 100%; width: 100%; max-width: 100%;
+      border-left: 0; }
     .general-sidebar-pane { min-width: 0; min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; }
     .general-sidebar-pane.hidden { display: none; }
     .general-sidebar-file-pane { overflow: hidden; }
@@ -76,11 +89,14 @@
   root.id = 'generalSidebar';
   root.className = 'agentic-browser-panel hidden';
   root.setAttribute('aria-label', 'General sidebar');
-  root.innerHTML = '<div class="general-sidebar-tabs" role="tablist" aria-label="Sidebar tabs">' +
-    '<button class="general-sidebar-tab active" id="generalSidebarBrowserTab" type="button" role="tab" aria-selected="true" aria-controls="generalSidebarBrowserPane" data-sidebar-tab="browser"><span class="general-sidebar-tab-label">Browser</span></button>' +
+  var PLUS = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg>';
+  root.innerHTML = '<div class="gs-head">' +
+    '<div class="general-sidebar-tabs" role="tablist" aria-label="Sidebar tabs"></div>' +
+    '<button class="gs-icon" type="button" data-gs-new title="New tab" aria-label="New tab">' + PLUS + '</button>' +
     '<span class="general-sidebar-spacer"></span>' +
-    '<button class="agentic-browser-action" type="button" data-sidebar-close title="Close sidebar" aria-label="Close sidebar">×</button>' +
-    '</div><section class="general-sidebar-pane" id="generalSidebarBrowserPane" role="tabpanel" aria-labelledby="generalSidebarBrowserTab" data-sidebar-pane="browser"><div class="agentic-browser-head">' +
+    '<button class="gs-icon" type="button" data-gs-expand title="Expand the sidebar" aria-label="Expand the sidebar" aria-pressed="false"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9.5 3.5h3v3M6.5 12.5h-3v-3"/></svg></button>' +
+    '<button class="gs-icon on" type="button" data-sidebar-close title="Close sidebar" aria-label="Close sidebar"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2.8" width="12" height="10.4" rx="2.4"/><path d="M10 2.8v10.4"/></svg></button>' +
+    '</div><section class="general-sidebar-pane hidden" id="generalSidebarBrowserPane" role="tabpanel" aria-labelledby="generalSidebarBrowserTab" data-sidebar-pane="browser"><div class="agentic-browser-head">' +
     '<span class="agentic-browser-label">Browser use</span>' +
     '<input class="agentic-browser-address" type="url" aria-label="Browser address" placeholder="Enter a public page address">' +
     '<button class="agentic-browser-action" type="button" data-browser-nav="reload" title="Reload" aria-label="Reload">↻</button>' +
@@ -106,99 +122,172 @@
     document.body.appendChild(root);
   }
 
+  // The tabs of the sidebar, in the order of the strip. The pane of the browser is always in the
+  // sidebar and has a tab only while it is wanted; every other pane goes with its tab.
   var sidebarTabs = root.querySelector('.general-sidebar-tabs');
   var browserPane = root.querySelector('[data-sidebar-pane="browser"]');
-  var activeSidebarTab = 'browser';
-  var sidebarFileSerial = 0;
-  var sidebarFiles = new Map();
+  var records = [];
+  var activeSidebarTab = '';
+  var sidebarSerial = 0;
   var sidebarViewer = document.getElementById('viewer');
-  function setSidebarTab(id, notify) {
-    var pane = id === 'browser' ? browserPane : sidebarFiles.get(id);
-    if (!pane) { return; }
-    activeSidebarTab = id;
-    root.querySelectorAll('[data-sidebar-tab]').forEach(function (tab) {
-      var selected = tab.getAttribute('data-sidebar-tab') === id;
-      tab.classList.toggle('active', selected);
-      tab.setAttribute('aria-selected', String(selected));
-    });
-    browserPane.classList.toggle('hidden', id !== 'browser');
-    sidebarFiles.forEach(function (filePane, fileId) {
-      filePane.classList.toggle('hidden', id !== fileId);
-    });
-    if (id !== 'browser' && sidebarViewer && sidebarViewer.parentNode !== pane) { pane.appendChild(sidebarViewer); }
-    if (notify && id !== 'browser') {
-      window.dispatchEvent(new CustomEvent('autumn-sidebar-file-select', { detail: { id: id } }));
-    } else if (notify) {
-      window.dispatchEvent(new CustomEvent('autumn-sidebar-tab-selected', { detail: { id: id } }));
-    }
-    syncBrowserLayout();
+  var ICONS = {
+    globe: 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.4 3.2 2.4 8.4 0 11.6M8 2.2c-2.4 3.2-2.4 8.4 0 11.6',
+    file: 'M4 2.2h5l3 3v8.6H4zM9 2.2v3h3',
+    plus: 'M8 3v10M3 8h10'
+  };
+  function iconOf(name) {
+    var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('aria-hidden', 'true');
+    var path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', ICONS[name] || ICONS.file);
+    svg.appendChild(path);
+    return svg;
   }
-  function closeSidebarFile(id) {
-    var pane = sidebarFiles.get(id);
-    if (!pane) { return; }
-    var active = activeSidebarTab === id;
-    var next = Array.from(sidebarFiles.keys()).filter(function (fileId) { return fileId !== id; }).pop() || 'browser';
-    if (active) {
-      if (next === 'browser' && sidebarViewer) {
-        sidebarViewer.classList.add('hidden');
-        root.appendChild(sidebarViewer);
-      }
-      setSidebarTab(next, true);
-    }
-    var button = sidebarTabs.querySelector('[data-sidebar-tab="' + id + '"]');
-    if (button && button.parentNode) { button.parentNode.remove(); }
-    pane.remove();
-    sidebarFiles.delete(id);
-    window.dispatchEvent(new CustomEvent('autumn-sidebar-file-close', { detail: { id: id } }));
-  }
-  window.autumnOpenSidebarFile = function (label, onCreate) {
-    var id = 'file-' + (++sidebarFileSerial);
+  function recordOf(id) { return records.find(function (one) { return one.id === id; }); }
+
+  function makeRecord(spec) {
+    var record = Object.assign({ id: 'gs-' + (++sidebarSerial) }, spec);
     var wrap = document.createElement('span');
     wrap.className = 'general-sidebar-tab-wrap';
     var button = document.createElement('button');
     button.type = 'button';
     button.className = 'general-sidebar-tab';
-    button.id = id + '-tab';
+    button.id = record.id === 'browser' ? 'generalSidebarBrowserTab' : record.id + '-tab';
     button.setAttribute('role', 'tab');
-    button.setAttribute('aria-controls', id + '-pane');
-    button.setAttribute('data-sidebar-tab', id);
+    button.setAttribute('data-sidebar-tab', record.id);
     button.setAttribute('aria-selected', 'false');
-    button.title = String(label || 'File');
     var text = document.createElement('span');
     text.className = 'general-sidebar-tab-label';
-    text.textContent = String(label || 'File');
+    button.appendChild(iconOf(record.icon));
     button.appendChild(text);
-    button.addEventListener('click', function () { setSidebarTab(id, true); });
+    button.addEventListener('click', function () { setSidebarTab(record.id, true); });
+    button.addEventListener('dblclick', function () { record.pin(); });
     var closeButton = document.createElement('button');
     closeButton.type = 'button';
     closeButton.className = 'general-sidebar-tab-close';
     closeButton.textContent = '×';
-    closeButton.title = 'Close ' + String(label || 'file');
-    closeButton.setAttribute('aria-label', closeButton.title);
-    closeButton.addEventListener('click', function (event) { event.stopPropagation(); closeSidebarFile(id); });
+    closeButton.addEventListener('click', function (event) { event.stopPropagation(); closeTab(record.id); });
     wrap.appendChild(button);
     wrap.appendChild(closeButton);
-    var spacer = sidebarTabs.querySelector('.general-sidebar-spacer');
-    sidebarTabs.insertBefore(wrap, spacer);
-    var pane = document.createElement('section');
-    pane.className = 'general-sidebar-pane general-sidebar-file-pane hidden';
-    pane.setAttribute('role', 'tabpanel');
-    pane.id = id + '-pane';
-    pane.setAttribute('aria-labelledby', id + '-tab');
-    pane.setAttribute('data-sidebar-pane', id);
-    root.appendChild(pane);
-    sidebarFiles.set(id, pane);
-    if (typeof onCreate === 'function') { onCreate(id); }
+    if (!record.pane) {
+      record.pane = document.createElement('section');
+      record.pane.className = 'general-sidebar-pane hidden';
+      record.pane.setAttribute('role', 'tabpanel');
+      record.pane.id = record.id + '-pane';
+      record.pane.setAttribute('aria-labelledby', button.id);
+      record.pane.setAttribute('data-sidebar-pane', record.id);
+    }
+    button.setAttribute('aria-controls', record.pane.id);
+    record.wrap = wrap;
+    record.setLabel = function (label, title) {
+      record.label = String(label || 'File');
+      text.textContent = record.label;
+      button.title = title || record.label;
+      closeButton.title = 'Close ' + record.label;
+      closeButton.setAttribute('aria-label', closeButton.title);
+    };
+    record.pin = function () { record.preview = false; wrap.classList.remove('preview'); };
+    record.setLabel(record.label, record.title);
+    wrap.classList.toggle('preview', !!record.preview);
+    return record;
+  }
+
+  // A tab put at the end of the strip, or in the place of another.
+  function addTab(spec, inPlaceOf) {
+    var record = makeRecord(spec);
+    var old = inPlaceOf && recordOf(inPlaceOf);
+    if (old) {
+      records.splice(records.indexOf(old), 0, record);
+      sidebarTabs.insertBefore(record.wrap, old.wrap);
+    } else {
+      records.push(record);
+      sidebarTabs.appendChild(record.wrap);
+    }
+    if (!record.pane.parentNode) { root.appendChild(record.pane); }
+    if (old) { closeTab(old.id, record.id); }
+    return record;
+  }
+
+  function browserTab() {
+    return recordOf('browser') || addTab({ id: 'browser', label: 'Browser', icon: 'globe', pane: browserPane });
+  }
+
+  function setSidebarTab(id, notify) {
+    var record = id === 'browser' ? browserTab() : recordOf(id);
+    if (!record) { return; }
+    activeSidebarTab = id;
+    records.forEach(function (one) {
+      var selected = one === record;
+      one.wrap.classList.toggle('active', selected);
+      one.wrap.firstChild.classList.toggle('active', selected);
+      one.wrap.firstChild.setAttribute('aria-selected', String(selected));
+    });
+    root.querySelectorAll('.general-sidebar-pane').forEach(function (pane) {
+      pane.classList.toggle('hidden', pane !== record.pane);
+    });
+    record.wrap.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (record.viewer && sidebarViewer && sidebarViewer.parentNode !== record.pane) {
+      record.pane.appendChild(sidebarViewer);
+    }
+    if (notify) {
+      window.dispatchEvent(new CustomEvent(record.viewer ? 'autumn-sidebar-file-select'
+        : 'autumn-sidebar-tab-selected', { detail: { id: id } }));
+    }
+    if (record.onSelect) { record.onSelect(); }
+    syncBrowserLayout();
+  }
+
+  // Close one tab. `then` is the tab to go to, where the caller has one in mind.
+  function closeTab(id, then) {
+    var record = recordOf(id);
+    if (!record) { return; }
+    var at = records.indexOf(record);
+    records.splice(at, 1);
+    record.wrap.remove();
+    if (sidebarViewer && sidebarViewer.parentNode === record.pane) {
+      sidebarViewer.classList.add('hidden');
+      root.appendChild(sidebarViewer);
+    }
+    if (record.onClose) { record.onClose(); }
+    if (record.viewer) {
+      window.dispatchEvent(new CustomEvent('autumn-sidebar-file-close', { detail: { id: id } }));
+    }
+    if (id === 'browser') {
+      record.pane.classList.add('hidden');
+      if (invokeNative && latest) { syncNativeWindow(Number((latest.browser || {}).active) || 0, false); }
+    } else {
+      record.pane.remove();
+    }
+    if (activeSidebarTab !== id) { return; }
+    activeSidebarTab = '';
+    var next = then || (records[Math.min(at, records.length - 1)] || {}).id;
+    if (next) { setSidebarTab(next, true); }
+    else if (window.autumnFiles) { window.autumnFiles.newTab(); }
+  }
+
+  window.autumnSidebar = {
+    add: addTab,
+    select: function (id) { showSidebar(true); setSidebarTab(id, true); },
+    close: closeTab,
+    find: function (test) { return records.find(test); },
+    active: function () { return recordOf(activeSidebarTab); },
+    isOpen: function () { return !root.classList.contains('hidden'); },
+    browse: function (url) { openAddress(url); },
+    root: root
+  };
+  window.autumnOpenSidebarFile = function (label, onCreate) {
+    var record = addTab({ label: label, icon: 'file', viewer: true });
+    record.pane.classList.add('general-sidebar-file-pane');
+    if (typeof onCreate === 'function') { onCreate(record.id); }
     showSidebar(true);
-    setSidebarTab(id, true);
-    return id;
+    setSidebarTab(record.id, true);
+    return record.id;
   };
   window.autumnCloseActiveSidebarFile = function () {
-    if (activeSidebarTab !== 'browser') { closeSidebarFile(activeSidebarTab); }
+    var record = recordOf(activeSidebarTab);
+    if (record && record.viewer) { closeTab(record.id); }
   };
-  root.querySelector('[data-sidebar-tab="browser"]').addEventListener('click', function () {
-    setSidebarTab('browser', true);
-  });
 
   var address = root.querySelector('.agentic-browser-address');
   var tabs = root.querySelector('.agentic-browser-tabs');
@@ -226,7 +315,19 @@
     status.classList.toggle('hidden', !message);
   }
 
+  function expandSidebar(on) {
+    var layout = root.parentNode;
+    if (layout) { layout.classList.toggle('gs-expanded', on); }
+    var button = root.querySelector('[data-gs-expand]');
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+    button.title = on ? 'Give the chat its room back' : 'Expand the sidebar';
+    button.setAttribute('aria-label', button.title);
+    syncBrowserLayout();
+  }
+
   function showSidebar(visible) {
+    if (!visible) { expandSidebar(false); }
     root.classList.toggle('hidden', !visible);
     toggle.setAttribute('aria-expanded', String(visible));
     toggle.classList.toggle('on', visible);
@@ -234,7 +335,25 @@
 
   function open() {
     showSidebar(true);
+    if (!records.length && window.autumnFiles) { window.autumnFiles.newTab(); }
+    else if (recordOf(activeSidebarTab)) { setSidebarTab(activeSidebarTab, true); }
     render(latest || {}, false);
+  }
+
+  // An address written on the New tab page. Where Browser use is off the browser says so, and the
+  // address waits in its box until it is switched on.
+  var waitingAddress = '';
+  function openAddress(url) {
+    var safe = validUrl(url);
+    if (!safe) { return; }
+    showSidebar(true);
+    setSidebarTab('browser', true);
+    address.value = safe;
+    if (((latest || {}).tool_switches || {}).browser_use) {
+      navigate('browser_open', { url: safe, new_tab: true });
+    } else {
+      waitingAddress = safe;
+    }
   }
   function close() {
     if (currentPending) {
@@ -256,6 +375,11 @@
   }
   function render(state, autoOpen) {
     var enabled = !!(state.tool_switches || {}).browser_use;
+    if (enabled && waitingAddress) {
+      var asked = waitingAddress;
+      waitingAddress = '';
+      navigate('browser_open', { url: asked, new_tab: true });
+    }
     var browser = enabled ? state.browser || {} : {};
     var list = Array.isArray(browser.tabs) ? browser.tabs : [];
     var active = Number(browser.active) || 0;
@@ -303,6 +427,9 @@
     });
     var page = list[active - 1];
     var nextUrl = validUrl((page && page.url) || '');
+    // A page the model opened gets the browser its tab, and one the user closed stays closed
+    // until there is another page.
+    if (nextUrl && nextUrl !== lastActiveUrl) { browserTab(); }
     readerText.textContent = (page && typeof page.text === 'string') ? page.text : '';
     readerLinks.replaceChildren();
     ((page && Array.isArray(page.links)) ? page.links : []).forEach(function (link) {
@@ -1041,7 +1168,12 @@
       open();
       return;
     }
-    if (event.target === root.querySelector('[data-sidebar-close]')) { close(); }
+    var pressed = event.target && event.target.closest ? event.target.closest('.gs-icon') : null;
+    if (pressed && pressed.hasAttribute('data-sidebar-close')) { close(); }
+    if (pressed && pressed.hasAttribute('data-gs-new') && window.autumnFiles) { window.autumnFiles.newTab(); }
+    if (pressed && pressed.hasAttribute('data-gs-expand')) {
+      expandSidebar(pressed.getAttribute('aria-pressed') !== 'true');
+    }
     if (event.target.closest && event.target.closest('[data-browser-open-external]')) {
       var safe = validUrl(address.value);
       if (safe) { window.open(safe, '_blank', 'noopener,noreferrer'); }
@@ -1060,7 +1192,9 @@
     if (event.key === 'Enter') { event.preventDefault(); navigateAddress(); }
   });
   document.addEventListener('keydown', function (event) {
-    if (event.key === 'Escape' && !root.classList.contains('hidden')) { close(); }
+    if (event.key === 'Escape' && !event.defaultPrevented && !root.classList.contains('hidden')) {
+      close();
+    }
   });
   window.addEventListener('autumn-agentic-state', function (event) {
     if (!event.detail || typeof event.detail !== 'object') { return; }

@@ -884,6 +884,102 @@ pub async fn get_gift_zip(engine: State<'_, Engine>, paths: Vec<String>) -> Resu
     Ok(web::gift_zip_value(&engine, &paths))
 }
 
+// What the general sidebar asks of the folder of a chat.
+#[tauri::command]
+pub async fn workspace(
+    engine: State<'_, Engine>,
+    what: String,
+    chat: String,
+    path: String,
+) -> Result<Value, String> {
+    Ok(web::workspace_value(&engine, &what, &chat, &path))
+}
+
+// The editors on this computer that a file can be opened in, for the Open list of the sidebar.
+const EDITORS: [(&str, &str); 7] = [
+    ("code", "Visual Studio Code"),
+    ("codium", "VSCodium"),
+    ("zed", "Zed"),
+    ("zeditor", "Zed"),
+    ("kate", "Kate"),
+    ("gedit", "gedit"),
+    ("idea", "IntelliJ IDEA"),
+];
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
+}
+
+#[tauri::command]
+pub async fn workspace_editors() -> Result<Value, String> {
+    let found: Vec<Value> = EDITORS
+        .iter()
+        .filter(|(program, _)| on_path(program))
+        .map(|(program, label)| json!({ "id": program, "label": label }))
+        .collect();
+    Ok(Value::Array(found))
+}
+
+// True for a file the desktop would run rather than show. The folder is written to by the model,
+// so such a file is never handed to the desktop to open.
+fn runs_when_opened(path: &std::path::Path) -> bool {
+    let named = path
+        .extension()
+        .and_then(|end| end.to_str())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|end| {
+            ["desktop", "exe", "bat", "cmd", "com", "msi", "scr", "lnk", "appimage", "run", "jar"]
+                .contains(&end.as_str())
+        });
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        named || path.metadata().is_ok_and(|one| one.is_file() && one.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    named
+}
+
+// Open a file of the folder of a chat: with the program the desktop has for it, in the folder
+// that holds it, or in one of the editors above.
+#[tauri::command]
+pub async fn workspace_open(
+    engine: State<'_, Engine>,
+    chat: String,
+    path: String,
+    with: String,
+) -> Result<Value, String> {
+    let root = engine.folder_of(&chat).ok_or("There is no folder to open from")?;
+    let file = autumn_natter_core::workspace::inside(&root, &path)?;
+    let desktop = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let folder = file.parent().unwrap_or(&root).to_path_buf();
+    let (program, target) = match with.as_str() {
+        "folder" => (desktop.to_string(), folder),
+        "default" if runs_when_opened(&file) => {
+            return Err("This file would run when opened. Open its folder instead.".into())
+        }
+        "default" => (desktop.to_string(), file),
+        editor if EDITORS.iter().any(|(program, _)| *program == editor) => (editor.to_string(), file),
+        _ => return Err("That is no way of opening a file".into()),
+    };
+    let mut child = std::process::Command::new(&program)
+        .arg(&target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|problem| format!("{program} could not be started: {problem}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(json!({ "ok": true }))
+}
+
 // The contents of one file of a show, for the window that checks a file whole. The bytes come
 // by the name the block of the show carries, under the same rule of the working directory as the call
 // that made the block: while the sandbox of the chat remains only the working directory of the chat is

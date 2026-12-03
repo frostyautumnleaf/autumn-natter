@@ -28,6 +28,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/markdown.js"),
             include_str!("../frontend/corporate.js"),
             include_str!("../frontend/agentic-browser.js"),
+            include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
         ]
@@ -970,6 +971,21 @@ pub fn gift_value(engine: &crate::engine::Engine, asked: &str) -> Value {
             })
         }
         None => refused("That file is not here, or it is not in this chat"),
+    }
+}
+
+// What the general sidebar asks of the folder of a chat: `list` a folder, `read` a file,
+// `search` by name, or `diff` a file against the last commit.
+pub fn workspace_value(engine: &crate::engine::Engine, what: &str, chat: &str, asked: &str) -> Value {
+    let Some(root) = engine.folder_of(chat) else {
+        return refused("Open a chat or a repository to see its files");
+    };
+    match what {
+        "list" => crate::workspace::list(&root, asked),
+        "read" => crate::workspace::read(&root, asked),
+        "search" => crate::workspace::search(&root, asked),
+        "diff" => crate::workspace::diff(&root, asked),
+        _ => refused("That is nothing the files can be asked"),
     }
 }
 

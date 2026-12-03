@@ -285,6 +285,21 @@ fn handle(engine: &Engine, mut request: Request) {
         // state of the sandbox of the chat that is open, and a type the window has no way of
         // showing is refused, so the route reads no more than the tool would have put in the
         // window.
+        // The files of the folder of a chat, for the general sidebar.
+        ("GET", "/api/workspace") => {
+            let value = web::workspace_value(
+                engine,
+                &query_value(&query, "what"),
+                &query_value(&query, "chat"),
+                &query_value(&query, "path"),
+            );
+            let _ = request.respond(json_response(&value).with_header(header("cache-control", "no-store")));
+        }
+        ("GET", "/files-panel.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/files-panel.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
+        }
         ("GET", "/api/display") => {
             let asked = query_value(&query, "path");
             match engine.display_of(&asked) {

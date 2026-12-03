@@ -71,3 +71,4 @@ pub mod upnp;
 pub mod util;
 pub mod viewimage;
 pub mod web;
+pub mod workspace;

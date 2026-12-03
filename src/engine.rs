@@ -6388,6 +6388,18 @@ impl Engine {
         guard.answer_plan(id, answers)
     }
 
+    // The folder the general sidebar shows for a chat: its working directory, or with no chat
+    // named, that of the open chat, or of the repository in scope while none is open.
+    pub fn folder_of(&self, chat: &str) -> Option<PathBuf> {
+        let state = self.state.lock().ok()?;
+        let named = if chat.is_empty() { state.chat() } else { state.chat_of(chat) };
+        match named {
+            Some(one) => Some(state.workdir_for(one)),
+            None if chat.is_empty() => state.store.repo_path(&state.scope_repo),
+            None => None,
+        }
+    }
+
     // One file the user was proposed, for the button of a block. The name is the name the block
     // carries, and is read as the tool reads it: only the working directory of the open chat is opened,
     // so a name that steps out of that space gives nothing. The rule of the sandbox lies
