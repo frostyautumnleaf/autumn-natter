@@ -4398,7 +4398,7 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
     </div>
   </div>
 </div>
-<script src="corporate.js?v=10"></script>
+<script src="corporate.js?v=11"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=8"></script>
 <script>'use strict';
@@ -9453,6 +9453,7 @@ function liveMessage(s) {
   return {
     id: 'live', role: 'Assistant', body: s.live || '', reasoning: s.reasoning || '',
     reasoning_ms: s.reasoning_ms || 0, reasoning_done: !!s.reasoning_done,
+    reasoning_phase_ms: s.reasoning_phase_ms || 0,
     thought_offsets: s.thought_offsets || [],
     tool: '', tools: s.live_tools || [], mono: false, failed: false, when: '',
     work: s.live_work || [], work_head: s.live_work_head || '',

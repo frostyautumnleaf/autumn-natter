@@ -246,11 +246,10 @@ fs.mkdirSync(shotDir, { recursive: true });
       const activityHeads = Array.from(main.querySelectorAll('.work > .whead'));
       const thoughtHead = activityHeads.find(head => head.querySelector('.wtitle')?.textContent
         .startsWith('Thought for '));
-      const thoughtIcon = thoughtHead && thoughtHead.querySelector('.wmainmark.bulb');
       const activityIcons = Array.from(main.querySelectorAll('.work > .whead > .wmainmark'));
       const latestActivityIcon = activityIcons[activityIcons.length - 1];
       const turnIcon = main.querySelector('.work-turn-head .work-turn-mark');
-      workCheck(thoughtIcon, 'a Thought for heading omitted the thinking bulb');
+      workCheck(!thoughtHead, 'a thought got a block of its own in Corporate mode');
       workCheck(turnIcon && latestActivityIcon
         && turnIcon.querySelector('path').getAttribute('d')
           === latestActivityIcon.querySelector('path').getAttribute('d'),
@@ -270,7 +269,7 @@ fs.mkdirSync(shotDir, { recursive: true });
       drawWorkState(workState([
         workMessage('corp-thinking-user', 'You', 'Think this through first.')
       ], true, { generating: true, reasoning: 'I am considering the request.',
-        reasoning_ms: 2100, reasoning_done: false }));
+        reasoning_ms: 6100, reasoning_phase_ms: 6100, reasoning_done: false }));
       const main = el.col.querySelector('.work-turn');
       const mainIcon = main.querySelector('.work-turn-mark');
       const activityIcon = main.querySelector('.work .wmainmark');

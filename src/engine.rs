@@ -1406,6 +1406,8 @@ pub struct Snap {
     // has stopped. The page writes these on the header of the panel.
     pub live_thought_ms: u64,
     pub live_thought_done: bool,
+    // How long the stretch of thinking going on now has lasted, in milliseconds.
+    pub live_phase_ms: u64,
     // How far the server is with the text it was sent, from 0 to 100, and whether the meter
     // above the chat composer remains. The meter remains from the moment a request is sent
     // until the model has a word to give back.
@@ -1483,6 +1485,9 @@ pub struct ChatLive {
     pub live_thought_done: bool,
     // How long the thinking of the live answer lasted, in milliseconds.
     pub live_thought_ms: u64,
+    // Where on that clock the stretch of thinking going on now began: a model may think, write
+    // and think again within one answer.
+    pub live_phase_from: u64,
     // How far the server is with the text it was sent, from 0 to 100, and whether the meter
     // above the chat composer remains.
     pub progress: u32,
@@ -4509,6 +4514,7 @@ impl State {
             live_reasoning: self.live().live_reasoning.clone(),
             live_thought_offsets: self.live().live_thought_offsets.clone(),
             live_thought_ms: self.live().live_thought_ms,
+            live_phase_ms: self.live().live_thought_ms.saturating_sub(self.live().live_phase_from),
             live_thought_done: self.live().live_thought_done,
             progress: self.live().progress,
             progress_on: self.live().progress_on,
@@ -7478,6 +7484,7 @@ impl Snap {
             live_reasoning: String::new(),
             live_thought_offsets: Vec::new(),
             live_thought_ms: 0,
+            live_phase_ms: 0,
             live_thought_done: false,
             progress: 0,
             progress_on: false,
@@ -11517,6 +11524,7 @@ fn run_turn(
                     let live = guard.live_mut(chat);
                     if !piece.is_empty() && (live.live_thought_offsets.is_empty() || live.live_thought_done) {
                         live.live_thought_offsets.push(live.live_text.encode_utf16().count());
+                        live.live_phase_from = live.live_thought_ms;
                     }
                     live.live_thought_done = false;
                     live.live_reasoning.push_str(piece);

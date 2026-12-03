@@ -406,6 +406,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "reasoning": snap.live_reasoning,
         "reasoning_ms": snap.live_thought_ms,
         "reasoning_done": snap.live_thought_done,
+        "reasoning_phase_ms": snap.live_phase_ms,
         "thought_offsets": &snap.live_thought_offsets,
         // How far the server is with the text it was sent. The meter above the chat composer is
         // made of these three: the number, whether it remains, and what the program is working

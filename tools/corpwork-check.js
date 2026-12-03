@@ -108,10 +108,10 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
     const box = look(state(talk, CHAT));
     check(box.querySelector('.work-turn')?.classList.contains('shut'),
       'the main work block should start collapsed');
-    const [first, legacy, second] = cards(box);
-    check(cards(box).length === 3, 'each period of activity needs its own card');
-    check(title(first).includes('Thought for 4 seconds') && title(legacy).includes('Created files (3)')
-      && title(second).includes('Thought for 12 seconds'), 'headings must describe their own activity');
+    const [legacy] = cards(box);
+    check(cards(box).length === 1, 'only work gets a card, never a thought alone');
+    check(title(legacy).includes('Created files (3)') && !box.textContent.includes('Thought for'),
+      'headings must describe their own activity');
     check(box.querySelector('.work-turn .answer-words').textContent === talk[1].body
       && Array.from(box.querySelectorAll('.answer-words'), node => node.textContent)
         .join('|') === [talk[1].body, talk[3].body, talk[5].body].join('|'),
@@ -135,37 +135,41 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
         '.work-turn .corp-work-run > .work, .work-turn .corp-work-run > .corporate-message, ' +
         '.turn.t-ai > .corporate-message'));
     }
-    look(state(start, CHAT, { generating: true, reasoning: 'Private thought', thought_offsets: [0] }));
+    look(state(start, CHAT, { generating: true, reasoning: 'Private thought', thought_offsets: [0],
+      reasoning_phase_ms: 2000 }));
+    check(cards(box).length === 0, 'a short thought should not get a block of its own');
+    look(state(start, CHAT, { generating: true, reasoning: 'Private thought', thought_offsets: [0],
+      reasoning_phase_ms: 6000 }));
     const active = cards(box)[0];
     check(title(active).includes('Thinking') && !active.textContent.includes('Private thought'),
-      'thinking should keep a card without exposing thoughts');
+      'long thinking should be named without exposing thoughts');
     look(state(start, CHAT, { generating: true, live: firstWords, reasoning: 'Private thought',
-      reasoning_done: true, reasoning_ms: 1300, thought_offsets: [0] }));
-    const firstProse = phases()[1];
-    check(phases()[0] === active && firstProse.textContent === firstWords
-      && active.querySelector('.busy'), 'the streamed message should follow its activity card: '
+      reasoning_done: true, reasoning_ms: 6300, reasoning_phase_ms: 6300, thought_offsets: [0] }));
+    const firstProse = phases()[0];
+    check(cards(box).length === 0 && firstProse.textContent === firstWords,
+      'a finished thought should leave no block: '
       + phases().map(node => node.classList.contains('work') ? title(node) : node.textContent).join('|'));
 
     const offsets = [0, firstWords.length];
     look(state(start, CHAT, { generating: true, live: firstWords, reasoning: 'Private thought again',
-      thought_offsets: offsets }));
-    const resumed = phases()[2];
-    check(phases()[0] === active && phases()[1] === firstProse && title(resumed).includes('Thinking'),
-      'resumed thinking must start a new card after the existing message');
+      thought_offsets: offsets, reasoning_phase_ms: 7000 }));
+    const resumed = phases()[1];
+    check(phases()[0] === firstProse && title(resumed).includes('Thinking'),
+      'long thinking after words should be named after the message');
     const finalWords = 'Here is the **answer**.';
     look(state(start, CHAT, { generating: true, live: firstWords + finalWords,
       reasoning: 'Private thought again', reasoning_done: true, thought_offsets: offsets }));
-    const finalProse = phases()[3];
-    check(phases()[2] === resumed && finalProse.querySelector('strong').textContent === 'answer',
-      'the final response should stream outside the new card');
+    const finalProse = phases()[1];
+    check(cards(box).length === 0 && finalProse.querySelector('strong').textContent === 'answer',
+      'the final response should stream with no thinking block left');
     const saved = said(41, 'Assistant', firstWords + finalWords,
       { reasoning: 'Private thought again', thought_offsets: offsets });
     look(state(start.concat(saved), CHAT));
-    const savedFinal = phases()[3];
-    check(phases()[0] === active && phases()[1] === firstProse && phases()[2] === resumed
+    const savedFinal = phases()[1];
+    check(phases()[0] === firstProse && cards(box).length === 0
       && savedFinal !== finalProse && savedFinal.querySelector('.answer-words').textContent
         === 'Here is the answer.',
-      'saving the answer must preserve its work and move only the final words outside');
+      'saving the answer must move only the final words outside');
     check(!box.textContent.includes('Private thought'), 'the saved answer exposed private reasoning');
     const editButton = savedFinal.querySelector('button');
     editButton.click();
@@ -206,7 +210,7 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
     look(state(talk, PLAIN));
     check(cards(box).length === 0 && box.querySelector('.think'), 'plain mode lost its thinking panel');
     look(state(talk, CHAT));
-    check(cards(box).length === 3 && !box.querySelector('.think'), 'switching back lost corporate cards');
+    check(cards(box).length === 1 && !box.querySelector('.think'), 'switching back lost corporate cards');
   });
   await browser.close();
   console.log('Corporate answers, legacy cards, handoff, mode switching and line counts passed');

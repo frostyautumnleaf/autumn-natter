@@ -140,8 +140,12 @@ const puppeteer = require('puppeteer');
       state.generating = true;
       state.reasoning = 'Planning the search.';
       state.tool_previews = [];
+      state.reasoning_phase_ms = 4000;
       drawThread(state);
-      check(heading() === 'Thinking', 'a card with only live reasoning should say Thinking');
+      check(cards().length === 0, 'a short thought should not get a block of its own');
+      state.reasoning_phase_ms = 6000;
+      drawThread(state);
+      check(heading() === 'Thinking', 'thinking past five seconds should be named');
       check(dotsVisible() && !processingVisible(),
         'ordinary live work should show the main heading dots');
 
@@ -177,9 +181,14 @@ const puppeteer = require('puppeteer');
       });
       state.messages.push(next);
       state.reasoning = 'Reading the results.';
+      state.reasoning_phase_ms = 6000;
+      drawThread(state);
+      check(heading() === 'Thinking' && cards().length === 1,
+        'long thinking after an action should be named on its block');
+      state.reasoning_phase_ms = 1000;
       drawThread(state);
       check(heading() === next.activity.head && processingVisible() && !dotsVisible(),
-        'reasoning after a search should keep the action heading and processing animation');
+        'short reasoning after a search should keep the action heading and processing animation');
 
       state.live = 'I found the release notes.';
       state.reasoning_done = true;

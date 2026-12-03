@@ -166,6 +166,19 @@ function workingMainMark(header, body, enabled) {
   header.insertBefore(icon, status);
 }
 
+// A thought gets no block of its own. Only one that has gone on this long, and is still going
+// on, is named: by the heading of the block of actions it follows.
+const NAMED_THINKING_MS = 5000;
+
+function thinkingLong(run, state) {
+  const live = run.find(m => m.id === 'live');
+  return Boolean(live && state.generating && !state.summarising && !live.reasoning_done
+    && String(live.reasoning || '').trim()
+    && Number(live.reasoning_phase_ms) > NAMED_THINKING_MS
+    // A call being written is the latest action, and names itself.
+    && !(live.tools || []).length && !(state.tool_previews || []).length);
+}
+
 // Separate activity at each stretch of visible prose. Local ordinals keep the same nodes
 // when a streamed message is saved or a tool draft receives a permanent message id.
 function corporateAnswer(run, state) {
@@ -175,15 +188,10 @@ function corporateAnswer(run, state) {
   let card = null;
   function activity() {
     if (!card) {
-      card = { key: parts.length, tools: [], ms: 0, busy: false };
+      card = { key: parts.length, tools: [], busy: false };
       parts.push(card);
     }
     return card;
-  }
-  function thought(ms, busy) {
-    const one = activity();
-    one.ms += Number(ms) || 0;
-    one.busy ||= busy;
   }
   function legacyHeading(one) {
     return { ...one, sub: (one.sub || []).filter(child => child.tool === 'work_log').map(legacyHeading) };
@@ -208,7 +216,6 @@ function corporateAnswer(run, state) {
   }
   for (const m of run) {
     if (m.role === 'Tool') {
-      if (m.reasoning?.trim()) { thought(m.reasoning_ms, false); }
       if (m.activity && !seen.has(m.id)) {
         seen.add(m.id);
         const one = activity();
@@ -222,14 +229,13 @@ function corporateAnswer(run, state) {
     if (card && m.answer_head) { card.summary = m.answer_head; }
     if (card && m.work_head && !executions && card.tools.length) { card.legacyTitle = m.work_head; }
 
+    // The places the model thought between its words still split them, as they did.
     const body = m.body || '';
     const offsets = m.reasoning?.trim() ? (m.thought_offsets?.length ? m.thought_offsets : [0]) : [];
     let start = 0, lastText = null;
-    for (const [index, end] of offsets.entries()) {
+    for (const end of offsets) {
       if (end < start || end > body.length) { continue; }
       lastText = prose(body.slice(start, end), m) || lastText;
-      thought(offsets.length === 1 ? m.reasoning_ms : 0,
-        m.id === 'live' && !m.reasoning_done && index === offsets.length - 1);
       start = end;
     }
     lastText = prose(body.slice(start), m) || lastText;
@@ -240,6 +246,13 @@ function corporateAnswer(run, state) {
       one.drafts = state.tool_previews;
       one.busy = true;
     }
+  }
+  if (thinkingLong(run, state)) {
+    const last = parts[parts.length - 1];
+    if (last && last.text === undefined) { last.thinking = true; }
+    // Nothing done since the last words, or nothing yet: a heading with nothing under it, which
+    // the first action of this stretch then takes over.
+    else { parts.push({ key: parts.length, tools: [], busy: true, thinking: true }); }
   }
   // Keep the newest activity live until the whole answer ends. In particular, a returned tool
   // result can be under review while the model is thinking or writing the next short message.
@@ -276,15 +289,13 @@ function updateCorporateCard(card, part) {
   // Use the last rendered row, so an active card with visible actions always names one.
   const latest = body.lastElementChild?.firstElementChild.querySelector('.wbtitle')?.textContent;
   const summary = [part.summary, part.legacyTitle].find(head => head && head !== 'Done' && head !== 'Thinking');
-  const thought = part.active && part.busy ? 'Thinking' :
-    part.ms ? 'Thought for ' + spanWords(Math.max(1000, part.ms)) : 'Thought';
-  const title = (!part.active && summary) || latest || thought;
+  const title = part.thinking ? 'Thinking' : (!part.active && summary) || latest || 'Working';
   const label = header.lastElementChild;
   if (label.textContent !== title) { label.textContent = title; }
   corporateMainMark(header, body, title);
 
   const hasDetails = body.childElementCount > 0;
-  // A card of a thought alone has nothing to fold, so its arrow takes no room: the bulb then
+  // A heading of thinking alone has nothing to fold, so its arrow takes no room: the bulb then
   // stands where the arrow of the cards around it stands.
   header.querySelector('.wfold').style.display = hasDetails ? '' : 'none';
   header.tabIndex = hasDetails ? 0 : -1;
