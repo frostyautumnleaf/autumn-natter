@@ -560,11 +560,19 @@ function thoughtEntry(messages, key, from, to, active) {
 }
 
 // A note from the program that opens or closes a turn is read whether the work is open or shut,
-// so it stands outside the block.
+// so it stands outside the block. So does a summary that follows an answer with no calls, as one
+// asked for with /summarise does: writing it is no work of that answer.
 function workingEntry(messages, key, from, to, active, processing, state) {
-  let head = 0, tail = messages.length;
+  let head = 0, tail = messages.length, apart = false;
   while (head < tail && messages[head].role === 'Note') { head++; }
-  while (tail > head && messages[tail - 1].role === 'Note') { tail--; }
+  while (tail > head) {
+    const last = messages[tail - 1];
+    if (last.role === 'Summary' && !hasToolActivity(messages.slice(head, tail - 1)
+        .filter(message => message.role !== 'Summary'), {})) { apart = true; }
+    else if (last.role !== 'Note') { break; }
+    tail--;
+  }
+  if (apart) { active = false; processing = false; }
   const note = (message, n) => ({ kind: 'message', message, index: from + n });
   return [
     ...messages.slice(0, head).map(note),

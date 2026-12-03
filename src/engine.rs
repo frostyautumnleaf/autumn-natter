@@ -65,6 +65,8 @@ struct SentMessage {
     // list is put back as it was written. A turn that never began gives the message back into the
     // list it was taken out of, rather than let it go with the turn.
     queued: Option<Box<QueueItem>>,
+    // The send is `/summarise`: no message goes to the model, a handoff summary is written.
+    summarise: bool,
 }
 
 // One message of the waiting list: the text, the files hung on them, and the number the page
@@ -1953,6 +1955,7 @@ impl State {
             SentMessage {
                 text: one.text.clone(),
                 files: one.files.clone(),
+                summarise: false,
                 queued: Some(Box::new(one.clone())),
             },
         ))
@@ -2882,14 +2885,7 @@ impl State {
     // Nothing is moved here, and nothing that came after the marker is taken into the summary:
     // a message the user sent while the text was being written is after it, where they sent it.
     fn finish_summary_in(&mut self, chat_id: &str, id: &str, summary: &str, before: u64, after: u64, why: &str) {
-        let Some(open) = self.current.clone() else {
-            return;
-        };
-        let Some(chat) = self
-            .chats
-            .iter_mut()
-            .find(|c| c.meta.id == open)
-        else {
+        let Some(chat) = self.chat_of_mut(chat_id) else {
             return;
         };
         if let Some(place) = chat.messages.iter().position(|m| m.id == id) {
@@ -2958,8 +2954,21 @@ impl State {
     // less, and the user is informed which of the two is in the chat. A marker that was never
     // written carries the marker of the request of the settings, for a chat of before reads
     // that way too.
-    fn summary_short(&mut self, id: &str, short: bool) {
-        let Some(chat) = self.chat_mut() else {
+    // Take away the marker of a summary that never came, and give back what it said of why.
+    fn drop_unwritten_summary(&mut self, chat_id: &str) -> Option<String> {
+        let chat = self.chat_of_mut(chat_id)?;
+        let place = chat
+            .messages
+            .iter()
+            .rposition(|one| one.role == "Summary" && one.body.trim().is_empty())?;
+        let mark = chat.messages.remove(place);
+        self.persist_in(chat_id);
+        self.touch();
+        Some(mark.tool)
+    }
+
+    fn summary_short_in(&mut self, chat_id: &str, id: &str, short: bool) {
+        let Some(chat) = self.chat_of_mut(chat_id) else {
             return;
         };
         if let Some(place) = chat.messages.iter().position(|m| m.id == id) {
@@ -5137,6 +5146,28 @@ impl Engine {
         // The commands of the chat composer. `/plan` turns planning mode on; `/goal` starts or
         // resumes persistent work. They cannot overlap, because planning mode forbids execution.
         let (command, rest) = planning::split(&text);
+        // `/summarise` writes a handoff summary now. It is asked for by name, so the Compaction
+        // setting, which rules only the summaries the program asks for itself, has no say.
+        if command == Some(planning::Command::Summarise) {
+            if state.model_of(chat).is_none() {
+                state.report_problem_in(chat, "Choose a model in the top bar first");
+                return None;
+            }
+            if state.server_binary().is_none() {
+                state.report_problem_in(chat, "llama-server was not found. Set its directory in the settings");
+                return None;
+            }
+            if !state.handoff_owed_in(chat) && !state.chat_of(chat).is_some_and(worth_summarising) {
+                state.report_problem_in(chat, "There is nothing to summarise yet");
+                return None;
+            }
+            return Some(SentMessage {
+                text: String::new(),
+                files: Vec::new(),
+                queued: None,
+                summarise: true,
+            });
+        }
         let mut goal_change = None;
         let text = match command {
             Some(planning::Command::Plan) => {
@@ -5182,7 +5213,7 @@ impl Engine {
                     objective
                 }
             }
-            None => text,
+            Some(planning::Command::Summarise) | None => text,
         };
         // A reply to a paused goal supplies the missing input and resumes its work.
         let resume_goal = if command.is_none() {
@@ -5221,7 +5252,7 @@ impl Engine {
                 state.set_status("The active goal is resumed");
             }
         }
-        Some(SentMessage { text, files, queued: None })
+        Some(SentMessage { text, files, queued: None, summarise: false })
     }
 
     // Put a message at the end of the waiting list of the chat that is left open. The list
@@ -7558,6 +7589,10 @@ fn run_send(
     cancel: &Arc<AtomicBool>,
     sent: SentMessage,
     chat: &str) {
+    if sent.summarise {
+        summarise_now(state, server, cancel, chat);
+        return;
+    }
     // The turn begins with the conversation as it is now, and whether a handoff summary is wanted
     // is weighed on that conversation and nothing else: what a summary means is behind its marker
     // from the moment it is written, and only the text of the answer that comes after it can ask
@@ -7624,6 +7659,7 @@ fn run_send(
             Turn::Sent(SentMessage {
                 text: plan,
                 files: Vec::new(),
+                summarise: false,
                 queued: None,
             }),
             chat,
@@ -9737,6 +9773,39 @@ fn fold_messages_to_fit(items: &mut [Value], budget: u64) -> usize {
     folded
 }
 
+// Whether anything was answered since the newest written summary, and so is there to shorten.
+fn worth_summarising(chat: &Chat) -> bool {
+    let since = last_summary_place(chat).map_or(0, |place| place + 1);
+    chat.messages[since..]
+        .iter()
+        .any(|one| one.role == "Assistant" || one.role == "Tool")
+}
+
+// The summary the user asked for with `/summarise`. The work is not taken up after it, for the
+// user asked for the summary and for nothing else.
+fn summarise_now(
+    state: &Arc<Mutex<State>>,
+    server: &ServerSlot,
+    cancel: &Arc<AtomicBool>,
+    chat: &str) {
+    let owed = state
+        .lock()
+        .map(|guard| guard.handoff_owed_in(chat))
+        .unwrap_or(false);
+    let made = run_handoff(state, server, cancel, chat);
+    let Ok(mut guard) = state.lock() else { return };
+    // A summary that did not come leaves no marker, unless one was owed already: a chat the user
+    // only asked to shorten goes on as it was, and is not held for a summary it can do without.
+    if !made && !owed {
+        if let Some(why) = guard.drop_unwritten_summary(chat) {
+            if !cancel.load(Ordering::Relaxed) {
+                guard.report_problem_in(chat, &why);
+            }
+        }
+    }
+    abandon_turn(&mut guard, chat);
+}
+
 // Ask the model for the handoff summary of the chat that is open, and write it into the marker
 // of the summarisation. After this the text before the marker are not sent to the model again:
 // the first message of the user, the summary, and the text that come after the marker is all of
@@ -10095,7 +10164,7 @@ fn run_handoff(
         guard.persist_in(chat);
         return false;
     }
-    guard.summary_short(&id, asked_short);
+    guard.summary_short_in(chat, &id, asked_short);
     guard.finish_summary_in(chat, &id, &summary, before, after, &why);
     guard.live_mut(chat).tool_result_shortened = false;
     // What stands before the marker is now what this summary represents. Only the text written
@@ -17489,12 +17558,13 @@ mod tests {
         add_message(&mut state, "You", "the first prompt");
         // The request of the settings: nothing of a short ask is in its marker.
         let plain = state.begin_summary();
-        state.summary_short(&plain, false);
+        let chat = state.open_id();
+        state.summary_short_in(&chat, &plain, false);
         state.finish_summary(&plain, "Done: the parser. Next: the bar.", 6964, 412, "");
         assert!(!state.handoffs()[0].short, "the ask of the settings");
         // The request rebuilt with the short prompt of the settings.
         let short = state.begin_summary();
-        state.summary_short(&short, true);
+        state.summary_short_in(&chat, &short, true);
         state.finish_summary(&short, "Done. Next: nothing.", 7000, 96, "");
         assert!(state.handoffs()[1].short, "the short ask of the settings");
         drop(state);
@@ -18418,6 +18488,33 @@ mod tests {
         // The summary of this chat is waiting, and no model is in the top bar, so the word of
         // the model is what the user is given.
         assert!(engine.snapshot().status.contains("Choose a model"));
+    }
+
+    // `/summarise` needs something answered since the last summary, and a summary that never
+    // came leaves no marker behind to hold the chat.
+    #[test]
+    fn a_summary_asked_for_by_name_needs_work_and_leaves_no_marker_when_it_fails() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let chat = state.open_id();
+        add_message(&mut state, "You", "the first prompt");
+        assert!(!worth_summarising(state.chat().unwrap()));
+        add_message(&mut state, "Assistant", "the answer");
+        assert!(worth_summarising(state.chat().unwrap()));
+        let mark = state.begin_summary();
+        state.finish_summary(&mark, "", 7000, 0, "the server went away");
+        assert_eq!(
+            state.drop_unwritten_summary(&chat).as_deref(),
+            Some("the server went away")
+        );
+        assert!(!state.handoff_owed());
+        assert_eq!(state.chat().unwrap().messages.len(), 2);
+        let mark = state.begin_summary();
+        state.finish_summary(&mark, "what was done", 7000, 10, "");
+        assert!(!worth_summarising(state.chat().unwrap()));
     }
 
     // The page draws no line of state, so a chat that could not be written says so in itself.

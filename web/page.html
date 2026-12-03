@@ -861,12 +861,15 @@ body.home .gridbg, body.home .fall { display: none; }
   position: relative; display: flex; align-items: center; gap: 12px;
   margin: 22px 4px; min-height: 18px;
 }
+/* The two lines beside the count are waves: the colour of the line, cut by the shape of a wave. */
 .sumhead::before, .sumhead::after {
-  content: ""; flex: 1 1 0; height: 1px; background: var(--line-strong);
+  content: ""; flex: 1 1 0; height: 8px; background: var(--line-strong);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 4Q4 0 8 4T16 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 16px 8px repeat-x;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpath d='M0 4Q4 0 8 4T16 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 16px 8px repeat-x;
 }
 /*
  * The count of the summarisation is only text: no plate behind them and no marker round them,
- * for the hairline is the one item this heading is made of. */
+ * for the wave is the one item this heading is made of. */
 .sumhead .slabel {
   flex: 0 0 auto; font-size: 11px; font-weight: 650; white-space: nowrap;
   letter-spacing: .05em; text-transform: uppercase; color: var(--faint);
@@ -3965,6 +3968,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld wide"><span class="lbl">Short handoff prompt</span>
           <span class="sub">The first summary is given all the space left and may be as long as it likes. When it fills that space and stops in the middle, the model is asked again with this text, which requests a very short summary. Leave it empty to use the prompt of the program. At most 4096 characters.</span>
           <div class="ctl"><textarea id="fCompactPromptShort" rows="6" maxlength="4096" spellcheck="false" placeholder="Write a very short handoff summary"></textarea></div></div>
+        <div class="fld"><span class="lbl">Default prompts</span>
+          <span class="sub">Put the two prompts above back to the ones of the program. Save the settings to keep them.</span>
+          <div class="ctl"><button class="btn" id="fCompactPromptReset" type="button">Reset to default</button></div></div>
         <div class="fld"><span class="lbl">Summarisation timeline</span>
           <span class="sub">A vertical line at the right of the chat with one node for every summarisation. A node shows which summarisation it is and part of its text; clicking one scrolls there.</span>
           <div class="ctl"><input id="fTimeline" type="checkbox"></div></div>
@@ -4391,7 +4397,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 </div>
 
 <script src="../frontend/markdown.js?v=1"></script>
-<script src="../frontend/corporate.js?v=13"></script>
+<script src="../frontend/corporate.js?v=14"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=8"></script>
 <script>'use strict';
@@ -12758,6 +12764,17 @@ function messageBody(text, files) {
 }
 
 function send() {
+  // `/summarise` takes no words: whatever else is in the box stays there for the next message.
+  var typed = el.draft.value.trim();
+  if (pendingCommand === '/summarise'
+      || (!pendingCommand && /^\/summarise(\s|$)/.test(typed))) {
+    if (!pendingCommand) { el.draft.value = typed.replace(/^\/summarise\s*/, ''); }
+    pendingCommand = '';
+    drawCommandChip();
+    grow();
+    post(cur && cur.generating ? '/api/queue_add' : '/api/send', messageBody('/summarise', []));
+    return;
+  }
   // A programmed message does not go out now. It goes into the waiting list with the text it
   // waits for, whether the model is writing or not, because it is the text and not the chat
   // being idle that say when it goes.
@@ -16269,6 +16286,20 @@ function getLog(id, tail, kind) {
     + '&kind=' + encodeURIComponent(kind), { cache: 'no-store' })
     .then(function (response) { return response.json(); });
 }
+// Put the two handoff prompts back to the ones of the program. They are kept with the rest of the
+// settings when those are saved.
+byId('fCompactPromptReset').addEventListener('click', function () {
+  getConfig().then(function (cfg) {
+    [['fCompactPrompt', 'chat_compact_prompt_default'],
+     ['fCompactPromptShort', 'chat_compact_prompt_short_default']].forEach(function (pair) {
+      var field = byId(pair[0]);
+      field.value = (cfg && cfg[pair[1]]) || '';
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      field.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
+});
+
 function getConfig() { return ask('config'); }
 
 

@@ -381,6 +381,10 @@ pub fn asked_as_program(text: &str) -> bool {
     }
 }
 
+// The word that has the conversation summarised at once, whatever the Compaction setting says.
+pub const SUMMARISE_WORD: &str = "/summarise";
+pub const SUMMARISE_WORDS: &str = "Summarise this chat now with a handoff summary, whatever the Compaction setting says. The messages before the summary are left out of what the model is sent from then on, and nothing is removed from the chat you see.";
+
 // The command a message begins with, and the text left when it is removed. Only the first word
 // of a message is a command, and only when it begins with the marker of one. A message that is
 // only the command returns with nothing after it, which is the user asking for the mode without
@@ -390,6 +394,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
     for (word, command) in [
         (COMMAND_WORD, Command::Plan),
         (crate::goal::COMMAND_WORD, Command::Goal),
+        (SUMMARISE_WORD, Command::Summarise),
     ] {
         let Some(rest) = trimmed.strip_prefix(word) else {
             continue;
@@ -408,6 +413,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
 pub enum Command {
     Plan,
     Goal,
+    Summarise,
 }
 
 impl Command {
@@ -416,12 +422,14 @@ impl Command {
         match self {
             Command::Plan => COMMAND_WORD,
             Command::Goal => crate::goal::COMMAND_WORD,
+            Command::Summarise => SUMMARISE_WORD,
         }
     }
 
     // What the command is for, for the list the chat composer puts up.
     pub fn words(&self) -> &'static str {
         match self {
+            Command::Summarise => SUMMARISE_WORDS,
             Command::Plan => COMMAND_WORDS,
             Command::Goal => crate::goal::COMMAND_WORDS,
         }
@@ -442,6 +450,10 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": PROGRAM_WORD,
             "words": PROGRAM_WORDS,
+        }),
+        json!({
+            "name": Command::Summarise.word(),
+            "words": Command::Summarise.words(),
         }),
     ]
 }
@@ -1188,6 +1200,9 @@ mod tests {
         let (goal_alone, empty) = split("/goal");
         assert_eq!(goal_alone, Some(Command::Goal));
         assert!(empty.is_empty());
+        assert_eq!(split("/summarise").0, Some(Command::Summarise));
+        assert_eq!(split("/summarised it").0, None);
+        assert!(list().iter().any(|one| one["name"] == "/summarise"));
         let (not_goal, words) = split("/goalkeeper is a word");
         assert_eq!(not_goal, None);
         assert_eq!(words, "/goalkeeper is a word");

@@ -673,7 +673,11 @@ pub fn lists_value(engine: &crate::engine::Engine) -> Value {
 
 // The settings of the program, for the Program tab of the settings panel.
 pub fn config_value(engine: &crate::engine::Engine) -> Value {
-    serde_json::to_value(engine.config()).unwrap_or_else(|_| json!({}))
+    let mut value = serde_json::to_value(engine.config()).unwrap_or_else(|_| json!({}));
+    // What the button of the settings puts back into the two prompts.
+    value["chat_compact_prompt_default"] = json!(crate::config::DEFAULT_HANDOFF_PROMPT);
+    value["chat_compact_prompt_short_default"] = json!(crate::config::DEFAULT_HANDOFF_PROMPT_SHORT);
+    value
 }
 
 // Store new settings, and refresh what depends on them.
