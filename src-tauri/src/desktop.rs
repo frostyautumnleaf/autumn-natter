@@ -15,6 +15,7 @@ use crate::commands;
 pub fn run(cfg: Config) -> Result<(), String> {
     // Tame the web view before GTK opens a window. See the notes below.
     calm_the_web_view_on_wayland();
+    show_in_the_desktop();
 
     // The engine is the same one the remote mode drives. It is started before the window, so
     // the first draw already has the models and the chats.
@@ -149,6 +150,22 @@ fn forget_cached_files(window: &tauri::WebviewWindow) {
 
 #[cfg(not(target_os = "linux"))]
 fn forget_cached_files(_window: &tauri::WebviewWindow) {}
+
+// Give the desktop the entry it takes the icon of the taskbar and the menus from. A desktop
+// that cannot be written to costs the icon and nothing else.
+#[cfg(target_os = "linux")]
+fn show_in_the_desktop() {
+    use autumn_natter_core::launcher;
+    let (Some(data), Ok(program)) = (launcher::data_home(), std::env::current_exe()) else {
+        return;
+    };
+    if let Err(problem) = launcher::install(&data, &program) {
+        eprintln!("autumn-natter: the entry for the taskbar was not written: {problem}");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn show_in_the_desktop() {}
 
 // ---------------------------------------------------------------- a file let go
 //

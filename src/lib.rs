@@ -43,6 +43,8 @@ pub mod editfile;
 pub mod embed;
 pub mod engine;
 pub mod gguf;
+#[cfg(target_os = "linux")]
+pub mod launcher;
 pub mod goal;
 pub mod gpu;
 pub mod greet;
