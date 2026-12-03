@@ -145,25 +145,31 @@ pub const GREATEST_SYSTEM_PROMPT: usize = 8000;
 
 // The prompt that is given to the model when it is requested the handoff summary. The user may
 // write another one in the settings.
-pub const DEFAULT_HANDOFF_PROMPT: &str = "Write a handoff summary of this session. Another AI will carry on the work, and it will see only the first message the user sent and your summary, so everything else it needs must be in your text. Write plain text with no styling, under these headings.\nRequest: what the user wants now, including every later change, correction, constraint and preference; quote exact wording where it matters.\nDone: what is finished, and for each item whether it was checked and what the check showed.\nIn progress: what is half done and where it stands.\nFacts: the file paths that matter with what each is for, commands that work, names and values needed again, errors seen and their cause, and approaches that failed so they are not tried again.\nNext: the steps left, in order, beginning with the very next action, and any question still waiting on the user.\nState only what really happened and mark what is unverified. If an earlier handoff summary is above, carry over what still matters from it, for it will be removed. Do not repeat the first message. Keep it to about three hundred words and be sure to finish.";
+pub const DEFAULT_HANDOFF_PROMPT: &str = "Write a handoff summary of this session. Another AI will carry on the work, and it will see only the first message the user sent and your summary, so everything else it needs must be in your text. Write plain text with no styling, under these headings.\nRequest: what the user wants now, including every later change, correction, constraint and preference; quote exact wording where it matters.\nDone: what is finished, and for each item whether it was checked and what the check showed.\nIn progress: what is half done and where it stands.\nFacts: the file paths that matter with what each is for, commands that work, names and values needed again, errors seen and their cause, and approaches that failed so they are not tried again.\nNext: the steps left, in order, beginning with the very next action, and any question still waiting on the user.\nState only what really happened and mark what is unverified. If an earlier handoff summary is above, carry over what still matters from it, for it will be removed. Do not repeat the first message. Be brief: under each heading put only what the next AI needs in order to act, one line to an item, each fact once, with no account of how it was found. Write it straight out without drafting it first, and stop when the headings are covered.";
 
 // The second request a handoff summary. The first is given all the space that is above after
 // the text of the conversation, and a model with a great deal to say can fill that space to
 // the end and stop in the middle of a sentence. The second ask carries the same conversation
 // and a prompt that leans hard the other way, so the text comes to an end inside the space that
 // is left.
-pub const DEFAULT_HANDOFF_PROMPT_SHORT: &str = "Write a very short handoff summary of this session in plain text. The context window is nearly full, so finish within one hundred and fifty words. Another AI will carry on from the first message of the user and your text alone. In this order: what the user wants now, with any later correction or constraint; where the work stands, saying what is unverified; the file paths and values needed, one short line each; the very next action. Carry over what still matters from an earlier handoff summary. Leave out everything else.";
+pub const DEFAULT_HANDOFF_PROMPT_SHORT: &str = "Write a very short handoff summary of this session in plain text. The context window is nearly full, so be brief enough to finish. Another AI will carry on from the first message of the user and your text alone. In this order: what the user wants now, with any later correction or constraint; where the work stands, saying what is unverified; the file paths and values needed, one short line each; the very next action. Carry over what still matters from an earlier handoff summary. Give each item a single line, say nothing twice and leave out everything else. Write it straight out without drafting it first.";
 
 // The prompts the program gave before these. A settings file that holds one was never written by
 // the user, so it takes the prompt of now.
-const EARLIER_HANDOFF_PROMPT: &str = "Write a detailed but concise handoff summary for AI consumption (no styling) that can be given to an AI to continue working from the current state of the session. Include the context of the session that an AI needs to carry on. Say what has been done so far and what needs to be done next. The AI will only receive the first initial prompt that the user sent, along with this handoff summary. Name the file paths that matter, one short line each, with what each file is used for. Keep the summary to about three hundred words: it must come to an end, for a summary that runs on for ever leaves the space it was asked to free.";
-const EARLIER_HANDOFF_PROMPT_SHORT: &str = "Write a very short handoff summary for AI consumption (no styling). The context window of the model is nearly full, so the whole summary must end within a few hundred words. Keep only what an AI needs to continue the work from this point: what is done, what is half done, and what to do next. Name the files that matter, one short line each. Do not repeat the conversation, do not review finished work, and do not add detail that is not needed to continue.";
+const EARLIER_HANDOFF_PROMPTS: [&str; 2] = [
+    "Write a detailed but concise handoff summary for AI consumption (no styling) that can be given to an AI to continue working from the current state of the session. Include the context of the session that an AI needs to carry on. Say what has been done so far and what needs to be done next. The AI will only receive the first initial prompt that the user sent, along with this handoff summary. Name the file paths that matter, one short line each, with what each file is used for. Keep the summary to about three hundred words: it must come to an end, for a summary that runs on for ever leaves the space it was asked to free.",
+    "Write a handoff summary of this session. Another AI will carry on the work, and it will see only the first message the user sent and your summary, so everything else it needs must be in your text. Write plain text with no styling, under these headings.\nRequest: what the user wants now, including every later change, correction, constraint and preference; quote exact wording where it matters.\nDone: what is finished, and for each item whether it was checked and what the check showed.\nIn progress: what is half done and where it stands.\nFacts: the file paths that matter with what each is for, commands that work, names and values needed again, errors seen and their cause, and approaches that failed so they are not tried again.\nNext: the steps left, in order, beginning with the very next action, and any question still waiting on the user.\nState only what really happened and mark what is unverified. If an earlier handoff summary is above, carry over what still matters from it, for it will be removed. Do not repeat the first message. Keep it to about three hundred words and be sure to finish.",
+];
+const EARLIER_HANDOFF_PROMPTS_SHORT: [&str; 2] = [
+    "Write a very short handoff summary for AI consumption (no styling). The context window of the model is nearly full, so the whole summary must end within a few hundred words. Keep only what an AI needs to continue the work from this point: what is done, what is half done, and what to do next. Name the files that matter, one short line each. Do not repeat the conversation, do not review finished work, and do not add detail that is not needed to continue.",
+    "Write a very short handoff summary of this session in plain text. The context window is nearly full, so finish within one hundred and fifty words. Another AI will carry on from the first message of the user and your text alone. In this order: what the user wants now, with any later correction or constraint; where the work stands, saying what is unverified; the file paths and values needed, one short line each; the very next action. Carry over what still matters from an earlier handoff summary. Leave out everything else.",
+];
 
 fn adopt_new_prompts(cfg: &mut Config) {
-    if cfg.chat_compact_prompt == EARLIER_HANDOFF_PROMPT {
+    if EARLIER_HANDOFF_PROMPTS.contains(&cfg.chat_compact_prompt.as_str()) {
         cfg.chat_compact_prompt = default_handoff_prompt();
     }
-    if cfg.chat_compact_prompt_short == EARLIER_HANDOFF_PROMPT_SHORT {
+    if EARLIER_HANDOFF_PROMPTS_SHORT.contains(&cfg.chat_compact_prompt_short.as_str()) {
         cfg.chat_compact_prompt_short = default_handoff_prompt_short();
     }
 }
@@ -1823,6 +1829,14 @@ mod tests {
         assert_eq!(sanitize_chat_width(9000), GREATEST_CHAT_WIDTH);
     }
 
+    fn names_a_length(words: &str) -> bool {
+        let low = words.to_lowercase();
+        low.chars().any(|one| one.is_ascii_digit())
+            || ["hundred", "thousand", "fifty", "words", "tokens"]
+                .iter()
+                .any(|one| low.contains(one))
+    }
+
     // The Compaction section of the settings. A new set of settings requests the handoff
     // summary, by the share of the space, at 85 per cent, with the prompt of the program in
     // the text box, and with the timeline of the summarisations remaining beside the chat.
@@ -1838,9 +1852,12 @@ mod tests {
         // The prompt of the program is a text a model can be sent, and it is short enough to
         // fit the ceiling of the field.
         assert!(cfg.chat_compact_prompt.starts_with("Write a handoff summary"));
-        // The prompt of the program names a length, for a summary that never ends leaves the
-        // space it was asked to free.
-        assert!(cfg.chat_compact_prompt.contains("three hundred words"));
+        // The prompts of the program ask for brevity and name no figure: a model given one
+        // counts the words of its draft while it thinks, which costs the space being freed.
+        assert!(cfg.chat_compact_prompt.contains("Be brief"));
+        for words in [DEFAULT_HANDOFF_PROMPT, DEFAULT_HANDOFF_PROMPT_SHORT] {
+            assert!(!names_a_length(words), "{words}");
+        }
         assert!(cfg.chat_compact_prompt.chars().count() <= GREATEST_HANDOFF_PROMPT);
         // The second ask has a prompt of its own, and it leans towards a short summary rather
         // than a long one.
@@ -1858,7 +1875,7 @@ mod tests {
     #[test]
     fn an_untouched_handoff_prompt_follows_the_program() {
         let mut cfg = Config {
-            chat_compact_prompt: String::from(EARLIER_HANDOFF_PROMPT),
+            chat_compact_prompt: String::from(EARLIER_HANDOFF_PROMPTS[1]),
             chat_compact_prompt_short: String::from("my own short words"),
             ..Config::default()
         };

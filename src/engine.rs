@@ -8527,7 +8527,7 @@ fn stop_run(state: &Arc<Mutex<State>>, old: &mut Option<Server>) {
 // the server has already worked through, so it cannot simply be left out -- which is why the
 // request has to say out loud that there is nothing here to be called. A model that asks over
 // is answered by `summary_calls_answered` and asked again.
-pub const SUMMARY_GUARD: &str = "Do not call any tools. The tools are still proposed in this request only because the conversation above is full of them: nothing of it is to be worked on now. Answer in plain text, with the summary itself only, and keep it within three hundred words. Write the summary, never a call and never the marker of one. Do not speak of the summary, of the session, or of what you are about to do: the text you write is read by another model in place of the conversation.";
+pub const SUMMARY_GUARD: &str = "Do not call any tools. The tools are still proposed in this request only because the conversation above is full of them: nothing of it is to be worked on now. Answer in plain text, with the summary itself only, and keep it short: only what is needed to carry on, each thing said once, written straight out without drafting it first. Write the summary, never a call and never the marker of one. Do not speak of the summary, of the session, or of what you are about to do: the text you write is read by another model in place of the conversation.";
 
 // The request for a summary carries no ceiling of its own. A summary is the making of the
 // space and not the spending of it, so the model is given all of the space that is above
@@ -9280,7 +9280,7 @@ pub const FOLD_NOTE_CEILING: i64 = 900;
 // The ask of one fold. It is not the ask for the summary: what it writes is put into the
 // conversation again as one message of it, and only the last ask of a summarisation writes the
 // summary the chat keeps.
-pub const FOLD_REQUEST: &str = "The conversation above is the first part of a longer conversation, and it is too long to be sent whole. Write an account of THIS PART only, for another model that will not see it: what was asked for, what was done, what was decided, and the names, the files, the numbers and the places that came up in it. The part may itself hold an account of an earlier part, written the same way: keep what that account states. Write plain text and nothing else, never a call of a tool and never the marker of one, and keep it within three hundred words.";
+pub const FOLD_REQUEST: &str = "The conversation above is the first part of a longer conversation, and it is too long to be sent whole. Write an account of THIS PART only, for another model that will not see it: what was asked for, what was done, what was decided, and the names, the files, the numbers and the places that came up in it. The part may itself hold an account of an earlier part, written the same way: keep what that account states. Write plain text and nothing else, never a call of a tool and never the marker of one, and keep it short: one line for each thing that matters, nothing said twice, written straight out without drafting it first.";
 
 // The words before an account of a folded part, so that the model reading the summary ask
 // knows what it is looking at: an account of a part of its own conversation, and not a message
@@ -18008,7 +18008,7 @@ mod tests {
         assert!(last.contains("never a call and never the marker of one"));
         // The request names a length, for a summary that fills the window leaves the space it was
         // asked to free.
-        assert!(last.contains("three hundred words"));
+        assert!(last.contains("keep it short"));
         // The first message of the user is still the first message, for the server keeps the
         // work it did on that text.
         assert_eq!(items[0]["content"], json!("the first prompt"));
