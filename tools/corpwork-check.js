@@ -216,6 +216,14 @@ const REMOTE = process.env.AN_PAGE_URL || (process.env.AN_PAGE
       && box.querySelector('.wminus').textContent === '-1', 'only the edit should carry line counts');
     check(box.querySelectorAll('.wtoolmark').length === 2, 'legacy work duplicated executed tools');
 
+    // The message line beside the chat finds a message by the mark on its row.
+    for (const way of [CHAT, PLAIN]) {
+      look(state(talk, way));
+      check(talk.filter(one => one.role === 'You')
+        .every(one => box.querySelector('[data-mid="' + one.id + '"]')),
+        'a message of the user has no row the message line can find');
+    }
+
     look(state(talk, PLAIN));
     check(cards(box).length === 0 && box.querySelector('.think'), 'plain mode lost its thinking panel');
     look(state(talk, CHAT));

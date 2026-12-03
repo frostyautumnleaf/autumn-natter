@@ -670,6 +670,8 @@ function workingSingleNode(parent, key, message, index) {
   if (!node) {
     node = make('div', 'turn');
     node.dataset.viewKey = key;
+    // The lines beside the chat find the row of a message by this.
+    node.dataset.mid = message.id;
     if (message.id === 'live') { fillLive(node, message); }
     else { fill(node, message); }
     claimFlyTurn(node, message.role === 'You' ? message : null);
@@ -782,6 +784,7 @@ function corporateWorkRows(body, messages, state) {
     let node = old.get(key);
     old.delete(key);
     if (!node) { node = make('div', 'turn'); }
+    node.dataset.mid = message.id;
     const stamp = JSON.stringify([roleStamp(message), message.role === 'Summary'
       && handoffOf(message.id)]);
     if (node._workingStamp !== stamp) {

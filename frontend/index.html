@@ -4440,7 +4440,7 @@ body.glass .menu, body.glass .sheet { background: rgba(40,52,67,.72); border-rad
   </div>
 </div>
 <script src="markdown.js?v=1"></script>
-<script src="corporate.js?v=15"></script>
+<script src="corporate.js?v=16"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=8"></script>
 <script>'use strict';
@@ -11465,6 +11465,9 @@ var PLACING = 16;
 function gotoPlace(node) {
   if (!node || !el.thread) { return; }
   stick = false;
+  // A row inside a block of work that is shut has no place until the block is open.
+  var shut = node.closest('.work-turn.shut');
+  if (shut) { shut.querySelector('.work-turn-head').click(); }
   var last = null;
   var looks = 5;
   var stand = function () {
