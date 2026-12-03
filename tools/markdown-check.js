@@ -490,6 +490,34 @@ const PAGE = process.env.AN_PAGE
         say('the answer ' + s + ' ended with the markers of a link on the page');
       }
     }
+    // Emphasis, nested items, boxes of tasks, footnotes and mathematics.
+    chatting.bold = true;
+    var rich = said(blocks('*one* ***two*** ~~three~~ *.rs and *.txt, $5 and $10\n\n'
+      + '- a\n  - b\n- [ ] c\n- [x] d\n\n'
+      + 'See[^1] and $x^2$.\n\n$$\n\\frac{1}{2}\n$$\n\n[^1]: The note.'));
+    var texts = function (pick) {
+      return Array.from(rich.querySelectorAll(pick), function (one) { return one.textContent; })
+        .join(',');
+    };
+    if (texts('em') !== 'one,two' || texts('strong') !== 'two' || texts('del') !== 'three') {
+      say('the emphasis is wrong: ' + [texts('em'), texts('strong'), texts('del')].join(' / '));
+    }
+    if (texts('.body').indexOf('*.rs and *.txt, $5 and $10') < 0) {
+      say('markers that are text were taken: ' + texts('.body'));
+    }
+    if (texts('.marks li .marks li') !== 'b') { say('the item further in is not nested'); }
+    if (texts('li.task') !== 'c,d' || texts('li.done') !== 'd'
+        || rich.querySelectorAll('.taskbox').length !== 2) {
+      say('the boxes of the tasks are wrong');
+    }
+    if (texts('sup.fnref') !== '1' || texts('.fnote') !== '1The note.') {
+      say('the footnote is wrong: ' + texts('.fnote'));
+    }
+    if (rich.querySelectorAll('math').length !== 2 || !rich.querySelector('math msup')
+        || !rich.querySelector('.mathblock math mfrac')) {
+      say('the mathematics was not set');
+    }
+
     return found;
   });
   await browser.close();
