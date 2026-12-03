@@ -18670,6 +18670,59 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
     }
 
+    // A tool without words of its own is headed by its bare name, as "view tasks" was. Every
+    // tool the program can offer is headed here, while it runs and once it returned.
+    #[test]
+    fn every_tool_offered_has_a_heading_while_it_runs_and_after() {
+        let switches = store::ToolSwitches {
+            commands: true,
+            files: true,
+            picture: true,
+            hand_out: true,
+            display: true,
+            ask: true,
+            suggest: true,
+            steps: true,
+            infographics: true,
+            tasks: true,
+            summarise: true,
+            browser_use: true,
+            computer_use: true,
+            ..Default::default()
+        };
+        let all = offered_with_goal(
+            false, true, true, true, true, tools::Access::default(), &[], &switches, true, true,
+        )
+        .expect("tools are offered");
+        let names: Vec<String> = all
+            .as_array()
+            .expect("a list")
+            .iter()
+            .filter_map(|one| one["function"]["name"].as_str().map(String::from))
+            .collect();
+        assert!(names.len() > 40, "{names:?}");
+        for name in names.iter().map(String::as_str).chain(["mcp__book_shop__search_books"]) {
+            let args = json!({ "action": "screenshot", "command": "git status", "path": "a.txt" });
+            let mut block = corporate::block_for(name, "1", &args);
+            let running = block.head.clone();
+            corporate::settle(&mut block);
+            let done = block.head.clone();
+            let bare = name.replace('_', " ");
+            for head in [&running, &done] {
+                assert!(!head.starts_with(&bare), "{name} is headed by its name: {head}");
+                assert!(head.starts_with(char::is_uppercase), "{name}: {head}");
+                assert!(!head.starts_with("Work"), "{name}: {head}");
+            }
+            let waiting = corporate::streaming_block(name, "1", "c", "", "");
+            assert!(!waiting.head.starts_with(&bare), "{name} streams as {}", waiting.head);
+        }
+        let mut viewed = corporate::block_for(tasks::VIEW_ALL_NAME, "1", &json!({}));
+        assert_eq!(viewed.head, "Viewing tasks");
+        corporate::settle(&mut viewed);
+        assert_eq!(viewed.head, "Viewed tasks");
+        assert_eq!(corporate::head_after(&[viewed]), "Viewed tasks");
+    }
+
     // The page draws no line of state, so a chat that could not be written says so in itself.
     #[test]
     fn a_problem_of_writing_is_said_in_the_chat() {

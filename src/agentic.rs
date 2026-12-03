@@ -95,12 +95,41 @@ pub fn is_tool(name: &str) -> bool {
     is_browser(name) || name == COMPUTER_NAME
 }
 
+/// What an action on the computer is doing, and what it did. Nothing for arguments that name no
+/// action yet.
+pub fn computer_words(arguments: &Value) -> Option<(String, String)> {
+    use actions::Action;
+    let made = actions::parse_actions(arguments).ok()?;
+    let one = |doing: &str, done: &str| (String::from(doing), String::from(done));
+    let (mut doing, mut done) = match made.first()? {
+        Action::Screenshot { .. } => one("Looking at the screen", "Looked at the screen"),
+        Action::Cursor => one("Checking the pointer", "Checked the pointer"),
+        Action::Zoom { .. } => one("Looking closer at the screen", "Looked closer at the screen"),
+        Action::Click { count: 2, .. } => one("Double-clicking", "Double-clicked"),
+        Action::Click { count: 3, .. } => one("Triple-clicking", "Triple-clicked"),
+        Action::Click { button: "right", .. } => one("Right-clicking", "Right-clicked"),
+        Action::Click { .. } => one("Clicking", "Clicked"),
+        Action::Move { .. } => one("Moving the pointer", "Moved the pointer"),
+        Action::Drag { .. } => one("Dragging", "Dragged"),
+        Action::Scroll { .. } => one("Scrolling", "Scrolled"),
+        Action::Type { .. } => one("Typing", "Typed"),
+        Action::Key { .. } => one("Pressing a key", "Pressed a key"),
+        Action::Wait { .. } => one("Waiting", "Waited"),
+        Action::OpenApp { name } => (format!("Opening {name}"), format!("Opened {name}")),
+    };
+    if made.len() > 1 {
+        let more = format!(" (+{} more)", made.len() - 1);
+        doing.push_str(&more);
+        done.push_str(&more);
+    }
+    Some((doing, done))
+}
+
 pub fn live_words(name: &str, raw: &str) -> String {
     let parsed: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
     if name == COMPUTER_NAME && parsed.is_object() {
-        if let Ok(actions) = computer::parse(raw) {
-            let _ = actions;
-            return actions::status_text(&parsed);
+        if let Some((doing, _)) = computer_words(&parsed) {
+            return doing;
         }
     }
     let action = parsed

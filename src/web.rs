@@ -48,11 +48,15 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
     if block.reading && block.done && (!active || saved.is_none()) {
         corporate::finish_reads(std::slice::from_mut(&mut block));
     }
-    // A command is said in words from all of it, so that a chat saved before it was reads the
-    // same as one of now.
-    if m.tool_name == crate::tools::TOOL_NAME && !m.cancelled && !block.reading {
-        if let Some(head) = corporate::command_head(&m.tool_args, block.done) {
-            block.head = head;
+    // The header is worded from the call itself, so that a chat saved before a tool had its words
+    // reads the same as one of now.
+    if !m.cancelled && !block.reading {
+        if let Ok(args) = serde_json::from_str::<Value>(&m.tool_args) {
+            let mut worded = corporate::block_for(&m.tool_name, &m.id, &args);
+            if block.done {
+                corporate::settle(&mut worded);
+            }
+            block.head = worded.head;
         }
     }
     block

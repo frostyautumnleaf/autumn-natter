@@ -5,6 +5,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::command_words;
+use crate::tasks;
+use crate::rag;
+use crate::planning;
+use crate::mcp;
+use crate::infographic;
+use crate::askuser;
 use crate::display;
 use crate::download;
 use crate::editfile;
@@ -124,25 +130,116 @@ pub fn live_head_from_text(text: &str) -> String {
 // The header of the one block of an answer that came to its end with nothing of the work in it.
 pub const DONE: &str = "Done";
 
+// What every tool of the program is doing, did, is doing time after time and did time after
+// time. A tool added to the program takes its row here: a check goes over all that are offered.
+fn tool_words(name: &str) -> Option<[&'static str; 4]> {
+    Some(match name {
+        tools::TOOL_NAME => ["Running", "Ran", "Running commands", "Ran commands"],
+        editfile::EDIT_NAME => ["Editing file", "Edited a file", "Editing files", "Edited files"],
+        editfile::CREATE_NAME => ["Creating file", "Created a file", "Creating files", "Created files"],
+        search::NAME => ["Searching the web", "Searched the web", "Searching the web", "Searched the web"],
+        rag::NAME => ["Searching the sources", "Searched the sources", "Searching the sources", "Searched the sources"],
+        display::NAME => ["Showing files", "Showed files", "Showing files", "Showed files"],
+        download::NAME => ["Offering files", "Offered files", "Offering files", "Offered files"],
+        suggest::NAME => ["Offering a next step", "Offered a next step", "Offering next steps", "Offered next steps"],
+        steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
+        viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
+        summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
+        goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
+        goal::COMPLETE_NAME => ["Checking goal completion", "Verified goal completion", "Checking goal completion", "Verified goal completion"],
+        goal::PAUSE_NAME => ["Waiting for user input", "Paused for user input", "Waiting for user input", "Paused for user input"],
+        askuser::NAME => ["Asking you a question", "Asked you a question", "Asking you questions", "Asked you questions"],
+        planning::ASK_NAME => ["Asking about the plan", "Asked about the plan", "Asking about the plan", "Asked about the plan"],
+        planning::INIT_NAME => ["Writing the plan", "Wrote the plan", "Writing the plan", "Wrote the plan"],
+        planning::EDIT_NAME => ["Updating the plan", "Updated the plan", "Updating the plan", "Updated the plan"],
+        planning::READ_NAME => ["Reading the plan", "Read the plan", "Reading the plan", "Read the plan"],
+        planning::END_NAME => ["Finishing the plan", "Finished the plan", "Finishing the plan", "Finished the plan"],
+        tasks::CREATE_NAME => ["Creating a task", "Created a task", "Creating tasks", "Created tasks"],
+        tasks::VIEW_ALL_NAME => ["Viewing tasks", "Viewed tasks", "Viewing tasks", "Viewed tasks"],
+        tasks::VIEW_ONE_NAME => ["Viewing a task", "Viewed a task", "Viewing tasks", "Viewed tasks"],
+        tasks::EDIT_NAME => ["Editing a task", "Edited a task", "Editing tasks", "Edited tasks"],
+        tasks::APPEND_NAME => ["Adding to a task", "Added to a task", "Adding to tasks", "Added to tasks"],
+        tasks::COMPLETE_NAME => ["Completing a task", "Completed a task", "Completing tasks", "Completed tasks"],
+        tasks::CANCEL_NAME => ["Cancelling a task", "Cancelled a task", "Cancelling tasks", "Cancelled tasks"],
+        tasks::DELETE_NAME => ["Deleting a task", "Deleted a task", "Deleting tasks", "Deleted tasks"],
+        infographic::PROJECT_NAME => ["Setting up the composition", "Set up the composition", "Setting up the composition", "Set up the composition"],
+        infographic::LAYER_NAME => ["Editing a layer", "Edited a layer", "Editing layers", "Edited layers"],
+        infographic::CUTOUT_NAME => ["Cutting out an image", "Cut out an image", "Cutting out images", "Cut out images"],
+        infographic::CHECK_NAME => ["Checking the composition", "Checked the composition", "Checking the composition", "Checked the composition"],
+        infographic::RENDER_NAME => ["Rendering the composition", "Rendered the composition", "Rendering the composition", "Rendered the composition"],
+        "browser_navigate" => ["Opening a page", "Opened a page", "Opening pages", "Opened pages"],
+        "browser_snapshot" => ["Reading the page", "Read the page", "Reading the page", "Read the page"],
+        "browser_find" => ["Finding page content", "Found page content", "Finding page content", "Found page content"],
+        "browser_click" => ["Clicking the page", "Clicked the page", "Clicking the page", "Clicked the page"],
+        "browser_move_mouse" => ["Moving over the page", "Moved over the page", "Moving over the page", "Moved over the page"],
+        "browser_drag" => ["Dragging on the page", "Dragged on the page", "Dragging on the page", "Dragged on the page"],
+        "browser_type" => ["Filling a page field", "Filled a page field", "Filling page fields", "Filled page fields"],
+        "browser_select" => ["Changing a page option", "Changed a page option", "Changing page options", "Changed page options"],
+        "browser_scroll" => ["Scrolling the page", "Scrolled the page", "Scrolling the page", "Scrolled the page"],
+        "browser_press_key" => ["Pressing a page key", "Pressed a page key", "Pressing page keys", "Pressed page keys"],
+        "browser_evaluate" => ["Running page JavaScript", "Ran page JavaScript", "Running page JavaScript", "Ran page JavaScript"],
+        "browser_screenshot" => ["Taking a browser screenshot", "Took a browser screenshot", "Taking browser screenshots", "Took browser screenshots"],
+        "browser_history" => ["Looking through browser history", "Looked through browser history", "Looking through browser history", "Looked through browser history"],
+        "browser_tabs" => ["Managing browser tabs", "Managed browser tabs", "Managing browser tabs", "Managed browser tabs"],
+        "browser_read_file" => ["Reading a workspace file", "Read a workspace file", "Reading workspace files", "Read workspace files"],
+        "browser_edit_file" => ["Editing a workspace file", "Edited a workspace file", "Editing workspace files", "Edited workspace files"],
+        crate::agentic::COMPUTER_NAME => ["Using the computer", "Used the computer", "Using the computer", "Used the computer"],
+        NAME => ["Writing the short", "Wrote the short", "Writing the short", "Wrote the short"],
+        FINISH_NAME => ["Finishing the answer", "Finished the answer", "Finishing the answer", "Finished the answer"],
+        _ => return None,
+    })
+}
+
 // The text of what a call is, while it runs. The corporate header uses these, and so does the
 // short block of the call.
 fn doing_word(name: &str) -> &'static str {
-    match name {
-        tools::TOOL_NAME => "Running",
-        editfile::EDIT_NAME => "Editing file",
-        editfile::CREATE_NAME => "Creating file",
-        search::NAME => "Searching the web",
-        display::NAME => "Reading the screen",
-        suggest::NAME => "Offering a next step",
-        steps::NAME => "Writing the steps",
-        download::NAME => "Offering files",
-        viewimage::NAME | viewimage::ONE_NAME => "Looking at a picture",
-        summarise::NAME => "Summarising the conversation",
-        goal::CRITERIA_NAME => "Setting acceptance criteria",
-        goal::COMPLETE_NAME => "Checking goal completion",
-        goal::PAUSE_NAME => "Waiting for user input",
-        NAME => "Writing the short",
-        _ => WORKING,
+    tool_words(name).map_or(WORKING, |words| words[0])
+}
+
+// The same text once the call returned. A search that returned is not 'Searching the web'.
+fn done_word(name: &str) -> &'static str {
+    tool_words(name).map_or("Worked", |words| words[1])
+}
+
+// The plural text of a run that is still going on.
+fn doing_plural(name: &str) -> &'static str {
+    tool_words(name).map_or("Working", |words| words[2])
+}
+
+// The same text in the plural, for several calls of one tool made one after another are in a
+// block of their own whose header reports what the answer did, and not what one call did.
+fn done_plural(name: &str) -> &'static str {
+    tool_words(name).map_or("Worked", |words| words[3])
+}
+
+// True when a name has words of its own: a tool of the program, or one of a server of the user.
+fn known(name: &str) -> bool {
+    tool_words(name).is_some() || mcp::is_tool(name)
+}
+
+// A header of a call whose words depend on what it was called with: a command, an action on the
+// computer, or a tool of a server of the user.
+fn own_words(name: &str, args: &Value) -> Option<(String, String)> {
+    if name == tools::TOOL_NAME {
+        let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+        return command_words::describe(command).map(|said| (said.doing, said.done));
+    }
+    if name == crate::agentic::COMPUTER_NAME {
+        return crate::agentic::computer_words(args);
+    }
+    let (server, tool) = mcp::split_tool(name)?;
+    let said = format!("{} on {}", tool.replace('_', " "), server.replace('_', " "));
+    Some((format!("Calling {said}"), format!("Called {said}")))
+}
+
+// A word of a header and what it is about. What starts with a colon stands against the word.
+fn headed(word: &str, what: &str) -> String {
+    if what.is_empty() {
+        String::from(word)
+    } else if what.starts_with(':') {
+        format!("{word}{what}")
+    } else {
+        format!("{word} {what}")
     }
 }
 
@@ -230,90 +327,6 @@ pub fn finish_reads(blocks: &mut [WorkBlock]) -> bool {
     changed
 }
 
-// The same text once the call returned. A search that returned is not 'Searching the web'.
-fn done_word(name: &str) -> &'static str {
-    match name {
-        tools::TOOL_NAME => "Ran",
-        editfile::EDIT_NAME => "Edited a file",
-        editfile::CREATE_NAME => "Created a file",
-        search::NAME => "Searched the web",
-        display::NAME => "Read the screen",
-        suggest::NAME => "Offered a next step",
-        steps::NAME => "Wrote the steps",
-        download::NAME => "Offered files",
-        viewimage::NAME | viewimage::ONE_NAME => "Viewed image",
-        summarise::NAME => "Summarised the conversation",
-        goal::CRITERIA_NAME => "Set acceptance criteria",
-        goal::COMPLETE_NAME => "Verified goal completion",
-        goal::PAUSE_NAME => "Paused for user input",
-        NAME => "Wrote the short",
-        _ => "Worked",
-    }
-}
-
-// The same text in the plural, for several calls of one tool made one after another are in a
-// block of their own whose header reports what the answer did, and not what one call did.
-fn done_plural(name: &str) -> &'static str {
-    match name {
-        tools::TOOL_NAME => "Ran commands",
-        editfile::EDIT_NAME => "Edited files",
-        editfile::CREATE_NAME => "Created files",
-        search::NAME => "Searched the web",
-        display::NAME => "Read the screen",
-        suggest::NAME => "Offered next steps",
-        steps::NAME => "Wrote the steps",
-        download::NAME => "Offered files",
-        viewimage::NAME | viewimage::ONE_NAME => "Viewed images",
-        summarise::NAME => "Summarised the conversation",
-        NAME => "Wrote the short",
-        _ => "Worked",
-    }
-}
-
-// The plural text of a run that is still going on.
-fn doing_plural(name: &str) -> &'static str {
-    match name {
-        tools::TOOL_NAME => "Running commands",
-        editfile::EDIT_NAME => "Editing files",
-        editfile::CREATE_NAME => "Creating files",
-        search::NAME => "Searching the web",
-        display::NAME => "Reading the screen",
-        suggest::NAME => "Offering next steps",
-        steps::NAME => "Writing the steps",
-        download::NAME => "Offering files",
-        viewimage::NAME | viewimage::ONE_NAME => "Looking at pictures",
-        summarise::NAME => "Summarising the conversation",
-        goal::CRITERIA_NAME => "Setting acceptance criteria",
-        goal::COMPLETE_NAME => "Checking goal completion",
-        goal::PAUSE_NAME => "Waiting for user input",
-        NAME => "Writing the short",
-        _ => "Working",
-    }
-}
-
-// True when a name is a known program tool or a legacy corporate marker.
-fn known(name: &str) -> bool {
-    matches!(
-        name,
-        tools::TOOL_NAME
-            | editfile::EDIT_NAME
-            | editfile::CREATE_NAME
-            | search::NAME
-            | display::NAME
-            | suggest::NAME
-            | steps::NAME
-            | download::NAME
-            | viewimage::NAME
-            | viewimage::ONE_NAME
-            | summarise::NAME
-            | goal::CRITERIA_NAME
-            | goal::COMPLETE_NAME
-            | goal::PAUSE_NAME
-            | NAME
-            | FINISH_NAME
-    )
-}
-
 // The header of the one block for a call that is going on. A command carries the command, so
 // far as it has been written, for a user who watches a long command wants to see which one it
 // is.
@@ -331,31 +344,10 @@ pub fn head_of(name: &str, args: &Value) -> String {
             return reading_head(&files, false);
         }
     }
-    if let Some(said) = said_of(name, args) {
-        return one_line(said.doing);
+    if let Some((doing, _)) = own_words(name, args) {
+        return one_line(doing);
     }
-    let word = doing_word(name);
-    let what = short_of(name, args);
-    if what.is_empty() {
-        String::from(word)
-    } else {
-        format!("{} {}", word, what)
-    }
-}
-
-// The header of a saved run of a command, from the arguments it was called with.
-pub fn command_head(arguments: &str, done: bool) -> Option<String> {
-    let args: Value = serde_json::from_str(arguments).ok()?;
-    let said = said_of(tools::TOOL_NAME, &args)?;
-    Some(one_line(if done { said.done } else { said.doing }))
-}
-
-// A command of the terminal in words, read from all of it.
-fn said_of(name: &str, args: &Value) -> Option<command_words::Said> {
-    if name != tools::TOOL_NAME {
-        return None;
-    }
-    command_words::describe(args.get("command").and_then(Value::as_str).unwrap_or_default())
+    headed(doing_word(name), &short_of(name, args))
 }
 
 // The summary of a call: what it works on, in a few words. Nothing returns for a call that
@@ -373,7 +365,19 @@ fn short_of(name: &str, args: &Value) -> String {
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
         viewimage::NAME | viewimage::ONE_NAME | display::NAME => text("path"),
+        rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
+        tasks::CREATE_NAME => after_colon(one_line(text("name"))),
+        "browser_navigate" => after_colon(one_line(text("url"))),
+        "browser_read_file" | "browser_edit_file" => after_colon(text("path")),
         _ => String::new(),
+    }
+}
+
+fn after_colon(what: String) -> String {
+    if what.is_empty() {
+        what
+    } else {
+        format!(": {what}")
     }
 }
 
@@ -396,27 +400,21 @@ pub fn block_for(name: &str, id: &str, args: &Value) -> WorkBlock {
     let read_files = (name == tools::TOOL_NAME)
         .then(|| cat_files(&command))
         .flatten();
-    let said = said_of(name, args).filter(|_| read_files.is_none());
-    let head = if let Some(said) = &said {
-        one_line(said.doing.clone())
+    let said = own_words(name, args).filter(|_| read_files.is_none());
+    let head = if let Some((doing, _)) = &said {
+        one_line(doing.clone())
     } else if known(name) {
         if let Some(files) = &read_files {
             reading_head(files, false)
         } else {
-            let word = doing_word(name);
-            let what = short_of(name, args);
-            if what.is_empty() {
-                String::from(word)
-            } else {
-                format!("{} {}", word, what)
-            }
+            headed(doing_word(name), &short_of(name, args))
         }
     } else {
         name.replace('_', " ")
     };
     WorkBlock {
         head,
-        done_head: said.map(|said| one_line(said.done)).unwrap_or_default(),
+        done_head: said.map(|(_, done)| one_line(done)).unwrap_or_default(),
         lines: Vec::new(),
         tool: String::from(name),
         id: String::from(id),
@@ -449,39 +447,46 @@ pub fn streaming_block(
     let read_files = (name == tools::TOOL_NAME)
         .then(|| cat_files(command))
         .flatten();
-    let what = if name == tools::TOOL_NAME {
-        command
-    } else {
-        target
+    // What the call is about, as far as the stream has told it. Only some tools name it in
+    // their header.
+    let what = match name {
+        tools::TOOL_NAME => command,
+        editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
+        | suggest::NAME | steps::NAME | download::NAME | viewimage::NAME
+        | viewimage::ONE_NAME | askuser::NAME => target,
+        _ => "",
     }
     .trim();
-    let said = (name == tools::TOOL_NAME && read_files.is_none())
-        .then(|| command_words::describe(command))
-        .flatten();
-    let head = if let Some(said) = &said {
-        one_line(said.doing.clone())
+    let args = if name == tools::TOOL_NAME {
+        serde_json::json!({ "command": command })
+    } else {
+        Value::Null
+    };
+    let said = own_words(name, &args).filter(|_| read_files.is_none());
+    let head = if crate::agentic::is_tool(name) && !command.trim().is_empty() {
+        // The words of a tool of the browser or the computer are made as the call is read.
+        one_line(String::from(command.trim()))
+    } else if let Some((doing, _)) = &said {
+        one_line(doing.clone())
     } else if known(name) {
         if let Some(files) = &read_files {
             reading_head(files, false)
+        } else if what.is_empty() {
+            String::from(doing_word(name))
         } else {
-            let doing = doing_word(name);
-            if what.is_empty() {
-                String::from(doing)
-            } else {
-                format!("{} {}", doing, one_line(String::from(what)))
-            }
+            headed(doing_word(name), &one_line(String::from(what)))
         }
     } else {
         let doing = name.replace('_', " ");
-        if what.is_empty() {
-            doing
-        } else {
-            format!("{} {}", doing, one_line(String::from(what)))
-        }
+        headed(&doing, &one_line(String::from(command.trim())))
     };
     WorkBlock {
         head,
-        done_head: said.map(|said| one_line(said.done)).unwrap_or_default(),
+        done_head: if name == tools::TOOL_NAME {
+            said.map(|(_, done)| one_line(done)).unwrap_or_default()
+        } else {
+            String::new()
+        },
         tool: String::from(name),
         id: String::from(id),
         call_id: String::from(call_id),
@@ -754,6 +759,8 @@ fn action_summary(action: &ActionCounts) -> String {
         } else {
             format!("Ran {} commands", total)
         }
+    } else if mcp::is_tool(&action.tool) {
+        own_words(&action.tool, &Value::Null).map_or_else(String::new, |(_, done)| done)
     } else if viewimage::is_look(&action.tool) {
         if action.images.max(action.succeeded) > 1 {
             String::from("Viewed images")
