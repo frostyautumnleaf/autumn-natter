@@ -1146,7 +1146,7 @@ pub const COLOUR_MARKS: [(&str, &str); 4] = [
 // conversation, and they go away with the switch.
 pub fn colour_words() -> String {
     String::from(
-        "You may put colour on a few words of your answer. Write the text between a marker that opens a colour and the marker that closes it, for example <green>done</green>. The four colours are green, light_green, red and light_red, and the closing marker is the opening marker with a slash in it, so </green> closes the green. The program paints that text for the user and strips the markers from the conversation it reads back to you. Use colour on a few words only: a result that is good or bad, a number that decides something, or an item the user must not miss. Do not colour a whole sentence or a whole answer, do not put one colour inside another, do not write the markers inside a block of code, and do not speak of the colours in your answer.",
+        "You may put colour on a few words of your answer. This is a standing note about how answers are shown, not a request and not a task: do not reply to it or reason about it, only answer what the user asks. Write the text between a marker that opens a colour and the marker that closes it, for example <green>done</green>. The four colours are green, light_green, red and light_red, and the closing marker is the opening marker with a slash in it, so </green> closes the green. The program paints that text for the user and strips the markers from the conversation it reads back to you. Use colour on a few words only: a result that is good or bad, a number that decides something, or an item the user must not miss. Do not colour a whole sentence or a whole answer, do not put one colour inside another, do not write the markers inside a block of code, and do not speak of the colours in your answer.",
     )
 }
 
@@ -3647,98 +3647,64 @@ impl State {
         let Some(chat) = self.chat_of(chat_id) else {
             return json!([]);
         };
+        // Everything the program has to say goes in this one message. Strata keeps only the
+        // first message as the system's and reads each later one as words of the user, and
+        // some chat templates take no more than one. What holds for the whole conversation
+        // stands first and what can change on the way stands last, so the server keeps as much
+        // of its work on the header as it can.
+        let mut header: Vec<String> = Vec::new();
+        // The day and the clock first: the model reads them before it reads how to write.
         if let Some(line) = date_message(&self.cfg, began_of(chat)) {
-            out.push(line);
+            header.extend(line["content"].as_str().map(str::to_string));
         }
         // The text the user remains the chat on: the flagged pre-written prompts and the text
-        // of their own, in one message of the role `system`. The line of the day keeps the
-        // first place, for the model reads the clock before it reads how it is to write. The
-        // message is left out when the user wrote nothing and flagged nothing.
-        let words = self.system_words();
-        if !words.is_empty() {
-            out.push(json!({
-                "role": "system",
-                "content": words,
-            }));
-        }
-        // The text of the corporate display, beside the text of the program. The mode hides the
-        // thoughts and the call blocks, so the model has to know that the short it writes is
-        // the only account of its work the user reads. The text go away with the mode.
+        // of their own.
+        header.push(self.system_words());
+        // How the answers are shown. The corporate display hides the thoughts and the call
+        // blocks, so the model has to know that its short text is the only account of its
+        // work. The page paints the colours, and the markers go out of the conversation with
+        // the answers, so the model has to know what it writes into.
         if self.corporate_on_in(chat_id) {
-            out.push(json!({
-                "role": "system",
-                "content": corporate::system_prompt(),
-            }));
+            header.push(corporate::system_prompt().to_string());
         }
-        // The text of the colours the model may put on its text, beside the text of the
-        // program. The page paints them, and the markers go out of the conversation with the
-        // answers, so the model has to know what it writes into. The text go away with the
-        // switch.
         if self.cfg.chat_colour_text {
-            out.push(json!({
-                "role": "system",
-                "content": colour_words(),
-            }));
+            header.push(colour_words());
         }
         // While compaction is on, the program manages the context for the model.
         if self.compaction_on() {
-            out.push(json!({
-                "role": "system",
-                "content": compaction_words(),
-            }));
+            header.push(compaction_words());
         }
-        // The prompt of planning mode, beside the text of the program. It is sent for every ask
-        // of a planning chat, and it is removed with the mode: the chat that works from the
-        // plan is asked with none of it, and with no word of the two tools of planning either.
-        if chat.meta.planning {
-            out.push(json!({
-                "role": "system",
-                "content": planning::system_prompt(&chat.meta.plan_file),
-            }));
-        }
-        // An active goal is independent of the visible transcript, so this instruction is
-        // injected on every request. It survives the messages a handoff summary replaces.
-        if let Some(goal) = chat.meta.goal.as_deref() {
-            out.push(json!({
-                "role": "system",
-                "content": crate::goal::system_prompt(
-                    goal,
-                    &chat.meta.goal_criteria,
-                    chat.meta.goal_paused,
-                ),
-            }));
-        }
-        // The text of the tasks suite, beside the text of the program. The eight tools are
-        // proposed only while the line of the badge is on, and the rule the suite exists for -
-        // that the list of tasks is read before an answer ends - is worth nothing unless the
-        // model is informed of it. The text go away with the line.
+        // The tools of the chat, each with the text it cannot be used well without, and only
+        // while its line of the badge is on. The list of tasks is to be read before an answer
+        // ends. The whole vocabulary of a composition is here rather than in the tool
+        // descriptions.
         if chat.meta.tools.tasks {
-            out.push(json!({
-                "role": "system",
-                "content": tasks::system_prompt(),
-            }));
+            header.push(tasks::system_prompt().to_string());
         }
-        // The text of the composition suite, beside the text of the program. The five tools are
-        // proposed only while the line of the badge is on, and the whole vocabulary of a
-        // composition - the canvases, the colour sets, the layer kinds, the style fields, the
-        // motions, the keyframe properties, the effects - is in that text rather than in the tool
-        // descriptions. The text go away with the line.
         if chat.meta.tools.infographics {
-            out.push(json!({
-                "role": "system",
-                "content": infographic::system_prompt(),
-            }));
+            header.push(infographic::system_prompt().to_string());
         }
-        // The text of the sources, beside the text of the program. The tool of the sources is
-        // proposed only while the badge of retrieval is on, and a model that is never told the
-        // folder exists does not think to search it. The account of what is in the folder is part
-        // of the text, so a chat with an empty folder does not spend a turn on searches that
-        // cannot answer. The text go away with the badge.
+        // A model never told the folder of sources exists does not think to search it. What is
+        // in the folder is part of the text, so an empty one costs no searches.
         if chat.meta.rag_enabled {
-            out.push(json!({
-                "role": "system",
-                "content": self.rag_words_for(chat),
-            }));
+            header.push(self.rag_words_for(chat).to_string());
+        }
+        // What the model is working on comes last, as the nearest to the talk. Planning mode
+        // is sent with every ask of a planning chat and removed with the mode.
+        if chat.meta.planning {
+            header.push(planning::system_prompt(&chat.meta.plan_file).to_string());
+        }
+        // An active goal is independent of the visible transcript, so it is injected on every
+        // request. It survives the messages a handoff summary replaces.
+        if let Some(goal) = chat.meta.goal.as_deref() {
+            header.push(
+                crate::goal::system_prompt(goal, &chat.meta.goal_criteria, chat.meta.goal_paused)
+                    .to_string(),
+            );
+        }
+        header.retain(|words| !words.trim().is_empty());
+        if !header.is_empty() {
+            out.push(json!({ "role": "system", "content": header.join("\n\n") }));
         }
         let vision_on = self.pictures_can_go_in(chat_id);
         // The records of the attachments of this chat are in a directory of its own space,
@@ -14874,13 +14840,25 @@ mod tests {
         let engine = Engine::start(Config::default());
         open_a_chat(&engine);
         let mut state = engine.state.lock().unwrap();
-        let guidance = json!({ "role": "system", "content": compaction_words() });
+        let guidance = compaction_words();
+        let held = |history: &Value| {
+            history.as_array().unwrap().iter()
+                .map(|m| m["content"].as_str().unwrap_or_default().matches(&guidance).count())
+                .sum::<usize>()
+        };
+        assert_eq!(held(&state.build_history()), 1);
+        // Whatever the program has to say, it says it in one message.
+        state.cfg.chat_system_prompt = String::from("Answer in short sentences.");
         let history = state.build_history();
         let messages = history.as_array().unwrap();
-        assert_eq!(messages.iter().filter(|m| **m == guidance).count(), 1);
+        assert_eq!(messages.iter().filter(|m| m["role"] == "system").count(), 1);
+        let said = messages[0]["content"].as_str().unwrap();
+        let place = |words: &str| said.find(words).unwrap_or_else(|| panic!("missing: {words}"));
+        assert!(place("Answer in short sentences.") < place(&colour_words()));
+        assert!(place(&colour_words()) < place(&guidance));
 
         state.cfg.chat_compaction = String::from(config::COMPACTION_OFF);
-        assert!(!state.build_history().as_array().unwrap().contains(&guidance));
+        assert_eq!(held(&state.build_history()), 0);
     }
 
     // The user works in one chat with the tools on and a level of thinking picked, and opens a
@@ -15786,10 +15764,11 @@ mod tests {
                 .expect("a list of the conversation")
                 .iter()
                 .filter(|message| {
-                    message["content"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .starts_with("You may put colour on a few words")
+                    message["role"] == "system"
+                        && message["content"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("You may put colour on a few words")
                 })
                 .count();
             assert_eq!(told, 1);
@@ -15816,10 +15795,11 @@ mod tests {
                 .expect("a list of the conversation")
                 .iter()
                 .filter(|message| {
-                    message["content"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .starts_with("You may put colour on a few words")
+                    message["role"] == "system"
+                        && message["content"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .contains("You may put colour on a few words")
                 })
                 .count();
             assert_eq!(told, 0);
@@ -19160,22 +19140,14 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         add_message(state, "You", "the third prompt");
     }
 
-    // The conversation without the lines of the day and the clock time, so a test about another rule
-    // counts only the text of the user and the model.
+    // The conversation without the program's message at its header, so a test about another
+    // rule counts only the text of the user and the model.
     fn undated(history: &Value) -> Vec<Value> {
-        let context_guidance = compaction_words();
         history
             .as_array()
             .expect("a list of the conversation")
             .iter()
-            .filter(|message| {
-                let said = message["content"].as_str().unwrap_or_default();
-                // The line of the day, the text of the colours and the text of the directory is program
-                // text, not conversation text.
-                !said.starts_with(DATE_HEAD)
-                    && !said.starts_with("You may put colour on a few words")
-                    && said != context_guidance
-            })
+            .filter(|message| message["role"] != "system")
             .cloned()
             .collect()
     }
@@ -19220,7 +19192,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             .expect("a list of the conversation")
             .iter()
             .filter_map(|message| match message["content"].as_str() {
-                Some(words) if words.starts_with(DATE_HEAD) => Some(words.to_string()),
+                // The day is the first part of the program's message.
+                Some(words) if words.starts_with(DATE_HEAD) => words.split("\n\n").next().map(str::to_string),
                 _ => None,
             })
             .collect()
