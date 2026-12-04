@@ -511,6 +511,7 @@ pub fn computer_run(
     chat: &str,
     target: crate::store::ComputerTarget,
     dangerous_shortcuts: bool,
+    full_resolution: bool,
     vision: bool,
     watch: &crate::util::Watch,
 ) -> ComputerResult {
@@ -541,7 +542,7 @@ pub fn computer_run(
     }
     let pointer = computer::session_of(chat).pointer;
     let mut desk = desk::Desk::new(chat, workspace, watch, pointer);
-    let outcome = computer::run(chat, &mut desk, actions, coordinate_grid(), workspace, dangerous_shortcuts, image_budget(), watch);
+    let outcome = computer::run(chat, &mut desk, actions, coordinate_grid(), workspace, dangerous_shortcuts, full_resolution, image_budget(), watch);
     let image = outcome.image.as_ref().and_then(|picture| {
         let name = if outcome.zoomed { "desktop-zoom.jpg" } else { "desktop-screenshot.jpg" };
         jpeg_incoming(picture, name).ok()

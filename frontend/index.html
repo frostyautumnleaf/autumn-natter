@@ -6177,6 +6177,8 @@ function fillAgenticMenu(s) {
     el.agenticmenu.appendChild(openBrowser);
   }
   if (held.computer_use === true && s.computer_use_available !== false) {
+    el.agenticmenu.appendChild(toolLine('full_resolution', 'Full-resolution screenshots',
+      'On by default. Sends each screenshot as captured (for example 1920x1080) instead of scaled down to about 1008x560. The model sees more detail but the image costs more context; switch off for the smaller picture.', held.full_resolution !== false));
     el.agenticmenu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
       'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.', held.dangerous_shortcuts === true));
   }

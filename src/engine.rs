@@ -5687,7 +5687,7 @@ impl Engine {
             state.report_problem("Computer use is available only in the desktop app");
             return;
         }
-        if matches!(part, "browser_use" | "computer_use" | "dangerous_shortcuts") {
+        if matches!(part, "browser_use" | "computer_use" | "dangerous_shortcuts" | "full_resolution") {
             let active_chat = state.chat().map(|chat| chat.meta.id.clone());
             if let Some(chat) = state.chat_mut() {
                 if !chat.meta.tools.set(part, on) {
@@ -5709,6 +5709,8 @@ impl Engine {
                 ("computer_use", false) => "Computer use is off",
                 ("dangerous_shortcuts", true) => "Computer use may send dangerous shortcuts",
                 ("dangerous_shortcuts", false) => "Computer use refuses dangerous shortcuts",
+                ("full_resolution", true) => "Computer use sends screenshots at full resolution",
+                ("full_resolution", false) => "Computer use sends scaled-down screenshots",
                 (_, true) => "Browser use is enabled for this chat",
                 (_, false) => "Browser use is off",
             });
@@ -13284,6 +13286,7 @@ fn run_program_tool(
                     &chat_id,
                     switches.computer_target,
                     switches.dangerous_shortcuts,
+                    switches.full_resolution,
                     vision,
                     &stop_watch,
                 )

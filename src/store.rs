@@ -286,6 +286,10 @@ pub struct ToolSwitches {
     // the session stay refused whatever this says.
     #[serde(default)]
     pub dangerous_shortcuts: bool,
+    // Computer use sends the screenshot as the screen is, with no scaling down (1920x1080 stays
+    // 1920x1080). On at first; off sends the smaller picture that costs the model less context.
+    #[serde(default = "switch_on")]
+    pub full_resolution: bool,
     // A command of the terminal tool may run.
     #[serde(default = "switch_on")]
     pub commands: bool,
@@ -344,6 +348,7 @@ impl Default for ToolSwitches {
             computer_use: false,
             computer_target: ComputerTarget::Desktop,
             dangerous_shortcuts: false,
+            full_resolution: true,
             commands: true,
             files: true,
             picture: true,
@@ -367,6 +372,7 @@ impl ToolSwitches {
             "browser_use" => self.browser_use = on,
             "computer_use" => self.computer_use = on,
             "dangerous_shortcuts" => self.dangerous_shortcuts = on,
+            "full_resolution" => self.full_resolution = on,
             "commands" => self.commands = on,
             "files" => self.files = on,
             "picture" => self.picture = on,
@@ -407,6 +413,7 @@ impl ToolSwitches {
             ("browser_use", self.browser_use),
             ("computer_use", self.computer_use),
             ("dangerous_shortcuts", self.dangerous_shortcuts),
+            ("full_resolution", self.full_resolution),
         ]
     }
 
@@ -433,6 +440,7 @@ impl ToolSwitches {
             "browser_use" => self.browser_use,
             "computer_use" => self.computer_use,
             "dangerous_shortcuts" => self.dangerous_shortcuts,
+            "full_resolution" => self.full_resolution,
             "commands" => self.commands,
             "files" => self.files,
             "picture" => self.picture,

@@ -227,6 +227,8 @@ pub struct Session {
     pub workspace: bool,
     /// The user allowed the shortcuts that `risky_chord` names.
     pub dangerous: bool,
+    /// Screenshots go out as captured, not scaled down.
+    pub full: bool,
     /// What the loaded model counts an image as, when the server can say.
     pub budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
 }
@@ -381,7 +383,7 @@ impl<'a> Run<'a> {
     }
 
     fn shoot(&self) -> Result<Shot, String> {
-        screen::take(&*self.backend, &self.display(), self.session.budget.as_deref(), self.session.grid)
+        screen::take(&*self.backend, &self.display(), self.session.budget.as_deref(), self.session.grid, self.session.full)
     }
 
     fn adopt(&mut self, shot: &Shot) {
@@ -675,11 +677,15 @@ impl<'a> Run<'a> {
     }
 
     fn screen_note(&self, frame: &Frame) -> String {
+        let (real_w, real_h) = (frame.display.width.round() as i64, frame.display.height.round() as i64);
+        let scaling = if (i64::from(frame.width), i64::from(frame.height)) == (real_w, real_h) {
+            "the picture is at full size, not scaled"
+        } else {
+            "scaled down to the picture"
+        };
         let shown = format!(
-            "It shows display {} of the desktop, which is really {}x{} pixels, scaled down to the picture.",
-            frame.display.index,
-            frame.display.width.round() as i64,
-            frame.display.height.round() as i64
+            "It shows display {} of the desktop, which is really {real_w}x{real_h} pixels; {scaling}.",
+            frame.display.index
         );
         if self.session.grid {
             return format!(
@@ -831,6 +837,7 @@ pub fn run(
     grid: bool,
     workspace: bool,
     dangerous: bool,
+    full: bool,
     budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
     watch: &crate::util::Watch,
 ) -> Outcome {
@@ -841,6 +848,7 @@ pub fn run(
     session.workspace = workspace;
     session.grid = grid;
     session.dangerous = dangerous;
+    session.full = full;
     session.budget = budget;
     let mut made = match Run::new(backend, session, actions, watch) {
         Ok(made) => made,
@@ -989,7 +997,7 @@ mod tests {
 
     fn call(chat: &str, backend: &mut Fake, args: Value, grid: bool) -> Outcome {
         let actions = parse_actions(&args).unwrap();
-        run(chat, backend, actions, grid, false, false, None, &Watch::unbounded())
+        run(chat, backend, actions, grid, false, false, false, None, &Watch::unbounded())
     }
 
     #[test]
@@ -1106,12 +1114,12 @@ mod tests {
         assert!(refused.text.contains("Allow dangerous shortcuts"), "{}", refused.text);
         assert!(desk.said().is_empty());
         let actions = parse_actions(&json!({"action": "key", "keys": "ctrl+alt+t"})).unwrap();
-        let allowed = run("d1", &mut desk, actions, false, false, true, None, &Watch::unbounded());
+        let allowed = run("d1", &mut desk, actions, false, false, true, false, None, &Watch::unbounded());
         assert!(allowed.ok, "{}", allowed.text);
         assert_eq!(desk.said(), ["key ctrl+alt+t"]);
         // What takes the screen away stays refused even then.
         let actions = parse_actions(&json!({"action": "key", "keys": "ctrl+alt+delete"})).unwrap();
-        let blocked = run("d1", &mut desk, actions, false, false, true, None, &Watch::unbounded());
+        let blocked = run("d1", &mut desk, actions, false, false, true, false, None, &Watch::unbounded());
         assert!(!blocked.ok);
     }
 
@@ -1126,6 +1134,22 @@ mod tests {
         assert!(picture.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "no ruler tick drawn");
         let plain = call("g2", &mut desk, json!({"action": "screenshot"}), false).image.expect("a picture");
         assert!(plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode has rulers too");
+    }
+
+    #[test]
+    fn full_resolution_sends_the_capture_unscaled_and_clicks_still_land() {
+        // The fake desktop is 560x280 and would be sent at 560x280 anyway, so count what the
+        // note says and that a click at the picture's middle is the desktop's middle.
+        let mut desk = Fake::new();
+        let actions = parse_actions(&json!({"action": "screenshot"})).unwrap();
+        let shot = run("f1", &mut desk, actions, false, false, false, true, None, &Watch::unbounded());
+        assert!(shot.text.contains("full size, not scaled"), "{}", shot.text);
+        let image = shot.image.expect("a picture");
+        assert_eq!((image.width(), image.height()), (560, 280));
+        let actions = parse_actions(&json!({"action": "click", "x": 280, "y": 140})).unwrap();
+        let clicked = run("f1", &mut desk, actions, false, false, false, true, None, &Watch::unbounded());
+        assert!(clicked.ok, "{}", clicked.text);
+        assert_eq!(desk.said(), ["click 280 140 left 1 "]);
     }
 
     #[test]

@@ -103,11 +103,16 @@ fn luma(image: &RgbaImage) -> Vec<u8> {
         .collect()
 }
 
-pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool) -> Result<Shot, String> {
+pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool, full_size: bool) -> Result<Shot, String> {
     // Listed before the capture: a window opening in between counts as a change, not a miss.
     let windows = backend.window_stack();
     let full = backend.capture(display)?;
-    let (width, height) = fit_size(display.width, display.height, budget, Some((full.width(), full.height())));
+    // The picture as captured, when the user asked for it: no scaling, so no detail is lost.
+    let (width, height) = if full_size {
+        (full.width(), full.height())
+    } else {
+        fit_size(display.width, display.height, budget, Some((full.width(), full.height())))
+    };
     let mut image = if (full.width(), full.height()) == (width, height) {
         full.clone()
     } else {
@@ -221,12 +226,12 @@ pub fn draw_rulers(image: &mut RgbaImage, grid: bool) {
     // Faint dotted lines through the major ticks, so a small target is placed against a line
     // near it rather than measured from the edge of the picture.
     let dot = [255, 0, 200];
-    for &(value, at) in columns.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
+    for &(_, at) in columns.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
         for y in (0..image.height() as i64).step_by(4) {
             blend(image, at, y, dot, 110);
         }
     }
-    for &(value, at) in rows.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
+    for &(_, at) in rows.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
         for x in (0..image.width() as i64).step_by(4) {
             blend(image, x, at, dot, 110);
         }
