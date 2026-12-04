@@ -107,8 +107,11 @@ pub fn translate(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector:
     options.extend(["--parallel".into(), settings.parallel.max(1).to_string()]);
     let kv = llama::KV_TYPES[settings.kv_index.min(llama::KV_TYPES.len() - 1)];
     memory_format(options, kv, arch);
-    // How much of a prompt is read at once.
-    set(options, "prefill", settings.batch_size.max(1));
+    // How much of a prompt is read at once. At its first value the batch size is left to Strata,
+    // which then reads in far larger pieces than llama.cpp does.
+    if settings.batch_size != ModelSettings::default().batch_size {
+        set(options, "prefill", settings.batch_size.max(1));
+    }
 
     // Checkpoints of the conversation, and the memory conversations are kept in. Without the
     // keeping of prompts there are neither.
@@ -280,7 +283,6 @@ mod tests {
             ("--context", "8192"),
             ("--parallel", "1"),
             ("--kv", "fp16"),
-            ("--set", "prefill=512"),
             ("--set", "prompt-cache=32"),
             ("--set", "conversation-cache-mib=8192"),
             ("--set", "vram-reserve-mib=1600"),
@@ -290,6 +292,7 @@ mod tests {
             assert!(holds(args, one, two), "{one} {two} in {args:?}");
         }
         assert!(!args.contains(&"--gpu".to_string()) && !args.contains(&"--split-engine".to_string()));
+        assert!(!args.iter().any(|arg| arg.starts_with("prefill=")), "{args:?}");
         // llama.cpp's own flags never reach Strata.
         for flag in ["-c", "-ctk", "-np", "--batch-size", "--temp", "--fit-target", "--jinja", "-ngl"] {
             assert!(!args.iter().any(|arg| arg == flag), "{flag}");
@@ -315,6 +318,7 @@ mod tests {
             seed: 7,
             max_tokens: 100,
             reasoning_budget: 0,
+            batch_size: 4096,
             ubatch_size: 64,
             chat_template: "x".into(),
             extra_args: "--set prefill=8192".into(),
@@ -327,6 +331,7 @@ mod tests {
         let cards = [card("CUDA0", 24000, true), card("CUDA1", 12000, true)];
         let made = translate(&settings, QWEN36, &cards, true);
         assert!(holds(&made.options, "--set", "kv=fp4"));
+        assert!(holds(&made.options, "--set", "prefill=4096"));
         assert!(holds(&made.options, "--set", "prompt-cache=0"));
         assert!(holds(&made.options, "--gpu", "0,1"));
         assert!(holds(&made.options, "--split-engine", "on"));
