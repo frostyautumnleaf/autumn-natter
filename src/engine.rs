@@ -1049,6 +1049,40 @@ fn last_summary_place(chat: &Chat) -> Option<usize> {
     })
 }
 
+// The goal whose instruction goes in the system message: the active one, or the one completed
+// last, until a handoff summary has the prompt read again anyway.
+fn goal_in_prompt(chat: &Chat) -> Option<String> {
+    if let Some(goal) = &chat.meta.goal {
+        return Some(goal.clone());
+    }
+    let closed = chat.meta.goal_closed.as_ref()?;
+    // A chat taken back to before the completion has no completion in it.
+    let done = chat.messages.iter().rposition(|message| {
+        message.tool_name == crate::goal::COMPLETE_NAME && !message.failed
+    })?;
+    last_summary_place(chat)
+        .is_none_or(|cut| cut < done)
+        .then(|| closed.clone())
+}
+
+// The criteria of the active goal that were registered before the summary at `cut`, which no
+// later call in the conversation says again.
+fn criteria_behind(chat: &Chat, cut: usize) -> Option<Vec<String>> {
+    chat.meta.goal.as_ref()?;
+    let registered = |message: &Message| {
+        message.tool_name == crate::goal::CRITERIA_NAME && !message.failed
+    };
+    let before = chat.messages.iter().take(cut).rev().find(|message| registered(message));
+    let said = before.and_then(|message| {
+        let call: Value = serde_json::from_str(&message.tool_args).ok()?;
+        serde_json::from_value::<Vec<String>>(call["criteria"].clone()).ok()
+    });
+    // Calls made after the summary are sent as they are.
+    let later = chat.messages.iter().skip(cut).any(registered);
+    said.or_else(|| (!later).then(|| chat.meta.goal_criteria.clone()))
+        .filter(|criteria| !criteria.is_empty())
+}
+
 // The first text of `cut_words`. They are searched for whole, and only at the start of the text
 // that go out, so no other saying is taken for one.
 pub const CUT_TOLD_FIRST: &str = "[A tool call was cancelled";
@@ -3695,12 +3729,10 @@ impl State {
             header.push(planning::system_prompt(&chat.meta.plan_file).to_string());
         }
         // An active goal is independent of the visible transcript, so it is injected on every
-        // request. It survives the messages a handoff summary replaces.
-        if let Some(goal) = chat.meta.goal.as_deref() {
-            header.push(
-                crate::goal::system_prompt(goal, &chat.meta.goal_criteria, chat.meta.goal_paused)
-                    .to_string(),
-            );
+        // request. It survives the messages a handoff summary replaces, and stays after the
+        // goal is completed.
+        if let Some(goal) = goal_in_prompt(chat) {
+            header.push(crate::goal::system_prompt(&goal));
         }
         header.retain(|words| !words.trim().is_empty());
         if !header.is_empty() {
@@ -3735,9 +3767,13 @@ impl State {
                     if message.body.trim().is_empty() {
                         continue;
                     }
+                    let mut said = handoff_block(&message.body);
+                    if let Some(criteria) = criteria_behind(chat, place) {
+                        said = format!("{said}\n\n{}", crate::goal::criteria_words(&criteria));
+                    }
                     out.push(json!({
                         "role": "user",
-                        "content": handoff_block(&message.body),
+                        "content": said,
                     }));
                 }
                 // The text of the user, and the files attached to it. Without
@@ -4314,6 +4350,7 @@ impl State {
             chat.meta.goal_started = store::now_secs();
         }
         chat.meta.goal = goal;
+        chat.meta.goal_closed = None;
         chat.meta.goal_paused = paused;
         chat.meta.updated = store::now_secs();
         self.persist_in(chat_id);
@@ -9062,7 +9099,7 @@ fn summary_tools(state: &Arc<Mutex<State>>, chat: &str) -> Option<Value> {
             held.as_ref().map(|c| c.meta.tools.clone()).unwrap_or_default(),
             guard.mcp_definitions(),
             guard.compaction_on(),
-            held.as_ref().is_some_and(|c| c.meta.goal.is_some()),
+            held.as_ref().is_some_and(|c| goal_in_prompt(c).is_some()),
             guard.pictures_can_go_in(chat),
             guard.computer_use_available,
         )
@@ -11428,7 +11465,7 @@ fn run_turn(
         }
         let carried_prompt: &str = carried_prompt.as_str();
         let (history, code_on, search_on, rag_on, planning_on, switches, computer_vision, computer_use_available, thought,
-         compaction_on, goal_on, goal_paused) = {
+         compaction_on, goal_tools) = {
             let Ok(guard) = state.lock() else { return Ended::Halted };
             (
                 go_on_words(&guard, chat, carried_prompt),
@@ -11450,8 +11487,7 @@ fn run_turn(
                 guard.computer_use_available,
                 guard.thinking_ask(),
                 guard.compaction_on(),
-                guard.chat_of(chat).is_some_and(|one| one.meta.goal.is_some()),
-                guard.chat_of(chat).is_some_and(|one| one.meta.goal_paused),
+                guard.chat_of(chat).is_some_and(|one| goal_in_prompt(one).is_some()),
             )
         };
         let mut switches = switches;
@@ -11490,7 +11526,7 @@ fn run_turn(
         let use_tools = !resuming
             && (code_on || search_on || rag_on || planning_on || !mcp_tools.is_empty()
                 || switches.browser_use || switches.computer_use
-                || (goal_on && !goal_paused));
+                || goal_tools);
         crate::agentic::note_model(&model.id());
         let mut body = json!({
             "stream": true,
@@ -11523,7 +11559,7 @@ fn run_turn(
                 &mcp_tools,
                 &switches,
                 compaction_on,
-                goal_on && !goal_paused,
+                goal_tools,
             ) {
                 body["tools"] = list;
                 body["tool_choice"] = json!("auto");
@@ -13322,7 +13358,11 @@ fn run_program_tool(
         };
         let Ok(mut guard) = state.lock() else { return };
         if report.ok {
+            let closed = guard.chat_of(chat).and_then(|one| one.meta.goal.clone());
             guard.set_goal_in(chat, None, false);
+            if let Some(one) = guard.chat_of_mut(chat) {
+                one.meta.goal_closed = closed;
+            }
         }
         guard.finish_tool_in(chat, &message_id, &report.output, report.ok);
         return;
@@ -14531,11 +14571,55 @@ mod tests {
         assert!(words.contains("The regression check passes"));
         assert!(words.contains("rerun the failing check"));
 
-        state.chat_of_mut(&chat_id).unwrap().meta.goal_paused = true;
-        assert!(state
-            .build_history_in(&chat_id)
-            .to_string()
-            .contains("GOAL PAUSED"));
+        // Pausing and registering say nothing new at the top: the context stays as it was read.
+        let header = state.build_history_in(&chat_id)[0].clone();
+        let chat = state.chat_of_mut(&chat_id).unwrap();
+        chat.meta.goal_paused = true;
+        chat.meta.goal_criteria.push(String::from("Another check"));
+        assert_eq!(state.build_history_in(&chat_id)[0], header);
+    }
+
+    #[test]
+    fn completing_a_goal_leaves_what_was_sent_as_it_was() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        open_a_chat(&engine);
+        let mut state = engine.state.lock().unwrap();
+        let chat_id = state.open_id();
+        state.push_message_in(&chat_id, "You", "Write the file", "", 0, false);
+        state.set_goal_in(&chat_id, Some(String::from("Write the file")), false);
+        let before = state.build_history_in(&chat_id).as_array().unwrap().clone();
+
+        state.set_goal_in(&chat_id, None, false);
+        let chat = state.chat_of_mut(&chat_id).unwrap();
+        chat.meta.goal_closed = Some(String::from("Write the file"));
+        chat.messages.push(Message {
+            id: store::new_id(),
+            role: String::from("Tool"),
+            tool_name: String::from(crate::goal::COMPLETE_NAME),
+            call_id: String::from("call-done"),
+            tool: String::from("Goal completion accepted."),
+            when: store::now_secs(),
+            ..Default::default()
+        });
+        let after = state.build_history_in(&chat_id).as_array().unwrap().clone();
+        assert_eq!(after[..before.len()], before[..]);
+        assert!(goal_in_prompt(state.chat_of(&chat_id).unwrap()).is_some());
+
+        // A handoff summary reads the prompt anew, so the closed goal is dropped there.
+        state.chat_of_mut(&chat_id).unwrap().messages.push(Message {
+            id: store::new_id(),
+            role: String::from("Summary"),
+            body: String::from("The file was written."),
+            when: store::now_secs(),
+            ..Default::default()
+        });
+        assert!(!state.build_history_in(&chat_id).to_string().contains("ACTIVE GOAL"));
+        // A goal the user clears goes at once.
+        state.chat_of_mut(&chat_id).unwrap().messages.pop();
+        state.set_goal_in(&chat_id, None, false);
+        assert!(!state.build_history_in(&chat_id).to_string().contains("ACTIVE GOAL"));
     }
 
     #[test]

@@ -25,29 +25,13 @@ pub const CRITERIA_NAME: &str = "set_goal_criteria";
 pub const COMPLETE_NAME: &str = "complete_goal";
 pub const PAUSE_NAME: &str = "pause_goal";
 
-// The persistent instruction sent with every model request while the goal remains active.
-pub fn system_prompt(goal: &str, criteria: &[String], paused: bool) -> String {
-    let criteria = if criteria.is_empty() {
-        String::from("No acceptance criteria are registered yet.")
-    } else {
-        format!(
-            "Registered acceptance criteria (all must pass):\n{}",
-            criteria
-                .iter()
-                .enumerate()
-                .map(|(index, criterion)| format!("{}. {}", index + 1, criterion))
-                .collect::<Vec<_>>()
-                .join("\n")
-        )
-    };
-    if paused {
-        return format!(
-            "GOAL PAUSED — waiting for the user\n\nGoal: {goal}\n{criteria}\n\nThe work is paused because essential user input is needed. Ask the question recorded by the pause tool, or explain the blocker briefly. Do not continue acting or claim completion until the user replies."
-        );
-    }
-
+// The instruction of a goal, in the system message at the top of the conversation. It is the
+// same text from the start of the goal to long after it closed: the server keeps its work on a
+// prompt only up to the first word that differs, so a change here would have the whole context
+// read again. What happens to the goal is told further down, by the calls that make it happen.
+pub fn system_prompt(goal: &str) -> String {
     format!(
-        "ACTIVE GOAL — pursue this to verified completion\n\nGoal: {goal}\n{criteria}\n\nKeep this goal active across messages, tool results, errors and handoff summaries. A normal answer that sounds finished does not complete it. Continue working until the completion tool accepts a verified report, unless essential user input is required or the user clears the goal.\n\
+        "ACTIVE GOAL — pursue this to verified completion\n\nGoal: {goal}\n\nThis instruction stays here after the goal is closed. It holds until {complete_tool} is accepted further down in the conversation; from then on the goal is finished, and later messages are ordinary ones. The acceptance criteria are the ones registered with {criteria_tool}. While a question asked with {pause_tool} has no answer from the user, ask it or explain the blocker briefly, and do not act on the goal.\n\nKeep this goal active across messages, tool results, errors and handoff summaries. A normal answer that sounds finished does not complete it. Continue working until the completion tool accepts a verified report, unless essential user input is required or the user clears the goal.\n\
          \n\
          Work to the user's actual request and constraints. Before changing anything, call {criteria_tool} to register concise, task-appropriate acceptance criteria and a measurable finish line. Scale the criteria and method to the task: a simple creative task may need only one criterion and an editorial review; do not invent code tests or unnecessary steps. For a nontrivial technical task, inspect the current state, make an ordered plan, implement the needed changes, run relevant checks, inspect their results and the final changes, then repair and rerun failures until every criterion passes. Research goals need sourced, current evidence when available. Use available tools when they materially help, and never say a check passed unless its result supports that claim.\n\
          \n\
@@ -55,7 +39,21 @@ pub fn system_prompt(goal: &str, criteria: &[String], paused: bool) -> String {
          \n\
          Call the completion tool only after every registered criterion is met. Include the exact goal, a concise result, and exactly one passing evidence item for every registered criterion. Evidence must describe an actual observable check or result. A failed or unverified criterion means the goal is still active; continue the work instead. Once completion is accepted, give the user a concise final report.",
         criteria_tool = CRITERIA_NAME,
+        complete_tool = COMPLETE_NAME,
+        pause_tool = PAUSE_NAME,
     )
+}
+
+// The criteria registered before a handoff summary, said again after it, since the call that
+// registered them is no longer sent.
+pub fn criteria_words(criteria: &[String]) -> String {
+    let listed = criteria
+        .iter()
+        .enumerate()
+        .map(|(index, criterion)| format!("{}. {}", index + 1, criterion))
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!("Registered acceptance criteria of the goal (all must pass):\n{listed}")
 }
 
 // The user-role continuation placed after an ordinary model answer that did not complete the
@@ -386,7 +384,7 @@ mod tests {
 
     #[test]
     fn goal_prompt_scales_verification_to_the_requested_work() {
-        let prompt = system_prompt("Write a story", &[], false);
+        let prompt = system_prompt("Write a story");
         assert!(prompt.contains("do not invent code tests"));
         assert!(prompt.contains("set_goal_criteria"));
         assert!(prompt.contains("completion tool"));

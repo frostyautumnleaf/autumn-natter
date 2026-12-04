@@ -530,6 +530,10 @@ pub struct ChatMeta {
     // A goal can pause only when a required user decision, permission, or fact blocks safe work.
     #[serde(default)]
     pub goal_paused: bool,
+    // The goal that was completed last. Its instruction stays in the prompt until a handoff
+    // summary, so completing a goal does not have the whole context read again.
+    #[serde(default)]
+    pub goal_closed: Option<String>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -576,6 +580,7 @@ impl Default for ChatMeta {
             goal_started: 0,
             goal_criteria: Vec::new(),
             goal_paused: false,
+            goal_closed: None,
             context_used: 0,
         }
     }
