@@ -128,9 +128,7 @@ pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool
             draw_pointer(&mut image, x, y);
         }
     }
-    if grid {
-        draw_rulers(&mut image);
-    }
+    draw_rulers(&mut image, grid);
     Ok(Shot { frame, image, full })
 }
 
@@ -187,33 +185,47 @@ fn draw_number(image: &mut RgbaImage, x: i64, y: i64, number: u32) -> i64 {
     width
 }
 
-/// Rulers along the top and left edges that count in the units the model has to answer in. The
-/// picture is not square, so a model that reads a position off it in picture pixels lands too
-/// high by the ratio of the sides; the numbers on the picture leave nothing to convert.
-pub fn draw_rulers(image: &mut RgbaImage) {
+/// Rulers along the top and left edges that count in the units the model has to answer in: 0 to
+/// 1000 on the grid, picture pixels otherwise. A model reads a position off the picture by eye;
+/// numbers on the edge let it read them instead of guessing.
+pub fn draw_rulers(image: &mut RgbaImage, grid: bool) {
     let (w, h) = (f64::from(image.width()), f64::from(image.height()));
     let label_h = 7 * DIGIT_SCALE;
-    for step in 0..=20u32 {
-        let value = step * 50;
-        let major = step % 2 == 0;
-        let tick = if major { 10 } else { 5 };
-        let at_x = ((f64::from(value) / GRID * w).round() as i64).min(image.width() as i64 - 1);
-        let at_y = ((f64::from(value) / GRID * h).round() as i64).min(image.height() as i64 - 1);
-        for along in 0..tick {
-            for (x, y) in [(at_x, along), (along, at_y)] {
-                blend(image, x, y, [255, 255, 0], 255);
-                blend(image, x + 1, y, [0, 0, 0], 255);
-            }
+    // (value, offset in the picture) along one axis, a tick every 50 units or 50 pixels.
+    let ticks = |length: f64| -> Vec<(u32, i64)> {
+        let (span, step) = if grid { (GRID, 50u32) } else { (length, 50u32) };
+        let mut out = Vec::new();
+        let mut value = 0u32;
+        while f64::from(value) <= span {
+            let at = if grid { f64::from(value) / GRID * length } else { f64::from(value) };
+            out.push((value, (at.round() as i64).min(length as i64 - 1)));
+            value += step;
         }
-        if major {
-            let width = i64::from(value.to_string().len() as u32) * 4 * DIGIT_SCALE + DIGIT_SCALE;
-            let left = if value == 1000 { at_x - width - 1 } else { at_x + 3 };
-            draw_number(image, left.max(0), 0, value);
-            if value > 0 {
-                let top = if value == 1000 { at_y - label_h - 1 } else { at_y + 3 };
-                draw_number(image, 0, top.max(label_h), value);
-            }
+        out
+    };
+    let columns = ticks(w);
+    let rows = ticks(h);
+    let tick_of = |value: u32| if value % 100 == 0 { 10 } else { 5 };
+    for &(value, at) in &columns {
+        for along in 0..tick_of(value) {
+            blend(image, at, along, [255, 255, 0], 255);
+            blend(image, at + 1, along, [0, 0, 0], 255);
         }
+    }
+    for &(value, at) in &rows {
+        for along in 0..tick_of(value) {
+            blend(image, along, at, [255, 255, 0], 255);
+            blend(image, along, at + 1, [0, 0, 0], 255);
+        }
+    }
+    for &(value, at) in columns.iter().filter(|(v, _)| v % 100 == 0) {
+        let width = value.to_string().len() as i64 * 4 * DIGIT_SCALE + DIGIT_SCALE;
+        let left = if at + 3 + width > image.width() as i64 { at - width - 1 } else { at + 3 };
+        draw_number(image, left.max(0), 0, value);
+    }
+    for &(value, at) in rows.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
+        let top = if at + 3 + label_h > image.height() as i64 { at - label_h - 1 } else { at + 3 };
+        draw_number(image, 0, top.max(label_h), value);
     }
 }
 

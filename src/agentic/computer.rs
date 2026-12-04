@@ -688,7 +688,11 @@ impl<'a> Run<'a> {
                 h = frame.height
             );
         }
-        format!("Screenshot attached: {}x{} pixels. {shown} x and y are pixels in the picture, not on the monitor.", frame.width, frame.height)
+        format!(
+            "Screenshot attached: {w}x{h} pixels, with rulers on its top and left edges that count those pixels. {shown} x and y are pixels in the picture ({w} wide, {h} tall), not on the monitor: read them off the rulers.",
+            w = frame.width,
+            h = frame.height
+        )
     }
 
     pub fn result(&mut self) -> Outcome {
@@ -1121,7 +1125,7 @@ mod tests {
         // The paint is flat grey, so a ruler tick on the top edge is the only yellow there.
         assert!(picture.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "no ruler tick drawn");
         let plain = call("g2", &mut desk, json!({"action": "screenshot"}), false).image.expect("a picture");
-        assert!(!plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode stays clean");
+        assert!(plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode has rulers too");
     }
 
     #[test]

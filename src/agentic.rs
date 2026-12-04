@@ -471,13 +471,16 @@ pub fn note_model(id: &str) {
     }
 }
 
-// Unsloth's rule for the "auto" setting: the families named here answer on a 0-1000 grid whatever
-// the picture's size, the Qwen2 and Qwen2.5 vision towers answer in picture pixels, and every
-// newer local family that was measured uses the grid.
+// Which models answer on a 0-1000 grid whatever the picture's size: the families named here, as
+// Unsloth's "auto" setting has them. Every other model, the Qwen2 and Qwen2.5 vision towers and
+// the ones that were never measured alike, is asked for picture pixels. That is the safe side
+// of the doubt: a model that was never measured and is told to use a grid still reads where it
+// wants to click off the picture in pixels (Qwen4 does), and on a picture that is wider than
+// tall every y it gives then lands too high by the ratio of the sides.
 fn coordinate_grid() -> bool {
     let model = MODEL.lock().map(|held| held.to_lowercase()).unwrap_or_default();
     let flat: String = model.chars().filter(|c| !matches!(c, '-' | '_' | ' ')).collect();
-    let named_grid = flat.contains("qwen3vl")
+    flat.contains("qwen3vl")
         || flat.contains("qwen3.5")
         || flat.contains("qwen3.6")
         || flat.contains("qwen3.7")
@@ -485,11 +488,7 @@ fn coordinate_grid() -> bool {
         || flat.contains("qwen3.9")
         || flat.contains("gemma4")
         || (flat.contains("uitars") && !flat.contains("uitars1.5"))
-        || flat.contains("gemini");
-    if named_grid {
-        return true;
-    }
-    !(flat.contains("qwen2vl") || flat.contains("qwen2.5vl") || model.is_empty())
+        || flat.contains("gemini")
 }
 
 // Screenshots go to the model as JPEG at quality 80, as Unsloth sends them.
