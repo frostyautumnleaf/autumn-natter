@@ -11,7 +11,7 @@ license = "MIT"
 repository = "https://github.com/frostyautumnleaf/autumn-natter"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", features = ["codegen"] }
 
 [dependencies]
 autumn-natter-core = { path = "../" }

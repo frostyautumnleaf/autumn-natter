@@ -89,7 +89,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
             forget_cached_files(&window);
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(tauri::tauri_build_context!())
         .map_err(|problem| format!("The window could not be opened: {}", problem))?;
 
     app.run(|app_handle, event| {
