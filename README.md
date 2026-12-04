@@ -110,6 +110,8 @@ The settings of a model are told to Strata in its own words: `-c` becomes `--con
 
 Extra arguments written for llama.cpp are translated when the model runs on Strata, for example `-lzm on` to `--ple-io direct`, `--moe-cache-mib` to `--expert-cache` as a count of experts, `--moe-cache-cpu-share` to `--pcie-frac` and `-t` to `--pool-workers`. Options of `strata launch` pass as they are. The Model tab underlines each argument, and pointing at one says what Strata is told and which values it takes. Arguments with nothing like them are left out, with a note, instead of stopping the model.
 
+Qwen4-35B-A3B has a shape of its own, so the installation also compiles Strata's `q4_lite` engine for it (NVIDIA only, a further 10 to 20 minutes). Natter starts these models itself, as Strata's guide for the shape does: the first start makes a small pack of the index and tokenizer under the Strata model data folder, and the published files are read where they are. An installation from before this needs **Install again**.
+
 No model is ever downloaded by these. Strata is installed without one and without any benchmark or tuning, and a start of it that would fetch a file (a draft layer, a drafter or a picture reader) goes on without that file instead.
 
 ## Layout

@@ -1,0 +1,406 @@
+//! Models of the q4_lite shape (Qwen4-35B-A3B) on Strata.
+//!
+//! Strata is compiled for one shape of model at a time. The engine for this one is compiled
+//! beside the main one at the installation. Strata's own setup for these models writes a second
+//! copy of the model and fetches weights for drafting, so Natter prepares and starts them itself,
+//! as Strata's guide for the shape describes: a small pack of the model's index and tokenizer, a
+//! table of experts, and a run file for Strata's server. All of it is made from the files that
+//! are here; nothing is downloaded.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::engines::{self, StrataAsk, StrataStart};
+
+/// The name of the shape, as the engine and the build of it say it.
+pub const SHAPE: &str = "q4_lite";
+
+// Run by Strata's Python, which finds the table's writer in its own sources.
+const PROFILE_SCRIPT: &str = "import sys\nsys.path.insert(0, sys.argv[1])\nfrom strata_control import qwen4_family\nqwen4_family.write_uniform_profile(sys.argv[2])\n";
+
+fn engine() -> PathBuf {
+    engines::strata_terminal().join("engine-q4_lite/strata")
+}
+
+// The model's name without the marker of a file of several.
+fn stem(model: &Path) -> String {
+    let name = model.file_stem().and_then(|n| n.to_str()).unwrap_or("model");
+    match name.rsplit_once("-of-").and_then(|(head, _)| head.rsplit_once('-')) {
+        Some((base, part)) if part.chars().all(|c| c.is_ascii_digit()) => base.to_string(),
+        _ => name.to_string(),
+    }
+}
+
+// The name Strata's server knows the build by.
+fn model_name(model: &Path) -> String {
+    let name = stem(model).to_ascii_lowercase();
+    ["ud-q4_k_xl", "ud-iq4_xs", "ud-iq3_xxs"]
+        .iter()
+        .find(|quant| name.contains(*quant))
+        .map_or_else(|| "qwen4-35b-a3b".to_string(), |quant| format!("qwen4-35b-a3b-{quant}"))
+}
+
+/// Everything of a run that follows from the settings of the model, apart from the files that
+/// are prepared for it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Run {
+    /// Engine options in order, each with its value when it takes one.
+    pub args: Vec<(String, Option<String>)>,
+    pub parallel: u32,
+    pub gpus: Vec<u32>,
+    pub pictures: bool,
+}
+
+impl Run {
+    fn put(&mut self, name: &str, value: Option<String>) {
+        match self.args.iter_mut().find(|(held, _)| held == name) {
+            Some(held) => held.1 = value,
+            None => self.args.push((name.to_string(), value)),
+        }
+    }
+
+    fn remove(&mut self, name: &str) {
+        self.args.retain(|(held, _)| held != name);
+    }
+
+    pub fn value(&self, name: &str) -> Option<&str> {
+        self.args.iter().find(|(held, _)| held == name).and_then(|(_, value)| value.as_deref())
+    }
+
+    /// The options as the run file lists them.
+    pub fn list(&self) -> Vec<String> {
+        self.args
+            .iter()
+            .flat_map(|(name, value)| std::iter::once(name.clone()).chain(value.clone()))
+            .collect()
+    }
+}
+
+// A context as `strata launch` takes it: a number, or one of thousands as `64k`.
+fn tokens(words: &str) -> Option<u64> {
+    let lower = words.to_ascii_lowercase();
+    match lower.strip_suffix('k') {
+        Some(thousands) => thousands.parse::<u64>().ok().map(|n| n * 1024),
+        None => lower.parse().ok(),
+    }
+}
+
+/// What the settings come to for this engine. They are written for `strata launch`, which
+/// these models do not go through, so each is put in the engine's own words.
+pub fn run_of(ask: &StrataAsk) -> Run {
+    let mut run = Run { parallel: 1, ..Run::default() };
+    // Strata's guide for the shape, then the settings over it.
+    for (name, value) in [
+        ("--expert-cache", "auto"),
+        ("--prefill", "4096"),
+        ("--max-context", "32768"),
+        ("--kv", "int8"),
+        ("--spec", "2"),
+        ("--vram-reserve-mib", "512"),
+    ] {
+        run.put(name, Some(value.into()));
+    }
+    run.pictures = ask.settings.pictures.is_some();
+    let words = [ask.settings.options.as_slice(), ask.settings.extra.as_slice()].concat();
+    let mut at = 0;
+    while at < words.len() {
+        let flag = words[at].as_str();
+        let value = words.get(at + 1).filter(|next| !next.starts_with("--")).cloned();
+        at += if value.is_some() { 2 } else { 1 };
+        let Some(value) = value else { continue };
+        match flag {
+            "--context" => {
+                if let Some(n) = tokens(&value) {
+                    run.put("--max-context", Some(n.to_string()));
+                }
+            }
+            "--parallel" => run.parallel = value.parse().unwrap_or(1).max(1),
+            "--kv" => run.put("--kv", Some(value)),
+            "--gpu" => run.gpus = value.split(',').filter_map(|n| n.trim().parse().ok()).collect(),
+            "--vision" => run.pictures = value != "off",
+            "--set" => {
+                let (name, value) = value.split_once('=').unwrap_or((value.as_str(), "on"));
+                let name = format!("--{}", name.trim_start_matches("--"));
+                match value {
+                    "off" | "false" | "no" | "none" => run.remove(&name),
+                    "on" | "true" | "yes" | "" => run.put(&name, None),
+                    value => run.put(&name, Some(value.to_string())),
+                }
+            }
+            // The rest are choices of `strata launch`.
+            _ => {}
+        }
+    }
+    // This engine does not start with a window of less than two words.
+    if run.value("--spec").and_then(|n| n.parse::<u32>().ok()).is_none_or(|n| n < 2) {
+        run.put("--spec", Some("2".into()));
+    }
+    run
+}
+
+/// The files a run is made of.
+pub struct Files<'a> {
+    pub model: &'a Path,
+    pub pack: PathBuf,
+    pub profile: PathBuf,
+    /// The draft layer made ready, with the words to guess ahead.
+    pub mtp: Option<(PathBuf, u32)>,
+    /// The picture reader and the projector of the model.
+    pub vision: Option<(PathBuf, PathBuf)>,
+}
+
+/// The run file Strata's server is started with.
+pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &Path) -> Value {
+    let word = |path: &Path| path.display().to_string();
+    let mut args = vec![
+        "--pack".into(),
+        word(&files.pack),
+        "--native".into(),
+        word(files.model),
+        "--expert-profile".into(),
+        word(&files.profile),
+    ];
+    args.extend(run.list());
+    // The server adds this itself and says so in its log when it is missing.
+    if files.vision.is_some() {
+        args.push("--vision".into());
+    }
+    let mut cfg = json!({
+        "exe": word(&engine()),
+        "args": args,
+        "cwd": word(&engines::strata_terminal()),
+        "tokenizer": word(&files.pack.join("tokenizer")),
+        "model_name": model_name(files.model),
+        "arch": "qwen4exp_q4_lite",
+        "log": word(log),
+        "lib_dirs": lib_dirs,
+        "port": port,
+        "drafting": "off",
+        "effort": "high",
+        "thinking": "on",
+        "env": { "STRATA_NO_ARENA_THP": "1" },
+    });
+    if run.parallel > 1 {
+        cfg["parallel"] = json!(run.parallel);
+    }
+    match run.gpus.as_slice() {
+        [] => {}
+        [one] => cfg["gpu"] = json!(one),
+        many => cfg["gpu"] = json!(many),
+    }
+    if let Some((runtime, ahead)) = &files.mtp {
+        cfg["qwen4_mtp"] = json!(word(runtime));
+        cfg["qwen4_mtp_mode"] = json!("on");
+        cfg["qwen4_mtp_spec"] = json!(ahead);
+    }
+    if let Some((reader, projector)) = &files.vision {
+        let threads = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).max(1));
+        cfg["vision"] = json!({
+            "exe": word(reader), "mmproj": word(projector), "model": word(files.model),
+            "gpu": false, "max_tokens": 300, "threads": threads,
+        });
+    }
+    cfg
+}
+
+// One step of the preparing, which a stop ends.
+fn prepare(mut command: Command, what: &str, log: &Path, cancel: Option<&AtomicBool>) -> Result<(), String> {
+    let out = fs::File::create(log).map_err(|problem| problem.to_string())?;
+    let err = out.try_clone().map_err(|problem| problem.to_string())?;
+    command.stdin(Stdio::null()).stdout(out).stderr(err);
+    let mut child = command.spawn().map_err(|problem| format!("{what} could not be started: {problem}"))?;
+    loop {
+        if let Some(status) = child.try_wait().map_err(|problem| problem.to_string())? {
+            if status.success() {
+                return Ok(());
+            }
+            let said = fs::read_to_string(log).unwrap_or_default();
+            let lines: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();
+            return Err(format!("{what} failed:\n{}", lines[lines.len().saturating_sub(6)..].join("\n")));
+        }
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::llama::STOPPED_LOAD_WORDS.to_string());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+fn python() -> Command {
+    let mut command = Command::new(engines::strata_python());
+    engines::strata_environment(&mut command);
+    command.envs(engines::strata_offline());
+    command
+}
+
+// The folder of CUDA libraries the engines were compiled against.
+fn lib_dirs() -> Vec<String> {
+    fs::read_to_string(engines::strata_terminal().join("engine/BUILD.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|build| serde_json::from_value(build["cuda_dirs"].clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Whether the engine of this shape was compiled.
+pub fn installed() -> bool {
+    engines::installed_strata().is_some_and(|held| held.shapes.iter().any(|s| s == SHAPE)) && engine().is_file()
+}
+
+/// The command that starts Strata for a model of this shape, with everything it needs made
+/// ready first.
+pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart, String> {
+    if !installed() {
+        return Err("This model needs Strata's engine for its shape, which is not compiled yet. Press Install again for Strata under Program in the settings".into());
+    }
+    let terminal = engines::strata_terminal();
+    let work = ask.data.join(SHAPE).join(stem(ask.model));
+    fs::create_dir_all(&work).map_err(|problem| format!("{}: {problem}", work.display()))?;
+    let log = work.join("prepare.log");
+    let pack = work.join("pack");
+    let packed = ["native_experts.txt", "tokenizer/vocab.json", "tokenizer/chat_template.jinja"]
+        .iter()
+        .all(|file| pack.join(file).is_file());
+    if !packed {
+        let mut command = python();
+        command.arg(terminal.join("tools/iq_pack.py")).arg("--gguf").arg(ask.model);
+        command.arg("--out").arg(&pack).arg("--compat-bf16");
+        prepare(command, "Preparing the model", &log, cancel)?;
+    }
+    let profile = work.join("expert-profile-40x256.bin");
+    if !profile.is_file() {
+        let mut command = python();
+        command.args(["-c", PROFILE_SCRIPT]).arg(&terminal).arg(&profile);
+        prepare(command, "Writing the table of experts", &log, cancel)?;
+    }
+    let mut notes = ask.settings.notes.clone();
+    let mut mtp = None;
+    if let Some((kind, own)) = &ask.settings.drafting {
+        let sidecar = (*kind == "mtp").then(|| crate::llama::find_mtp(ask.model)).flatten();
+        match sidecar {
+            Some(sidecar) => {
+                let runtime = work.join("mtp-rt");
+                if !runtime.join("dense.bin").is_file() {
+                    let mut command = python();
+                    command.arg(terminal.join("tools/mtp_qwen4_rt.py"));
+                    command.arg("--gguf").arg(&sidecar).arg("--out").arg(&runtime);
+                    prepare(command, "Preparing the draft layer", &log, cancel)?;
+                }
+                let ahead = own
+                    .iter()
+                    .find_map(|arg| arg.strip_prefix("spec="))
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(3);
+                mtp = Some((runtime, ahead));
+            }
+            None => notes.push(
+                "Strata drafts for this model only with its MTP file beside it, so it runs without".into(),
+            ),
+        }
+    }
+    let run = run_of(ask);
+    let mut vision = None;
+    if run.pictures {
+        let reader = terminal.join("engine/strata-vision");
+        match crate::llama::find_mmproj(ask.model).filter(|_| reader.is_file()) {
+            Some(projector) => vision = Some((reader, projector)),
+            None => notes.push("Pictures are off: the reader or the projector file is not here".into()),
+        }
+    }
+    let files = Files { model: ask.model, pack, profile, mtp, vision };
+    let cfg = config(&run, &files, ask.port, lib_dirs(), &work.join("engine.log"));
+    let run_file = work.join("run.json");
+    let text = serde_json::to_string_pretty(&cfg).map_err(|problem| problem.to_string())?;
+    engines::write_atomic(&run_file, &text)?;
+    let script = engines::write_supervisor()?;
+    let mut command = Command::new(engines::strata_python());
+    command.arg("-I").arg("-u").arg(script).arg("--run");
+    // The server is not run with `-I`: it takes its own parts from the folder it stands in.
+    command.arg(engines::strata_python()).arg("-u").arg(terminal.join("serve/server.py"));
+    command.args(["--engine", "strata", "--config"]).arg(&run_file);
+    command.arg("--port").arg(ask.port.to_string());
+    engines::strata_environment(&mut command);
+    command.envs(engines::strata_offline());
+    command.env("STRATA_NO_ACQUIRE", "1");
+    command.env("PYTHONUNBUFFERED", "1");
+    Ok(StrataStart { command, notes })
+}
+
+/// What the settings come to, in one line, for the command preview. Nothing is prepared.
+pub fn preview(ask: &StrataAsk) -> String {
+    let run = run_of(ask);
+    let mut line = format!("strata server, q4_lite engine: --native {} ", ask.model.display());
+    line.push_str(&run.list().join(" "));
+    if run.parallel > 1 {
+        line.push_str(&format!(" --parallel {}", run.parallel));
+    }
+    if run.pictures {
+        line.push_str(" (pictures on)");
+    }
+    line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ModelSettings;
+
+    fn ask<'a>(settings: &ModelSettings, model: &'a Path) -> StrataAsk<'a> {
+        StrataAsk {
+            model,
+            port: 5,
+            data: PathBuf::from("/d"),
+            arch: "qwen4exp".into(),
+            shape: Some(SHAPE),
+            settings: crate::strata_args::translate(settings, "qwen4exp", &[], true, &|| Some(2 << 20)),
+        }
+    }
+
+    #[test]
+    fn the_settings_are_put_in_the_words_of_the_engine() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let settings = ModelSettings {
+            ctx_size: 65536,
+            vision: true,
+            parallel: 2,
+            extra_args: "--moe-cache-mib 4096 -t 8 -lzm off --tune quick".into(),
+            ..ModelSettings::default()
+        };
+        let run = run_of(&ask(&settings, model));
+        assert_eq!(run.value("--max-context"), Some("65536"));
+        assert_eq!(run.value("--kv"), Some("fp16"));
+        assert_eq!(run.value("--expert-cache"), Some("2048"), "the extra arguments win");
+        assert_eq!(run.value("--pool-workers"), Some("8"));
+        assert_eq!(run.value("--ple-io"), Some("ram"));
+        // The window is never under two, whatever turns drafting off.
+        assert_eq!(run.value("--spec"), Some("2"));
+        assert_eq!(run.value("--prefill"), Some("4096"), "left to the guide at the first batch size");
+        assert_eq!((run.parallel, run.pictures), (2, true));
+        let list = run.list();
+        for launch_only in ["--context", "--set", "--tune", "--vision", "--drafting", "--parallel"] {
+            assert!(!list.iter().any(|arg| arg == launch_only), "{launch_only}: {list:?}");
+        }
+        assert_eq!(stem(model), "Qwen4-35B-A3B-UD-Q4_K_XL");
+        assert_eq!(model_name(model), "qwen4-35b-a3b-ud-q4_k_xl");
+        let files = Files {
+            model,
+            pack: "/w/pack".into(),
+            profile: "/w/p.bin".into(),
+            mtp: Some(("/w/rt".into(), 4)),
+            vision: None,
+        };
+        let cfg = config(&run, &files, 5, vec![], Path::new("/w/e.log"));
+        assert_eq!(cfg["args"][2], "--native");
+        assert_eq!(cfg["args"][3], model.display().to_string());
+        assert_eq!(cfg["arch"], "qwen4exp_q4_lite");
+        assert_eq!(cfg["tokenizer"], "/w/pack/tokenizer");
+        assert_eq!((cfg["parallel"].as_u64(), cfg["qwen4_mtp_spec"].as_u64()), (Some(2), Some(4)));
+        assert!(cfg.get("vision").is_none() && cfg.get("gpu").is_none());
+    }
+}

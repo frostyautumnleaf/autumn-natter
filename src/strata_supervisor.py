@@ -5,6 +5,7 @@ it leaves (Linux "child subreaper"), copies the engine's log to its own output, 
 everything when it is asked to, or when Autumn Natter itself is gone.
 
 Usage: strata_supervisor.py <strata> <launch arguments...>
+       strata_supervisor.py --run <command...>      a server that stays in the foreground
 """
 
 import ctypes
@@ -92,7 +93,36 @@ class Tail:
         sys.stdout.flush()
 
 
+def run(command):
+    """Own one program that stays in the foreground, and end it with everything it started."""
+    ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
+    owner = os.getppid()
+    asked = []
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: asked.append(True))
+    child = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    try:
+        while not asked and os.getppid() == owner and child.poll() is None:
+            time.sleep(0.2)
+        return child.poll() or 0
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                child.kill()
+        for pid in descendants():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        reap()
+
+
 def main():
+    if sys.argv[1] == "--run":
+        return run(sys.argv[2:])
     strata, arguments = sys.argv[1], sys.argv[2:]
     ctypes.CDLL(None, use_errno=True).prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
     owner = os.getppid()

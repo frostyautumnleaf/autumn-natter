@@ -144,6 +144,42 @@ pub fn read_string(path: &Path, key: &str) -> Option<String> {
     None
 }
 
+/// Read one whole number from the header of a GGUF file.
+pub fn read_number(path: &Path, key: &str) -> Option<u64> {
+    let mut file = std::io::BufReader::new(File::open(path).ok()?);
+    if read_u32(&mut file)? != MAGIC {
+        return None;
+    }
+    read_u32(&mut file)?;
+    read_u64(&mut file)?;
+    let keys = read_u64(&mut file)?;
+    for _ in 0..keys.min(MAX_ARRAY) {
+        let name = read_string_value(&mut file)?;
+        let kind = read_u32(&mut file)?;
+        if name == key {
+            return match kind {
+                4 => read_u32(&mut file).map(u64::from),
+                10 => read_u64(&mut file),
+                _ => None,
+            };
+        }
+        if !skip_value(&mut file, kind) {
+            return None;
+        }
+    }
+    None
+}
+
+/// The shape of a model that needs a Strata engine of its own: `q4_lite` for the qwen4exp
+/// models of 2048 values wide with 256 experts, as Qwen4-35B-A3B is. Strata's main engine is
+/// compiled for the wider Flash-Next of the same architecture name.
+pub fn model_shape(path: &Path) -> Option<&'static str> {
+    (read_string(path, "general.architecture")? == "qwen4exp"
+        && read_number(path, "qwen4exp.embedding_length")? == 2048
+        && read_number(path, "qwen4exp.expert_count")? == 256)
+        .then_some("q4_lite")
+}
+
 /// The bytes of the largest expert of a mixture of experts: the three matrices one expert has
 /// in one layer. Only the headers of the model's files are read, and the answer is kept, for
 /// it is asked for again with every key of the settings.

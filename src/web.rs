@@ -875,6 +875,20 @@ fn strata_preview(
 ) -> String {
     let data = crate::engines::strata_data(&engine.config());
     let ask = crate::engine::strata_ask(model, held, cards, 0, data);
+    if ask.shape == Some(crate::strata_q4::SHAPE) {
+        let mut text = crate::strata_q4::preview(&ask);
+        if !ask.settings.request.is_empty() {
+            let fields: Vec<String> =
+                ask.settings.request.iter().map(|(name, value)| format!("{name}={value}")).collect();
+            text.push_str(&format!("\nSent with every request: {}", fields.join(" ")));
+        }
+        for note in &ask.settings.notes {
+            text.push('\n');
+            text.push_str(note);
+        }
+        text.push_str("\nThis model has its own engine shape. Nothing is downloaded: it is prepared from its own files on the first start.");
+        return text;
+    }
     let Some(choice) = crate::engines::strata_choices(&ask).into_iter().next() else {
         return String::new();
     };

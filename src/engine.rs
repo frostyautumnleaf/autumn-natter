@@ -13925,6 +13925,7 @@ pub fn strata_ask<'a>(
     let arch = crate::gguf::read_string(&model.path, "general.architecture").unwrap_or_default();
     let projector = llama::find_mmproj(&model.path).is_some();
     engines::StrataAsk {
+        shape: crate::gguf::model_shape(&model.path),
         model: &model.path,
         port,
         data,

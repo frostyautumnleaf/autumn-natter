@@ -84,6 +84,7 @@
           : 'Not installed. It needs git, a C++ compiler, Python and, for NVIDIA, the CUDA toolkit; '
             + 'compiling takes 10 to 20 minutes.'),
       there && strata.update ? 'A newer version is out.' : '',
+      there && strata.incomplete ? 'The engine for Qwen4-35B-A3B is not compiled yet: install again.' : '',
       refusal.strata
     ]);
     var add = byId('strataInstall');

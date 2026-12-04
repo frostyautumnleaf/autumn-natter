@@ -29,6 +29,7 @@ pub const STRATA_REPO: &str = "https://github.com/frostyautumnleaf/Strata-Lamina
 pub const STRATA: &str = "strata";
 const AGENT: &str = "autumn-natter";
 const SUPERVISOR: &str = include_str!("strata_supervisor.py");
+const Q4_BUILD: &str = include_str!("strata_build_q4.py");
 // Compiles the engine with Strata's own setup, which asks nothing and fetches no model.
 const BUILD_SCRIPT: &str = r#"
 import sys
@@ -251,7 +252,7 @@ pub fn installed_llama() -> Installed {
         .unwrap_or_default()
 }
 
-fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
     let part = path.with_extension("part");
     fs::write(&part, text)
         .and_then(|()| fs::rename(&part, path))
@@ -697,6 +698,9 @@ pub fn check_latest(asked: &str) {
 pub struct Strata {
     pub commit: String,
     pub backend: String,
+    /// The model shapes an engine was compiled for beside the main one.
+    #[serde(default)]
+    pub shapes: Vec<String>,
 }
 
 fn strata_root() -> PathBuf {
@@ -707,8 +711,13 @@ fn strata_source() -> PathBuf {
     strata_root().join("src")
 }
 
-fn strata_python() -> PathBuf {
+pub(crate) fn strata_python() -> PathBuf {
     strata_root().join("venv/bin/python")
+}
+
+/// The folder of Strata's programs and tools.
+pub(crate) fn strata_terminal() -> PathBuf {
+    strata_source().join("terminal")
 }
 
 fn strata_command() -> PathBuf {
@@ -820,7 +829,7 @@ pub fn strata_offline() -> Vec<(&'static str, String)> {
     env
 }
 
-fn strata_environment(command: &mut Command) {
+pub(crate) fn strata_environment(command: &mut Command) {
     for (name, path) in strata_homes() {
         command.env(name, path);
     }
@@ -893,8 +902,29 @@ pub fn install_strata() -> Result<(), String> {
     let commit = head.output().map_err(|problem| problem.to_string())?;
     let commit = String::from_utf8_lossy(&commit.stdout).trim().to_string();
     *STRATA_NEWEST.lock().unwrap_or_else(|held| held.into_inner()) = Some(commit.clone());
-    let text = serde_json::to_string_pretty(&Strata { commit, backend }).map_err(|p| p.to_string())?;
-    write_atomic(&home.join("installed.json"), &text)
+    let mut installed = Strata { commit, backend, shapes: Vec::new() };
+    let keep = |installed: &Strata| {
+        let text = serde_json::to_string_pretty(installed).map_err(|p| p.to_string())?;
+        write_atomic(&home.join("installed.json"), &text)
+    };
+    // The main engine is whole from here on, whatever becomes of the next one.
+    keep(&installed)?;
+    if installed.backend == "cuda" {
+        phase("Compiling the engine for Qwen4-35B-A3B (a further 10 to 20 minutes)");
+        let script = home.join("build_q4.py");
+        write_atomic(&script, Q4_BUILD)?;
+        let mut build = Command::new(strata_python());
+        build.args(["-I", "-u"]).arg(script).arg(strata_terminal()).current_dir(strata_terminal());
+        let lines = step(build, "Compiling the engine for Qwen4-35B-A3B").map_err(|problem| {
+            format!("{problem}. Strata itself is installed; only models of that shape need this engine")
+        })?;
+        installed.shapes = lines
+            .iter()
+            .filter_map(|line| line.strip_prefix("NATTER_SHAPE=").map(str::to_string))
+            .collect();
+        keep(&installed)?;
+    }
+    Ok(())
 }
 
 /// Remove Strata. The folder of what it prepared from models stays.
@@ -902,6 +932,7 @@ pub fn remove_strata() -> Result<(), String> {
     let home = strata_root();
     let _ = fs::remove_file(home.join("installed.json"));
     let _ = fs::remove_file(home.join("supervisor.py"));
+    let _ = fs::remove_file(home.join("build_q4.py"));
     for part in ["src", "venv", "home", "no-downloads"] {
         let path = home.join(part);
         if path.exists() {
@@ -918,6 +949,8 @@ pub struct StrataAsk<'a> {
     pub data: PathBuf,
     /// The architecture the model file names.
     pub arch: String,
+    /// The shape that needs an engine of its own, for a model that has one.
+    pub shape: Option<&'static str>,
     /// The settings of the model, in the words of Strata.
     pub settings: Translated,
 }
@@ -1015,10 +1048,20 @@ pub fn fetches_nothing(plan: &str) -> bool {
         && !plan.contains("engine for your graphics card is downloaded")
 }
 
+// The program that owns what Strata starts, written where it is run from.
+pub(crate) fn write_supervisor() -> Result<PathBuf, String> {
+    let script = strata_root().join("supervisor.py");
+    write_atomic(&script, SUPERVISOR)?;
+    Ok(script)
+}
+
 /// The command that starts Strata for one model, which fetches nothing.
 pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart, String> {
     if installed_strata().is_none() {
         return Err("Strata is not installed. Install it under Program in the settings".into());
+    }
+    if ask.shape == Some(crate::strata_q4::SHAPE) {
+        return crate::strata_q4::start(ask, cancel);
     }
     let mut said = String::new();
     for choice in strata_choices(ask) {
@@ -1035,8 +1078,7 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
         if !out.status.success() || !fetches_nothing(&said) {
             continue;
         }
-        let script = strata_root().join("supervisor.py");
-        write_atomic(&script, SUPERVISOR)?;
+        let script = write_supervisor()?;
         let mut command = Command::new(strata_python());
         command.arg("-I").arg("-u").arg(script).arg(strata_command());
         command.args(&line).arg("--yes");
@@ -1081,6 +1123,8 @@ pub fn status(cfg: &Config) -> Value {
         "strata": {
             "unsupported": strata_unsupported(),
             "installed": strata,
+            // An installation from before the engine of a shape was compiled with it.
+            "incomplete": strata.as_ref().is_some_and(|s| s.backend == "cuda" && s.shapes.is_empty()),
             "update": matches!((&head, &strata), (Some(h), Some(s)) if *h != s.commit),
             "repository": STRATA_REPO,
             "data": strata_data(cfg).display().to_string(),
@@ -1160,6 +1204,7 @@ mod tests {
             port: 1,
             data: PathBuf::from("/nowhere"),
             arch: arch.into(),
+            shape: None,
             settings: crate::strata_args::translate(settings, arch, &[], true, &|| None),
         };
         // Flash-Next has its draft layer apart, and none is prepared here.

@@ -66,6 +66,7 @@ pub mod store;
 pub mod steps;
 pub mod strata_args;
 pub mod strata_extra;
+pub mod strata_q4;
 pub mod suggest;
 pub mod summarise;
 pub mod tasks;
