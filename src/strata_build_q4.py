@@ -47,6 +47,12 @@ def main():
                           errors="replace", timeout=120, env=setup.engine_env(out)).stdout
     if SHAPE not in said:
         sys.exit("The engine that was compiled does not say it is for " + SHAPE + ": " + said.strip()[:200])
+    # Pictures are read by a program of their own, which every engine has beside it. It does not
+    # depend on the shape, so the one compiled with the main engine is taken.
+    reader = setup.ROOT / "engine" / setup.VEXE
+    if not reader.is_file():
+        sys.exit("The picture reader (" + setup.VEXE + ") was not compiled with the main engine")
+    shutil.copy2(reader, out / setup.VEXE)
     print("NATTER_SHAPE=" + SHAPE, flush=True)
 
 

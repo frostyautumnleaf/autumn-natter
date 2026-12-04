@@ -27,6 +27,11 @@ fn engine() -> PathBuf {
     engines::strata_terminal().join("engine-q4_lite/strata")
 }
 
+// The program that reads pictures, which stands beside its engine.
+fn reader() -> PathBuf {
+    engine().with_file_name("strata-vision")
+}
+
 // The model's name without the marker of a file of several.
 fn stem(model: &Path) -> String {
     let name = model.file_stem().and_then(|n| n.to_str()).unwrap_or("model");
@@ -250,7 +255,9 @@ fn lib_dirs() -> Vec<String> {
 
 /// Whether the engine of this shape was compiled.
 pub fn installed() -> bool {
-    engines::installed_strata().is_some_and(|held| held.shapes.iter().any(|s| s == SHAPE)) && engine().is_file()
+    engines::installed_strata().is_some_and(|held| held.shapes.iter().any(|s| s == SHAPE))
+        && engine().is_file()
+        && reader().is_file()
 }
 
 /// The command that starts Strata for a model of this shape, with everything it needs made
@@ -307,10 +314,9 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     let run = run_of(ask);
     let mut vision = None;
     if run.pictures {
-        let reader = terminal.join("engine/strata-vision");
-        match crate::llama::find_mmproj(ask.model).filter(|_| reader.is_file()) {
-            Some(projector) => vision = Some((reader, projector)),
-            None => notes.push("Pictures are off: the reader or the projector file is not here".into()),
+        match crate::llama::find_mmproj(ask.model) {
+            Some(projector) => vision = Some((reader(), projector)),
+            None => notes.push("Pictures are off: the projector file is not beside the model".into()),
         }
     }
     let files = Files { model: ask.model, pack, profile, mtp, vision };
