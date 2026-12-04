@@ -1093,6 +1093,9 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
         if ask.settings.drafting.is_some() && !choice.drafts {
             notes.push("Strata runs without drafting, which needs files that are not here".to_string());
         }
+        if ask.settings.draft_file.is_some() {
+            notes.push("The draft file is left out: Strata takes one only for Qwen4-35B-A3B".to_string());
+        }
         return Ok(StrataStart { command, notes });
     }
     let lines: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();

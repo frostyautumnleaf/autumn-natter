@@ -507,6 +507,34 @@ pub fn apply(made: &mut Translated, text: &str, arch: &str, expert_bytes: &dyn F
             Some((flag, value)) => (flag.to_string(), Some(value.to_string())),
             None => (word.clone(), None),
         };
+        // The draft layer by its file. `--mtp` with on, off or auto stays an option of Strata.
+        let drafts = matches!(flag.as_str(), "-mtp" | "-md" | "--model-draft" | "--spec-draft-model");
+        let from_file = flag == "--mtp" && !matches!(joined.as_deref().or_else(|| parts.get(at).map(|p| p.2.as_str())), Some("on" | "off" | "auto") | None);
+        if drafts || from_file {
+            let mut value = joined.clone().unwrap_or_default();
+            if joined.is_none() && at < parts.len() && is_value(&parts[at].2) {
+                value = parts[at].2.clone();
+                end = parts[at].1;
+                at += 1;
+            }
+            let (kind, to) = match value.as_str() {
+                "on" | "off" | "auto" => {
+                    reader.args.extend(["--mtp".into(), value.clone()]);
+                    ("mapped", format!("--mtp {value}"))
+                }
+                "" => ("dropped", "left out: it names no file".to_string()),
+                file => {
+                    reader.made.draft_file = Some(file.to_string());
+                    // `-mtp` and `--mtp` ask for the draft layer too; the others only name it.
+                    if matches!(flag.as_str(), "-mtp" | "--mtp") {
+                        reader.args.extend(["--mtp".into(), "on".into()]);
+                    }
+                    ("mapped", "the draft layer is made from this file and given to the engine as --mtp (Qwen4-35B-A3B only)".to_string())
+                }
+            };
+            remaps.push(Remap { text: text[start..end].into(), kind, to, values: "an mtp .gguf file, or on, off, auto" });
+            continue;
+        }
         let own = LAUNCH.iter().find(|(name, _)| *name == flag);
         let natters = NATTERS.iter().find(|(name, _)| *name == flag);
         // `--parallel` and `--kv` are also llama.cpp's or Strata's by the same name.

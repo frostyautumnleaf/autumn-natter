@@ -148,6 +148,31 @@ pub fn run_of(ask: &StrataAsk) -> Run {
     run
 }
 
+/// Whether the draft layer is asked for, and how many words it guesses ahead.
+pub fn draft_of(settings: &crate::strata_args::Translated) -> Option<u32> {
+    let mut wanted = false;
+    let mut ahead = None;
+    let mut words = Vec::new();
+    if let Some((kind, own)) = &settings.drafting {
+        wanted = *kind == "mtp";
+        words.extend(own);
+    }
+    words.extend(settings.options.iter().chain(&settings.extra));
+    for pair in words.windows(2) {
+        match (pair[0].as_str(), pair[1].as_str()) {
+            ("--drafting", kind) => wanted = matches!(kind, "mtp" | "auto"),
+            ("--mtp", word) => wanted = word != "off",
+            ("--set", word) => {
+                if let Some(n) = word.strip_prefix("spec=") {
+                    ahead = n.parse().ok().or(ahead);
+                }
+            }
+            _ => {}
+        }
+    }
+    wanted.then(|| ahead.unwrap_or(3))
+}
+
 /// The files a run is made of.
 pub struct Files<'a> {
     pub model: &'a Path,
@@ -288,26 +313,32 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     }
     let mut notes = ask.settings.notes.clone();
     let mut mtp = None;
-    if let Some((kind, own)) = &ask.settings.drafting {
-        let sidecar = (*kind == "mtp").then(|| crate::llama::find_mtp(ask.model)).flatten();
-        match sidecar {
-            Some(sidecar) => {
-                let runtime = work.join("mtp-rt");
+    if let Some(ahead) = draft_of(&ask.settings) {
+        let named = ask.settings.draft_file.as_ref().map(PathBuf::from);
+        match named.clone().or_else(|| crate::llama::find_mtp(ask.model)) {
+            // A folder made ready before is what the engine takes as it is.
+            Some(ready) if ready.join("dense.bin").is_file() => mtp = Some((ready, ahead)),
+            Some(sidecar) if sidecar.is_file() => {
+                // Each file has a folder of its own, so another file is not taken for this one.
+                let runtime = work.join(format!("mtp-rt-{}", stem(&sidecar)));
                 if !runtime.join("dense.bin").is_file() {
+                    // Made elsewhere first, so a start that is stopped leaves no half of it.
+                    let making = work.join("mtp-rt.part");
+                    let _ = fs::remove_dir_all(&making);
                     let mut command = python();
                     command.arg(terminal.join("tools/mtp_qwen4_rt.py"));
-                    command.arg("--gguf").arg(&sidecar).arg("--out").arg(&runtime);
+                    command.arg("--gguf").arg(&sidecar).arg("--out").arg(&making);
                     prepare(command, "Preparing the draft layer", &log, cancel)?;
+                    let _ = fs::remove_dir_all(&runtime);
+                    fs::rename(&making, &runtime).map_err(|problem| format!("{}: {problem}", runtime.display()))?;
                 }
-                let ahead = own
-                    .iter()
-                    .find_map(|arg| arg.strip_prefix("spec="))
-                    .and_then(|n| n.parse().ok())
-                    .unwrap_or(3);
                 mtp = Some((runtime, ahead));
             }
+            Some(missing) => {
+                return Err(format!("The draft file is not there: {}", missing.display()));
+            }
             None => notes.push(
-                "Strata drafts for this model only with its MTP file beside it, so it runs without".into(),
+                "Strata drafts for this model only with its MTP file beside it, or one named with -mtp, so it runs without".into(),
             ),
         }
     }
@@ -348,6 +379,12 @@ pub fn preview(ask: &StrataAsk) -> String {
     }
     if run.pictures {
         line.push_str(" (pictures on)");
+    }
+    if let Some(ahead) = draft_of(&ask.settings) {
+        let file = ask.settings.draft_file.as_ref().map(PathBuf::from).or_else(|| crate::llama::find_mtp(ask.model));
+        if let Some(file) = file {
+            line.push_str(&format!(" (--mtp made from {}, --spec {ahead})", file.display()));
+        }
     }
     line
 }
@@ -408,5 +445,30 @@ mod tests {
         assert_eq!(cfg["tokenizer"], "/w/pack/tokenizer");
         assert_eq!((cfg["parallel"].as_u64(), cfg["qwen4_mtp_spec"].as_u64()), (Some(2), Some(4)));
         assert!(cfg.get("vision").is_none() && cfg.get("gpu").is_none());
+    }
+
+    #[test]
+    fn the_draft_layer_is_asked_for_by_file_or_by_kind() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let asked = |extra: &str, spec: &str, named: &str| {
+            let settings = ModelSettings {
+                extra_args: extra.into(),
+                spec_index: crate::llama::SPEC_TYPES.iter().position(|(_, v)| *v == spec).unwrap_or(0),
+                draft_model: named.into(),
+                draft_tokens: 3,
+                ..ModelSettings::default()
+            };
+            let made = ask(&settings, model);
+            (draft_of(&made.settings), made.settings.draft_file.clone())
+        };
+        let file = Some("/d/mtp.gguf".to_string());
+        for extra in ["-mtp /d/mtp.gguf", "--mtp /d/mtp.gguf", "--mtp=/d/mtp.gguf"] {
+            assert_eq!(asked(extra, "none", ""), (Some(3), file.clone()), "{extra}");
+        }
+        assert_eq!(asked("", "draft-mtp", "/d/mtp.gguf"), (Some(3), file.clone()));
+        assert_eq!(asked("-md /d/mtp.gguf --spec-type draft-mtp", "none", ""), (Some(3), file.clone()));
+        assert_eq!(asked("-md /d/mtp.gguf", "none", ""), (None, file));
+        assert_eq!(asked("--mtp off", "draft-mtp", ""), (None, None));
+        assert_eq!(asked("--mtp on", "none", ""), (Some(3), None));
     }
 }

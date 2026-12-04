@@ -27,6 +27,8 @@ pub struct Translated {
     /// The kind of drafting the settings ask for, `mtp` or `dflash2`, with the options that
     /// belong to it. They go only with a start that drafts.
     pub drafting: Option<(&'static str, Vec<String>)>,
+    /// A file the user named for the draft layer. Only the engine of Qwen4-35B-A3B takes one.
+    pub draft_file: Option<String>,
     /// Where the picture reader runs, when the settings ask for pictures.
     pub pictures: Option<&'static str>,
     /// The fields every chat request carries.
@@ -204,6 +206,10 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
         set(&mut own, "spec", settings.draft_tokens.max(1));
         made.drafting = Some((kind, own));
     }
+    let named = settings.draft_model.trim();
+    if kind == Some("mtp") && !named.is_empty() {
+        made.draft_file = Some(named.to_string());
+    }
 
     if settings.vision {
         if projector {
@@ -249,8 +255,8 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
     if settings.vision && (settings.image_min_tokens > 0 || settings.image_max_tokens > 0) {
         missing.push("image token limits");
     }
-    if !settings.draft_model.trim().is_empty() {
-        missing.push("draft model file");
+    if !named.is_empty() && made.draft_file.is_none() {
+        missing.push("draft model file without MTP");
     }
     if lookup && settings.ngram_min > 0 {
         missing.push("shortest n-gram draft");
