@@ -64,6 +64,7 @@ pub mod remote;
 pub mod search;
 pub mod store;
 pub mod steps;
+pub mod strata_args;
 pub mod suggest;
 pub mod summarise;
 pub mod tasks;

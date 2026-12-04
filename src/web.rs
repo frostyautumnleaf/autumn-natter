@@ -847,6 +847,43 @@ pub fn save_model_settings(engine: &crate::engine::Engine, id: &str, settings: V
     }
 }
 
+// What a start of Strata is told, and what goes with every request after it.
+fn strata_preview(
+    engine: &crate::engine::Engine,
+    model: &crate::llama::ModelInfo,
+    held: &ModelSettings,
+    cards: &[crate::gpu::Gpu],
+) -> String {
+    let data = crate::engines::strata_data(&engine.config());
+    let ask = crate::engine::strata_ask(model, held, cards, 0, data);
+    let Some(choice) = crate::engines::strata_choices(&ask).into_iter().next() else {
+        return String::new();
+    };
+    let mut line = String::from("strata launch ");
+    for arg in crate::engines::strata_line(&ask, &choice) {
+        if arg.contains(' ') {
+            line.push_str(&format!("\"{arg}\" "));
+        } else {
+            line.push_str(&arg);
+            line.push(' ');
+        }
+    }
+    let mut text = line.trim_end().replace("--port 0 ", "--port <free> ");
+    if !ask.settings.request.is_empty() {
+        let fields: Vec<String> =
+            ask.settings.request.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        text.push_str(&format!("\nSent with every request: {}", fields.join(" ")));
+    }
+    for note in &ask.settings.notes {
+        text.push('\n');
+        text.push_str(note);
+    }
+    text.push_str(
+        "\nExtra arguments here are those of `strata launch`. Nothing is downloaded: where pictures or drafting would need a file that is not here, the model starts without them.",
+    );
+    text
+}
+
 // The command line the next answer will use, read again whenever a field of the Model tab
 // moves. Nothing is started: only the arguments are built. The answer is one line of text, and
 // the notes under it.
@@ -859,14 +896,9 @@ pub fn preview_line(engine: &crate::engine::Engine, id: &str, settings: Value) -
         return Value::String(String::new());
     };
     if held.engine == crate::engines::STRATA {
-        return Value::String(format!(
-            "strata launch --model-path \"{id}\" --context {} --parallel {} --access local --tune skip\n\
-             Strata takes the model, the context, the requests at once and the cards from this tab. \
-             The other settings here are for llama.cpp. Pictures and drafting are used only when their \
-             files are on this computer already: nothing is downloaded.",
-            held.ctx_size,
-            held.parallel.max(1),
-        ));
+        let (_, devices) = engine.model_settings(id);
+        let cards = crate::gpu::selected(&devices, &held.gpu_enabled);
+        return Value::String(strata_preview(engine, model, &held, &cards));
     }
     // The switches of the form win over the switches the model was saved with.
     let (_, devices) = engine.model_settings(id);

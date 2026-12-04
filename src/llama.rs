@@ -353,6 +353,25 @@ pub fn is_warning(note: &str) -> bool {
 // Whether a Strata process of this program is running.
 pub static STRATA_RUNNING: AtomicBool = AtomicBool::new(false);
 
+// llama-server is told the sampling and the like as it starts. A server of Strata is told them
+// with every request, so they are kept here for the address of the one that runs.
+static STRATA_FIELDS: std::sync::Mutex<Option<(String, serde_json::Map<String, Value>)>> =
+    std::sync::Mutex::new(None);
+
+fn keep_strata_fields(fields: Option<(String, serde_json::Map<String, Value>)>) {
+    *STRATA_FIELDS.lock().unwrap_or_else(|held| held.into_inner()) = fields;
+}
+
+// A request as it goes to the server at an address.
+fn request_for<'a>(base_url: &str, body: &'a Value) -> std::borrow::Cow<'a, Value> {
+    match STRATA_FIELDS.lock().unwrap_or_else(|held| held.into_inner()).as_ref() {
+        Some((url, fields)) if url == base_url => {
+            std::borrow::Cow::Owned(crate::strata_args::with_fields(body, fields))
+        }
+        _ => std::borrow::Cow::Borrowed(body),
+    }
+}
+
 // The running llama-server process.
 pub struct Server {
     child: Child,
@@ -393,6 +412,7 @@ impl Server {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+        keep_strata_fields(None);
         STRATA_RUNNING.store(false, Ordering::SeqCst);
     }
 
@@ -400,6 +420,7 @@ impl Server {
     pub fn start_strata(
         model: &ModelInfo,
         ask: &crate::engines::StrataAsk,
+        context: u32,
         cancel: Option<&AtomicBool>,
     ) -> Result<Server, String> {
         let start = crate::engines::strata_start(ask, cancel)?;
@@ -419,7 +440,7 @@ impl Server {
         let mut server = Server {
             child,
             url: format!("http://127.0.0.1:{}", ask.port),
-            ctx_total: ask.context as u64,
+            ctx_total: context as u64,
             model_id: model.id(),
             notes: start.notes,
             strata: true,
@@ -445,6 +466,7 @@ impl Server {
                     if let Some(context) = health["max_context"].as_u64().filter(|n| *n > 0) {
                         server.ctx_total = context;
                     }
+                    keep_strata_fields(Some((server.url.clone(), ask.settings.request.clone())));
                     return Ok(server);
                 }
             }
@@ -1633,7 +1655,7 @@ fn stream_chat_wait(
         .timeout_read(wait)
         .build();
     let url = format!("{}/v1/chat/completions", base_url);
-    let response = match agent.post(&url).send_json(body) {
+    let response = match agent.post(&url).send_json(request_for(base_url, body).as_ref()) {
         Ok(response) => response,
         Err(ureq::Error::Status(code, response)) => {
             let mut text = String::new();

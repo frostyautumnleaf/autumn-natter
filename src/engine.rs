@@ -13903,30 +13903,34 @@ fn start_on_strata(
     if let Ok(mut state) = state.lock() {
         state.set_status("Starting Strata. A first run of a model takes longer");
     }
-    let cards: Vec<(u32, bool)> = crate::gpu::selected(gpus, &settings.gpu_enabled)
-        .iter()
-        .filter(|card| card.is_offload)
-        .filter_map(|card| {
-            let number = card.device.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
-            Some((number, card.enabled))
-        })
-        .collect();
-    let chosen = if cards.len() > 1 {
-        cards.iter().filter(|(_, on)| *on).map(|(number, _)| *number).collect()
-    } else {
-        Vec::new()
-    };
-    let id = model.id();
-    let ask = engines::StrataAsk {
-        model: Path::new(&id),
-        context: settings.ctx_size,
-        port: crate::util::free_port().ok_or("No free port on this machine")?,
-        parallel: settings.parallel,
-        gpus: chosen,
+    let ask = strata_ask(
+        model,
+        settings,
+        &crate::gpu::selected(gpus, &settings.gpu_enabled),
+        crate::util::free_port().ok_or("No free port on this machine")?,
         data,
-        pictures: settings.vision && llama::find_mmproj(Path::new(&model.id())).is_some(),
-    };
-    llama::Server::start_strata(model, &ask, Some(cancel))
+    );
+    llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))
+}
+
+// What Strata is asked to run for a model with its settings. `cards` carry the choices of the
+// settings already.
+pub fn strata_ask<'a>(
+    model: &'a ModelInfo,
+    settings: &ModelSettings,
+    cards: &[Gpu],
+    port: u16,
+    data: PathBuf,
+) -> engines::StrataAsk<'a> {
+    let arch = crate::gguf::read_string(&model.path, "general.architecture").unwrap_or_default();
+    let projector = llama::find_mmproj(&model.path).is_some();
+    engines::StrataAsk {
+        model: &model.path,
+        port,
+        data,
+        settings: crate::strata_args::translate(settings, &arch, cards, projector),
+        arch,
+    }
 }
 
 // Rough token count, used when the server gives no usage numbers, and as the floor under the

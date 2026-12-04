@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::config::{self, Config};
+use crate::strata_args::{Translated, QWEN36};
 
 pub const LLAMA_RELEASES: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15";
 pub const STRATA_REPO: &str = "https://github.com/frostyautumnleaf/Strata-Laminated";
@@ -913,15 +914,12 @@ pub fn remove_strata() -> Result<(), String> {
 /// What Strata is asked to run.
 pub struct StrataAsk<'a> {
     pub model: &'a Path,
-    pub context: u32,
     pub port: u16,
-    /// Requests answered at the same time.
-    pub parallel: u32,
-    /// The numbers of the graphics cards chosen, empty to leave the choice to Strata.
-    pub gpus: Vec<u32>,
     pub data: PathBuf,
-    /// The model has a picture projector beside it.
-    pub pictures: bool,
+    /// The architecture the model file names.
+    pub arch: String,
+    /// The settings of the model, in the words of Strata.
+    pub settings: Translated,
 }
 
 pub struct StrataStart {
@@ -929,8 +927,9 @@ pub struct StrataStart {
     pub notes: Vec<String>,
 }
 
+// What every start is told, whatever the settings say.
 fn launch_arguments(ask: &StrataAsk) -> Vec<String> {
-    let mut args: Vec<String> = vec![
+    vec![
         "--model-path".into(),
         ask.model.display().to_string(),
         "--port".into(),
@@ -943,38 +942,70 @@ fn launch_arguments(ask: &StrataAsk) -> Vec<String> {
         "--tune".into(),
         "skip".into(),
         "--no-tui".into(),
-        "--parallel".into(),
-        ask.parallel.max(1).to_string(),
-    ];
-    if ask.context > 0 {
-        args.extend(["--context".into(), ask.context.to_string()]);
-    }
-    if !ask.gpus.is_empty() {
-        let list: Vec<String> = ask.gpus.iter().map(u32::to_string).collect();
-        args.extend(["--gpu".into(), list.join(",")]);
-    }
-    args
+    ]
 }
 
-/// The choices of drafting and pictures to try, the fullest first. Drafting is only offered
-/// when what it drafts with is on the disk already.
-pub fn strata_choices(pictures: bool, drafts: bool) -> Vec<(Vec<&'static str>, bool, bool)> {
+/// One way of starting a model: the options, and whether it reads pictures and drafts.
+#[derive(Clone, Debug)]
+pub struct Choice {
+    pub args: Vec<String>,
+    pub sees: bool,
+    pub drafts: bool,
+}
+
+/// The ways of starting a model to try, the fullest first. Each is rehearsed, and the first
+/// that would fetch nothing is taken. Drafting with the draft layer is only offered when the
+/// layer is here already: in the model file, or prepared in the data folder.
+pub fn strata_choices(ask: &StrataAsk) -> Vec<Choice> {
+    let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+    let no_sight = words(&["--vision", "off"]);
+    let no_drafts = words(&["--drafting", "off", "--mtp", "off"]);
+    let settings = &ask.settings;
     let mut all = Vec::new();
-    for see in [true, false] {
-        for draft in [true, false] {
-            if (see && !pictures) || (draft && !drafts) {
-                continue;
+    if !settings.defaults {
+        // Nothing of the Model tab is told. Only where Strata left to itself would fetch a
+        // file is that part of it switched off.
+        for args in [
+            Vec::new(),
+            no_sight.clone(),
+            no_drafts.clone(),
+            [no_sight, no_drafts].concat(),
+        ] {
+            all.push(Choice { args, sees: true, drafts: true });
+        }
+        return all;
+    }
+    let layer_here = ask.arch == QWEN36
+        || fs::read_dir(ask.data.join("mtp")).is_ok_and(|mut held| held.next().is_some());
+    let drafting = settings.drafting.as_ref().filter(|(kind, _)| *kind != "mtp" || layer_here);
+    let sights: &[bool] = if settings.pictures.is_some() { &[true, false] } else { &[false] };
+    for &sees in sights {
+        for draft in [drafting, None] {
+            let mut args = match (sees, settings.pictures) {
+                (true, Some(place)) => words(&["--vision", place]),
+                _ => no_sight.clone(),
+            };
+            match draft {
+                Some((kind, own)) => {
+                    args.extend(words(&["--drafting", kind]));
+                    args.extend(own.iter().cloned());
+                }
+                None => args.extend(no_drafts.clone()),
             }
-            let mut args = vec!["--vision", if see { "cpu" } else { "off" }];
-            args.extend(if draft {
-                vec!["--drafting", "mtp"]
-            } else {
-                vec!["--drafting", "off", "--mtp", "off"]
-            });
-            all.push((args, see, draft));
+            all.push(Choice { args, sees, drafts: draft.is_some() });
+            if drafting.is_none() {
+                break;
+            }
         }
     }
     all
+}
+
+/// The whole of the options of one choice. The extra arguments of the user go last, so they
+/// win.
+pub fn strata_line(ask: &StrataAsk, choice: &Choice) -> Vec<String> {
+    [launch_arguments(ask), ask.settings.options.clone(), choice.args.clone(), ask.settings.extra.clone()]
+        .concat()
 }
 
 /// Whether the rehearsal of a start says that nothing would be fetched.
@@ -989,15 +1020,14 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
     if installed_strata().is_none() {
         return Err("Strata is not installed. Install it under Program in the settings".into());
     }
-    let common = launch_arguments(ask);
-    let drafts = fs::read_dir(ask.data.join("mtp")).is_ok_and(|mut held| held.next().is_some());
     let mut said = String::new();
-    for (choice, sees, drafting) in strata_choices(ask.pictures, drafts) {
+    for choice in strata_choices(ask) {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
             return Err(crate::llama::STOPPED_LOAD_WORDS.to_string());
         }
+        let line = strata_line(ask, &choice);
         let mut plan = Command::new(strata_command());
-        plan.arg("launch").arg("--plan").args(&common).args(&choice).stdin(Stdio::null());
+        plan.arg("launch").arg("--plan").args(&line).stdin(Stdio::null());
         strata_environment(&mut plan);
         plan.envs(strata_offline());
         let out = plan.output().map_err(|problem| format!("Strata could not be asked: {problem}"))?;
@@ -1009,16 +1039,16 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
         write_atomic(&script, SUPERVISOR)?;
         let mut command = Command::new(strata_python());
         command.arg("-I").arg("-u").arg(script).arg(strata_command());
-        command.args(&common).args(&choice).arg("--yes");
+        command.args(&line).arg("--yes");
         strata_environment(&mut command);
         command.envs(strata_offline());
-        let mut notes = Vec::new();
-        if ask.pictures && !sees {
+        let mut notes = ask.settings.notes.clone();
+        if ask.settings.pictures.is_some() && !choice.sees {
             notes.push(
                 "Strata runs without pictures: its picture reader would have to be downloaded".to_string(),
             );
         }
-        if !drafting {
+        if ask.settings.drafting.is_some() && !choice.drafts {
             notes.push("Strata runs without drafting, which needs files that are not here".to_string());
         }
         return Ok(StrataStart { command, notes });
@@ -1026,7 +1056,7 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
     let lines: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(6)..].join("\n");
     Err(format!(
-        "Strata cannot run this model without downloading something, which Autumn Natter does not do.\n{tail}"
+        "Strata did not take this start. Either it needs a download, which Autumn Natter does not do, or an argument is not one it knows.\n{tail}"
     ))
 }
 
@@ -1114,26 +1144,43 @@ mod tests {
             "  download  Nothing to download: x. The engine for your graphics card is downloaded first.\n"
         ));
         assert!(!fetches_nothing(""));
-        // Without the files on the disk no choice asks for drafting.
-        for (args, _, _) in strata_choices(true, false) {
-            assert!(args.windows(2).any(|pair| pair == ["--drafting", "off"]), "{args:?}");
-            assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]), "{args:?}");
-        }
-        assert_eq!(strata_choices(false, false).len(), 1);
-        assert_eq!(strata_choices(true, true).len(), 4);
+        // Every address outside the computer answers nothing.
         let env = strata_offline();
         assert!(env.iter().any(|(name, value)| *name == "HF_ENDPOINT" && value == "http://127.0.0.1:9"));
-        let ask = StrataAsk {
+    }
+
+    #[test]
+    fn a_start_asks_for_what_the_settings_do_and_drafts_only_with_what_is_here() {
+        use crate::config::ModelSettings;
+        let mut settings = ModelSettings { vision: true, ..ModelSettings::default() };
+        settings.spec_index =
+            crate::llama::spec_names().iter().position(|name| *name == "draft-mtp").unwrap();
+        let ask = |settings: &ModelSettings, arch: &str| StrataAsk {
             model: Path::new("/m.gguf"),
-            context: 0,
             port: 1,
-            parallel: 1,
-            gpus: vec![0, 1],
-            data: PathBuf::from("/d"),
-            pictures: false,
+            data: PathBuf::from("/nowhere"),
+            arch: arch.into(),
+            settings: crate::strata_args::translate(settings, arch, &[], true),
         };
-        let args = launch_arguments(&ask).join(" ");
-        assert!(args.contains("--tune skip") && args.contains("--gpu 0,1") && !args.contains("--context"));
+        // Flash-Next has its draft layer apart, and none is prepared here.
+        let flash = strata_choices(&ask(&settings, "qwen4exp"));
+        assert_eq!(flash.len(), 2);
+        assert!(flash.iter().all(|choice| !choice.drafts && choice.args.join(" ").contains("--mtp off")));
+        // Qwen3.6 carries the layer in the model file.
+        let q36 = ask(&settings, QWEN36);
+        let choices = strata_choices(&q36);
+        assert_eq!(choices.len(), 4);
+        let first = strata_line(&q36, &choices[0]).join(" ");
+        assert!(first.contains("--tune skip") && first.contains("--vision on"), "{first}");
+        assert!(first.contains("--drafting mtp --set spec="), "{first}");
+        // With the default arguments off the first try tells nothing of the tab, and the
+        // words of the user are last.
+        settings.send_default_args = false;
+        settings.extra_args = "--context 64k".into();
+        let bare = ask(&settings, "qwen4exp");
+        let line = strata_line(&bare, &strata_choices(&bare)[0]).join(" ");
+        assert!(line.ends_with("--no-tui --context 64k"), "{line}");
+        assert!(line.contains("--tune skip") && !line.contains("--parallel"));
     }
 
     #[test]
