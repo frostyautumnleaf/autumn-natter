@@ -27,20 +27,20 @@ fn fixed_size(vtype: u32) -> Option<u64> {
     }
 }
 
-fn read_u64(file: &mut File) -> Option<u64> {
+fn read_u64<F: Read + Seek>(file: &mut F) -> Option<u64> {
     let mut raw = [0u8; 8];
     file.read_exact(&mut raw).ok()?;
     Some(u64::from_le_bytes(raw))
 }
 
-fn read_u32(file: &mut File) -> Option<u32> {
+fn read_u32<F: Read + Seek>(file: &mut F) -> Option<u32> {
     let mut raw = [0u8; 4];
     file.read_exact(&mut raw).ok()?;
     Some(u32::from_le_bytes(raw))
 }
 
 // Read a string value: a length and the bytes.
-fn read_string_value(file: &mut File) -> Option<String> {
+fn read_string_value<F: Read + Seek>(file: &mut F) -> Option<String> {
     let len = read_u64(file)?;
     if len > MAX_STRING {
         return None;
@@ -51,7 +51,7 @@ fn read_string_value(file: &mut File) -> Option<String> {
 }
 
 // Move the file past one value of the given type.
-fn skip_value(file: &mut File, vtype: u32) -> bool {
+fn skip_value<F: Read + Seek>(file: &mut F, vtype: u32) -> bool {
     match vtype {
         8 => {
             let len = match read_u64(file) {
@@ -142,6 +142,99 @@ pub fn read_string(path: &Path, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The bytes of the largest expert of a mixture of experts: the three matrices one expert has
+/// in one layer. Only the headers of the model's files are read, and the answer is kept, for
+/// it is asked for again with every key of the settings.
+pub fn largest_expert_bytes(path: &Path) -> Option<u64> {
+    static KEPT: std::sync::Mutex<Vec<(std::path::PathBuf, Option<u64>)>> =
+        std::sync::Mutex::new(Vec::new());
+    let mut kept = KEPT.lock().unwrap_or_else(|held| held.into_inner());
+    if let Some((_, answer)) = kept.iter().find(|(one, _)| one == path) {
+        return *answer;
+    }
+    let mut layers = std::collections::BTreeMap::new();
+    let mut experts = 0;
+    for file in shards(path) {
+        for (name, dims, bytes) in tensors(&file)? {
+            if !name.contains("_exps") || dims.len() != 3 {
+                continue;
+            }
+            experts = dims[2];
+            let layer = name.split('.').nth(1).unwrap_or("").to_string();
+            *layers.entry(layer).or_insert(0u64) += bytes;
+        }
+    }
+    let answer = layers.values().max().filter(|_| experts > 0).map(|most| most / experts);
+    kept.push((path.to_path_buf(), answer));
+    answer
+}
+
+// The files of a model that is in several, the one named first among them.
+fn shards(path: &Path) -> Vec<std::path::PathBuf> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let split = name.strip_suffix(".gguf").and_then(|stem| {
+        let (head, count) = stem.rsplit_once("-of-")?;
+        let (base, first) = head.rsplit_once('-')?;
+        first.parse::<u32>().ok()?;
+        Some((base.to_string(), count.to_string(), count.parse::<u32>().ok()?))
+    });
+    match split {
+        Some((base, count, many)) if many <= 1000 => (1..=many)
+            .map(|n| path.with_file_name(format!("{base}-{n:05}-of-{count}.gguf")))
+            .collect(),
+        _ => vec![path.to_path_buf()],
+    }
+}
+
+// Every tensor of one file: its name, its dimensions and the bytes it takes. The bytes are the
+// space to the next tensor, so no table of the types of numbers is needed.
+fn tensors(path: &Path) -> Option<Vec<(String, Vec<u64>, u64)>> {
+    let mut file = std::io::BufReader::new(File::open(path).ok()?);
+    if read_u32(&mut file)? != MAGIC {
+        return None;
+    }
+    read_u32(&mut file)?;
+    let count = read_u64(&mut file)?;
+    let keys = read_u64(&mut file)?;
+    if count > MAX_ARRAY || keys > MAX_ARRAY {
+        return None;
+    }
+    let mut alignment = 32;
+    for _ in 0..keys {
+        let key = read_string_value(&mut file)?;
+        let kind = read_u32(&mut file)?;
+        if key == "general.alignment" && kind == 4 {
+            alignment = u64::from(read_u32(&mut file)?).max(1);
+        } else if !skip_value(&mut file, kind) {
+            return None;
+        }
+    }
+    let mut all = Vec::new();
+    for _ in 0..count {
+        let name = read_string_value(&mut file)?;
+        let rank = read_u32(&mut file)?;
+        if rank > 8 {
+            return None;
+        }
+        let dims = (0..rank).map(|_| read_u64(&mut file)).collect::<Option<Vec<_>>>()?;
+        read_u32(&mut file)?;
+        let offset = read_u64(&mut file)?;
+        all.push((name, dims, offset));
+    }
+    let data = file.stream_position().ok()?.div_ceil(alignment) * alignment;
+    let end = file.seek(SeekFrom::End(0)).ok()?.checked_sub(data)?;
+    let mut offsets: Vec<u64> = all.iter().map(|(_, _, offset)| *offset).collect();
+    offsets.sort_unstable();
+    Some(
+        all.into_iter()
+            .map(|(name, dims, offset)| {
+                let next = offsets.get(offsets.partition_point(|one| *one <= offset)).copied().unwrap_or(end);
+                (name, dims, next.saturating_sub(offset))
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]

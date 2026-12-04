@@ -13928,7 +13928,9 @@ pub fn strata_ask<'a>(
         model: &model.path,
         port,
         data,
-        settings: crate::strata_args::translate(settings, &arch, cards, projector),
+        settings: crate::strata_args::translate(settings, &arch, cards, projector, &|| {
+            crate::gguf::largest_expert_bytes(&model.path)
+        }),
         arch,
     }
 }

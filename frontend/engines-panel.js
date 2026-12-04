@@ -112,7 +112,177 @@
   byId('strataRemove').addEventListener('click', function () { act('strata', 'remove_strata'); });
   byId('engineJobCancel').addEventListener('click', function () { act('llama', 'cancel'); });
 
+  // ------------------------------------------------------------ the extra arguments
+  //
+  // With Strata as the engine, each argument in the field is underlined by what became of it,
+  // and says so under the pointer. The marks lie over the field and take no pointer of their
+  // own, so the field is typed in as before.
+  var extra = byId('mExtra');
+  var remaps = [];
+  var marks = null;
+  var tip = null;
+  var turn = 0;
+  var WHAT = { mapped: 'Told to Strata as', strata: 'Strata\u2019s own', covered: 'Nothing to tell Strata',
+    dropped: 'Not applied' };
+
+  function setUp() {
+    if (marks || !extra) { return !!marks; }
+    var style = document.createElement('style');
+    style.textContent = '.extra-wrap { position: relative; display: block; width: 100%; }'
+      + '.extra-wrap > textarea { width: 100%; }'
+      + '.extra-marks { position: absolute; left: 0; top: 0; overflow: hidden; pointer-events: none;'
+      + ' white-space: pre-wrap; overflow-wrap: break-word; color: transparent; border-style: solid;'
+      + ' border-color: transparent; box-sizing: border-box; }'
+      + '.extra-mark { border-radius: 3px; text-decoration-thickness: 2px; text-underline-offset: 3px; }'
+      + '.extra-mark.mapped { background: color-mix(in srgb, var(--accent) 16%, transparent);'
+      + ' text-decoration: underline solid var(--accent); }'
+      + '.extra-mark.strata { text-decoration: underline dotted var(--accent); }'
+      + '.extra-mark.covered { text-decoration: underline dotted var(--dim); }'
+      + '.extra-mark.dropped { text-decoration: underline wavy #d9534f; }'
+      + '.extra-tip { position: fixed; z-index: 200; max-width: min(380px, 92vw); padding: 8px 10px;'
+      + ' border: 1px solid var(--line-strong); border-radius: 9px; background: var(--surface-2);'
+      + ' color: var(--text); box-shadow: var(--shadow); font-size: 12px; line-height: 1.5;'
+      + ' pointer-events: none; overflow-wrap: anywhere; }'
+      + '.extra-tip code { font-size: 11.5px; } .extra-tip .extra-values { color: var(--dim); margin-top: 4px; }';
+    document.head.appendChild(style);
+    var wrap = document.createElement('span');
+    wrap.className = 'extra-wrap';
+    extra.parentNode.insertBefore(wrap, extra);
+    wrap.appendChild(extra);
+    marks = document.createElement('div');
+    marks.className = 'extra-marks';
+    marks.setAttribute('aria-hidden', 'true');
+    wrap.appendChild(marks);
+    tip = document.createElement('div');
+    tip.className = 'extra-tip hidden';
+    tip.id = 'extraTip';
+    tip.setAttribute('role', 'tooltip');
+    document.body.appendChild(tip);
+    extra.addEventListener('scroll', place);
+    extra.addEventListener('input', function () { hideTip(); drawMarks(); });
+    extra.addEventListener('mousemove', point);
+    extra.addEventListener('click', point);
+    extra.addEventListener('mouseleave', hideTip);
+    extra.addEventListener('keyup', atCaret);
+    extra.addEventListener('blur', hideTip);
+    if (window.ResizeObserver) { new ResizeObserver(place).observe(extra); }
+    return true;
+  }
+
+  // The marks lie exactly on the words of the field.
+  function place() {
+    if (!marks) { return; }
+    var look = window.getComputedStyle(extra);
+    ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'wordSpacing', 'lineHeight',
+      'textIndent', 'textTransform', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+      'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth'].forEach(function (name) {
+      marks.style[name] = look[name];
+    });
+    marks.style.left = extra.offsetLeft + 'px';
+    marks.style.top = extra.offsetTop + 'px';
+    // A scroll bar of the field takes from the width its words are set in.
+    var bars = extra.offsetWidth - extra.clientWidth
+      - parseFloat(look.borderLeftWidth) - parseFloat(look.borderRightWidth);
+    marks.style.width = (extra.offsetWidth - Math.max(0, bars)) + 'px';
+    marks.style.height = extra.offsetHeight + 'px';
+    marks.scrollTop = extra.scrollTop;
+  }
+
+  function drawMarks() {
+    if (!marks) { return; }
+    var text = extra.value;
+    var made = document.createDocumentFragment();
+    var from = 0;
+    remaps.forEach(function (one, n) {
+      var at = text.indexOf(one.text, from);
+      if (at < 0) { return; }
+      made.appendChild(document.createTextNode(text.slice(from, at)));
+      var span = document.createElement('span');
+      span.className = 'extra-mark ' + one.kind;
+      span.dataset.n = n;
+      span.textContent = one.text;
+      made.appendChild(span);
+      from = at + one.text.length;
+    });
+    made.appendChild(document.createTextNode(text.slice(from) + '\u200b'));
+    marks.replaceChildren(made);
+    place();
+  }
+
+  function hideTip() { if (tip) { tip.classList.add('hidden'); extra.removeAttribute('aria-describedby'); } }
+
+  function showTip(span, x, y) {
+    var one = remaps[+span.dataset.n];
+    if (!one) { hideTip(); return; }
+    var head = document.createElement('div');
+    var typed = document.createElement('code');
+    typed.textContent = one.text;
+    head.appendChild(typed);
+    var said = document.createElement('div');
+    if (one.kind === 'mapped') {
+      said.appendChild(document.createTextNode('Strata: '));
+      var to = document.createElement('code');
+      to.textContent = one.to;
+      said.appendChild(to);
+    } else {
+      said.textContent = WHAT[one.kind] + ': ' + one.to.replace(/^left out: /, '');
+    }
+    var values = document.createElement('div');
+    values.className = 'extra-values';
+    values.textContent = one.values ? 'Takes: ' + one.values : '';
+    tip.replaceChildren(head, said, values);
+    tip.classList.remove('hidden');
+    extra.setAttribute('aria-describedby', 'extraTip');
+    var box = tip.getBoundingClientRect();
+    tip.style.left = Math.max(6, Math.min(x + 12, window.innerWidth - box.width - 6)) + 'px';
+    tip.style.top = (y + 18 + box.height > window.innerHeight ? y - box.height - 12 : y + 18) + 'px';
+  }
+
+  function markAt(x, y) {
+    var found = null;
+    marks.querySelectorAll('.extra-mark').forEach(function (span) {
+      Array.prototype.forEach.call(span.getClientRects(), function (r) {
+        if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom + 4) { found = span; }
+      });
+    });
+    return found;
+  }
+
+  function point(event) {
+    var span = markAt(event.clientX, event.clientY);
+    if (span) { showTip(span, event.clientX, event.clientY); } else { hideTip(); }
+  }
+
+  // With the keys alone, the argument the caret is in says what became of it.
+  function atCaret(event) {
+    if (!/^(Arrow|Home|End)/.test(event.key)) { return; }
+    var caret = extra.selectionStart;
+    var from = 0;
+    var spans = marks.querySelectorAll('.extra-mark');
+    for (var i = 0; i < spans.length; i++) {
+      var at = extra.value.indexOf(spans[i].textContent, from);
+      from = at + spans[i].textContent.length;
+      if (caret >= at && caret <= from) {
+        var r = spans[i].getBoundingClientRect();
+        showTip(spans[i], r.left, r.bottom - 12);
+        return;
+      }
+    }
+    hideTip();
+  }
+
   window.autumnEngines = {
+    // Ask what becomes of the extra arguments and underline them by it. `ask` gives nothing for
+    // a model on llama.cpp.
+    explain: function (ask) {
+      if (!setUp()) { return; }
+      var mine = ++turn;
+      Promise.resolve(ask()).then(function (answer) {
+        if (mine !== turn) { return; }
+        remaps = Array.isArray(answer) ? answer : [];
+        drawMarks();
+      }, function () {});
+    },
     // Fill the fields from the settings, as the Program tab is opened.
     load: function (cfg) {
       held = cfg;

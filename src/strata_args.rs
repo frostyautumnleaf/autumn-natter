@@ -31,20 +31,22 @@ pub struct Translated {
     pub pictures: Option<&'static str>,
     /// The fields every chat request carries.
     pub request: Map<String, Value>,
-    /// The extra arguments of the user, which go last and so win.
+    /// The extra arguments of the user in Strata's words, which go last and so win.
     pub extra: Vec<String>,
+    /// What became of each of the extra arguments.
+    pub remaps: Vec<crate::strata_extra::Remap>,
     /// What was asked for and Strata cannot be told.
     pub notes: Vec<String>,
 }
 
 // An engine option, handed through by name.
-fn set(options: &mut Vec<String>, name: &str, value: impl std::fmt::Display) {
+pub(crate) fn set(options: &mut Vec<String>, name: &str, value: impl std::fmt::Display) {
     options.push("--set".into());
     options.push(format!("{name}={value}"));
 }
 
 // The format of the conversation memory, in the words of the engine of a model.
-fn memory_format(options: &mut Vec<String>, kv: &str, arch: &str) {
+pub(crate) fn memory_format(options: &mut Vec<String>, kv: &str, arch: &str) {
     let word = |options: &mut Vec<String>, word: &str| {
         options.push("--kv".into());
         options.push(word.into());
@@ -85,14 +87,25 @@ pub fn card_numbers(cards: &[Gpu]) -> Vec<u32> {
         .collect()
 }
 
-/// What the settings of a model become. `cards` carry the choices of the settings already, and
-/// `projector` says whether a picture projector is beside the model.
-pub fn translate(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bool) -> Translated {
-    let mut made = Translated {
-        defaults: settings.send_default_args,
-        extra: crate::util::split_args(&settings.extra_args),
-        ..Translated::default()
-    };
+/// What the settings of a model become. `cards` carry the choices of the settings already,
+/// `projector` says whether a picture projector is beside the model, and `expert_bytes` gives
+/// the size of one of its experts.
+pub fn translate(
+    settings: &ModelSettings,
+    arch: &str,
+    cards: &[Gpu],
+    projector: bool,
+    expert_bytes: &dyn Fn() -> Option<u64>,
+) -> Translated {
+    let mut made = of_the_tab(settings, arch, cards, projector);
+    // The extra arguments come after the tab, so they win over it.
+    crate::strata_extra::apply(&mut made, &settings.extra_args, arch, expert_bytes);
+    made
+}
+
+// The fields of the tab alone.
+fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bool) -> Translated {
+    let mut made = Translated { defaults: settings.send_default_args, ..Translated::default() };
     if !settings.send_default_args {
         made.notes.push(
             "The default arguments are off, so Strata is given only the model, the address and the port. Nothing of the Model tab is requested."
@@ -264,6 +277,10 @@ pub fn with_fields(body: &Value, fields: &Map<String, Value>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn translate(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bool) -> Translated {
+        super::translate(settings, arch, cards, projector, &|| None)
+    }
 
     fn card(device: &str, memory_mb: u64, enabled: bool) -> Gpu {
         Gpu { device: device.into(), name: device.into(), memory_mb, enabled, is_offload: true }

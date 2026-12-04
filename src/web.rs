@@ -847,6 +847,25 @@ pub fn save_model_settings(engine: &crate::engine::Engine, id: &str, settings: V
     }
 }
 
+// What became of each extra argument of a model that runs on Strata. Nothing for llama.cpp,
+// which takes them as they are.
+pub fn explain_args(engine: &crate::engine::Engine, id: &str, settings: Value) -> Value {
+    let snap = engine.snapshot();
+    let (Some(model), Ok(held)) = (
+        snap.models.iter().find(|m| m.id() == id),
+        serde_json::from_value::<ModelSettings>(settings),
+    ) else {
+        return json!([]);
+    };
+    if held.engine != crate::engines::STRATA {
+        return json!([]);
+    }
+    let (_, devices) = engine.model_settings(id);
+    let cards = crate::gpu::selected(&devices, &held.gpu_enabled);
+    let data = crate::engines::strata_data(&engine.config());
+    json!(crate::engine::strata_ask(model, &held, &cards, 0, data).settings.remaps)
+}
+
 // What a start of Strata is told, and what goes with every request after it.
 fn strata_preview(
     engine: &crate::engine::Engine,
@@ -879,7 +898,7 @@ fn strata_preview(
         text.push_str(note);
     }
     text.push_str(
-        "\nExtra arguments here are those of `strata launch`. Nothing is downloaded: where pictures or drafting would need a file that is not here, the model starts without them.",
+        "\nExtra arguments of llama.cpp are told to Strata in its words: point at one in that field to see what became of it. Nothing is downloaded: where pictures or drafting would need a file that is not here, the model starts without them.",
     );
     text
 }
@@ -1670,6 +1689,12 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             value.get("config").cloned().unwrap_or(Value::Null),
         ),
         "/api/model_settings" | "model_settings" => save_model_settings(
+            engine,
+            &text_field(&value, "id"),
+            value.get("settings").cloned().unwrap_or(Value::Null),
+        ),
+        // What Strata is told for each of the extra arguments, for the field to say.
+        "/api/explain_args" | "explain_args" => explain_args(
             engine,
             &text_field(&value, "id"),
             value.get("settings").cloned().unwrap_or(Value::Null),

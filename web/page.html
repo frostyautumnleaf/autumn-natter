@@ -4213,7 +4213,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <div class="ctl"><textarea id="mTemplate" placeholder="the template inside the model"></textarea></div></div>
         <div class="sec">Extra arguments</div>
         <div class="fld wide"><span class="lbl">Extra arguments</span>
-          <span class="sub">Arguments given to llama-server as they are now. They take priority over the fields above.</span>
+          <span class="sub">Arguments given to llama-server as they are now. They take priority over the fields above. With Strata as the engine, llama.cpp arguments are told to it in its own words: the underlined ones show how when you point at them.</span>
           <div class="ctl"><textarea id="mExtra" placeholder="extra arguments"></textarea></div></div>
         <div class="fld"><span class="lbl">Default arguments</span>
           <span class="sub">Send the arguments this program builds from the fields above. Off sends only the model, the address and the port. Use Off for a server of another build that knows none of these arguments. Put the arguments that server needs into the field above, because they are sent last and win. With Off, nothing else of this tab is requested, and the chats are not kept.</span>
@@ -4437,7 +4437,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=9"></script>
 <script src="files-panel.js?v=1"></script>
-<script src="engines-panel.js?v=1"></script>
+<script src="engines-panel.js?v=2"></script>
 <script>'use strict';
 
 // The page sends requests to the engine over the small HTTP server of the remote mode. The
@@ -15942,6 +15942,8 @@ function refreshPreview() {
     ask('preview_command', { id: mdlId, settings: readModel() }).then(function (line) {
       byId('mPreview').textContent = line;
     }, function () {});
+    var asked = { id: mdlId, settings: readModel() };
+    window.autumnEngines.explain(function () { return ask('explain_args', asked); });
   }, 140);
 }
 

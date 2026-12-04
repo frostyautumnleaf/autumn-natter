@@ -1160,7 +1160,7 @@ mod tests {
             port: 1,
             data: PathBuf::from("/nowhere"),
             arch: arch.into(),
-            settings: crate::strata_args::translate(settings, arch, &[], true),
+            settings: crate::strata_args::translate(settings, arch, &[], true, &|| None),
         };
         // Flash-Next has its draft layer apart, and none is prepared here.
         let flash = strata_choices(&ask(&settings, "qwen4exp"));
