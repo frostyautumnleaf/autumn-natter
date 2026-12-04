@@ -683,13 +683,13 @@ impl<'a> Run<'a> {
         );
         if self.session.grid {
             return format!(
-                "Screenshot attached, {w}x{h} pixels, with rulers on its top and left edges. {shown} x and y are NOT pixels: both run from 0 to 1000 across the whole picture, so y=500 is halfway down. Read x and y off the ruler numbers, or compute x = pixel_x / {w} * 1000 and y = pixel_y / {h} * 1000.",
+                "Screenshot attached, {w}x{h} pixels, with rulers on its top and left edges and a dotted line every 100 units. {shown} x and y are NOT pixels: both run from 0 to 1000 across the whole picture, so y=500 is halfway down. Read x and y off the ruler numbers, or compute x = pixel_x / {w} * 1000 and y = pixel_y / {h} * 1000.",
                 w = frame.width,
                 h = frame.height
             );
         }
         format!(
-            "Screenshot attached: {w}x{h} pixels, with rulers on its top and left edges that count those pixels. {shown} x and y are pixels in the picture ({w} wide, {h} tall), not on the monitor: read them off the rulers.",
+            "Screenshot attached: {w}x{h} pixels, with rulers on its top and left edges and a dotted line every 100 pixels, all counting those pixels. {shown} x and y are pixels in the picture ({w} wide, {h} tall), not on the monitor: read them off the rulers.",
             w = frame.width,
             h = frame.height
         )
@@ -876,7 +876,7 @@ pub fn definition(name: &str, backend_os: &str, modifier: &str, grid: bool) -> V
                     "y": {"type": "number"},
                     "to_x": {"type": "number", "description": "Where a drag ends."},
                     "to_y": {"type": "number"},
-                    "text": {"type": "string", "description": "What to type."},
+                    "text": {"type": "string", "description": "What to type. A newline in it presses Enter, and an editor that auto-indents then repeats the previous line's indentation, so do not type leading spaces after a newline there. Text goes to whatever has focus: click the field first."},
                     "submit": {"type": "boolean", "description": "Press Enter after typing."},
                     "keys": {"type": "string", "description": format!("For key: a key or shortcut, such as \"enter\" or \"{modifier}+a\".")},
                     "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},

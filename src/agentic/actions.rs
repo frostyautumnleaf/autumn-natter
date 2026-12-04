@@ -568,7 +568,13 @@ pub fn describe(action: &Action) -> String {
             } else {
                 format!("{}...", text.chars().take(37).collect::<String>())
             };
-            format!("Type \"{preview}\"{}", if *submit { " and press Enter" } else { "" })
+            let breaks = text.matches('\n').count();
+            let breaks = match breaks {
+                0 => String::new(),
+                1 => String::from(" (with 1 Enter between lines)"),
+                n => format!(" (with {n} Enters between lines)"),
+            };
+            format!("Type \"{preview}\"{breaks}{}", if *submit { " and press Enter" } else { "" })
         }
         Action::Key { chords, repeat } => {
             let keys = chords.iter().map(chord_text).collect::<Vec<_>>().join(" ");

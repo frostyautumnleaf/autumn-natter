@@ -218,6 +218,19 @@ pub fn draw_rulers(image: &mut RgbaImage, grid: bool) {
             blend(image, along, at + 1, [0, 0, 0], 255);
         }
     }
+    // Faint dotted lines through the major ticks, so a small target is placed against a line
+    // near it rather than measured from the edge of the picture.
+    let dot = [255, 0, 200];
+    for &(value, at) in columns.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
+        for y in (0..image.height() as i64).step_by(4) {
+            blend(image, at, y, dot, 110);
+        }
+    }
+    for &(value, at) in rows.iter().filter(|(v, _)| v % 100 == 0 && *v > 0) {
+        for x in (0..image.width() as i64).step_by(4) {
+            blend(image, x, at, dot, 110);
+        }
+    }
     for &(value, at) in columns.iter().filter(|(v, _)| v % 100 == 0) {
         let width = value.to_string().len() as i64 * 4 * DIGIT_SCALE + DIGIT_SCALE;
         let left = if at + 3 + width > image.width() as i64 { at - width - 1 } else { at + 3 };
