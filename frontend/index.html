@@ -4119,6 +4119,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Model load mode</span>
           <span class="sub">Loads the model into memory, from disk, or both.</span>
           <div class="ctl"><select id="mLoad"></select></div></div>
+        <div class="fld"><span class="lbl">Offload n-gram/lookup table</span>
+          <span class="sub" id="mTableWords"></span>
+          <div class="ctl"><select id="mTable"></select></div></div>
         <details class="adv" id="advSizing">
           <summary>Advanced</summary>
           <div class="adv-body">
@@ -4501,7 +4504,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=9"></script>
 <script src="files-panel.js?v=1"></script>
-<script src="engines-panel.js?v=2"></script>
+<script src="engines-panel.js?v=3"></script>
 <script>'use strict';
 
 // The window sends requests to the engine through Tauri, and not over the network. The names of
@@ -15790,6 +15793,7 @@ function fillModelForm(given) {
   if (mdl) { mdl.settings = s; }
   byId('mCtx').value = s.ctx_size;
   byId('mEngine').value = s.engine || '';
+  window.autumnEngines.table(s);
   setChoices('mKv', (mdl && mdl.kinds) || [], s.kv_index);
   setChoices('mLoad', (mdl && mdl.loads) || [], s.load_index);
   byId('mCheckpoints').value = s.ctx_checkpoints;
@@ -15882,6 +15886,7 @@ function readModel() {
   var s = (mdl && mdl.settings) ? mdl.settings : {};
   s.ctx_size = intOf('mCtx', s.ctx_size);
   s.engine = byId('mEngine').value;
+  window.autumnEngines.readTable(s);
   s.kv_index = selIndex('mKv');
   s.load_index = selIndex('mLoad');
   s.spec_index = selIndex('mSpec');
@@ -16889,7 +16894,7 @@ byId('fRainSplash').addEventListener('change', function () {
   showBackgroundButtons(backgroundWord());
 });
 
-['mEngine', 'mCtx', 'mKv', 'mLoad', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
+['mEngine', 'mCtx', 'mKv', 'mLoad', 'mTable', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
   'mTemp',
   'mTopP', 'mTopK',
   'mMinP', 'mRepeatPen', 'mPresencePen',

@@ -120,6 +120,12 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
     options.extend(["--parallel".into(), settings.parallel.max(1).to_string()]);
     let kv = llama::KV_TYPES[settings.kv_index.min(llama::KV_TYPES.len() - 1)];
     memory_format(options, kv, arch);
+    // The n-gram or lookup table of a model that has one.
+    set(
+        options,
+        "ple-io",
+        config::one_of(&settings.strata_table_offload, config::STRATA_TABLE_OFFLOAD),
+    );
     // How much of a prompt is read at once. At its first value the batch size is left to Strata,
     // which then reads in far larger pieces than llama.cpp does.
     if settings.batch_size != ModelSettings::default().batch_size {
@@ -300,6 +306,7 @@ mod tests {
             ("--context", "8192"),
             ("--parallel", "1"),
             ("--kv", "fp16"),
+            ("--set", "ple-io=direct"),
             ("--set", "prompt-cache=32"),
             ("--set", "conversation-cache-mib=8192"),
             ("--set", "vram-reserve-mib=1600"),
@@ -342,12 +349,14 @@ mod tests {
             ..ModelSettings::default()
         };
         settings.spec_index = llama::spec_names().iter().position(|n| *n == "ngram-mod + MTP").unwrap();
+        settings.strata_table_offload = "ram".into();
         settings.ngram_match = 5;
         settings.ngram_max = 40;
         settings.draft_tokens = 3;
         let cards = [card("CUDA0", 24000, true), card("CUDA1", 12000, true)];
         let made = translate(&settings, QWEN36, &cards, true);
         assert!(holds(&made.options, "--set", "kv=fp4"));
+        assert!(holds(&made.options, "--set", "ple-io=ram"));
         assert!(holds(&made.options, "--set", "prefill=4096"));
         assert!(holds(&made.options, "--set", "prompt-cache=0"));
         assert!(holds(&made.options, "--gpu", "0,1"));

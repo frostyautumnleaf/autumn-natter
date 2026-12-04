@@ -271,7 +271,47 @@
     hideTip();
   }
 
+  // ------------------------------------------------------------ the n-gram/lookup table
+  //
+  // One field for both engines, in the words of the one chosen. A model keeps a value for each,
+  // so changing the engine and back loses nothing.
+  var TABLE = {
+    '': { key: 'table_offload', words: 'Whether the table some models have stays on the disk (-lzm). On '
+        + 'reads it as it is needed, Auto does so only when it is over 4 GiB, Off loads it whole.',
+      values: [['on', 'On'], ['auto', 'Auto'], ['off', 'Off']] },
+    strata: { key: 'strata_table_offload', words: 'How the table some models have is read (--ple-io). '
+        + 'Direct reads it from the SSD as it is needed, Mmap maps the file, RAM locks the whole table '
+        + 'in memory.',
+      values: [['direct', 'Direct'], ['mmap', 'Mmap'], ['ram', 'RAM']] }
+  };
+
+  function drawTable(s) {
+    var field = byId('mTable');
+    var engine = byId('mEngine').value === 'strata' ? 'strata' : '';
+    var one = TABLE[engine];
+    field.replaceChildren.apply(field, one.values.map(function (value) {
+      var option = document.createElement('option');
+      option.value = value[0];
+      option.textContent = value[1];
+      return option;
+    }));
+    var held = s[one.key];
+    field.value = one.values.some(function (value) { return value[0] === held; }) ? held : one.values[0][0];
+    field.dataset.engine = engine;
+    byId('mTableWords').textContent = one.words;
+  }
+
   window.autumnEngines = {
+    table: drawTable,
+    // The field is read into the value of the engine it shows, and then shown for the engine
+    // chosen, which may have changed since.
+    readTable: function (s) {
+      var field = byId('mTable');
+      var shows = field.dataset.engine;
+      if (shows === undefined) { return; }
+      s[TABLE[shows].key] = field.value;
+      if (shows !== (byId('mEngine').value === 'strata' ? 'strata' : '')) { drawTable(s); }
+    },
     // Ask what becomes of the extra arguments and underline them by it. `ask` gives nothing for
     // a model on llama.cpp.
     explain: function (ask) {

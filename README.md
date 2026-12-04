@@ -106,6 +106,8 @@ Under Program in the settings, choose which llama.cpp is run:
 
 The settings of a model are told to Strata in its own words: `-c` becomes `--context`, the KV cache type `--kv`, the batch size `--set prefill=` (left to Strata while it is at its first value of 512), the checkpoints and cache ram `--set prompt-cache=` and `--set conversation-cache-mib=`, the video memory budget `--set vram-reserve-mib=`, and the sampling goes with every request. Micro batch size, model load mode, a custom chat template, the reasoning budget message, image token limits and a draft model file have nothing like them there. With the default arguments off, Strata is given only the model, the address, the port and the extra arguments.
 
+**Offload n-gram/lookup table** in the Model tab keeps the table some models have on the disk: `-lzm` for llama.cpp (on, auto or off; on to begin with) and `--ple-io` for Strata (direct, mmap or ram; direct to begin with). A model keeps a value for each engine.
+
 Extra arguments written for llama.cpp are translated when the model runs on Strata, for example `-lzm on` to `--ple-io direct`, `--moe-cache-mib` to `--expert-cache` as a count of experts, `--moe-cache-cpu-share` to `--pcie-frac` and `-t` to `--pool-workers`. Options of `strata launch` pass as they are. The Model tab underlines each argument, and pointing at one says what Strata is told and which values it takes. Arguments with nothing like them are left out, with a note, instead of stopping the model.
 
 No model is ever downloaded by these. Strata is installed without one and without any benchmark or tuning, and a start of it that would fetch a file (a draft layer, a drafter or a picture reader) goes on without that file instead.

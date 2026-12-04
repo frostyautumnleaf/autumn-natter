@@ -221,6 +221,17 @@ pub fn engine_steps(setting: i64) -> Option<usize> {
     Some(setting as usize)
 }
 
+/// The values of the table offload for llama.cpp, the first one being where it starts.
+pub const TABLE_OFFLOAD: &[&str] = &["on", "auto", "off"];
+/// The same for Strata.
+pub const STRATA_TABLE_OFFLOAD: &[&str] = &["direct", "mmap", "ram"];
+
+/// A value of a setting that is one of a few words: the word itself, or the first of them for a
+/// word that is none of them.
+pub fn one_of(value: &str, words: &'static [&'static str]) -> &'static str {
+    words.iter().find(|word| **word == value).copied().unwrap_or(words[0])
+}
+
 // Model settings. One entry per model file. The model path is the key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -287,6 +298,11 @@ pub struct ModelSettings {
     // The engine the model runs on: empty for llama.cpp, "strata" for Strata. See engines.rs.
     #[serde(default)]
     pub engine: String,
+    // Whether the n-gram or lookup table some models have is read from the disk as it is needed
+    // instead of being held in memory. Each engine has its own words for it, so a model keeps one
+    // for each: `-lzm` of llama.cpp, and `--ple-io` of Strata.
+    pub table_offload: String,
+    pub strata_table_offload: String,
     // Index inside the model load mode list in llama.rs.
     pub load_index: usize,
     pub extra_args: String,
@@ -347,6 +363,8 @@ impl Default for ModelSettings {
             extra_args: String::new(),
             // The arguments of this program go out unless the user reports otherwise.
             send_default_args: true,
+            table_offload: TABLE_OFFLOAD[0].to_string(),
+            strata_table_offload: STRATA_TABLE_OFFLOAD[0].to_string(),
             vram_budget: 90.0,
             gpu_enabled: Vec::new(),
         }

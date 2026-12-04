@@ -353,6 +353,18 @@ pub fn is_warning(note: &str) -> bool {
 // Whether a Strata process of this program is running.
 pub static STRATA_RUNNING: AtomicBool = AtomicBool::new(false);
 
+// What llama-server writes for an argument it does not know, and what the user is told then.
+const NO_TABLE_ARGUMENT: &str = "invalid argument: -lzm";
+const NO_TABLE_WORDS: &str =
+    "This llama.cpp does not know -lzm, so the n-gram/lookup table setting is not applied";
+
+// Take out the table offload this program added. It stands before the user's own arguments.
+fn without_table_argument(args: &mut Vec<String>) {
+    if let Some(at) = args.iter().position(|arg| arg == "-lzm") {
+        args.drain(at..(at + 2).min(args.len()));
+    }
+}
+
 // llama-server is told the sampling and the like as it starts. A server of Strata is told them
 // with every request, so they are kept here for the address of the one that runs.
 static STRATA_FIELDS: std::sync::Mutex<Option<(String, serde_json::Map<String, Value>)>> =
@@ -560,6 +572,8 @@ impl Server {
         // can still be read after the next one.
         let log_place = crate::logs::start(crate::logs::Kind::Server);
         let mut attempt = 0;
+        // False once the server has said it does not know `-lzm`, as older builds do not.
+        let mut knows_table = true;
         loop {
             attempt += 1;
             let log = open_log(log_place.as_deref());
@@ -616,6 +630,20 @@ impl Server {
                     // the template, so a start that left is not the error in it. The text of
                     // the user would go out again as they are now, and the second attempt would
                     // say the same twice.
+                    // A build from before the table offload leaves at its argument, so it is
+                    // started again without the one this program sends.
+                    if knows_table
+                        && problem.exited
+                        && settings.send_default_args
+                        && read_tail(log_place.as_deref(), usize::MAX).contains(NO_TABLE_ARGUMENT)
+                    {
+                        knows_table = false;
+                        without_table_argument(&mut args);
+                        notes.push(NO_TABLE_WORDS.to_string());
+                        server.stop_now();
+                        attempt -= 1;
+                        continue;
+                    }
                     if attempt == 1 && template && problem.exited && settings.send_default_args {
                         notes.push(NO_TEMPLATE_WORDS.to_string());
                         template = false;
@@ -630,6 +658,9 @@ impl Server {
                         );
                         // The retry is a whole new command line, so the directory of the kept
                         // conversations is named to it again.
+                        if !knows_table {
+                            without_table_argument(&mut args);
+                        }
                         args.extend(keeping.iter().cloned());
                         server.stop_now();
                         continue;
@@ -840,6 +871,10 @@ pub fn build_args(
         // Fast attention is on for every start, and has no setting of its own.
         "-fa".into(),
         "on".into(),
+        // The n-gram or lookup table of a model that has one: read from the disk as needed,
+        // unless the settings say otherwise.
+        "-lzm".into(),
+        crate::config::one_of(&settings.table_offload, crate::config::TABLE_OFFLOAD).into(),
     ]);
 
     // The selected split mode uses every enabled offload device. Layer is llama.cpp's default;
@@ -1936,6 +1971,36 @@ fn server_message(code: u16, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_table_is_offloaded_unless_the_settings_say_otherwise() {
+        let model = super::ModelInfo { path: "/m.gguf".into(), name: "m".into(), kind: "GGUF" };
+        let built = |settings: &crate::config::ModelSettings| {
+            let mut notes = Vec::new();
+            super::build_args(std::path::Path::new(""), &model, settings, &[], 1, true, &mut notes)
+        };
+        let after = |args: &[String]| {
+            args.iter().position(|a| a == "-lzm").map(|at| args[at + 1].clone())
+        };
+        let mut settings = crate::config::ModelSettings::default();
+        assert_eq!(after(&built(&settings)).as_deref(), Some("on"));
+        // A file of settings from before the option reads as the first value.
+        let old: crate::config::ModelSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!((old.table_offload.as_str(), old.strata_table_offload.as_str()), ("on", "direct"));
+        settings.table_offload = "off".into();
+        assert_eq!(after(&built(&settings)).as_deref(), Some("off"));
+        settings.table_offload = "sideways".into();
+        assert_eq!(after(&built(&settings)).as_deref(), Some("on"));
+        settings.send_default_args = false;
+        assert_eq!(after(&built(&settings)), None);
+        settings.send_default_args = true;
+        // Only the one this program added is taken out for a build that does not know it.
+        settings.extra_args = "-lzm auto".into();
+        let mut args = built(&settings);
+        super::without_table_argument(&mut args);
+        assert_eq!(args.iter().filter(|a| *a == "-lzm").count(), 1);
+        assert_eq!(after(&args).as_deref(), Some("auto"));
+    }
+
     #[test]
     fn a_request_is_counted_for_strata_with_its_tools_and_their_results() {
         let body = serde_json::json!({
