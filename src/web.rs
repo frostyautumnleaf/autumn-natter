@@ -29,6 +29,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/corporate.js"),
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),
+            include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
         ]
@@ -731,11 +732,21 @@ pub fn config_value(engine: &crate::engine::Engine) -> Value {
     value
 }
 
+// The installed engines and how an installation of one goes, for the Program tab.
+pub fn engines_value(engine: &crate::engine::Engine) -> Value {
+    engine.engines_value()
+}
+
 // Store new settings, and refresh what depends on them.
 pub fn save_config(engine: &crate::engine::Engine, config: Value) -> Value {
     match serde_json::from_value::<Config>(config) {
         Ok(cfg) => {
+            // Choosing the installed llama.cpp installs it without more asking.
+            let chosen = cfg.llama_source == "managed" && engine.config().llama_source != "managed";
             engine.save_settings(cfg);
+            if chosen {
+                engine.keep_llama_current();
+            }
             done()
         }
         Err(problem) => refused(&format!(
@@ -847,6 +858,16 @@ pub fn preview_line(engine: &crate::engine::Engine, id: &str, settings: Value) -
     let Ok(held) = serde_json::from_value::<ModelSettings>(settings) else {
         return Value::String(String::new());
     };
+    if held.engine == crate::engines::STRATA {
+        return Value::String(format!(
+            "strata launch --model-path \"{id}\" --context {} --parallel {} --access local --tune skip\n\
+             Strata takes the model, the context, the requests at once and the cards from this tab. \
+             The other settings here are for llama.cpp. Pictures and drafting are used only when their \
+             files are on this computer already: nothing is downloaded.",
+            held.ctx_size,
+            held.parallel.max(1),
+        ));
+    }
     // The switches of the form win over the switches the model was saved with.
     let (_, devices) = engine.model_settings(id);
     let cards = crate::gpu::selected(&devices, &held.gpu_enabled);
@@ -1605,6 +1626,13 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         // The settings panel. The window of the program makes these calls through its bridge,
         // and the page of the remote mode through these routes; both come to the same three
         // functions above.
+        // Install, remove or look for the engines; `engines_value` says how it goes.
+        "/api/engines" | "engines" => match engine
+            .engines_action(&text_field(&value, "op"), &text_field(&value, "backend"))
+        {
+            Ok(()) => done(),
+            Err(problem) => refused(&problem),
+        },
         "/api/config" | "config" => save_config(
             engine,
             value.get("config").cloned().unwrap_or(Value::Null),

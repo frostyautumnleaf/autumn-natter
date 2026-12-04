@@ -42,6 +42,7 @@ pub mod download;
 pub mod editfile;
 pub mod embed;
 pub mod engine;
+pub mod engines;
 pub mod gguf;
 #[cfg(target_os = "linux")]
 pub mod launcher;

@@ -997,6 +997,12 @@ pub async fn get_config(engine: State<'_, Engine>) -> Result<Value, String> {
     Ok(web::config_value(&engine))
 }
 
+// The installed engines, for the Program tab. What is asked of them goes through `action`.
+#[tauri::command]
+pub async fn get_engines(engine: State<'_, Engine>) -> Result<Value, String> {
+    Ok(web::engines_value(&engine))
+}
+
 // Store new settings, and refresh what depends on them.
 #[tauri::command]
 pub async fn save_config(engine: State<'_, Engine>, config: Value) -> Result<Value, String> {

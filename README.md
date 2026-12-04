@@ -95,6 +95,17 @@ from a vendored copy. To build manually instead:
 
     cargo build --release     # the window lands in target/release
 
+## Engines
+
+Under Program in the settings, choose which llama.cpp is run:
+
+- **Newest, installed by Autumn Natter.** The newest build for this computer is downloaded from the llama.cpp releases, checked against its SHA-256, and kept under `engines` in the data folder. It can update itself when the program starts, and the build before it can be gone back to. A computer with no llama-server of its own starts with this.
+- **My own build.** A folder that holds `llama-server`, or a llama.cpp checkout that was built. Settings that already name such a folder stay on it.
+
+[Strata-Laminated](https://github.com/frostyautumnleaf/Strata-Laminated) can be installed from the same place and chosen for a model under Engine in the Model tab. It is compiled on this computer in the background (Linux x86_64 with an NVIDIA or AMD card; git, a C++ compiler, Python 3.10 or newer and, for NVIDIA, the CUDA toolkit are needed). It runs only the model families Strata was made for.
+
+No model is ever downloaded by these. Strata is installed without one and without any benchmark or tuning, and a start of it that would fetch a file (a draft layer, a drafter or a picture reader) goes on without that file instead.
+
 ## Layout
 
 The program is a workspace of two crates.

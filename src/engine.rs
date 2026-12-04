@@ -22,6 +22,7 @@ use crate::display;
 use crate::download;
 use crate::editfile;
 use crate::embed;
+use crate::engines;
 use crate::gpu::{self, Gpu};
 use crate::infographic;
 use crate::llama::{self, ModelInfo, Server, ToolCall};
@@ -225,6 +226,8 @@ enum Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ServerWants {
     model_id: String,
+    // The engine the model is to run on, as the settings of the model name it.
+    engine: String,
 }
 
 impl ServerWants {
@@ -236,7 +239,7 @@ impl ServerWants {
     // chat template will not be, is no reason to start it again: the second start has the same
     // trouble, and the user was informed of it once already (see `Server::start`).
     fn covers(run: &ServerWants, wants: &ServerWants) -> bool {
-        run.model_id == wants.model_id
+        run.model_id == wants.model_id && run.engine == wants.engine
     }
 }
 
@@ -2017,10 +2020,7 @@ impl State {
         if self.handoff_owed_in(chat_id) {
             return Some("the handoff summary of that chat was never written");
         }
-        if self.server_binary().is_none() {
-            return Some("llama-server was not found. Set its directory in the settings");
-        }
-        None
+        self.engine_missing(chat_id)
     }
 
     // Put a message back at the head of the waiting list of the chat named, because the turn it
@@ -2244,18 +2244,18 @@ impl State {
     // the sandbox is here, for all three are stated with every ask.
     #[cfg(test)]
     fn server_wants(&self) -> ServerWants {
-        ServerWants {
-            model_id: self.current_model_id(),
-        }
+        let model_id = self.current_model_id();
+        let engine = self.cfg.model(&model_id).engine;
+        ServerWants { model_id, engine }
     }
 
     // What the chat named asks the server to be: the model of that chat. A turn that runs in
     // the background requests the server of its own chat, so a chat that wears another model is
     // not answered on the model of the open chat.
     fn server_wants_of(&self, chat: &str) -> ServerWants {
-        ServerWants {
-            model_id: self.current_model_id_of(chat),
-        }
+        let model_id = self.current_model_id_of(chat);
+        let engine = self.cfg.model(&model_id).engine;
+        ServerWants { model_id, engine }
     }
 
     // The model the running server is on, in the same format as the one a chat requests, so the
@@ -2263,6 +2263,7 @@ impl State {
     fn server_wears(running: &Server) -> ServerWants {
         ServerWants {
             model_id: running.model_id.clone(),
+            engine: if running.strata { engines::STRATA.to_string() } else { String::new() },
         }
     }
 
@@ -4024,12 +4025,35 @@ impl State {
         }
     }
 
-    // Full path of the llama-server binary.
+    // Full path of the llama-server binary: of the installed llama.cpp, or of the user's own.
     pub fn server_binary(&self) -> Option<PathBuf> {
-        if self.cfg.llama_dir.trim().is_empty() {
+        let dir = engines::llama_dir(&self.cfg);
+        if dir.trim().is_empty() {
             return None;
         }
-        config::server_in(Path::new(&self.cfg.llama_dir))
+        config::server_in(Path::new(&dir))
+    }
+
+    // Why the engine of the model of a chat cannot be started, or nothing when it can.
+    fn engine_missing(&self, chat: &str) -> Option<&'static str> {
+        let id = self.current_model_id_of(chat);
+        if self.cfg.model(&id).engine == engines::STRATA {
+            return engines::installed_strata()
+                .is_none()
+                .then_some("Strata is not installed. Install it under Program in the settings");
+        }
+        if self.server_binary().is_some() {
+            return None;
+        }
+        if !engines::llama_managed(&self.cfg) {
+            return Some("llama-server was not found. Set its directory in the settings");
+        }
+        let job = engines::job();
+        Some(if job.running && job.engine == "llama" {
+            "llama.cpp is still being installed. Send the message again when it is done"
+        } else {
+            "llama.cpp is not installed yet. Install it under Program in the settings"
+        })
     }
 
     // The selected model.
@@ -4073,7 +4097,7 @@ impl State {
     pub fn server_stamp(&self) -> String {
         let id = self.current_model_id();
         serde_json::to_string(&(
-            &self.cfg.llama_dir,
+            &engines::llama_dir(&self.cfg),
             &self.cfg.models_dir,
             &id,
             self.cfg.model(&id),
@@ -5153,8 +5177,8 @@ impl Engine {
                 state.report_problem_in(chat, "Choose a model in the top bar first");
                 return None;
             }
-            if state.server_binary().is_none() {
-                state.report_problem_in(chat, "llama-server was not found. Set its directory in the settings");
+            if let Some(why) = state.engine_missing(chat) {
+                state.report_problem_in(chat, why);
                 return None;
             }
             if !state.handoff_owed_in(chat) && !state.chat_of(chat).is_some_and(worth_summarising) {
@@ -5239,8 +5263,8 @@ impl Engine {
             state.report_problem_in(chat, "Choose a model in the top bar first");
             return None;
         }
-        if state.server_binary().is_none() {
-            state.report_problem_in(chat, "llama-server was not found. Set its directory in the settings");
+        if let Some(why) = state.engine_missing(chat) {
+            state.report_problem_in(chat, why);
             return None;
         }
         if let Some(goal) = goal_change {
@@ -7225,6 +7249,99 @@ impl Engine {
         }
     }
 
+    // The installed engines, for the settings.
+    pub fn engines_value(&self) -> Value {
+        engines::status(&self.config())
+    }
+
+    // What the settings ask of the engines. Installations run in the background and report
+    // through `engines_value`.
+    pub fn engines_action(&self, op: &str, backend: &str) -> Result<(), String> {
+        // Its files are not to be changed under a model that is loading or loaded on it.
+        let strata_busy = || llama::STRATA_RUNNING.load(Ordering::SeqCst);
+        match op {
+            "install_llama" => {
+                // The build picked in the settings, whether or not they were saved yet.
+                let backend = backend.to_string();
+                self.install_in_background("llama", false, move || engines::install_llama(&backend))
+            }
+            "restore_llama" => {
+                if engines::job().running {
+                    return Err("An installation is still running".into());
+                }
+                engines::restore_llama()?;
+                refresh_after_install(&self.state);
+                Ok(())
+            }
+            "install_strata" => {
+                if strata_busy() {
+                    return Err("Unload the model first".into());
+                }
+                self.install_in_background("strata", false, engines::install_strata)
+            }
+            "remove_strata" => {
+                if engines::job().running {
+                    return Err("An installation is still running".into());
+                }
+                if strata_busy() {
+                    return Err("Unload the model first".into());
+                }
+                engines::remove_strata()
+            }
+            "cancel" => {
+                engines::cancel();
+                Ok(())
+            }
+            "check" => {
+                let backend = self.config().llama_backend;
+                std::thread::spawn(move || engines::check_latest(&backend));
+                Ok(())
+            }
+            _ => Err("There is no such thing to ask of the engines".into()),
+        }
+    }
+
+    // Install llama.cpp when the program is to use its own and has none, and a newer one when
+    // the settings ask for that. The window and the remote mode call this once at their start.
+    pub fn keep_llama_current(&self) {
+        let cfg = self.config();
+        if !engines::llama_managed(&cfg) {
+            return;
+        }
+        let have = engines::installed_llama()
+            .current
+            .is_some_and(|build| config::server_in(Path::new(&build.dir)).is_some());
+        if have && !cfg.llama_auto_update {
+            return;
+        }
+        // A look for an update that fails, as without a network, is no trouble to report while
+        // there is a llama.cpp to run.
+        let backend = cfg.llama_backend;
+        let _ = self.install_in_background("llama", have, move || engines::install_llama(&backend));
+    }
+
+    fn install_in_background(
+        &self,
+        engine: &str,
+        hush: bool,
+        work: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Result<(), String> {
+        engines::begin(engine)?;
+        let state = self.state.clone();
+        std::thread::spawn(move || {
+            let result = work();
+            if result.is_err() && hush {
+                engines::finish(&Ok(()));
+            } else {
+                engines::finish(&result);
+            }
+            if result.is_ok() {
+                refresh_after_install(&state);
+            }
+        });
+        Ok(())
+    }
+
     // Store new settings, and refresh what depends on them. A run that chats are being answered
     // on keeps the values it was started with until they are done, which is what makes a
     // setting changed mid-answer take hold on a new turn.
@@ -7469,6 +7586,12 @@ impl Engine {
         // is, so it is stopped here as well: a model left running after the program went would
         // hold memory of the computer for nothing.
         embed::stop();
+        // An installation would go on after the program, so it is ended with it.
+        engines::cancel();
+        let until = Instant::now() + Duration::from_secs(2);
+        while engines::job().running && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = self.jobs.send(Job::Shutdown);
     }
 
@@ -8349,6 +8472,10 @@ fn context_claim(
         }
         // A chat that is not there has no sends requests to keep, and no id to name its file by.
         if chat.is_empty() {
+            return None;
+        }
+        // Strata does not write conversations out the way llama-server does.
+        if guard.model_of(chat).is_some_and(|m| guard.settings_for(&m).engine == engines::STRATA) {
             return None;
         }
         let chat_id = String::from(chat);
@@ -11447,7 +11574,7 @@ fn run_turn(
         let (total, threshold, llama_dir) = {
             let Ok(guard) = state.lock() else { return Ended::Halted };
             let total = guard.ctx_total;
-            (total, config::compaction_room(&guard.cfg, total), guard.cfg.llama_dir.clone())
+            (total, config::compaction_room(&guard.cfg, total), engines::llama_dir(&guard.cfg))
         };
         crate::agentic::note_server(&base_url, total);
         let room = threshold.saturating_sub(1).min(total.saturating_sub(
@@ -13671,9 +13798,13 @@ fn ensure_server(
         let Ok(state) = state.lock() else {
             return Err("The program state is removed".to_string());
         };
-        let binary = state
-            .server_binary()
-            .ok_or("llama-server was not found in the directory from the settings")?;
+        let binary = (settings.engine != engines::STRATA)
+            .then(|| {
+                state
+                    .server_binary()
+                    .ok_or("llama-server was not found in the directory from the settings")
+            })
+            .transpose()?;
         let wants = state.server_wants_of(chat);
         // The folder the conversations the model works its way through are written into, when
         // the user has the keeping on. The server is informed the folder and nothing else: it
@@ -13684,6 +13815,10 @@ fn ensure_server(
             .chat_context_files
             .then(|| config::contexts_dir(&state.cfg));
         (binary, state.gpus.clone(), wants, keeping)
+    };
+    let strata_data = match state.lock() {
+        Ok(state) => engines::strata_data(&state.cfg),
+        Err(_) => return Err("The program state is removed".to_string()),
     };
     // The load of a model is the one part of a turn two chats may not share, so the slot is
     // held for all of what follows: a second chat that requests the same model waits for the
@@ -13717,7 +13852,13 @@ fn ensure_server(
     // The flag goes with the wait for the server to answer. A model that takes minutes to read
     // in is a model the user can still stop, and stopping it must take the child with it rather
     // than leave it loading a model no answer is waiting for.
-    match llama::Server::start(&binary, model, settings, &gpus, keeping.as_deref(), Some(cancel)) {
+    let begun = match &binary {
+        Some(binary) => {
+            llama::Server::start(binary, model, settings, &gpus, keeping.as_deref(), Some(cancel))
+        }
+        None => start_on_strata(state, model, settings, &gpus, strata_data, cancel),
+    };
+    match begun {
         Ok(started) => {
             let total = started.ctx_total;
             let notes = started.notes.clone();
@@ -13740,6 +13881,52 @@ fn ensure_server(
             Err(problem)
         }
     }
+}
+
+// A llama.cpp that was just installed may see the cards the program had no way to list.
+fn refresh_after_install(state: &Arc<Mutex<State>>) {
+    if let Ok(mut state) = state.lock() {
+        state.refresh_lists();
+    }
+}
+
+// Start a model on Strata. The cards the settings of the model choose are named to it when the
+// computer has more than one.
+fn start_on_strata(
+    state: &Arc<Mutex<State>>,
+    model: &ModelInfo,
+    settings: &ModelSettings,
+    gpus: &[Gpu],
+    data: PathBuf,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Server, String> {
+    if let Ok(mut state) = state.lock() {
+        state.set_status("Starting Strata. A first run of a model takes longer");
+    }
+    let cards: Vec<(u32, bool)> = crate::gpu::selected(gpus, &settings.gpu_enabled)
+        .iter()
+        .filter(|card| card.is_offload)
+        .filter_map(|card| {
+            let number = card.device.trim_start_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
+            Some((number, card.enabled))
+        })
+        .collect();
+    let chosen = if cards.len() > 1 {
+        cards.iter().filter(|(_, on)| *on).map(|(number, _)| *number).collect()
+    } else {
+        Vec::new()
+    };
+    let id = model.id();
+    let ask = engines::StrataAsk {
+        model: Path::new(&id),
+        context: settings.ctx_size,
+        port: crate::util::free_port().ok_or("No free port on this machine")?,
+        parallel: settings.parallel,
+        gpus: chosen,
+        data,
+        pictures: settings.vision && llama::find_mmproj(Path::new(&model.id())).is_some(),
+    };
+    llama::Server::start_strata(model, &ask, Some(cancel))
 }
 
 // Rough token count, used when the server gives no usage numbers, and as the floor under the
@@ -14777,15 +14964,18 @@ mod tests {
         let _guard = config::test_turn();
         let running = ServerWants {
             model_id: String::from("one"),
+            engine: String::new(),
         };
         let wants = ServerWants {
             model_id: String::from("one"),
+            engine: String::new(),
         };
         // The chat the server was started for sits on it, of course.
         assert!(ServerWants::covers(&running, &wants));
         // Another model is the one item it cannot answer for.
         let second = ServerWants {
             model_id: String::from("two"),
+            engine: String::new(),
         };
         assert!(!ServerWants::covers(&running, &second));
     }

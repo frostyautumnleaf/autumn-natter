@@ -44,6 +44,7 @@ pub fn start(cfg: Config) -> Result<(), String> {
     // The engine is the same one the desktop window drives.
     let mut engine = Engine::start(cfg);
     engine.set_computer_use_available(false);
+    engine.keep_llama_current();
 
     let lan = util::lan_address();
     let bind = lan.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
@@ -198,6 +199,9 @@ fn handle(engine: &Engine, mut request: Request) {
         ("GET", "/api/config") => {
             let _ = request.respond(json_response(&web::config_value(engine)));
         }
+        ("GET", "/api/engines") => {
+            let _ = request.respond(json_response(&web::engines_value(engine)));
+        }
         ("GET", "/api/repositories") => {
             let _ = request.respond(json_response(&web::repositories_value(engine)));
         }
@@ -297,6 +301,11 @@ fn handle(engine: &Engine, mut request: Request) {
         }
         ("GET", "/files-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/files-panel.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
+        }
+        ("GET", "/engines-panel.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/engines-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }

@@ -350,6 +350,9 @@ pub fn is_warning(note: &str) -> bool {
         || note.starts_with(NO_PROJECTOR_WORDS)
 }
 
+// Whether a Strata process of this program is running.
+pub static STRATA_RUNNING: AtomicBool = AtomicBool::new(false);
+
 // The running llama-server process.
 pub struct Server {
     child: Child,
@@ -360,13 +363,93 @@ pub struct Server {
     pub model_id: String,
     // Notes for the user, for example a missing vision projector.
     pub notes: Vec<String>,
+    // True when the model runs on Strata, whose process owns a server it must stop itself.
+    pub strata: bool,
 }
 
 impl Server {
     // Stop the child process. The call is safe more than once.
     pub fn stop(&mut self) {
+        if self.strata {
+            self.stop_strata();
+            return;
+        }
         util::kill_pid(self.child.id());
         let _ = self.child.wait();
+    }
+
+    // Strata is asked to end, so it can stop the server it started, and given a minute for it.
+    fn stop_strata(&mut self) {
+        #[cfg(unix)]
+        if matches!(self.child.try_wait(), Ok(None)) {
+            // SAFETY: the child has not been waited for, so the number is still its own.
+            unsafe {
+                libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
+            }
+            let until = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        STRATA_RUNNING.store(false, Ordering::SeqCst);
+    }
+
+    // Start a model on Strata and wait until it answers. `ask` says what is wanted of it.
+    pub fn start_strata(
+        model: &ModelInfo,
+        ask: &crate::engines::StrataAsk,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Server, String> {
+        let start = crate::engines::strata_start(ask, cancel)?;
+        let mut command = start.command;
+        let log_place = crate::logs::start(crate::logs::Kind::Server);
+        command.stdin(Stdio::null());
+        match open_log(log_place.as_deref()).and_then(|file| file.try_clone().ok().map(|copy| (file, copy))) {
+            Some((file, copy)) => {
+                command.stdout(Stdio::from(file)).stderr(Stdio::from(copy));
+            }
+            None => {
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+        }
+        let child = command.spawn().map_err(|problem| format!("Cannot start Strata: {problem}"))?;
+        STRATA_RUNNING.store(true, Ordering::SeqCst);
+        let mut server = Server {
+            child,
+            url: format!("http://127.0.0.1:{}", ask.port),
+            ctx_total: ask.context as u64,
+            model_id: model.id(),
+            notes: start.notes,
+            strata: true,
+        };
+        // Strata prepares a model before its first run, which can take far longer than a load.
+        let deadline = Instant::now() + Duration::from_secs(3600);
+        loop {
+            let failed = if load_stopped(cancel) {
+                Some(STOPPED_LOAD_WORDS.to_string())
+            } else if !server.alive() {
+                Some(format!("Strata stopped before it was ready\n{}", read_tail(log_place.as_deref(), 1600)))
+            } else if Instant::now() > deadline {
+                Some(format!("Strata did not become ready in time\n{}", read_tail(log_place.as_deref(), 1600)))
+            } else {
+                None
+            };
+            if let Some(words) = failed {
+                server.stop();
+                return Err(words);
+            }
+            if let Ok(health) = get_json(&format!("{}/health", server.url)) {
+                if health["service"] == "strata" && health["loaded"] == true {
+                    if let Some(context) = health["max_context"].as_u64().filter(|n| *n > 0) {
+                        server.ctx_total = context;
+                    }
+                    return Ok(server);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     // True while the process is still running.
@@ -460,6 +543,7 @@ impl Server {
             let log = open_log(log_place.as_deref());
             let mut command = Command::new(binary);
             command.args(&args).stdin(Stdio::null());
+            crate::engines::with_own_libraries(&mut command, binary);
             if graphs_of_a_spread_model(gpus) {
                 command.env("GGML_CUDA_DISABLE_GRAPHS", "1");
             }
@@ -486,6 +570,7 @@ impl Server {
                 ctx_total: settings.ctx_size as u64,
                 model_id: model.id(),
                 notes: notes.clone(),
+                strata: false,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {
                 Ok(props) => {
@@ -1119,7 +1204,9 @@ pub fn slot_working(base_url: &str, slot: usize) -> Option<bool> {
 // deadlock on the pipes or hold the turn indefinitely.
 pub fn token_count(llama_dir: &str, model: &str, text: &str, cancel: &AtomicBool) -> Option<u64> {
     let tool = crate::config::tokenize_in(Path::new(llama_dir))?;
-    let mut child = Command::new(&tool)
+    let mut command = Command::new(&tool);
+    crate::engines::with_own_libraries(&mut command, &tool);
+    let mut child = command
         .arg("--model")
         .arg(model)
         .arg("--stdin")
@@ -1179,12 +1266,23 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(5))
         .build();
-    let render: Value = agent
+    let render: Value = match agent
         .post(&format!("{base_url}/apply-template"))
         .send_json(body.clone())
-        .ok()?
-        .into_json()
-        .ok()?;
+    {
+        Ok(answer) => answer.into_json().ok()?,
+        // Strata has no such two calls and counts a request whole.
+        Err(ureq::Error::Status(404, _)) => {
+            let counted: Value = agent
+                .post(&format!("{base_url}/v1/messages/count_tokens"))
+                .send_json(counting_request(body))
+                .ok()?
+                .into_json()
+                .ok()?;
+            return counted["input_tokens"].as_u64();
+        }
+        Err(_) => return None,
+    };
     let prompt = render["prompt"].as_str()?;
     let counted: Value = agent
         .post(&format!("{base_url}/tokenize"))
@@ -1193,6 +1291,96 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
         .into_json()
         .ok()?;
     counted["tokens"].as_array().map(|tokens| tokens.len() as u64)
+}
+
+// The words of one message, whether they are one string or parts.
+fn words_of(content: &Value) -> String {
+    match content {
+        Value::String(words) => words.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+// A chat request written the way the counting call of Strata reads one: the system words apart,
+// the calls of tools as parts of the answers and their results as parts of the user's turn.
+// Pictures are left out, for the caller counts those.
+pub fn counting_request(body: &Value) -> Value {
+    let mut system = Vec::new();
+    let mut messages: Vec<Value> = Vec::new();
+    for message in body["messages"].as_array().into_iter().flatten() {
+        let words = words_of(&message["content"]);
+        let (role, mut parts) = match message["role"].as_str().unwrap_or("") {
+            "system" | "developer" => {
+                system.push(words);
+                continue;
+            }
+            "tool" => (
+                "user",
+                vec![json!({
+                    "type": "tool_result",
+                    "tool_use_id": message["tool_call_id"].as_str().unwrap_or("call"),
+                    "content": words,
+                })],
+            ),
+            "assistant" => {
+                let mut parts = Vec::new();
+                if !words.is_empty() {
+                    parts.push(json!({ "type": "text", "text": words }));
+                }
+                for call in message["tool_calls"].as_array().into_iter().flatten() {
+                    let arguments = call["function"]["arguments"].as_str().unwrap_or("");
+                    parts.push(json!({
+                        "type": "tool_use",
+                        "id": call["id"].as_str().unwrap_or("call"),
+                        "name": call["function"]["name"].as_str().unwrap_or("tool"),
+                        "input": serde_json::from_str::<Value>(arguments)
+                            .ok()
+                            .filter(Value::is_object)
+                            .unwrap_or_else(|| json!({ "arguments": arguments })),
+                    }));
+                }
+                ("assistant", parts)
+            }
+            _ => ("user", vec![json!({ "type": "text", "text": words })]),
+        };
+        // The results of several calls of one answer are one turn.
+        if let Some(last) = messages.last_mut().filter(|last| last["role"] == role) {
+            if let Some(held) = last["content"].as_array_mut() {
+                held.append(&mut parts);
+                continue;
+            }
+        }
+        messages.push(json!({ "role": role, "content": parts }));
+    }
+    let mut request = json!({ "model": "local", "messages": messages });
+    if !system.is_empty() {
+        request["system"] = json!(system.join("\n\n"));
+    }
+    let tools: Vec<Value> = body["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| {
+            let function = tool.get("function")?;
+            Some(json!({
+                "name": function["name"].as_str()?,
+                "description": function["description"].as_str().unwrap_or(""),
+                "input_schema": function.get("parameters").cloned().unwrap_or_else(|| json!({ "type": "object" })),
+            }))
+        })
+        .collect();
+    if !tools.is_empty() {
+        request["tools"] = json!(tools);
+    }
+    if let Some(kwargs) = body.get("chat_template_kwargs") {
+        request["chat_template_kwargs"] = kwargs.clone();
+    }
+    request
 }
 
 // One tool call the model requested.
@@ -1726,6 +1914,32 @@ fn server_message(code: u16, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_request_is_counted_for_strata_with_its_tools_and_their_results() {
+        let body = serde_json::json!({
+            "messages": [
+                { "role": "system", "content": "Be brief" },
+                { "role": "user", "content": [{ "type": "text", "text": "list" }, { "type": "image_url" }] },
+                { "role": "assistant", "content": "", "tool_calls": [
+                    { "id": "a", "function": { "name": "ls", "arguments": "{\"dir\":\".\"}" } },
+                    { "id": "b", "function": { "name": "pwd", "arguments": "" } },
+                ] },
+                { "role": "tool", "tool_call_id": "a", "content": "x" },
+                { "role": "tool", "tool_call_id": "b", "content": "/" },
+            ],
+            "tools": [{ "type": "function", "function": { "name": "ls", "parameters": { "type": "object" } } }],
+            "chat_template_kwargs": { "enable_thinking": false },
+        });
+        let asked = super::counting_request(&body);
+        assert_eq!(asked["system"], "Be brief");
+        let messages = asked["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3, "the two results are one turn");
+        assert_eq!(messages[1]["content"][0]["input"]["dir"], ".");
+        assert_eq!(messages[2]["content"][1]["tool_use_id"], "b");
+        assert_eq!(asked["tools"][0]["name"], "ls");
+        assert_eq!(asked["chat_template_kwargs"]["enable_thinking"], false);
+    }
+
     use super::*;
     use crate::editfile;
     use std::path::PathBuf;

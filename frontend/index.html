@@ -3381,6 +3381,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   25% { color: var(--accent); background: var(--accent-soft); }
   100% { color: inherit; background: none; }
 }
+#engineJobLines { max-height: 180px; margin: 6px 0 0; overflow: auto; font-size: 11px; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); }
 </style>
 </head>
 <body>
@@ -3854,6 +3856,33 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld wide"><span class="lbl">Download</span>
           <span class="sub">What is chosen above and is not in the folder yet is fetched from the repository of the model. A download may be left and come back to, and the files already there are not fetched again.</span>
           <div class="ctl"><button class="btn" id="embedInstall" type="button">Install</button><button class="quiet hidden" id="embedCancel" type="button">Stop the download</button></div></div>
+        <div class="sec">Engines</div>
+        <div class="fld"><span class="lbl">llama.cpp to run</span>
+          <span class="sub">The newest llama.cpp, downloaded and kept by Autumn Natter, or a build of your own.</span>
+          <div class="ctl"><select id="fLlamaSource"><option value="managed">Newest, installed by Autumn Natter</option><option value="custom">My own build</option></select></div></div>
+        <div class="fld" id="llamaCustom"><span class="lbl">llama.cpp folder</span>
+          <span class="sub">The directory that contains llama-server, or a llama.cpp checkout that was built.</span>
+          <div class="ctl"><input class="txt" id="fLlama" type="text" placeholder="the directory of llama.cpp"></div></div>
+        <div class="fld llama-own"><span class="lbl">Installed llama.cpp</span>
+          <span class="sub" id="llamaState" aria-live="polite"></span>
+          <div class="ctl"><button class="btn" id="llamaInstall" type="button">Install</button><button class="quiet hidden" id="llamaRestore" type="button">Go back to the previous one</button></div></div>
+        <div class="fld llama-own"><span class="lbl">Build for</span>
+          <span class="sub">Which build is installed. Automatic picks the one that fits this computer.</span>
+          <div class="ctl"><select id="fLlamaBackend"><option value="">Automatic</option><option value="cuda">NVIDIA (CUDA)</option><option value="rocm">AMD (ROCm)</option><option value="vulkan">Vulkan</option><option value="cpu">Processor only</option></select></div></div>
+        <div class="fld llama-own"><span class="lbl">Keep it up to date</span>
+          <span class="sub">Install a newer build when the program starts and one is out. The one before it is kept.</span>
+          <div class="ctl"><input id="fLlamaAuto" type="checkbox"></div></div>
+        <div class="fld wide"><span class="lbl">Strata</span>
+          <span class="sub">Compiled on this computer from github.com/frostyautumnleaf/Strata-Laminated, quietly in the background. No model is downloaded and nothing is benchmarked. Choose it for a model under Engine in the Model tab.</span>
+          <span class="sub" id="strataState" aria-live="polite"></span>
+          <div class="ctl"><button class="btn" id="strataInstall" type="button">Install</button><button class="quiet hidden" id="strataRemove" type="button">Remove</button></div></div>
+        <div class="fld"><span class="lbl">Strata model data folder</span>
+          <span class="sub">Where Strata keeps what it prepares from a model. Leave it empty for its own folder. A folder of another Strata lets its prepared files be used.</span>
+          <div class="ctl"><input class="txt" id="fStrataData" type="text" placeholder="the usual place"></div></div>
+        <div class="fld wide hidden" id="engineJob"><span class="lbl" id="engineJobName">Installing</span>
+          <span class="sub" id="engineJobState" aria-live="polite"></span>
+          <details id="engineJobMore"><summary>Details</summary><pre id="engineJobLines"></pre></details>
+          <div class="ctl"><button class="quiet" id="engineJobCancel" type="button">Cancel</button></div></div>
         <div class="sec">Folders</div>
         <div class="fld wide"><span class="lbl">Data directory in use</span>
           <span class="sub">Where Autumn Natter stores the settings, the chats and the repository data, for this run of the program.</span>
@@ -3867,9 +3896,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Context folder</span>
           <span class="sub">Where the processed contexts are kept, and read back instead of rebuilding the chat. Leave it empty for the contexts directory inside the data directory. Contexts in the old location are not read.</span>
           <div class="ctl"><input class="txt" id="fContexts" type="text" placeholder="the usual place"></div></div>
-        <div class="fld"><span class="lbl">llama.cpp folder</span>
-          <span class="sub">The directory that contains llama-server. The program starts that file for every answer.</span>
-          <div class="ctl"><input class="txt" id="fLlama" type="text" placeholder="the directory of llama.cpp"></div></div>
         <div class="fld"><span class="lbl">Models folder</span>
           <span class="sub">The folder the model files are read from.</span>
           <div class="ctl"><input class="txt" id="fModels" type="text" placeholder="the folder of the models"></div></div>
@@ -4081,6 +4107,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           </div>
         </div>
         <div class="sec">Sizing</div>
+        <div class="fld"><span class="lbl">Engine</span>
+          <span class="sub">What runs this model. Strata runs only the model families it was made for, and takes only the context, the requests at once and the cards from this tab.</span>
+          <div class="ctl"><select id="mEngine"><option value="">llama.cpp</option><option value="strata">Strata</option></select></div></div>
         <div class="fld"><span class="lbl">Context size</span>
           <span class="sub">How much of the conversation the model keeps in mind at once. More uses more memory.</span>
           <div class="ctl"><input id="mCtx" type="number" min="256" max="2097152" step="256"><span class="unit">tokens</span></div></div>
@@ -4472,6 +4501,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=9"></script>
 <script src="files-panel.js?v=1"></script>
+<script src="engines-panel.js?v=1"></script>
 <script>'use strict';
 
 // The window sends requests to the engine through Tauri, and not over the network. The names of
@@ -15652,6 +15682,7 @@ function loadProgram() {
     byId('fData').textContent = (cur && cur.data_dir) || '';
     byId('fContextsInUse').textContent = (cur && cur.contexts_dir) || '';
     byId('fLlama').value = cfg.llama_dir || '';
+    window.autumnEngines.load(cfg);
     byId('fModels').value = cfg.models_dir || '';
     byId('fRepos').value = cfg.repositories_dir || '';
     byId('fDataDir').value = cfg.data_dir || '';
@@ -15758,6 +15789,7 @@ function fillModelForm(given) {
   }
   if (mdl) { mdl.settings = s; }
   byId('mCtx').value = s.ctx_size;
+  byId('mEngine').value = s.engine || '';
   setChoices('mKv', (mdl && mdl.kinds) || [], s.kv_index);
   setChoices('mLoad', (mdl && mdl.loads) || [], s.load_index);
   byId('mCheckpoints').value = s.ctx_checkpoints;
@@ -15849,6 +15881,7 @@ function cardRow(g, i, on) {
 function readModel() {
   var s = (mdl && mdl.settings) ? mdl.settings : {};
   s.ctx_size = intOf('mCtx', s.ctx_size);
+  s.engine = byId('mEngine').value;
   s.kv_index = selIndex('mKv');
   s.load_index = selIndex('mLoad');
   s.spec_index = selIndex('mSpec');
@@ -16266,6 +16299,7 @@ function inCarry(node) {
 function readProgram() {
   var cfg = progCfg || {};
   cfg.llama_dir = byId('fLlama').value;
+  window.autumnEngines.read(cfg);
   cfg.models_dir = byId('fModels').value;
   cfg.repositories_dir = byId('fRepos').value;
   cfg.data_dir = byId('fDataDir').value;
@@ -16467,7 +16501,7 @@ function loadLogs(quiet) {
     var ids = logs.map(function (one) { return one.id; }).join(' ');
     byId('logDir').textContent = made.dir || '';
     byId('logVersion').textContent = made.version || '';
-    byId('logLlama').textContent = cfg.llama_dir || 'no folder is set';
+    byId('logLlama').textContent = window.autumnEngines.where(cfg);
     byId('logSandbox').textContent = (cur && cur.sandbox_note) || 'the sandbox was never checked';
     if (!quiet || ids !== logIds) { fillLogPick(); }
     logIds = ids;
@@ -16853,7 +16887,7 @@ byId('fRainSplash').addEventListener('change', function () {
   showBackgroundButtons(backgroundWord());
 });
 
-['mCtx', 'mKv', 'mLoad', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
+['mEngine', 'mCtx', 'mKv', 'mLoad', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
   'mTemp',
   'mTopP', 'mTopK',
   'mMinP', 'mRepeatPen', 'mPresencePen',

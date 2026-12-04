@@ -284,6 +284,9 @@ pub struct ModelSettings {
     // Custom jinja chat template. Empty uses the model's own embedded template.
     #[serde(default)]
     pub chat_template: String,
+    // The engine the model runs on: empty for llama.cpp, "strata" for Strata. See engines.rs.
+    #[serde(default)]
+    pub engine: String,
     // Index inside the model load mode list in llama.rs.
     pub load_index: usize,
     pub extra_args: String,
@@ -338,6 +341,7 @@ impl Default for ModelSettings {
             reasoning_budget: -1,
             reasoning_message: String::new(),
             chat_template: String::new(),
+            engine: String::new(),
             // mmap keeps the model in the file cache.
             load_index: 1,
             extra_args: String::new(),
@@ -359,8 +363,23 @@ impl ModelSettings {
 // All program settings.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
-    // Directory that holds the llama-server binary.
+    // Directory that holds the llama-server binary, for a llama.cpp of the user's own.
     pub llama_dir: String,
+    // Which llama.cpp is run: "managed" is the one this program installs, "custom" the one in
+    // the directory above. Empty means custom when llama-server is in that directory and
+    // managed otherwise, which keeps settings from before there was a choice as they were.
+    #[serde(default)]
+    pub llama_source: String,
+    // The build that is installed: "cuda", "rocm", "vulkan" or "cpu". Empty or "auto" picks the
+    // one that fits the computer.
+    #[serde(default)]
+    pub llama_backend: String,
+    // Install a newer llama.cpp when the program starts and one is out.
+    #[serde(default = "on_by_default")]
+    pub llama_auto_update: bool,
+    // Where Strata keeps what it prepares from a model. Empty means its own folder.
+    #[serde(default)]
+    pub strata_data_dir: String,
     // Directory that holds the model files.
     pub models_dir: String,
     // The embedding model that counts the words of the sources of retrieval, and its
@@ -948,6 +967,10 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             llama_dir: default_llama_dir(),
+            llama_source: String::new(),
+            llama_backend: String::new(),
+            llama_auto_update: true,
+            strata_data_dir: String::new(),
             models_dir: paths().models.display().to_string(),
             embedding_model: default_embedding_model(),
             embedding_quant: default_embedding_quant(),
@@ -1391,32 +1414,35 @@ pub fn tokenize_in(dir: &Path) -> Option<PathBuf> {
         "bin/llama-tokenize",
         "bin/llama-tokenize.exe",
     ];
-    for name in names {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    // The folder of the server comes first, which also covers the build folders of a checkout.
+    let beside = server_in(dir).and_then(|server| server.parent().map(Path::to_path_buf));
+    beside
+        .iter()
+        .flat_map(|folder| ["llama-tokenize", "llama-tokenize.exe"].map(|name| folder.join(name)))
+        .chain(names.iter().map(|name| dir.join(name)))
+        .find(|candidate| candidate.is_file())
 }
 
-// Return the llama-server binary inside a directory, if it is there.
+// Return the llama-server binary inside a directory, if it is there. The directory may also be
+// a checkout of llama.cpp, whose builds are in its own folders.
 pub fn server_in(dir: &Path) -> Option<PathBuf> {
-    let names = [
-        "llama-server",
-        "llama-server.exe",
-        "bin/llama/llama-server",
-        "bin/llama/llama-server.exe",
-        "bin/llama-server",
-        "bin/llama-server.exe",
+    let folders = [
+        "",
+        "bin/llama",
+        "bin",
+        "build/bin",
+        "build-cuda/bin",
+        "build-hip/bin",
+        "build-rocm/bin",
+        "build-vulkan/bin",
+        "build/bin/Release",
     ];
-    for name in names {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    folders
+        .iter()
+        .flat_map(|folder| {
+            ["llama-server", "llama-server.exe"].map(|name| dir.join(folder).join(name))
+        })
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]

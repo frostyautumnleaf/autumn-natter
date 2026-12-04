@@ -20,6 +20,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
     // The engine is the same one the remote mode drives. It is started before the window, so
     // the first draw already has the models and the chats.
     let engine = Engine::start(cfg);
+    engine.keep_llama_current();
 
     let local_commands: Box<tauri::ipc::InvokeHandler<tauri::Wry>> = Box::new(
         tauri::generate_handler![
@@ -38,6 +39,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
             commands::workspace_editors,
             commands::workspace_open,
             commands::get_config,
+            commands::get_engines,
             commands::save_config,
             commands::list_repositories,
             commands::get_prompts,
