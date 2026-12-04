@@ -281,6 +281,11 @@ pub struct ToolSwitches {
     pub computer_use: bool,
     #[serde(default)]
     pub computer_target: ComputerTarget,
+    // Computer use may send the shortcuts that close windows, delete data or open a terminal
+    // (alt+f4, ctrl+alt+t, ...). Off at first. The shortcuts that take the screen away or end
+    // the session stay refused whatever this says.
+    #[serde(default)]
+    pub dangerous_shortcuts: bool,
     // A command of the terminal tool may run.
     #[serde(default = "switch_on")]
     pub commands: bool,
@@ -338,6 +343,7 @@ impl Default for ToolSwitches {
             browser_use: false,
             computer_use: false,
             computer_target: ComputerTarget::Desktop,
+            dangerous_shortcuts: false,
             commands: true,
             files: true,
             picture: true,
@@ -360,6 +366,7 @@ impl ToolSwitches {
         match part {
             "browser_use" => self.browser_use = on,
             "computer_use" => self.computer_use = on,
+            "dangerous_shortcuts" => self.dangerous_shortcuts = on,
             "commands" => self.commands = on,
             "files" => self.files = on,
             "picture" => self.picture = on,
@@ -396,7 +403,11 @@ impl ToolSwitches {
 
     // The switches shown under the Agentic badge are separate from the program-tool badge.
     pub fn agentic_words(&self) -> Vec<(&'static str, bool)> {
-        vec![("browser_use", self.browser_use), ("computer_use", self.computer_use)]
+        vec![
+            ("browser_use", self.browser_use),
+            ("computer_use", self.computer_use),
+            ("dangerous_shortcuts", self.dangerous_shortcuts),
+        ]
     }
 
     // Whether any line of the drop-down is on. With none of them on the badge of the tools has
@@ -421,6 +432,7 @@ impl ToolSwitches {
         match part {
             "browser_use" => self.browser_use,
             "computer_use" => self.computer_use,
+            "dangerous_shortcuts" => self.dangerous_shortcuts,
             "commands" => self.commands,
             "files" => self.files,
             "picture" => self.picture,

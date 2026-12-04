@@ -31,7 +31,7 @@ pub const ACTIONS: [&str; 12] = [
 pub enum Action {
     Screenshot { display: Option<u32> },
     Cursor,
-    Zoom { region: [f64; 4] },
+    Zoom { region: [f64; 4], display: Option<u32> },
     Click { x: f64, y: f64, button: &'static str, count: u8, mods: Vec<&'static str> },
     Move { x: f64, y: f64 },
     Drag { x: f64, y: f64, to_x: f64, to_y: f64 },
@@ -338,7 +338,11 @@ fn zoom(raw: &Value) -> Result<Action, String> {
     if out[2] - out[0] < 1.0 || out[3] - out[1] < 1.0 {
         return Err(String::from("region is empty: right and bottom must be past left and top."));
     }
-    Ok(Action::Zoom { region: out })
+    let display = match present(raw, "display") {
+        Some(value) if value.as_str() != Some("") => Some(whole(Some(value), "display", 1, 16, 1)? as u32),
+        _ => None,
+    };
+    Ok(Action::Zoom { region: out, display })
 }
 
 fn text_action(raw: &Value) -> Result<Action, String> {

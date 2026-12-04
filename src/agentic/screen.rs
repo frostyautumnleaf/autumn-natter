@@ -103,7 +103,7 @@ fn luma(image: &RgbaImage) -> Vec<u8> {
         .collect()
 }
 
-pub fn take(backend: &dyn Backend, display: &Display, budget: Budget) -> Result<Shot, String> {
+pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool) -> Result<Shot, String> {
     // Listed before the capture: a window opening in between counts as a change, not a miss.
     let windows = backend.window_stack();
     let full = backend.capture(display)?;
@@ -128,7 +128,93 @@ pub fn take(backend: &dyn Backend, display: &Display, budget: Budget) -> Result<
             draw_pointer(&mut image, x, y);
         }
     }
+    if grid {
+        draw_rulers(&mut image);
+    }
     Ok(Shot { frame, image, full })
+}
+
+/// 3x5 digits, one row per entry, the left column in the highest of the three bits.
+const DIGITS: [[u8; 5]; 10] = [
+    [7, 5, 5, 5, 7],
+    [2, 6, 2, 2, 7],
+    [7, 1, 7, 4, 7],
+    [7, 1, 7, 1, 7],
+    [5, 5, 7, 1, 1],
+    [7, 4, 7, 1, 7],
+    [7, 4, 7, 5, 7],
+    [7, 1, 1, 1, 1],
+    [7, 5, 7, 5, 7],
+    [7, 5, 7, 1, 7],
+];
+const DIGIT_SCALE: i64 = 3;
+
+fn blend(image: &mut RgbaImage, x: i64, y: i64, colour: [u8; 3], alpha: u32) {
+    if x < 0 || y < 0 || x >= i64::from(image.width()) || y >= i64::from(image.height()) {
+        return;
+    }
+    let pixel = image.get_pixel_mut(x as u32, y as u32);
+    for channel in 0..3 {
+        pixel[channel] = ((u32::from(pixel[channel]) * (255 - alpha) + u32::from(colour[channel]) * alpha) / 255) as u8;
+    }
+}
+
+/// A number in white on a dark patch, its top-left corner at (x, y). Returns its width.
+fn draw_number(image: &mut RgbaImage, x: i64, y: i64, number: u32) -> i64 {
+    let digits: Vec<usize> = number.to_string().bytes().map(|b| usize::from(b - b'0')).collect();
+    let width = digits.len() as i64 * 4 * DIGIT_SCALE + DIGIT_SCALE;
+    let height = 5 * DIGIT_SCALE + 2 * DIGIT_SCALE;
+    for py in 0..height {
+        for px in 0..width {
+            blend(image, x + px, y + py, [0, 0, 0], 190);
+        }
+    }
+    for (n, digit) in digits.iter().enumerate() {
+        for (row, bits) in DIGITS[*digit].iter().enumerate() {
+            for col in 0..3 {
+                if bits >> (2 - col) & 1 == 1 {
+                    for dy in 0..DIGIT_SCALE {
+                        for dx in 0..DIGIT_SCALE {
+                            let px = x + DIGIT_SCALE + (n as i64 * 4 + col) * DIGIT_SCALE + dx;
+                            let py = y + DIGIT_SCALE + row as i64 * DIGIT_SCALE + dy;
+                            blend(image, px, py, [255, 255, 255], 255);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    width
+}
+
+/// Rulers along the top and left edges that count in the units the model has to answer in. The
+/// picture is not square, so a model that reads a position off it in picture pixels lands too
+/// high by the ratio of the sides; the numbers on the picture leave nothing to convert.
+pub fn draw_rulers(image: &mut RgbaImage) {
+    let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+    let label_h = 7 * DIGIT_SCALE;
+    for step in 0..=20u32 {
+        let value = step * 50;
+        let major = step % 2 == 0;
+        let tick = if major { 10 } else { 5 };
+        let at_x = ((f64::from(value) / GRID * w).round() as i64).min(image.width() as i64 - 1);
+        let at_y = ((f64::from(value) / GRID * h).round() as i64).min(image.height() as i64 - 1);
+        for along in 0..tick {
+            for (x, y) in [(at_x, along), (along, at_y)] {
+                blend(image, x, y, [255, 255, 0], 255);
+                blend(image, x + 1, y, [0, 0, 0], 255);
+            }
+        }
+        if major {
+            let width = i64::from(value.to_string().len() as u32) * 4 * DIGIT_SCALE + DIGIT_SCALE;
+            let left = if value == 1000 { at_x - width - 1 } else { at_x + 3 };
+            draw_number(image, left.max(0), 0, value);
+            if value > 0 {
+                let top = if value == 1000 { at_y - label_h - 1 } else { at_y + 3 };
+                draw_number(image, 0, top.max(label_h), value);
+            }
+        }
+    }
 }
 
 fn inside(polygon: &[(f64, f64)], x: f64, y: f64) -> bool {

@@ -201,7 +201,7 @@ pub fn blocked_chord(chord: &Chord) -> bool {
 }
 
 /// Shortcuts Unsloth asks the user about first. This program has no approval card, so these are
-/// refused rather than sent unasked.
+/// refused unless the user switched on "Allow dangerous shortcuts" in the Agentic menu.
 pub fn risky_chord(chord: &Chord) -> bool {
     let text = chord_text(chord);
     let risky: &[&str] = if cfg!(target_os = "macos") {
@@ -225,6 +225,8 @@ pub struct Session {
     pub pointer: Option<(f64, f64)>,
     pub grid: bool,
     pub workspace: bool,
+    /// The user allowed the shortcuts that `risky_chord` names.
+    pub dangerous: bool,
     /// What the loaded model counts an image as, when the server can say.
     pub budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
 }
@@ -379,7 +381,7 @@ impl<'a> Run<'a> {
     }
 
     fn shoot(&self) -> Result<Shot, String> {
-        screen::take(&*self.backend, &self.display(), self.session.budget.as_deref())
+        screen::take(&*self.backend, &self.display(), self.session.budget.as_deref(), self.session.grid)
     }
 
     fn adopt(&mut self, shot: &Shot) {
@@ -419,9 +421,9 @@ impl<'a> Run<'a> {
             return Err(Fail::plain(SECURITY_PROMPT));
         }
         if let Action::Key { chords, .. } = action {
-            if chords.iter().any(risky_chord) {
+            if !self.session.dangerous && chords.iter().any(risky_chord) {
                 return Err(Fail::plain(
-                    "this shortcut can close windows or delete data and there is no one to ask first, so it is never sent.",
+                    "this shortcut can close windows or delete data, and the user has not allowed dangerous shortcuts, so it is not sent. Ask the user to turn on \"Allow dangerous shortcuts\" in the Agentic menu, or use the mouse instead.",
                 ));
             }
         }
@@ -527,7 +529,26 @@ impl<'a> Run<'a> {
                 }
                 self.wants_shot = true;
             }
-            Action::Zoom { region } => {
+            Action::Zoom { region, display } => {
+                if let Some(wanted) = display {
+                    if !self.displays.iter().any(|d| d.index == *wanted) {
+                        return Err(Fail::plain(format!("there is no display {wanted}.")));
+                    }
+                    if *wanted != self.display().index {
+                        // The region was read off another display's screenshot: show this one to choose from.
+                        self.session.display = Some(*wanted);
+                        self.session.frame = None;
+                        self.before = None;
+                        let shot = self.shoot().map_err(Fail::plain)?;
+                        return Err(Fail {
+                            message: format!(
+                                "zoom was asked for display {wanted}, which has not been screenshotted yet, so its region cannot be taken from display {}. This is display {wanted} now; choose the region from it.",
+                                self.display().index
+                            ),
+                            shot: Some(shot),
+                        });
+                    }
+                }
                 let frame = self.frame()?;
                 // Through the desktop: the new capture may be another size than the screenshot read.
                 let (a, b) = self.image_point(&frame, region[0], region[1]).and_then(|first| {
@@ -654,12 +675,20 @@ impl<'a> Run<'a> {
     }
 
     fn screen_note(&self, frame: &Frame) -> String {
+        let shown = format!(
+            "It shows display {} of the desktop, which is really {}x{} pixels, scaled down to the picture.",
+            frame.display.index,
+            frame.display.width.round() as i64,
+            frame.display.height.round() as i64
+        );
         if self.session.grid {
-            return String::from(
-                "Screenshot attached. x and y run from 0 to 1000 across it, from its top-left corner.",
+            return format!(
+                "Screenshot attached, {w}x{h} pixels, with rulers on its top and left edges. {shown} x and y are NOT pixels: both run from 0 to 1000 across the whole picture, so y=500 is halfway down. Read x and y off the ruler numbers, or compute x = pixel_x / {w} * 1000 and y = pixel_y / {h} * 1000.",
+                w = frame.width,
+                h = frame.height
             );
         }
-        format!("Screenshot attached: {}x{} pixels. x and y are pixels in it.", frame.width, frame.height)
+        format!("Screenshot attached: {}x{} pixels. {shown} x and y are pixels in the picture, not on the monitor.", frame.width, frame.height)
     }
 
     pub fn result(&mut self) -> Outcome {
@@ -797,6 +826,7 @@ pub fn run(
     actions: Vec<Action>,
     grid: bool,
     workspace: bool,
+    dangerous: bool,
     budget: Option<std::sync::Arc<std::sync::Mutex<super::budget::ImageBudget>>>,
     watch: &crate::util::Watch,
 ) -> Outcome {
@@ -806,6 +836,7 @@ pub fn run(
     }
     session.workspace = workspace;
     session.grid = grid;
+    session.dangerous = dangerous;
     session.budget = budget;
     let mut made = match Run::new(backend, session, actions, watch) {
         Ok(made) => made,
@@ -821,7 +852,7 @@ pub fn run(
 /// The tool's definition, in the words Unsloth gives its own.
 pub fn definition(name: &str, backend_os: &str, modifier: &str, grid: bool) -> Value {
     let point_rule = if grid {
-        "x and y run from 0 to 1000 across the latest screenshot: x from its left edge to its right, y from its top to its bottom."
+        "x and y are not pixels: both run from 0 to 1000 across the latest screenshot, x from its left edge to its right and y from its top to its bottom, whatever shape the picture has (a wide picture is still 1000 tall, so y=500 is halfway down). The rulers on the picture's top and left edges give the numbers; read x and y off them."
     } else {
         "x and y are pixels in the latest screenshot, counted from its top-left corner."
     };
@@ -849,7 +880,7 @@ pub fn definition(name: &str, backend_os: &str, modifier: &str, grid: bool) -> V
                     "region": {"type": "array", "items": {"type": "number"}, "description": "For zoom: left, top, right, bottom of the part to enlarge."},
                     "name": {"type": "string", "description": "For open_app: the application."},
                     "seconds": {"type": "number", "description": "For wait."},
-                    "display": {"type": "integer", "description": "For screenshot: which display to show, 1 is the main one."},
+                    "display": {"type": "integer", "description": "For screenshot or zoom: which display, 1 is the main one. zoom needs a screenshot of that display first."},
                     "why": {"type": "string", "description": "A few words on what this call is for, shown to the user."},
                     "then": {
                         "type": "array",
@@ -954,7 +985,7 @@ mod tests {
 
     fn call(chat: &str, backend: &mut Fake, args: Value, grid: bool) -> Outcome {
         let actions = parse_actions(&args).unwrap();
-        run(chat, backend, actions, grid, false, None, &Watch::unbounded())
+        run(chat, backend, actions, grid, false, false, None, &Watch::unbounded())
     }
 
     #[test]
@@ -1060,6 +1091,47 @@ mod tests {
             let want = if grid { "The pointer is at (250, 750)." } else { "The pointer is at (140, 210)." };
             assert!(told.text.contains(want), "{}", told.text);
         }
+    }
+
+    #[test]
+    fn dangerous_shortcuts_need_the_users_switch() {
+        let mut desk = Fake::new();
+        call("d1", &mut desk, json!({"action": "screenshot"}), false);
+        let refused = call("d1", &mut desk, json!({"action": "key", "keys": "ctrl+alt+t"}), false);
+        assert!(!refused.ok);
+        assert!(refused.text.contains("Allow dangerous shortcuts"), "{}", refused.text);
+        assert!(desk.said().is_empty());
+        let actions = parse_actions(&json!({"action": "key", "keys": "ctrl+alt+t"})).unwrap();
+        let allowed = run("d1", &mut desk, actions, false, false, true, None, &Watch::unbounded());
+        assert!(allowed.ok, "{}", allowed.text);
+        assert_eq!(desk.said(), ["key ctrl+alt+t"]);
+        // What takes the screen away stays refused even then.
+        let actions = parse_actions(&json!({"action": "key", "keys": "ctrl+alt+delete"})).unwrap();
+        let blocked = run("d1", &mut desk, actions, false, false, true, None, &Watch::unbounded());
+        assert!(!blocked.ok);
+    }
+
+    #[test]
+    fn the_grid_screenshot_carries_rulers_and_says_y_is_not_pixels() {
+        let mut desk = Fake::new();
+        let made = call("g1", &mut desk, json!({"action": "screenshot"}), true);
+        assert!(made.text.contains("NOT pixels"), "{}", made.text);
+        assert!(made.text.contains("560x280"), "{}", made.text);
+        let picture = made.image.expect("a picture");
+        // The paint is flat grey, so a ruler tick on the top edge is the only yellow there.
+        assert!(picture.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "no ruler tick drawn");
+        let plain = call("g2", &mut desk, json!({"action": "screenshot"}), false).image.expect("a picture");
+        assert!(!plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode stays clean");
+    }
+
+    #[test]
+    fn zoom_on_another_display_shows_that_display_to_choose_from() {
+        let mut desk = Fake::new();
+        call("z1", &mut desk, json!({"action": "screenshot"}), false);
+        let made = call("z1", &mut desk, json!({"action": "zoom", "region": [0, 0, 100, 100], "display": 1}), false);
+        assert!(made.ok, "{}", made.text);
+        let missing = call("z1", &mut desk, json!({"action": "zoom", "region": [0, 0, 100, 100], "display": 2}), false);
+        assert!(missing.text.contains("there is no display 2"), "{}", missing.text);
     }
 
     #[test]

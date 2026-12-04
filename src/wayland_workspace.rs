@@ -683,6 +683,7 @@ Gtk.main()
                 &action.to_string(),
                 &chat.0,
                 crate::store::ComputerTarget::Workspace,
+                false,
                 true,
                 &Watch::new(Duration::from_secs(10)),
             );
@@ -804,6 +805,7 @@ Gtk.main()
                 &action.to_string(),
                 &chat.0,
                 crate::store::ComputerTarget::Workspace,
+                false,
                 true,
                 &Watch::new(Duration::from_secs(20)),
             );

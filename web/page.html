@@ -6067,6 +6067,10 @@ function fillAgenticMenu(s) {
     openBrowser.appendChild(browserWord);
     el.agenticmenu.appendChild(openBrowser);
   }
+  if (held.computer_use === true && s.computer_use_available !== false) {
+    el.agenticmenu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
+      'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.', held.dangerous_shortcuts === true));
+  }
   if (s.computer_workspace_available === true) {
     var target = s.computer_target || 'desktop';
     el.agenticmenu.appendChild(make('div', 'sep'));

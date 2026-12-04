@@ -1823,8 +1823,8 @@ mod tests {
         let lines = snap.tool_switches.words();
         assert_eq!(
             held.len(),
-            lines.len(),
-            "the state holds one entry for every line of the drop-down"
+            lines.len() + snap.tool_switches.agentic_words().len(),
+            "the state holds one entry for every line of the drop-downs"
         );
         for (part, on) in &lines {
             assert_eq!(
