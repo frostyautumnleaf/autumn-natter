@@ -16369,11 +16369,11 @@ function saveSheet() {
 // program makes the same three through its bridge, and both end in the same functions of the
 // core. The type of the log travels with every ask.
 function getLogs(kind) {
-  return fetch('/api/logs?kind=' + encodeURIComponent(kind), { cache: 'no-store' })
+  return fetch('/api/journals?kind=' + encodeURIComponent(kind), { cache: 'no-store' })
     .then(function (response) { return response.json(); });
 }
 function getLog(id, tail, kind) {
-  return fetch('/api/log?id=' + encodeURIComponent(id) + '&tail=' + tail
+  return fetch('/api/journal?id=' + encodeURIComponent(id) + '&tail=' + tail
     + '&kind=' + encodeURIComponent(kind), { cache: 'no-store' })
     .then(function (response) { return response.json(); });
 }

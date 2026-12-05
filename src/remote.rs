@@ -234,11 +234,13 @@ fn handle(engine: &Engine, mut request: Request) {
         ("GET", "/api/sources_list") => {
             let _ = request.respond(json_response(&engine.sources_value()));
         }
-        ("GET", "/api/logs") => {
+        // The two addresses of the Logs tab do not hold the word "log": content blockers refuse
+        // an address with `/log?id=` in it, taking it for a tracker, and the tab was then empty.
+        ("GET", "/api/journals") => {
             let kind = crate::logs::Kind::of_word(&query_value(&query, "kind"));
             let _ = request.respond(log_json_response(&web::logs_value(kind)));
         }
-        ("GET", "/api/log") => {
+        ("GET", "/api/journal") => {
             let kind = crate::logs::Kind::of_word(&query_value(&query, "kind"));
             let id = query_value(&query, "id");
             let value = web::log_value(kind, &id, query_u64(&query, "tail"));
