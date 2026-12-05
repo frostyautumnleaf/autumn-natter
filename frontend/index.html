@@ -2924,6 +2924,9 @@ pre.code.line {
 }
 .bar { flex: 0 0 auto; }
 body.sideopen .main { left: var(--side-w); }
+/* While the edge of the side bar is dragged, the window follows it at once. Animated, the top
+ * bar would trail behind the side bar and come apart from it and its rounded corner. */
+body.sideresize .main { transition: none; }
 .side {
   position: absolute; top: 0; bottom: 0; left: 0; width: var(--side-w);
   display: flex; flex-direction: column; min-width: 0;
@@ -17728,6 +17731,7 @@ function sideArch(on) {
   grip.addEventListener('pointerdown', function (e) {
     dragging = true;
     grip.classList.add('drag');
+    document.body.classList.add('sideresize');
     if (grip.setPointerCapture) { grip.setPointerCapture(e.pointerId); }
     e.preventDefault();
   });
@@ -17736,10 +17740,12 @@ function sideArch(on) {
     side.w = sideClamp(e.clientX);
     document.documentElement.style.setProperty('--side-w', side.w + 'px');
   });
-  grip.addEventListener('pointerup', function () {
+  // Fires after a release and after a drag the system took away alike.
+  grip.addEventListener('lostpointercapture', function () {
     if (!dragging) { return; }
     dragging = false;
     grip.classList.remove('drag');
+    document.body.classList.remove('sideresize');
     sideSave();
     // The top bar is wider or narrower, so the space of the loose chats is counted again
     // against the height the window has.

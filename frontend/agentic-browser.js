@@ -10,6 +10,17 @@
       display: flex; flex-direction: column; overflow: hidden; border-left: 1px solid var(--line);
       background: var(--bg); color: var(--text); }
     .agentic-browser-panel.hidden { display: none; }
+    /* A width the user dragged it to. The chat keeps some room whatever that width was. */
+    .agentic-browser-panel.sized { flex: 0 0 var(--gs-w); width: var(--gs-w);
+      max-width: max(240px, calc(100% - 340px)); }
+    .gs-grip { position: absolute; top: 0; bottom: 0; left: 0; width: 7px; z-index: 41;
+      cursor: col-resize; touch-action: none; }
+    .gs-grip::after { content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 2px;
+      background: transparent; transition: background var(--t-move); }
+    .gs-grip:hover::after, .gs-grip.drag::after { background: var(--accent); }
+    /* A frame under the pointer would else take the movements of a drag for itself. */
+    .gs-dragging iframe { pointer-events: none; }
+    .chat-layout.gs-expanded .gs-grip { display: none; }
     .gs-head { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; min-height: 44px;
       padding: 5px 8px; border-bottom: 1px solid var(--line); }
     .general-sidebar-tabs { flex: 0 1 auto; display: flex; align-items: center; gap: 4px; min-width: 0;
@@ -121,6 +132,53 @@
   } else {
     document.body.appendChild(root);
   }
+
+  // The left edge of the sidebar, drawn out. A double click gives the sidebar its own width back.
+  var grip = document.createElement('div');
+  grip.className = 'gs-grip';
+  grip.title = 'Drag to make the sidebar wider or narrower';
+  root.appendChild(grip);
+  var WIDTH_KEY = 'natter.gsw';
+  var dragFrom = null;
+  function sizeSidebar(width) {
+    root.classList.toggle('sized', !!width);
+    if (width) { root.style.setProperty('--gs-w', width + 'px'); }
+    else { root.style.removeProperty('--gs-w'); }
+  }
+  function keepWidth(width) {
+    try {
+      if (width) { window.localStorage.setItem(WIDTH_KEY, String(width)); }
+      else { window.localStorage.removeItem(WIDTH_KEY); }
+    } catch (e) { /* A window that cannot remember, cannot remember. */ }
+  }
+  try { sizeSidebar(Math.max(0, parseInt(window.localStorage.getItem(WIDTH_KEY), 10) || 0)); } catch (e) {}
+  grip.addEventListener('pointerdown', function (event) {
+    if (event.button !== 0) { return; }
+    // Where the edge is under the pointer, so it does not jump to the pointer.
+    var box = root.getBoundingClientRect();
+    dragFrom = { right: box.right, off: event.clientX - box.left, width: 0 };
+    grip.classList.add('drag');
+    layout.classList.add('gs-dragging');
+    grip.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  grip.addEventListener('pointermove', function (event) {
+    if (!dragFrom) { return; }
+    var most = Math.max(240, layout.clientWidth - 340);
+    dragFrom.width = Math.round(Math.max(240, Math.min(most, dragFrom.right - event.clientX + dragFrom.off)));
+    sizeSidebar(dragFrom.width);
+  });
+  // Fires after a release and after a drag the system took away alike.
+  grip.addEventListener('lostpointercapture', function () {
+    if (dragFrom && dragFrom.width) { keepWidth(dragFrom.width); }
+    dragFrom = null;
+    grip.classList.remove('drag');
+    layout.classList.remove('gs-dragging');
+  });
+  grip.addEventListener('dblclick', function () {
+    sizeSidebar(0);
+    keepWidth(0);
+  });
 
   // The tabs of the sidebar, in the order of the strip. The pane of the browser is always in the
   // sidebar and has a tab only while it is wanted; every other pane goes with its tab.
