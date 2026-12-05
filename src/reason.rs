@@ -351,7 +351,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Words that are not used as verbs stay plain. Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
+        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Words that are not used as verbs stay plain. Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
         tags.join(" ")
     )
 }
@@ -364,8 +364,18 @@ pub fn require_in(list: &mut Value) {
         if function["name"] != tools::TOOL_NAME {
             continue;
         }
-        function["parameters"]["properties"][PART] =
-            json!({ "type": "string", "description": description() });
+        // Listed first, because a model writes the parts of a call in the order it is shown them.
+        let held = &mut function["parameters"]["properties"];
+        let mut properties = serde_json::Map::new();
+        properties.insert(PART.into(), json!({ "type": "string", "description": description() }));
+        if let Value::Object(others) = held.take() {
+            properties.extend(others.into_iter().filter(|(name, _)| name != PART));
+        }
+        *held = Value::Object(properties);
+        if let Some(said) = function["description"].as_str() {
+            let first = format!("{said} ALWAYS write the {PART} parameter FIRST, before command and every other parameter.");
+            function["description"] = json!(first);
+        }
         function["parameters"]["required"] = json!([PART, "command"]);
     }
 }
@@ -459,6 +469,9 @@ mod tests {
         assert!(list[0]["function"]["parameters"]["properties"][PART]["description"]
             .as_str()
             .is_some_and(|said| said.contains("|run|") && said.contains("converts")));
+        let properties = list[0]["function"]["parameters"]["properties"].as_object().unwrap();
+        assert_eq!(properties.keys().next().map(String::as_str), Some(PART), "listed first");
+        assert!(properties.contains_key("command"));
         assert_eq!(list[1], search);
     }
 }
