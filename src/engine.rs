@@ -6711,6 +6711,48 @@ impl Engine {
         state.set_status("The chat was removed");
     }
 
+    // Take away every chat listed under "Loose chats" in the side bar: those of no repository
+    // that are neither pinned nor archived. Nothing is removed while any of them is being
+    // answered.
+    pub fn remove_loose_chats(&self) {
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let mine: Vec<String> = state
+            .store
+            .list_chats("")
+            .into_iter()
+            .filter(|c| !c.meta.pinned && !c.meta.archived)
+            .map(|c| c.meta.id)
+            .collect();
+        if mine.iter().any(|id| {
+            state
+                .live_of(id)
+                .is_some_and(|one| one.generating || one.summarising)
+        }) {
+            state.report_problem(
+                "A loose chat is being answered. Wait for the answer to finish before the loose chats are removed",
+            );
+            return;
+        }
+        for id in &mine {
+            crate::agentic::close_computer_workspace(id);
+            state.store.delete_chat("", id);
+            state.queue_drop(id);
+            state.live_drop(id);
+        }
+        state.chats.retain(|c| !mine.contains(&c.meta.id));
+        if state.current.as_ref().is_some_and(|id| mine.contains(id)) {
+            state.open_home();
+        }
+        state.touch_structure();
+        let words = match mine.len() {
+            1 => String::from("1 loose chat was removed"),
+            many => format!("{} loose chats were removed", many),
+        };
+        state.set_status(&words);
+    }
+
     // Take one message out of the conversation, and everything that came after it. The model
     // answered a conversation that no longer reads that way, so the answer goes with the
     // message that led to it: a message of the user takes the answer it provoked along. A
@@ -15405,6 +15447,35 @@ mod tests {
         engine.remove_chat(String::from("aaaadddd01"));
         assert!(engine.snapshot().home);
         assert_eq!(engine.snapshot().chat_id, "");
+    }
+
+    // Removing all loose chats takes the ones listed under that header and no others.
+    #[test]
+    fn removing_the_loose_chats_keeps_every_other_chat() {
+        let _guard = config::test_turn();
+        setup();
+        write_chat("aaaaeeee01", 100);
+        write_chat("aaaaeeee02", 101);
+        write_chat("aaaaeeee03", 102);
+        write_chat("aaaaeeee04", 103);
+        let engine = Engine::start(Config::default());
+        engine.create_repository(String::from("Left Alone"));
+        let repo_id = repo_named(&engine, "Left Alone");
+        write_chat_in(&repo_id, "aaaaeeee05", 104);
+        engine.set_chat_pinned(String::from("aaaaeeee03"), true);
+        engine.set_chat_archived(String::from("aaaaeeee04"), true);
+        engine.open_chat(String::from("aaaaeeee01"));
+
+        engine.remove_loose_chats();
+
+        let store = store::Store::new(config::repositories_dir(&Config::default()));
+        for gone in ["aaaaeeee01", "aaaaeeee02"] {
+            assert!(store.load_chat(gone).is_none(), "{gone} is still there");
+        }
+        for kept in ["aaaaeeee03", "aaaaeeee04", "aaaaeeee05"] {
+            assert!(store.load_chat(kept).is_some(), "{kept} was removed");
+        }
+        assert!(engine.snapshot().home);
     }
 
     // A repository is named again, and the folder it is in follows the name, for the directory

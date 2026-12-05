@@ -1641,6 +1641,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             engine.remove_chat(text_field(&value, "id"));
             done()
         }
+        "/api/delete_loose_chats" | "delete_loose_chats" => {
+            engine.remove_loose_chats();
+            done()
+        }
         // The work of the side bar on one repository: another name, and the group it is in.
         "/api/rename_repo" | "rename_repo" => {
             engine.rename_repository(text_field(&value, "id"), text_field(&value, "name"));

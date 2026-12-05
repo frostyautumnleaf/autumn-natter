@@ -3112,6 +3112,7 @@ body.archmode .side-arch { color: var(--ink); }
 .side-menu button:hover { background: var(--hover); color: var(--ink); }
 .side-menu button.bad { color: var(--ink-fail); }
 .side-menu button.bad:hover { background: var(--bad-hover); }
+.side-menu button:disabled { opacity: .45; cursor: default; background: none; }
 .side-menu button .ar { margin-left: auto; color: var(--faint); }
 .side-menu .sep { height: 1px; margin: 4px 6px; background: var(--line); }
 .side-menu .cap { padding: 5px 9px 3px; font-size: 10px; font-weight: 700; letter-spacing: .06em;
@@ -17271,7 +17272,21 @@ function drawSide(s) {
     lhead.appendChild(sideHeadMark('__loose'));
     lhead.appendChild(sideNode('span', 'sname', 'Loose chats'));
     lhead.appendChild(sideNode('span', 'snum', String(loose.length)));
+    var ldots = sideNode('button', 'sdots');
+    ldots.title = 'Settings of the loose chats';
+    ldots.appendChild(sidePicture(PICS.dots, ''));
+    ldots.addEventListener('click', function (e) {
+      e.stopPropagation();
+      sideOpenMenu('loose', null, '', ldots);
+    });
+    lhead.appendChild(ldots);
     sideHeadFold(lgroup, lhead, '__loose');
+    lhead.addEventListener('contextmenu', function (e) {
+      e.preventDefault();
+      side.pointerX = e.clientX;
+      side.pointerY = e.clientY;
+      sideOpenMenu('loose', null, '', ldots);
+    });
     lgroup.appendChild(lhead);
     var lbody = sideNode('div', 'sbody');
     lbody.id = 'looseBody';
@@ -17400,7 +17415,7 @@ function looseShrink(to) {
   }, reduce ? 0 : 270);
 }
 
-// The menu of a chat or of a repository. It opens under the marker that was clicked, or under
+// The menu of a chat, of a repository or of the loose chats. It opens under the marker that was clicked, or under
 // the mouse of a right click.
 function sideOpenMenu(kind, item, where, anchor) {
   var menu = sEl('sideMenu');
@@ -17473,6 +17488,20 @@ function sideOpenMenu(kind, item, where, anchor) {
         post('/api/delete_chat', { id: item.id });
       });
     }, true));
+  } else if (kind === 'loose') {
+    // The same chats the program removes: those listed under this header. A pinned chat is
+    // listed under Pinned and an archived one in the archive, so both are kept.
+    var gone = ((lists && lists.loose) || []).filter(function (c) { return !c.pinned; }).length;
+    var all = sideItem('Delete all loose chats', function () {
+      sideAskYes('Delete all loose chats?',
+        (gone === 1 ? '1 loose chat is deleted' : gone + ' loose chats are deleted') +
+        ' and cannot be brought back. Pinned chats, archived chats and the chats of repositories are kept.',
+        'Delete all', function () {
+          post('/api/delete_loose_chats');
+        });
+    }, true);
+    all.disabled = !gone;
+    menu.appendChild(all);
   } else {
     menu.appendChild(sideItem('Rename', function () {
       sideAskText('Name this repository', 'The name stands in the side bar.', item.name || '', function (text) {
