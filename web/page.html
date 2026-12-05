@@ -10741,10 +10741,40 @@ function backToTop(where) {
 // breadth away from the end used to be taken back down the moment the model wrote the next
 // word, so one turn of the wheel upwards was no halt at all. Following is taken up again when
 // the user drops to the last word of the chat of their own accord.
+// Only the user stops the following. Not being at the end is no proof of that by itself: an
+// image of a tool's result loads after the chat was taken to the end, and the word of that
+// scroll comes when the end has already moved on. So the chat must also have gone up, and the
+// user must have had a hand on it.
+var threadTop = 0;
+var threadHeld = false;   // a button of the pointer or a finger is on the chat
+var threadTouched = 0;    // when the user last did something that scrolls it
 el.thread.addEventListener('scroll', function () {
   var box = el.thread;
-  stick = box.scrollHeight - (box.scrollTop + box.clientHeight) < 4;
+  var up = box.scrollTop < threadTop - 1;
+  threadTop = box.scrollTop;
+  if (box.scrollHeight - (box.scrollTop + box.clientHeight) < 4) { stick = true; return; }
+  if (up && (threadHeld || Date.now() - threadTouched < 1500)) {
+    // A finger lets go and the chat runs on by itself for a while.
+    threadTouched = Date.now();
+    stick = false;
+  }
 });
+['pointerdown', 'touchstart', 'touchmove'].forEach(function (name) {
+  el.thread.addEventListener(name, function () { threadHeld = true; threadTouched = Date.now(); },
+    { passive: true });
+});
+['pointerup', 'pointercancel', 'touchend', 'touchcancel'].forEach(function (name) {
+  window.addEventListener(name, function () {
+    if (threadHeld) { threadHeld = false; threadTouched = Date.now(); }
+  }, { passive: true });
+});
+window.addEventListener('keydown', function (ev) {
+  if (ev.key === 'PageUp' || ev.key === 'Home' || ev.key === 'ArrowUp') { threadTouched = Date.now(); }
+}, true);
+// An image that has just loaded made the chat longer: the end is followed to where it is now.
+el.thread.addEventListener('load', function (ev) {
+  if (stick && ev.target.tagName === 'IMG') { el.thread.scrollTop = el.thread.scrollHeight; }
+}, true);
 // A wheel turned upwards is the user moving the pointer going up to read, and it records it
 // before the chat has finished moving: the following stops at once, and the chat is where the
 // user left it.
