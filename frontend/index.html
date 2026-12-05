@@ -4045,6 +4045,17 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">Write the saved context files in a compressed form, which takes up much less disk space for a small cost in time. Files already saved in either form are read as they are, so the setting can be changed at any point. Turning it off leaves the compressed files where they are and writes new files in the plain form. Off by default.</span>
           <div class="ctl"><input id="fContextCompress" type="checkbox"></div></div>
 
+        <div class="sec">Truncation</div>
+        <div class="fld"><span class="lbl">Long tool results</span>
+          <span class="sub">How a result too long for the model is truncated. The character limit shows its start, middle and end and says exactly which lines are left out. The tokenizer keeps all of a result unless the model’s own tokenizer counts that it does not fit, and then leaves out its middle. Either way a result never takes the conversation past the limit of the summarisation.</span>
+          <div class="ctl"><select id="fTruncation">
+            <option value="characters">Character limit</option>
+            <option value="tokenizer">Tokenizer</option>
+          </select></div></div>
+        <div class="fld" id="fTruncationCharsRow"><span class="lbl">Character limit</span>
+          <span class="sub">A longer result is truncated to this many characters, a third each from its start, middle and end.</span>
+          <div class="ctl"><input id="fTruncationChars" type="number" min="2000" step="1000"></div></div>
+
         <div class="sec">Compaction</div>
         <div class="fld"><span class="lbl">Compaction</span>
           <span class="sub">How the context is rebuilt when it fills up. The handoff summary asks the model, without asking you anything, for a summary of the conversation when the context nears its end. The messages before that summary are then left out of what is sent back to the model, so a chat can go on for ever. The first message you sent is always kept, and the summary follows it. Nothing is removed from the chat you see.</span>
@@ -15891,6 +15902,11 @@ function chooseBackground(word) {
 // the context` requests the share, and `When little space is left` requests the space to keep
 // free, so only the number of the one that remains is shown, and the other is kept out of the
 // way.
+// The limit of characters is a row only while it is the way of truncating.
+function truncationRows() {
+  byId('fTruncationCharsRow').style.display = byId('fTruncation').value === 'characters' ? '' : 'none';
+}
+
 function compactByRows() {
   var by = byId('fCompactBy').value;
   byId('fCompactPercentRow').style.display = by === 'percent' ? '' : 'none';
@@ -15995,6 +16011,9 @@ function loadProgram() {
     byId('fFoldThink').checked = cfg.chat_collapse_thinking !== false;
     byId('fFoldTools').checked = cfg.chat_collapse_tools !== false;
     byId('fReasonSummary').checked = cfg.chat_reason_summary !== false;
+    byId('fTruncation').value = cfg.chat_truncation || 'characters';
+    byId('fTruncationChars').value = cfg.chat_truncation_chars || 64000;
+    truncationRows();
     byId('fGrowThink').checked = cfg.chat_grow_thinking !== false;
     byId('fToolsInThink').checked = cfg.chat_tools_in_thinking !== false;
     byId('fHighlight').checked = cfg.chat_highlight !== false;
@@ -16617,6 +16636,8 @@ function readProgram() {
   cfg.chat_collapse_thinking = byId('fFoldThink').checked;
   cfg.chat_collapse_tools = byId('fFoldTools').checked;
   cfg.chat_reason_summary = byId('fReasonSummary').checked;
+  cfg.chat_truncation = byId('fTruncation').value;
+  cfg.chat_truncation_chars = Math.max(0, parseInt(byId('fTruncationChars').value, 10) || 0);
   cfg.chat_grow_thinking = byId('fGrowThink').checked;
   cfg.chat_tools_in_thinking = byId('fToolsInThink').checked;
   cfg.chat_highlight = byId('fHighlight').checked;
@@ -17144,6 +17165,7 @@ byId('tabMcp').addEventListener('click', function () { showSetTab('mcp'); });
 byId('mcKind').addEventListener('change', mcpKindRows);
 // The way a summarisation is started moves which of its two numbers remains.
 byId('fCompactBy').addEventListener('change', compactByRows);
+byId('fTruncation').addEventListener('change', truncationRows);
 // The pre-written prompts: the button of a line shows all of that prompt, and the window of
 // reading closes on its own button or on the glass behind it.
 byId('fPromptLines').addEventListener('click', function (e) {

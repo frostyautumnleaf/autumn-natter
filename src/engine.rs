@@ -3514,7 +3514,7 @@ impl State {
                 .chat_of(chat_id)
                 .and_then(|chat| chat.messages.iter().find(|m| m.id == one.id))
                 .map(|m| m.tool.clone())
-                .filter(|text| text.contains(RESULT_TELL_HEAD))
+                .filter(|text| text.contains(RESULT_MARK))
                 .unwrap_or(one.output);
             self.corporate_finish_in(chat_id, &one.id, &output, one.ok);
         }
@@ -7702,6 +7702,8 @@ impl Engine {
         cfg.chat_compact_by = config::sanitize_compact_by(&cfg.chat_compact_by);
         cfg.chat_compact_percent = config::sanitize_compact_percent(cfg.chat_compact_percent as i64);
         cfg.chat_compact_reserve = config::sanitize_compact_reserve(cfg.chat_compact_reserve as i64);
+        cfg.chat_truncation = config::sanitize_truncation(&cfg.chat_truncation);
+        cfg.chat_truncation_chars = config::sanitize_truncation_chars(cfg.chat_truncation_chars as i64);
         cfg.chat_compact_prompt = config::sanitize_handoff_prompt(&cfg.chat_compact_prompt);
         cfg.chat_compact_prompt_short =
             config::sanitize_handoff_prompt_short(&cfg.chat_compact_prompt_short);
@@ -9831,6 +9833,110 @@ fn cut_middle(text: &str, chars: usize, bytes: usize) -> String {
     format!("{start}{RESULT_TELL_HEAD}{omitted}{RESULT_TELL_TAIL}{end}")
 }
 
+// The start of every notice that says a result is not all here.
+const RESULT_MARK: &str = "The whole of the result of this call is not here";
+
+// The least characters three parts of a result and their notices are made in.
+const LEAST_THREE_PARTS: usize = 900;
+
+// A result longer than `budget` characters, as its start, its middle and its end, with a notice
+// at each of the two places something is left out that says how much and exactly which lines.
+fn cut_three(text: &str, budget: usize) -> Option<String> {
+    // The room the notices take.
+    const NOTICES: usize = 600;
+    let chars: Vec<char> = text.chars().collect();
+    let all = chars.len();
+    let budget = budget.max(LEAST_THREE_PARTS);
+    if all <= budget {
+        return None;
+    }
+    let part = (budget - NOTICES) / 3;
+    // The places the lines start.
+    let mut starts = vec![0usize];
+    starts.extend(chars.iter().enumerate().filter(|(_, c)| **c == '\n').map(|(n, _)| n + 1).filter(|&n| n < all));
+    let line_of = |at: usize| starts.partition_point(|&start| start <= at);
+    // A cut is moved to the end of a line where one is near, so whole lines are left out.
+    let slack = part / 5;
+    let end_back = |at: usize| (at - slack..=at).rev().find(|&n| n > 0 && chars[n - 1] == '\n').unwrap_or(at);
+    let start_on = |at: usize| (at..=at + slack).find(|&n| n > 0 && n <= all && chars[n - 1] == '\n').unwrap_or(at);
+    let head = end_back(part);
+    let middle = (all - part) / 2;
+    let (middle_from, middle_to) = (start_on(middle), end_back(middle + part));
+    let tail = start_on(all - part);
+    let total = starts.len();
+    let notice = |from: usize, to: usize| {
+        let (first, last) = (line_of(from), line_of(to - 1));
+        let (count, lines) = (to - from, last - first + 1);
+        let whole = (from == 0 || chars[from - 1] == '\n') && (to == all || chars[to - 1] == '\n');
+        if whole {
+            format!("[ TRUNCATED HERE: lines {first} to {last} of {total} are left out ({lines} lines, {count} characters). ]")
+        } else {
+            let column = |at: usize| at - starts[line_of(at) - 1] + 1;
+            format!(
+                "[ TRUNCATED HERE: {count} characters are left out, from character {} of line {first} to character {} of line {last}, of {total} lines ({lines} line(s) cut into). ]",
+                column(from),
+                column(to - 1)
+            )
+        }
+    };
+    let piece = |from: usize, to: usize| -> String {
+        let mut made: String = chars[from..to].iter().collect();
+        if !made.ends_with('\n') {
+            made.push('\n');
+        }
+        made
+    };
+    Some(format!(
+        "[ {RESULT_MARK}: it is longer than fits, so its start, its middle and its end are shown. The whole result is {all} characters in {total} lines. ]\n{}{}\n{}{}\n{}",
+        piece(0, head),
+        notice(head, middle_from),
+        piece(middle_from, middle_to),
+        notice(middle_to, tail),
+        chars[tail..].iter().collect::<String>()
+    ))
+}
+
+// A result in three parts that `count` puts at `room` tokens or fewer, given that `limit`
+// characters are the most it may be. Nothing when it fits as it is.
+fn three_to_tokens(text: &str, limit: usize, room: u64, count: impl Fn(&str) -> Option<u64>) -> Option<(String, bool)> {
+    let length = text.chars().count();
+    let shown = cut_three(text, limit);
+    let held = shown.as_deref().unwrap_or(text);
+    let held_chars = held.chars().count();
+    // Text of this many characters cannot be more tokens than that.
+    if held.len() as u64 <= room {
+        return shown.map(|made| (made, false));
+    }
+    let Some(tokens) = count(held) else {
+        return shown.map(|made| (made, false));
+    };
+    if tokens <= room {
+        return shown.map(|made| (made, false));
+    }
+    // Over the room that is left: smaller parts, found by halving.
+    let mut low = LEAST_THREE_PARTS;
+    let mut high = held_chars.min(length.saturating_sub(1)).max(low);
+    let mut best = None;
+    let mut next = (held_chars as u128 * room as u128 / tokens.max(1) as u128) as usize;
+    for _ in 0..12 {
+        let size = next.clamp(low, high);
+        match cut_three(text, size) {
+            Some(tried) if count(&tried).is_some_and(|n| n <= room) => {
+                low = size;
+                best = Some(tried);
+            }
+            _ => high = size,
+        }
+        if high - low <= 64.max(high / 100) {
+            break;
+        }
+        next = low + (high - low) / 2;
+    }
+    // Where even the smallest three parts are too much, the start and the end alone are kept.
+    let best = best.or_else(|| cut_to_tokens(text, room, |words| count(words).unwrap_or(words.len() as u64)));
+    best.map(|made| (made, true))
+}
+
 // The least room a result is given, so one that arrives with the context nearly full still
 // says something; the space is then made by a summary as ever.
 const RESULT_LEAST_TOKENS: u64 = 1024;
@@ -9877,7 +9983,7 @@ fn cut_to_tokens(text: &str, room: u64, count: impl Fn(&str) -> u64) -> Option<S
 // summarisation. It is done before the model or the user is given the result, so both read the
 // same one.
 fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
-    let (results, used, total, limit) = {
+    let (results, used, total, limit, by_characters) = {
         let Ok(guard) = state.lock() else { return };
         let live = guard.live_ref(chat);
         let Some(held) = guard.chat_of(chat) else { return };
@@ -9894,18 +10000,37 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
             limit = limit.min(config::compaction_room(&guard.cfg, total).saturating_sub(1));
         }
         let used = if live.ctx_before_results > 0 { live.ctx_before_results } else { live.ctx_used };
-        (results, used, total, limit)
+        let by_characters = (guard.cfg.chat_truncation != config::TRUNCATE_TOKENIZER)
+            .then(|| config::sanitize_truncation_chars(guard.cfg.chat_truncation_chars as i64) as usize);
+        (results, used, total, limit, by_characters)
     };
-    // A server that cannot count at all leaves the results to the fitting of the request, which
-    // takes a token for every byte rather than guess low.
-    if results.is_empty() || total == 0 || llama::text_token_count(base_url, "x").is_none() {
+    // A server that cannot count at all leaves the fit in the context to the fitting of the
+    // request, which takes a token for every byte rather than guess low. The limit of
+    // characters holds all the same.
+    let counts = llama::text_token_count(base_url, "x").is_some();
+    if results.is_empty() || (by_characters.is_none() && (total == 0 || !counts)) {
         return;
     }
     let mut used = used;
     let mut cuts = Vec::new();
+    // True once something was cut because the context had no room for it.
+    let mut crowded = false;
     for (id, text) in results {
         let most = total.saturating_sub(used + RESULT_ROOM_MARGIN);
         let room = limit.saturating_sub(used).max(RESULT_LEAST_TOKENS.min(most));
+        if let Some(chars) = by_characters {
+            let room = if counts && total > 0 { room } else { u64::MAX };
+            let made = three_to_tokens(&text, chars, room, |words| llama::text_token_count(base_url, words));
+            let shown = made.as_ref().map(|(one, _)| one.as_str()).unwrap_or(&text);
+            if counts {
+                used += llama::text_token_count(base_url, shown).unwrap_or(shown.len() as u64);
+            }
+            if let Some((shorter, tight)) = made {
+                crowded |= tight;
+                cuts.push((id, shorter));
+            }
+            continue;
+        }
         let counted = std::cell::Cell::new(0);
         let count = |words: &str| {
             // A count that fails part of the way is taken at a token a byte, the most it can be.
@@ -9916,6 +10041,7 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
         match cut_to_tokens(&text, room, count) {
             Some(shorter) => {
                 used += llama::text_token_count(base_url, &shorter).unwrap_or(shorter.len() as u64);
+                crowded = true;
                 cuts.push((id, shorter));
             }
             None => used += counted.get(),
@@ -9933,9 +10059,9 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
             }
         }
     }
-    proglog::note(proglog::ROOM, "A tool result was truncated from the middle to fit in the context window.");
+    proglog::note(proglog::ROOM, "A tool result was truncated before the model was given it.");
     // As with a result cut in the request, space is made by a summary once the answer is done.
-    if guard.compaction_on() {
+    if crowded && guard.compaction_on() {
         guard.live_mut(chat).tool_result_shortened = true;
     }
     guard.persist_in(chat);
@@ -10964,7 +11090,7 @@ fn cut_results(body: &mut Value) -> Vec<(String, String)> {
     let Some(items) = body["messages"].as_array_mut() else { return made };
     for item in items.iter_mut() {
         let call = item["tool_call_id"].as_str().unwrap_or_default().to_string();
-        if let Some(text) = result_text(item).filter(|text| text.contains(RESULT_TELL_HEAD)) {
+        if let Some(text) = result_text(item).filter(|text| text.contains(RESULT_MARK)) {
             made.push((call, text.clone()));
         }
     }
@@ -18272,6 +18398,40 @@ mod tests {
         let left: usize = cut.split(RESULT_TELL_HEAD).nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
         let notice = RESULT_TELL_HEAD.len() + left.to_string().len() + RESULT_TELL_TAIL.len();
         assert_eq!(left, long.len() - (cut.len() - notice));
+    }
+
+    #[test]
+    fn a_long_result_is_shown_as_its_start_middle_and_end_with_the_lines_left_out() {
+        let long: String = (1..=3000).map(|n| format!("line number {n:05}\n")).collect();
+        assert!(cut_three("short", 64_000).is_none());
+        let cut = cut_three(&long, 6000).expect("cut");
+        assert!(cut.chars().count() <= 6000, "{}", cut.chars().count());
+        assert!(cut.contains(RESULT_MARK));
+        assert!(cut.contains("line number 00001") && cut.contains("line number 01500") && cut.contains("line number 03000"));
+        assert_eq!(cut.matches("TRUNCATED HERE").count(), 2);
+        // The lines each notice names are exactly the ones that are not there.
+        for notice in cut.lines().filter(|line| line.contains("TRUNCATED HERE")) {
+            let words: Vec<&str> = notice.split_whitespace().collect();
+            let at = words.iter().position(|w| *w == "lines").unwrap();
+            let (first, last): (usize, usize) = (words[at + 1].parse().unwrap(), words[at + 3].parse().unwrap());
+            assert!(cut.contains(&format!("line number {:05}\n", first - 1)), "{notice}");
+            assert!(!cut.contains(&format!("line number {first:05}\n")), "{notice}");
+            assert!(!cut.contains(&format!("line number {last:05}\n")), "{notice}");
+            assert!(cut.contains(&format!("line number {:05}\n", last + 1)), "{notice}");
+            let characters = (last - first + 1) * "line number 00000\n".len();
+            assert!(notice.contains(&format!("{} lines, {characters} characters", last - first + 1)), "{notice}");
+        }
+        // One endless line is cut into, and the characters are named.
+        let line = "x".repeat(50_000);
+        let cut = cut_three(&line, 6000).expect("cut");
+        assert!(cut.contains("from character") && cut.contains("of line 1"), "{cut}");
+        // Where the context has less room than the limit, the parts are smaller.
+        let count = |text: &str| Some(text.len() as u64 / 2);
+        let (fitted, tight) = three_to_tokens(&long, 20_000, 2000, count).expect("cut");
+        assert!(tight && count(&fitted).unwrap() <= 2000 && count(&fitted).unwrap() > 1700);
+        assert_eq!(fitted.matches("TRUNCATED HERE").count(), 2);
+        let (limited, tight) = three_to_tokens(&long, 20_000, 1_000_000, count).expect("cut");
+        assert!(!tight && limited.chars().count() <= 20_000);
     }
 
     fn add_message(state: &mut State, role: &str, body: &str) {

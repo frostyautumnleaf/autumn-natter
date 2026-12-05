@@ -129,11 +129,13 @@ fn executable(path: &Path, script: &str) {
 
 #[test]
 fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
-    for (handoff, sizing, output_size) in [
-        (true, true, OUTPUT_SIZE),
-        (false, true, OUTPUT_SIZE),
-        (true, false, OUTPUT_SIZE),
-        (true, true, 6000),
+    for (handoff, sizing, output_size, characters) in [
+        (true, true, OUTPUT_SIZE, false),
+        (false, true, OUTPUT_SIZE, false),
+        (true, false, OUTPUT_SIZE, false),
+        (true, true, 6000, false),
+        // The limit of characters, well inside the room of the context.
+        (false, true, 6000, true),
     ] {
         let scratch =
             Scratch(std::env::temp_dir().join(format!("autumn-big-result-{}", store::new_id())));
@@ -156,6 +158,13 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
             models_dir: dir,
             model_id: model.clone(),
             chat_compaction: if handoff { "handoff" } else { "off" }.into(),
+            chat_truncation: if characters {
+                config::TRUNCATE_CHARACTERS
+            } else {
+                config::TRUNCATE_TOKENIZER
+            }
+            .into(),
+            chat_truncation_chars: 2000,
             chat_compact_prompt: "Write a fixture handoff summary of the work.".into(),
             ..Config::default()
         };
@@ -216,9 +225,16 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
             "the meter counted the uncut transcript"
         );
         let told = result["result"].as_str().unwrap();
-        assert!(told.starts_with("BEGIN-RESULT"));
+        // In three parts a word of the program comes first.
+        assert!(told.starts_with(if characters { "[ " } else { "BEGIN-RESULT" }));
+        assert!(told.contains("BEGIN-RESULT"));
         assert!(told.trim_end().ends_with("END-RESULT"));
-        assert!(told.contains("characters of it are left out"));
+        if characters {
+            assert!(told.chars().count() <= 2000);
+            assert_eq!(told.matches("TRUNCATED HERE").count(), 2, "{told}");
+        } else {
+            assert!(told.contains("characters of it are left out"));
+        }
 
         let stored = snap
             .messages
@@ -228,7 +244,11 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
         // The user reads the result the model was given, cut from its middle.
         assert!((stored.tool.len() as u64) < output_size.max(limit));
         assert!(!stored.cancelled);
-        assert!(stored.tool.contains("truncated from the middle"), "{}", &stored.tool);
+        assert!(
+            stored.tool.contains("The whole of the result of this call is not here"),
+            "{}",
+            &stored.tool
+        );
         assert_eq!(stored.tool.trim(), told.trim());
         if sizing {
             assert_eq!(

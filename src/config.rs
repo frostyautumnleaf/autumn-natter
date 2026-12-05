@@ -25,6 +25,29 @@ fn on_by_default() -> bool {
     true
 }
 
+pub const TRUNCATE_CHARACTERS: &str = "characters";
+pub const TRUNCATE_TOKENIZER: &str = "tokenizer";
+
+fn truncate_by_characters() -> String {
+    String::from(TRUNCATE_CHARACTERS)
+}
+
+fn truncation_chars() -> u32 {
+    64_000
+}
+
+pub fn sanitize_truncation(word: &str) -> String {
+    if word == TRUNCATE_TOKENIZER { String::from(TRUNCATE_TOKENIZER) } else { truncate_by_characters() }
+}
+
+// A limit too small for three parts and their notices says nothing of the result.
+pub fn sanitize_truncation_chars(chars: i64) -> u32 {
+    if chars <= 0 {
+        return truncation_chars();
+    }
+    chars.clamp(2_000, 4_000_000) as u32
+}
+
 // A switch of the Chatting section that stays off until the user turns it on.
 fn off_by_default() -> bool {
     false
@@ -503,6 +526,13 @@ pub struct Config {
     // block of the command. See `crate::reason`.
     #[serde(default = "on_by_default")]
     pub chat_reason_summary: bool,
+    // How a long result of a tool is truncated: `characters`, to a limit of characters that
+    // shows its start, middle and end, or `tokenizer`, only when the model's tokenizer counts
+    // that it does not fit.
+    #[serde(default = "truncate_by_characters")]
+    pub chat_truncation: String,
+    #[serde(default = "truncation_chars")]
+    pub chat_truncation_chars: u32,
     // Tell the model the day and the clock time of this computer once, in a message of the role
     // `system` at the start of the conversation. The line is not shown in the chat.
     #[serde(default = "on_by_default")]
@@ -1025,6 +1055,8 @@ impl Default for Config {
             chat_tools_in_thinking: true,
             chat_collapse_tools: true,
             chat_reason_summary: true,
+            chat_truncation: truncate_by_characters(),
+            chat_truncation_chars: truncation_chars(),
             chat_date_new_chat: true,
             chat_highlight: true,
             chat_bold_markdown: true,
