@@ -3735,12 +3735,6 @@ impl State {
         if chat.meta.planning {
             last.push(planning::system_prompt(&chat.meta.plan_file).to_string());
         }
-        // An active goal is independent of the visible transcript, so it is injected on every
-        // request. It survives the messages a handoff summary replaces, and stays after the
-        // goal is completed.
-        if let Some(goal) = goal_in_prompt(chat) {
-            last.push(crate::goal::system_prompt(&goal));
-        }
         (header, last)
     }
 
@@ -3829,6 +3823,7 @@ impl State {
                 tasks: chat.meta.tools.tasks,
                 infographics: chat.meta.tools.infographics,
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
+                goal: goal_in_prompt(chat),
                 mark,
             };
             let Some(chat) = self.chat_of_mut(chat_id) else { return };
@@ -3837,7 +3832,8 @@ impl State {
                 message.tool_notice = None;
             }
         } else if let (Some(place), Some(base)) = (waiting, chat.meta.tool_base.as_ref()) {
-            let made = toolnotes::notice(base, &earlier, current, |new| {
+            let goal = goal_in_prompt(chat);
+            let made = toolnotes::notice(base, &earlier, current, goal.as_deref(), |new| {
                 let mut texts = Vec::new();
                 if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
                     texts.push(tasks::system_prompt().to_string());
@@ -3936,6 +3932,15 @@ impl State {
         };
         header.extend(sources);
         header.extend(last);
+        // An active goal is independent of the visible transcript, so it is injected on every
+        // request. It survives the messages a handoff summary replaces, and stays after the
+        // goal is completed. One begun or cleared after the chat was first sent is told in a
+        // notice instead: see `toolnotes`.
+        let goal = match base {
+            Some(base) => base.goal.clone(),
+            None => goal_in_prompt(chat),
+        };
+        header.extend(goal.map(|goal| crate::goal::system_prompt(&goal)));
         header.retain(|words| !words.trim().is_empty());
         if !header.is_empty() {
             out.push(json!({ "role": "system", "content": header.join("\n\n") }));
@@ -17957,6 +17962,46 @@ mod tests {
             .iter()
             .find_map(|one| one["tool_calls"][0]["function"]["name"].as_str());
         assert_eq!(replayed, Some(crate::toolnotes::DISPATCH));
+    }
+
+    #[test]
+    fn a_goal_begun_or_cleared_later_leaves_the_head_as_it_was() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        engine.set_code(true);
+        let mut state = engine.state.lock().unwrap();
+        let chat = state.open_id();
+        let ask = |state: &mut State, words: &str| {
+            state.push_message_in(&chat, "You", words, "", 0, false);
+            let current = state.offered_now_in(&chat);
+            state.settle_tools_in(&chat, &current);
+            let history = state.build_history_in(&chat);
+            state.push_message_in(&chat, "Assistant", "Right", "", 0, false);
+            history.as_array().cloned().unwrap()
+        };
+        let listed = |state: &State| state.chat_of(&chat).unwrap().meta.tool_base.clone().unwrap().tools;
+        let told = |history: &[Value]| {
+            let notice = &history[history.len() - 2];
+            assert_eq!(notice["role"], json!("system"));
+            notice["content"].as_str().unwrap().to_string()
+        };
+        let first = ask(&mut state, "one");
+        let list = listed(&state);
+
+        state.set_goal_in(&chat, Some(String::from("Write the file")), false);
+        let second = ask(&mut state, "two");
+        assert_eq!(second[..first.len()], first[..]);
+        assert_eq!(listed(&state), list);
+        assert!(told(&second).contains("Goal: Write the file"));
+        assert!(told(&second).contains(crate::goal::CRITERIA_NAME));
+
+        state.set_goal_in(&chat, None, false);
+        let third = ask(&mut state, "three");
+        assert_eq!(third[..second.len()], second[..]);
+        assert_eq!(listed(&state), list);
+        assert!(told(&third).contains("GOAL CLEARED"));
     }
 
     fn add_message(state: &mut State, role: &str, body: &str) {

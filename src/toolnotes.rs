@@ -30,6 +30,9 @@ pub struct Base {
     pub infographics: bool,
     #[serde(default)]
     pub rag: Option<String>,
+    // The goal whose instruction is in the first message of the system.
+    #[serde(default)]
+    pub goal: Option<String>,
     // The mark of the rest of the head. A head that changed for another reason is read again in
     // any case, so the list is then settled afresh.
     #[serde(default)]
@@ -46,6 +49,10 @@ pub struct Notice {
     // The definitions this notice showed the model for the first time.
     #[serde(default)]
     pub added: Vec<Value>,
+    // The goal the model was told of by this notice, empty for one that was cleared. Absent
+    // when the notice says nothing of a goal.
+    #[serde(default)]
+    pub goal: Option<String>,
     // The words of the message of the system.
     pub words: String,
 }
@@ -123,12 +130,37 @@ fn listed(names: &[String]) -> String {
     names.join(", ")
 }
 
-// The notice for the tools as they are now, or nothing when the model knows how they stand.
-// `texts` are the longer instructions that go with tools shown for the first time.
+// What the model is told when the goal is not the one it was last told of: the new word for it,
+// and the words of the message. The long instruction of a goal is given once.
+fn goal_news(base: &Base, notices: &[&Notice], goal: Option<&str>) -> Option<(String, String)> {
+    let told: Vec<&str> = base
+        .goal
+        .as_deref()
+        .into_iter()
+        .chain(notices.iter().filter_map(|one| one.goal.as_deref()))
+        .collect();
+    let last = told.last().copied().unwrap_or_default();
+    let now = goal.unwrap_or_default();
+    if last == now {
+        return None;
+    }
+    let words = if now.is_empty() {
+        String::from("IMPORTANT - GOAL CLEARED. The user has cleared the goal. You MUST NOT pursue it any further. The instruction about an active goal no longer applies.")
+    } else if told.iter().any(|one| !one.is_empty()) {
+        format!("IMPORTANT - GOAL ACTIVE. The goal you must now pursue to verified completion is: {now}\n\nThe instructions for an active goal given earlier in this conversation apply to it in full.")
+    } else {
+        format!("IMPORTANT - GOAL ACTIVE.\n\n{}", crate::goal::system_prompt(now))
+    };
+    Some((now.to_string(), words))
+}
+
+// The notice for the tools and the goal as they are now, or nothing when the model knows how
+// they stand. `texts` are the longer instructions that go with tools shown for the first time.
 pub fn notice(
     base: &Base,
     notices: &[&Notice],
     current: &[Value],
+    goal: Option<&str>,
     texts: impl Fn(&BTreeSet<String>) -> Vec<String>,
 ) -> Option<Notice> {
     let known = known(base, notices);
@@ -137,7 +169,8 @@ pub fn notice(
     let now: BTreeSet<String> = current.iter().map(|one| name_of(one).to_string()).collect();
     let off: Vec<String> = active.difference(&now).cloned().collect();
     let on: Vec<String> = now.difference(&active).cloned().collect();
-    if on.is_empty() && off.is_empty() {
+    let news = goal_news(base, notices, goal);
+    if on.is_empty() && off.is_empty() && news.is_none() {
         return None;
     }
     let (again, new): (Vec<String>, Vec<String>) =
@@ -174,7 +207,11 @@ pub fn notice(
         ));
         parts.extend(texts(&new.iter().cloned().collect()));
     }
-    Some(Notice { on, off, added, words: parts.join("\n\n") })
+    let goal = news.map(|(now, words)| {
+        parts.push(words);
+        now
+    });
+    Some(Notice { on, off, added, goal, words: parts.join("\n\n") })
 }
 
 // The call a call of the dispatcher stands for, when it names a tool the model was given that way.
@@ -233,25 +270,38 @@ mod tests {
     #[test]
     fn a_switch_is_told_in_short_and_a_new_tool_in_full() {
         let base = base(&["a"]);
-        assert!(notice(&base, &[], &[tool("a")], |_| Vec::new()).is_none());
+        assert!(notice(&base, &[], &[tool("a")], None, |_| Vec::new()).is_none());
 
-        let off = notice(&base, &[], &[], |_| Vec::new()).unwrap();
+        let off = notice(&base, &[], &[], None, |_| Vec::new()).unwrap();
         assert_eq!(off.off, ["a"]);
         assert!(off.words.contains("DISABLED") && !off.words.contains("does a"));
 
-        let again = notice(&base, &[&off], &[tool("a")], |_| Vec::new()).unwrap();
+        let again = notice(&base, &[&off], &[tool("a")], None, |_| Vec::new()).unwrap();
         assert_eq!(again.on, ["a"]);
         assert!(again.added.is_empty() && !again.words.contains("does a"));
 
-        let new = notice(&base, &[], &[tool("a"), tool("b")], |_| vec!["How to b.".into()]).unwrap();
+        let new = notice(&base, &[], &[tool("a"), tool("b")], None, |_| vec!["How to b.".into()]).unwrap();
         assert!(new.words.contains("does b") && new.words.contains("How to b."));
         assert!(!new.words.contains("does a"));
 
         // A tool that came in a notice is known after it, and switching it back is short too.
-        let gone = notice(&base, &[&new], &[tool("a")], |_| Vec::new()).unwrap();
-        let back = notice(&base, &[&new, &gone], &[tool("a"), tool("b")], |_| Vec::new()).unwrap();
+        let gone = notice(&base, &[&new], &[tool("a")], None, |_| Vec::new()).unwrap();
+        let back = notice(&base, &[&new, &gone], &[tool("a"), tool("b")], None, |_| Vec::new()).unwrap();
         assert!(back.added.is_empty() && !back.words.contains("does b"));
         assert!(back.words.contains(DISPATCH));
+    }
+
+    #[test]
+    fn a_goal_is_told_in_full_once() {
+        let base = base(&[]);
+        let tell = |notices: &[&Notice], goal| notice(&base, notices, &[], goal, |_| Vec::new());
+        let first = tell(&[], Some("ship it")).unwrap();
+        assert!(first.words.contains("ACTIVE GOAL") && first.words.contains("ship it"));
+        assert!(tell(&[&first], Some("ship it")).is_none());
+        let cleared = tell(&[&first], None).unwrap();
+        assert!(cleared.words.contains("GOAL CLEARED"));
+        let next = tell(&[&first, &cleared], Some("then rest")).unwrap();
+        assert!(next.words.contains("then rest") && !next.words.contains("Before changing anything"));
     }
 
     #[test]
