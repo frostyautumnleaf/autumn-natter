@@ -2070,7 +2070,10 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
  * drawn on a phone, and elsewhere only while there is an answer to stop. They keep
  * to the foot of the row as the words take more lines. */
 .draft-row { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px; }
-.draft-row > .menuwrap { flex: 0 0 auto; margin-bottom: 4px; }
+/* The plus stays beside the first line of the message however many lines follow: its holder is as
+ * tall as a line of the draft with its padding, at the top of the row. */
+.draft-row > .menuwrap { flex: 0 0 auto; align-self: flex-start; display: flex; align-items: center;
+  height: 35px; }
 body:not(.touch) #send:not(.stop) { display: none; }
 #draft {
   display: block; flex: 1 1 auto; width: 100%; min-width: 0; min-height: 35px; max-height: 40vh;
