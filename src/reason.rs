@@ -203,6 +203,7 @@ const VERBS: &[[&str; 3]] = &[
     ["send", "sending", "sent"],
     ["serve", "serving", "served"],
     ["set", "setting", "set"],
+    ["settle", "settling", "settled"],
     ["share", "sharing", "shared"],
     ["show", "showing", "showed"],
     ["skip", "skipping", "skipped"],
@@ -488,7 +489,7 @@ mod tests {
             "stash", "restore", "reset", "undo", "bump", "deploy",
             "upgrade", "uninstall", "enable", "disable", "init", "initialise",
             "initialize", "execute", "monitor", "watch", "prepare", "plan",
-            "collect", "import", "optimise", "optimize", "summarize", "zip"]
+            "collect", "import", "optimise", "optimize", "summarize", "zip", "settle"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
