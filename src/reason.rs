@@ -34,6 +34,7 @@ const VERBS: &[[&str; 3]] = &[
     ["cancel", "cancelling", "cancelled"],
     ["capture", "capturing", "captured"],
     ["check", "checking", "checked"],
+    ["checkout", "checking out", "checked out"],
     ["choose", "choosing", "chose"],
     ["clean", "cleaning", "cleaned"],
     ["clear", "clearing", "cleared"],
@@ -101,10 +102,12 @@ const VERBS: &[[&str; 3]] = &[
     ["measure", "measuring", "measured"],
     ["merge", "merging", "merged"],
     ["message", "messaging", "messaged"],
+    ["mount", "mounting", "mounted"],
     ["move", "moving", "moved"],
     ["obfuscate", "obfuscating", "obfuscated"],
     ["offer", "offering", "offered"],
     ["open", "opening", "opened"],
+    ["pack", "packing", "packed"],
     ["package", "packaging", "packaged"],
     ["parse", "parsing", "parsed"],
     ["paste", "pasting", "pasted"],
@@ -113,6 +116,7 @@ const VERBS: &[[&str; 3]] = &[
     ["port", "porting", "ported"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
+    ["profile", "profiling", "profiled"],
     ["prompt", "prompting", "prompted"],
     ["publish", "publishing", "published"],
     ["pull", "pulling", "pulled"],
@@ -148,6 +152,7 @@ const VERBS: &[[&str; 3]] = &[
     ["set", "setting", "set"],
     ["share", "sharing", "shared"],
     ["show", "showing", "showed"],
+    ["skip", "skipping", "skipped"],
     ["sort", "sorting", "sorted"],
     ["start", "starting", "started"],
     ["stop", "stopping", "stopped"],
@@ -165,6 +170,7 @@ const VERBS: &[[&str; 3]] = &[
     ["trim", "trimming", "trimmed"],
     ["truncate", "truncating", "truncated"],
     ["unlock", "unlocking", "unlocked"],
+    ["unpack", "unpacking", "unpacked"],
     ["update", "updating", "updated"],
     ["upload", "uploading", "uploaded"],
     ["use", "using", "used"],
@@ -343,6 +349,7 @@ mod tests {
         assert_eq!(render("|summary| of logs", Tense::Doing), "Summarising of logs");
         assert_eq!(render("|Summary|", Tense::Done), "Summarised");
         assert_eq!(render("|summary| it", Tense::Plain), "Summarise it");
+        assert_eq!(render("|checkout| main", Tense::Done), "Checked out main");
         for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
             "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
             "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
@@ -362,7 +369,9 @@ mod tests {
             "explore", "complete", "filter", "archive", "message", "issue", "tag",
             "stop", "resume", "cancel", "convert", "release", "sort",
             "guide", "draft", "publish", "debug", "package", "call", "choose", "approve",
-            "control", "request", "limit", "continue", "cache", "search", "lock", "unlock", "comment"]
+            "control", "request", "limit", "continue", "cache", "search", "lock", "unlock", "comment",
+            "check", "release", "checkout", "skip", "finish", "compress", "profile", "pack",
+            "unpack", "mount"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
