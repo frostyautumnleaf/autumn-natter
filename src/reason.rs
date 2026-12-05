@@ -74,6 +74,7 @@ const VERBS: &[[&str; 3]] = &[
     ["measure", "measuring", "measured"],
     ["merge", "merging", "merged"],
     ["move", "moving", "moved"],
+    ["offer", "offering", "offered"],
     ["open", "opening", "opened"],
     ["parse", "parsing", "parsed"],
     ["paste", "pasting", "pasted"],
@@ -115,6 +116,7 @@ const VERBS: &[[&str; 3]] = &[
     ["stop", "stopping", "stopped"],
     ["study", "studying", "studied"],
     ["style", "styling", "styled"],
+    ["suggest", "suggesting", "suggested"],
     ["summarise", "summarising", "summarised"],
     ["switch", "switching", "switched"],
     ["sync", "syncing", "synced"],
@@ -122,10 +124,12 @@ const VERBS: &[[&str; 3]] = &[
     ["time", "timing", "timed"],
     ["track", "tracking", "tracked"],
     ["trim", "trimming", "trimmed"],
+    ["truncate", "truncating", "truncated"],
     ["update", "updating", "updated"],
     ["upload", "uploading", "uploaded"],
     ["use", "using", "used"],
     ["verify", "verifying", "verified"],
+    ["view", "viewing", "viewed"],
     ["wait", "waiting", "waited"],
     ["wire", "wiring", "wired"],
     ["write", "writing", "wrote"],
@@ -310,7 +314,8 @@ mod tests {
             "serve", "compile", "connect", "increase", "decrease", "paste",
             "hold", "drag", "open", "restart",
             "wait", "pin", "resize", "scale", "block", "deny", "allow", "bypass", "revoke",
-            "document", "use"]
+            "document", "use",
+            "show", "view", "truncate", "offer", "suggest", "make", "search"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
