@@ -957,6 +957,7 @@ function drawWorkingThread(state, items) {
   newMarks.draw(state, items);
   if (fresh) { el.thread.scrollTop = 0; stick = true; }
   else if (stick) { el.thread.scrollTop = el.thread.scrollHeight; stepHeadShown(); }
+  toBottom.look();
 }
 
 function answerEndNode(parent, key, ending) {
@@ -1098,4 +1099,63 @@ const newMarks = (() => {
   document.addEventListener('visibilitychange', again);
   window.addEventListener('pagehide', leave);
   return { draw };
+})();
+
+// ------------------------------------------------------------ the button back to the end
+//
+// While the user is up in the chat and it is no longer followed, a button over the composer takes
+// them to the end and takes the following up again. It stands over everything in the dock, and
+// moves higher while the circle of the processing is there.
+const toBottom = (() => {
+  let button = null;
+  const style = document.createElement('style');
+  style.textContent = `
+    .tobottom { position: absolute; left: 50%; bottom: calc(100% + 10px + var(--queue-h, 0px)); z-index: 5;
+      display: flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0;
+      border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface);
+      color: var(--text-2); box-shadow: var(--shadow-2); cursor: pointer;
+      opacity: 0; visibility: hidden; transform: translate(-50%, 6px);
+      transition: opacity 180ms ease-out, transform 180ms ease-out, bottom 200ms ease-out, visibility 180ms; }
+    .tobottom.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+    .tobottom:hover { color: var(--accent); border-color: var(--accent); }
+    .tobottom svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; }
+    /* The circle of the processing is some 64 pixels tall, from 10 above the box. */
+    .dock:has(.gauge.on) .tobottom { bottom: calc(100% + 84px + var(--queue-h, 0px)); }
+    @media (prefers-reduced-motion: reduce) { .tobottom { transition: none; } }`;
+  document.head.appendChild(style);
+
+  function show() {
+    const box = el.thread;
+    button.classList.toggle('on', !stick && box.scrollHeight - box.scrollTop - box.clientHeight > 4);
+  }
+  // The page's own listeners of the scroll settle `stick` first, so the look is a frame later.
+  const look = () => {
+    if (!button) { build(); }
+    if (button) { requestAnimationFrame(show); }
+  };
+  function build() {
+    const dock = document.getElementById('dock');
+    if (!dock) { return; }
+    button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'tobottom';
+    button.title = 'Go to the end of the chat';
+    button.setAttribute('aria-label', button.title);
+    button.innerHTML = '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3.8 8.8 8 13l4.2-4.2"/></svg>';
+    button.addEventListener('click', () => {
+      stick = true;
+      el.thread.scrollTo({ top: el.thread.scrollHeight, behavior: 'smooth' });
+      button.classList.remove('on');
+      // The chat may grow while it slides, so it is put on the true end once the slide is over.
+      [450, 900].forEach(after => setTimeout(() => {
+        if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
+      }, after));
+    });
+    dock.appendChild(button);
+    ['scroll', 'wheel', 'load'].forEach(name =>
+      el.thread.addEventListener(name, look, { passive: true, capture: name === 'load' }));
+    window.addEventListener('resize', look);
+  }
+  return { look };
 })();
