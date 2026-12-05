@@ -1455,7 +1455,16 @@ pub fn counting_request(body: &Value) -> Value {
     if !system.is_empty() {
         request["system"] = json!(system.join("\n\n"));
     }
-    let tools: Vec<Value> = body["tools"]
+    // The counting call knows nothing of a second list of tools, so it is given the one that is
+    // written into the prompt.
+    let mut kwargs = body.get("chat_template_kwargs").cloned();
+    let shown = kwargs
+        .as_mut()
+        .and_then(Value::as_object_mut)
+        .and_then(|held| held.remove("tools"));
+    let tools: Vec<Value> = shown
+        .as_ref()
+        .unwrap_or(&body["tools"])
         .as_array()
         .into_iter()
         .flatten()
@@ -1471,8 +1480,8 @@ pub fn counting_request(body: &Value) -> Value {
     if !tools.is_empty() {
         request["tools"] = json!(tools);
     }
-    if let Some(kwargs) = body.get("chat_template_kwargs") {
-        request["chat_template_kwargs"] = kwargs.clone();
+    if let Some(kwargs) = kwargs {
+        request["chat_template_kwargs"] = kwargs;
     }
     request
 }
@@ -2239,6 +2248,19 @@ mod tests {
     // tools of a chat, the thinking mode and the keeping of the thinking are all extracted from
     // that template and go out with the request, so the flag can be no longer over for one of
     // them alone -- and a start without it would take all three away from the chat.
+    #[test]
+    fn counting_takes_the_tools_that_are_written_into_the_prompt() {
+        let tool = |name: &str| serde_json::json!({ "function": { "name": name } });
+        let body = serde_json::json!({
+            "messages": [],
+            "tools": [tool("a"), tool("late")],
+            "chat_template_kwargs": { "enable_thinking": false, "tools": [tool("a")] },
+        });
+        let asked = super::counting_request(&body);
+        assert_eq!(asked["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(asked["chat_template_kwargs"], serde_json::json!({ "enable_thinking": false }));
+    }
+
     #[test]
     fn a_template_that_refuses_late_system_messages_is_changed_to_write_them() {
         let held = "<|im_start|>{%- if not loop.first %}{{- raise_exception('System message must be at the beginning.') }}{%- endif %}";
