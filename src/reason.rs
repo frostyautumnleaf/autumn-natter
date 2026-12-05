@@ -21,6 +21,7 @@ const VERBS: &[[&str; 3]] = &[
     ["analyze", "analyzing", "analyzed"],
     ["answer", "answering", "answered"],
     ["apply", "applying", "applied"],
+    ["archive", "archiving", "archived"],
     ["batch", "batching", "batched"],
     ["benchmark", "benchmarking", "benchmarked"],
     ["block", "blocking", "blocked"],
@@ -37,6 +38,7 @@ const VERBS: &[[&str; 3]] = &[
     ["compact", "compacting", "compacted"],
     ["compare", "comparing", "compared"],
     ["compile", "compiling", "compiled"],
+    ["complete", "completing", "completed"],
     ["compress", "compressing", "compressed"],
     ["configure", "configuring", "configured"],
     ["connect", "connecting", "connected"],
@@ -57,6 +59,7 @@ const VERBS: &[[&str; 3]] = &[
     ["embed", "embedding", "embedded"],
     ["encrypt", "encrypting", "encrypted"],
     ["end", "ending", "ended"],
+    ["explore", "exploring", "explored"],
     ["export", "exporting", "exported"],
     ["extract", "extracting", "extracted"],
     ["fetch", "fetching", "fetched"],
@@ -83,6 +86,7 @@ const VERBS: &[[&str; 3]] = &[
     ["match", "matching", "matched"],
     ["measure", "measuring", "measured"],
     ["merge", "merging", "merged"],
+    ["message", "messaging", "messaged"],
     ["move", "moving", "moved"],
     ["obfuscate", "obfuscating", "obfuscated"],
     ["offer", "offering", "offered"],
@@ -333,7 +337,8 @@ mod tests {
             "show", "view", "truncate", "offer", "suggest", "make", "search", "store", "close", "hash", "encrypt", "decrypt",
             "set", "obfuscate", "deobfuscate", "answer", "accept",
             "save", "reload", "remap", "measure", "clear", "match",
-            "calculate", "refactor", "pull"]
+            "calculate", "refactor", "pull",
+            "explore", "complete", "filter", "archive", "message"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
