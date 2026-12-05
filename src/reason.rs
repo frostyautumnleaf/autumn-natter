@@ -34,6 +34,7 @@ const VERBS: &[[&str; 3]] = &[
     ["call", "calling", "called"],
     ["cancel", "cancelling", "cancelled"],
     ["capture", "capturing", "captured"],
+    ["cause", "causing", "caused"],
     ["change", "changing", "changed"],
     ["check", "checking", "checked"],
     ["checkout", "checking out", "checked out"],
@@ -55,6 +56,7 @@ const VERBS: &[[&str; 3]] = &[
     ["control", "controlling", "controlled"],
     ["convert", "converting", "converted"],
     ["copy", "copying", "copied"],
+    ["correct", "correcting", "corrected"],
     ["count", "counting", "counted"],
     ["create", "creating", "created"],
     ["debug", "debugging", "debugged"],
@@ -95,6 +97,7 @@ const VERBS: &[[&str; 3]] = &[
     ["install", "installing", "installed"],
     ["interact", "interacting", "interacted"],
     ["issue", "issuing", "issued"],
+    ["keep", "keeping", "kept"],
     ["kill", "killing", "killed"],
     ["launch", "launching", "launched"],
     ["limit", "limiting", "limited"],
@@ -181,6 +184,7 @@ const VERBS: &[[&str; 3]] = &[
     ["tag", "tagging", "tagged"],
     ["test", "testing", "tested"],
     ["time", "timing", "timed"],
+    ["trace", "tracing", "traced"],
     ["track", "tracking", "tracked"],
     ["translate", "translating", "translated"],
     ["trim", "trimming", "trimmed"],
@@ -422,7 +426,8 @@ mod tests {
             "unpack", "mount", "append", "insert", "clone", "fork", "secure",
             "use", "reuse", "compile", "translate", "test", "change",
             "inspect", "map", "design", "sleep",
-            "remove", "strengthen", "weaken", "ignore", "pass", "interact", "put", "polish"]
+            "remove", "strengthen", "weaken", "ignore", "pass", "interact", "put", "polish",
+            "trace", "check", "keep", "correct", "cause"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
