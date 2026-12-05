@@ -54,6 +54,7 @@ const VERBS: &[[&str; 3]] = &[
     ["list", "listing", "listed"],
     ["load", "loading", "loaded"],
     ["make", "making", "made"],
+    ["mark", "marking", "marked"],
     ["measure", "measuring", "measured"],
     ["merge", "merging", "merged"],
     ["move", "moving", "moved"],
@@ -257,7 +258,8 @@ mod tests {
             "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
             "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
             "sort", "update", "style", "rerun", "wait", "load", "wire", "trim", "rebuild", "repeat",
-            "benchmark", "switch", "fix", "write", "print", "seed", "revert", "dump"]
+            "benchmark", "switch", "fix", "write", "print", "seed", "revert", "dump",
+            "create", "delete", "mark"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
