@@ -34,6 +34,7 @@ const VERBS: &[[&str; 3]] = &[
     ["call", "calling", "called"],
     ["cancel", "cancelling", "cancelled"],
     ["capture", "capturing", "captured"],
+    ["change", "changing", "changed"],
     ["check", "checking", "checked"],
     ["checkout", "checking out", "checked out"],
     ["choose", "choosing", "chose"],
@@ -141,6 +142,7 @@ const VERBS: &[[&str; 3]] = &[
     ["resize", "resizing", "resized"],
     ["restart", "restarting", "restarted"],
     ["resume", "resuming", "resumed"],
+    ["reuse", "reusing", "reused"],
     ["revert", "reverting", "reverted"],
     ["review", "reviewing", "reviewed"],
     ["revoke", "revoking", "revoked"],
@@ -171,6 +173,7 @@ const VERBS: &[[&str; 3]] = &[
     ["test", "testing", "tested"],
     ["time", "timing", "timed"],
     ["track", "tracking", "tracked"],
+    ["translate", "translating", "translated"],
     ["trim", "trimming", "trimmed"],
     ["truncate", "truncating", "truncated"],
     ["unlock", "unlocking", "unlocked"],
@@ -375,7 +378,8 @@ mod tests {
             "guide", "draft", "publish", "debug", "package", "call", "choose", "approve",
             "control", "request", "limit", "continue", "cache", "search", "lock", "unlock", "comment",
             "check", "release", "checkout", "skip", "finish", "compress", "profile", "pack",
-            "unpack", "mount", "append", "insert", "clone", "fork", "secure"]
+            "unpack", "mount", "append", "insert", "clone", "fork", "secure",
+            "use", "reuse", "compile", "translate", "test", "change"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
