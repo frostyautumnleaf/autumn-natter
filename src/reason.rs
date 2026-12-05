@@ -88,6 +88,7 @@ const VERBS: &[[&str; 3]] = &[
     ["guide", "guiding", "guided"],
     ["hash", "hashing", "hashed"],
     ["hold", "holding", "held"],
+    ["ignore", "ignoring", "ignored"],
     ["increase", "increasing", "increased"],
     ["insert", "inserting", "inserted"],
     ["inspect", "inspecting", "inspected"],
@@ -116,6 +117,7 @@ const VERBS: &[[&str; 3]] = &[
     ["pack", "packing", "packed"],
     ["package", "packaging", "packaged"],
     ["parse", "parsing", "parsed"],
+    ["pass", "passing", "passed"],
     ["paste", "pasting", "pasted"],
     ["perform", "performing", "performed"],
     ["pin", "pinning", "pinned"],
@@ -166,6 +168,7 @@ const VERBS: &[[&str; 3]] = &[
     ["start", "starting", "started"],
     ["stop", "stopping", "stopped"],
     ["store", "storing", "stored"],
+    ["strengthen", "strengthening", "strengthened"],
     ["study", "studying", "studied"],
     ["style", "styling", "styled"],
     ["suggest", "suggesting", "suggested"],
@@ -187,6 +190,7 @@ const VERBS: &[[&str; 3]] = &[
     ["verify", "verifying", "verified"],
     ["view", "viewing", "viewed"],
     ["wait", "waiting", "waited"],
+    ["weaken", "weakening", "weakened"],
     ["wire", "wiring", "wired"],
     ["write", "writing", "wrote"],
 ];
@@ -404,7 +408,8 @@ mod tests {
             "check", "release", "checkout", "skip", "finish", "compress", "profile", "pack",
             "unpack", "mount", "append", "insert", "clone", "fork", "secure",
             "use", "reuse", "compile", "translate", "test", "change",
-            "inspect", "map", "design", "sleep"]
+            "inspect", "map", "design", "sleep",
+            "remove", "strengthen", "weaken", "ignore", "pass"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
