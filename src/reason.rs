@@ -16,11 +16,14 @@ const ROOM: usize = 120;
 // A tag may be written in any of the three forms.
 const VERBS: &[[&str; 3]] = &[
     ["add", "adding", "added"],
+    ["allow", "allowing", "allowed"],
     ["analyze", "analyzing", "analyzed"],
     ["apply", "applying", "applied"],
     ["batch", "batching", "batched"],
     ["benchmark", "benchmarking", "benchmarked"],
+    ["block", "blocking", "blocked"],
     ["build", "building", "built"],
+    ["bypass", "bypassing", "bypassed"],
     ["capture", "capturing", "captured"],
     ["check", "checking", "checked"],
     ["clean", "cleaning", "cleaned"],
@@ -38,6 +41,8 @@ const VERBS: &[[&str; 3]] = &[
     ["create", "creating", "created"],
     ["decrease", "decreasing", "decreased"],
     ["delete", "deleting", "deleted"],
+    ["deny", "denying", "denied"],
+    ["document", "documenting", "documented"],
     ["download", "downloading", "downloaded"],
     ["drag", "dragging", "dragged"],
     ["dump", "dumping", "dumped"],
@@ -73,6 +78,7 @@ const VERBS: &[[&str; 3]] = &[
     ["parse", "parsing", "parsed"],
     ["paste", "pasting", "pasted"],
     ["perform", "performing", "performed"],
+    ["pin", "pinning", "pinned"],
     ["port", "porting", "ported"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
@@ -88,11 +94,14 @@ const VERBS: &[[&str; 3]] = &[
     ["repeat", "repeating", "repeated"],
     ["replace", "replacing", "replaced"],
     ["rerun", "rerunning", "reran"],
+    ["resize", "resizing", "resized"],
     ["restart", "restarting", "restarted"],
     ["revert", "reverting", "reverted"],
     ["review", "reviewing", "reviewed"],
+    ["revoke", "revoking", "revoked"],
     ["run", "running", "ran"],
     ["save", "saving", "saved"],
+    ["scale", "scaling", "scaled"],
     ["scan", "scanning", "scanned"],
     ["search", "searching", "searched"],
     ["seed", "seeding", "seeded"],
@@ -115,6 +124,7 @@ const VERBS: &[[&str; 3]] = &[
     ["trim", "trimming", "trimmed"],
     ["update", "updating", "updated"],
     ["upload", "uploading", "uploaded"],
+    ["use", "using", "used"],
     ["verify", "verifying", "verified"],
     ["wait", "waiting", "waited"],
     ["wire", "wiring", "wired"],
@@ -298,7 +308,9 @@ mod tests {
             "send", "compress", "compact", "summary", "prompt", "embed", "track", "batch",
             "port", "share", "time", "log", "save", "load", "perform",
             "serve", "compile", "connect", "increase", "decrease", "paste",
-            "hold", "drag", "open", "restart"]
+            "hold", "drag", "open", "restart",
+            "wait", "pin", "resize", "scale", "block", "deny", "allow", "bypass", "revoke",
+            "document", "use"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
