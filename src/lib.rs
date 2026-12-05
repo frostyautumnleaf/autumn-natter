@@ -71,6 +71,7 @@ pub mod strata_q4;
 pub mod suggest;
 pub mod summarise;
 pub mod tasks;
+pub mod toolnotes;
 pub mod tools;
 pub mod upnp;
 pub mod util;

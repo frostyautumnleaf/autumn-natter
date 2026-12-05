@@ -560,6 +560,23 @@ impl Server {
         // thinking mode, and the keeping of the thinking. A model whose template will not be is
         // started again without it, and such a server reads no tool call and no thinking flag.
         let mut template = true;
+        // A template that takes a message of the system only at the head is started changed, so
+        // a switch of a tool can be told in the middle of a chat. See `toolnotes`.
+        let mut late = settings.clone();
+        if settings.send_default_args && !settings.extra_args.contains("--chat-template") {
+            let held = if settings.chat_template.trim().is_empty() {
+                crate::gguf::read_string(&model.path, "tokenizer.chat_template")
+            } else {
+                Some(settings.chat_template.clone())
+            };
+            if let Some(changed) = held.and_then(|text| late_system_template(&text)) {
+                late.chat_template = changed;
+                notes.push(String::from(
+                    "The chat template was changed to take system messages in the middle of a chat.",
+                ));
+            }
+        }
+        let settings = &late;
         let mut args = build_args(
             binary,
             model,
@@ -1093,6 +1110,16 @@ pub fn build_args(
         args.push(part);
     }
     args
+}
+
+// A chat template that raises an error over a message of the system after the first, changed to
+// write that message where it stands. Nothing for a template that needs no change, or whose
+// form is not the ChatML one this knows.
+fn late_system_template(template: &str) -> Option<String> {
+    const RAISE: &str = "{{- raise_exception('System message must be at the beginning.') }}";
+    const WRITE: &str = "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}";
+    (template.contains(RAISE) && template.contains("<|im_start|>"))
+        .then(|| template.replace(RAISE, WRITE))
 }
 
 // What one ask reports the chat template about thinking, as the json of `chat_template_kwargs`.
@@ -2206,6 +2233,15 @@ mod tests {
     // tools of a chat, the thinking mode and the keeping of the thinking are all extracted from
     // that template and go out with the request, so the flag can be no longer over for one of
     // them alone -- and a start without it would take all three away from the chat.
+    #[test]
+    fn a_template_that_refuses_late_system_messages_is_changed_to_write_them() {
+        let held = "<|im_start|>{%- if not loop.first %}{{- raise_exception('System message must be at the beginning.') }}{%- endif %}";
+        let made = super::late_system_template(held).expect("changed");
+        assert!(!made.contains("raise_exception") && made.contains("+ content +"));
+        assert!(super::late_system_template(&made).is_none());
+        assert!(super::late_system_template("<|im_start|>{{ message.content }}").is_none());
+    }
+
     #[test]
     fn the_chat_template_is_asked_for_once() {
         let templated = ModelSettings {

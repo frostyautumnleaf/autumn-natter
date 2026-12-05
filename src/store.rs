@@ -554,6 +554,10 @@ pub struct ChatMeta {
     // summary, so completing a goal does not have the whole context read again.
     #[serde(default)]
     pub goal_closed: Option<String>,
+    // The tools as the head of this chat was first sent, which later switches leave as it is.
+    // Absent until the chat has asked something of the model. See `toolnotes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_base: Option<crate::toolnotes::Base>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -601,6 +605,7 @@ impl Default for ChatMeta {
             goal_criteria: Vec::new(),
             goal_paused: false,
             goal_closed: None,
+            tool_base: None,
             context_used: 0,
         }
     }
@@ -654,6 +659,9 @@ pub struct Message {
     // that never ran, and for one run before this was kept.
     #[serde(default)]
     pub took_ms: u64,
+    // A change of the tools told to the model in front of this message of the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_notice: Option<crate::toolnotes::Notice>,
     // Tool name plus arguments, for a tool call. Empty for other messages.
     #[serde(default)]
     pub tool: String,

@@ -1051,6 +1051,10 @@ fn break_media_marks_in(value: &mut Value) {
 
 // Where the newest handoff summary that was really written is among the messages of a chat.
 // None means the chat was never summarised.
+fn notices_of(messages: &[Message]) -> Vec<&crate::toolnotes::Notice> {
+    messages.iter().filter_map(|one| one.tool_notice.as_ref()).collect()
+}
+
 fn last_summary_place(chat: &Chat) -> Option<usize> {
     chat.messages.iter().rposition(|message| {
         message.role == "Summary" && !message.body.trim().is_empty()
@@ -2355,6 +2359,14 @@ impl State {
     // that still are in the settings are named, so a chat that outlived one of them requests
     // nothing that is removed. With no chat open, the list the badge holds for the next chat is
     // used.
+    // The same for any chat, such as one that is answering while another is open.
+    fn mcp_of(&self, chat: &str) -> Vec<String> {
+        let held = self.chat_of(chat).map(|c| c.meta.mcp.clone()).unwrap_or_default();
+        held.into_iter()
+            .filter(|id| self.cfg.mcp_servers.iter().any(|s| &s.id == id))
+            .collect()
+    }
+
     pub fn mcp_of_open(&self) -> Vec<String> {
         let held = self
             .chat()
@@ -2368,8 +2380,8 @@ impl State {
     // The servers that remain switched on for the current chat and whose tools were never read.
     // They are checked out of the state lock, for a server that will not answer is waited for,
     // and the window must be free to draw while it is waited for.
-    fn mcp_to_look(&self) -> Vec<mcp::Server> {
-        self.mcp_of_open()
+    fn mcp_to_look(&self, chat: &str) -> Vec<mcp::Server> {
+        self.mcp_of(chat)
             .into_iter()
             .filter(|id| !self.mcp_tools.contains_key(id))
             .filter_map(|id| {
@@ -2385,9 +2397,9 @@ impl State {
     // The tools of the servers that remain switched on, as the model is sent them. A server
     // with nothing to propose, or with nothing read of it, gives no tool, and the chat goes on
     // without it.
-    fn mcp_definitions(&self) -> Vec<Value> {
+    fn mcp_definitions(&self, chat: &str) -> Vec<Value> {
         let mut made: Vec<Value> = Vec::new();
-        for id in self.mcp_of_open() {
+        for id in self.mcp_of(chat) {
             let Some(server) = self.cfg.mcp_servers.iter().find(|s| s.id == id) else {
                 continue;
             };
@@ -3692,19 +3704,9 @@ impl State {
         }
     }
 
-    // Turn the open chat into the message list the API expects. The day and the clock time of
-    // this computer are at the top of the list, in a message of the role `system`, once for the
-    // conversation.
-    fn build_history_in(&self, chat_id: &str) -> Value {
-        let mut out: Vec<Value> = Vec::new();
-        let Some(chat) = self.chat_of(chat_id) else {
-            return json!([]);
-        };
-        // Everything the program has to say goes in this one message. Strata keeps only the
-        // first message as the system's and reads each later one as words of the user, and
-        // some chat templates take no more than one. What holds for the whole conversation
-        // stands first and what can change on the way stands last, so the server keeps as much
-        // of its work on the header as it can.
+    // The words at the head of a conversation that are not about a tool: those in front of the
+    // texts of the tools, and those behind them.
+    fn head_words(&self, chat: &Chat) -> (Vec<String>, Vec<String>) {
         let mut header: Vec<String> = Vec::new();
         // The day and the clock first: the model reads them before it reads how to write.
         if let Some(line) = date_message(&self.cfg, began_of(chat)) {
@@ -3717,7 +3719,7 @@ impl State {
         // blocks, so the model has to know that its short text is the only account of its
         // work. The page paints the colours, and the markers go out of the conversation with
         // the answers, so the model has to know what it writes into.
-        if self.corporate_on_in(chat_id) {
+        if self.corporate_on_in(&chat.meta.id) {
             header.push(corporate::system_prompt().to_string());
         }
         if self.cfg.chat_colour_text {
@@ -3727,36 +3729,218 @@ impl State {
         if self.compaction_on() {
             header.push(compaction_words());
         }
-        // The tools of the chat, each with the text it cannot be used well without, and only
-        // while its line of the badge is on. The list of tasks is to be read before an answer
-        // ends. The whole vocabulary of a composition is here rather than in the tool
-        // descriptions.
-        if chat.meta.tools.tasks {
-            header.push(tasks::system_prompt().to_string());
-        }
-        if chat.meta.tools.infographics {
-            header.push(infographic::system_prompt().to_string());
-        }
-        // A model never told the folder of sources exists does not think to search it. What is
-        // in the folder is part of the text, so an empty one costs no searches.
-        if chat.meta.rag_enabled {
-            header.push(self.rag_words_for(chat).to_string());
-        }
         // What the model is working on comes last, as the nearest to the talk. Planning mode
         // is sent with every ask of a planning chat and removed with the mode.
+        let mut last: Vec<String> = Vec::new();
         if chat.meta.planning {
-            header.push(planning::system_prompt(&chat.meta.plan_file).to_string());
+            last.push(planning::system_prompt(&chat.meta.plan_file).to_string());
         }
         // An active goal is independent of the visible transcript, so it is injected on every
         // request. It survives the messages a handoff summary replaces, and stays after the
         // goal is completed.
         if let Some(goal) = goal_in_prompt(chat) {
-            header.push(crate::goal::system_prompt(&goal));
+            last.push(crate::goal::system_prompt(&goal));
         }
+        (header, last)
+    }
+
+    // A mark of the head of a chat apart from its tools. It changes too when a handoff summary
+    // is written, behind which the conversation is read again anyway.
+    fn head_mark(&self, chat: &Chat) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut made = std::collections::hash_map::DefaultHasher::new();
+        self.head_words(chat).hash(&mut made);
+        chat.messages
+            .iter()
+            .filter(|one| one.role == "Summary" && !one.body.trim().is_empty())
+            .count()
+            .hash(&mut made);
+        made.finish()
+    }
+
+    // The tools the chat has switched on at this moment, as they would be listed.
+    fn offered_now_in(&self, chat_id: &str) -> Vec<Value> {
+        let held = self.chat_of(chat_id);
+        let mut switches = held.map(|c| c.meta.tools.clone()).unwrap_or_default();
+        // The model is looked at only when it matters, for this runs as a call is written.
+        if switches.computer_use && !(self.computer_use_available && self.pictures_can_go_in(chat_id)) {
+            switches.computer_use = false;
+        }
+        let mut list = offered_with_goal(
+            held.is_some_and(|c| c.meta.sandbox_enabled),
+            self.planning_open_in(chat_id),
+            held.is_some_and(|c| c.meta.code_enabled),
+            held.is_some_and(|c| c.meta.search_enabled),
+            held.is_some_and(|c| c.meta.rag_enabled),
+            held.map(|c| access_of(&c.meta)).unwrap_or_default(),
+            &self.mcp_definitions(chat_id),
+            &switches,
+            self.compaction_on(),
+            held.is_some_and(|c| goal_in_prompt(c).is_some()),
+        )
+        .unwrap_or_else(|| json!([]));
+        // The terminal tool asks for a summary of its command while the settings say so.
+        if self.cfg.chat_reason_summary {
+            crate::reason::require_in(&mut list);
+        }
+        list.as_array().cloned().unwrap_or_default()
+    }
+
+    // True when the chat template of the model has a place for tools. Nothing when the
+    // template cannot be read.
+    fn template_takes_tools(&self, chat_id: &str) -> Option<bool> {
+        let model = self.model_of(chat_id)?;
+        let custom = self.cfg.model(&model.id()).chat_template;
+        let template = if custom.trim().is_empty() {
+            crate::gguf::read_string(&model.path, "tokenizer.chat_template")?
+        } else {
+            custom
+        };
+        Some(template.contains("tools"))
+    }
+
+    // Bring what the model knows of the tools up to how they are switched now, before a
+    // request. A head that has to be read again anyway is settled afresh; otherwise a change
+    // goes in front of the message of the user that is waiting for its answer.
+    fn settle_tools_in(&mut self, chat_id: &str, current: &[Value]) {
+        use crate::toolnotes;
+        let Some(chat) = self.chat_of(chat_id) else { return };
+        let mark = self.head_mark(chat);
+        let spoken = chat
+            .messages
+            .iter()
+            .any(|one| matches!(one.role.as_str(), "Assistant" | "Tool"));
+        let waiting = chat
+            .messages
+            .iter()
+            .rposition(|one| one.role != "Note")
+            .filter(|&place| chat.messages[place].role == "You");
+        let earlier = notices_of(&chat.messages[..waiting.unwrap_or(chat.messages.len())]);
+        let fresh = chat.meta.tool_base.as_ref().is_none_or(|base| {
+            !spoken || base.mark != mark || toolnotes::outgrown(base, &earlier, current)
+        });
+        if fresh {
+            let mut list = current.to_vec();
+            if self.template_takes_tools(chat_id).unwrap_or(!list.is_empty()) {
+                list.push(toolnotes::dispatcher());
+            }
+            let base = toolnotes::Base {
+                tools: list,
+                tasks: chat.meta.tools.tasks,
+                infographics: chat.meta.tools.infographics,
+                rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
+                mark,
+            };
+            let Some(chat) = self.chat_of_mut(chat_id) else { return };
+            chat.meta.tool_base = Some(base);
+            for message in chat.messages.iter_mut() {
+                message.tool_notice = None;
+            }
+        } else if let (Some(place), Some(base)) = (waiting, chat.meta.tool_base.as_ref()) {
+            let made = toolnotes::notice(base, &earlier, current, |new| {
+                let mut texts = Vec::new();
+                if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
+                    texts.push(tasks::system_prompt().to_string());
+                }
+                if !base.infographics && new.iter().any(|name| infographic::is_tool(name)) {
+                    texts.push(infographic::system_prompt().to_string());
+                }
+                if base.rag.is_none() && new.contains(rag::NAME) {
+                    texts.push(self.rag_words_for(chat).to_string());
+                }
+                texts
+            });
+            if chat.messages[place].tool_notice == made {
+                return;
+            }
+            let Some(chat) = self.chat_of_mut(chat_id) else { return };
+            chat.messages[place].tool_notice = made;
+        } else {
+            return;
+        }
+        self.persist_in(chat_id);
+    }
+
+    // The calls of a step with those of the dispatcher turned into the calls they carry, and
+    // those of tools the user has switched off taken out. The names of the latter are given
+    // back beside them. `whole` is false for calls still being written.
+    fn heeded_calls(&self, chat_id: &str, calls: &[ToolCall], whole: bool) -> (Vec<ToolCall>, Vec<String>) {
+        use crate::toolnotes;
+        let Some((chat, base)) = self
+            .chat_of(chat_id)
+            .and_then(|chat| Some((chat, chat.meta.tool_base.as_ref()?)))
+        else {
+            return (calls.to_vec(), Vec::new());
+        };
+        let known = toolnotes::known(base, &notices_of(&chat.messages));
+        let names: std::collections::BTreeSet<String> = known.keys().cloned().collect();
+        let now = self.offered_now_in(chat_id);
+        let mut kept = Vec::new();
+        let mut off = Vec::new();
+        for call in calls {
+            let mut call = call.clone();
+            if call.name == toolnotes::DISPATCH {
+                let carried = if whole {
+                    toolnotes::unwrap(&call.arguments, &names)
+                } else {
+                    toolnotes::unwrap_partial(&call.arguments, &names)
+                };
+                match carried {
+                    Some((name, arguments)) => {
+                        call.name = name;
+                        call.arguments = arguments;
+                    }
+                    // The name it carries is not all there yet.
+                    None if !whole => continue,
+                    None => {}
+                }
+            }
+            if names.contains(&call.name) && !now.iter().any(|one| toolnotes::name_of(one) == call.name) {
+                off.push(call.name);
+            } else {
+                kept.push(call);
+            }
+        }
+        (kept, off)
+    }
+
+    // Turn the open chat into the message list the API expects. The day and the clock time of
+    // this computer are at the top of the list, in a message of the role `system`, once for the
+    // conversation.
+    fn build_history_in(&self, chat_id: &str) -> Value {
+        let mut out: Vec<Value> = Vec::new();
+        let Some(chat) = self.chat_of(chat_id) else {
+            return json!([]);
+        };
+        // The words of the program at the head go in this one message, for some chat templates
+        // and Strata take only the first one as the system's own. What holds for the whole
+        // conversation stands first and what can change on the way stands last, so the server
+        // keeps as much of its work on the header as it can.
+        let (mut header, last) = self.head_words(chat);
+        // The tools of the chat, each with the text it cannot be used well without. Once the
+        // chat has been sent, these stay as they were then: see `toolnotes`.
+        let base = chat.meta.tool_base.as_ref();
+        if base.map_or(chat.meta.tools.tasks, |base| base.tasks) {
+            header.push(tasks::system_prompt().to_string());
+        }
+        if base.map_or(chat.meta.tools.infographics, |base| base.infographics) {
+            header.push(infographic::system_prompt().to_string());
+        }
+        // A model never told the folder of sources exists does not think to search it. What is
+        // in the folder is part of the text, so an empty one costs no searches.
+        let sources = match base {
+            Some(base) => base.rag.as_ref().map(|held| {
+                if chat.meta.rag_enabled { self.rag_words_for(chat).to_string() } else { held.clone() }
+            }),
+            None => chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
+        };
+        header.extend(sources);
+        header.extend(last);
         header.retain(|words| !words.trim().is_empty());
         if !header.is_empty() {
             out.push(json!({ "role": "system", "content": header.join("\n\n") }));
         }
+        let late = crate::toolnotes::added_names(&notices_of(&chat.messages));
         let vision_on = self.pictures_can_go_in(chat_id);
         // The records of the attachments of this chat are in a directory of its own space,
         // so that is where their text and images are searched for.
@@ -3800,6 +3984,10 @@ impl State {
                 // the clock time is not put among this text: it remains once, at the header of
                 // the conversation.
                 "You" => {
+                    // A change of the tools since the last answer, in the words of the program.
+                    if let Some(notice) = &message.tool_notice {
+                        out.push(json!({ "role": "system", "content": notice.words }));
+                    }
                     out.push(json!({
                         "role": "user",
                         "content": attach::content_at(&shelf, &message.body, &message.attachments, vision_on),
@@ -3864,14 +4052,20 @@ impl State {
                         message.tool_name.as_str()
                     };
                     // One stored message means the call and for its result, so it becomes two
-                    // entries here.
+                    // entries here. A tool that came in a notice was called through the
+                    // dispatcher, and goes back that way.
+                    let (name, arguments) = if late.contains(name) {
+                        (crate::toolnotes::DISPATCH, crate::toolnotes::wrap(name, &message.tool_args))
+                    } else {
+                        (name, message.tool_args.clone())
+                    };
                     let mut call = json!({
                         "role": "assistant",
                         "content": Value::Null,
                         "tool_calls": [{
                             "id": message.call_id,
                             "type": "function",
-                            "function": { "name": name, "arguments": message.tool_args }
+                            "function": { "name": name, "arguments": arguments }
                         }]
                     });
                     // The thinking of a turn that requested a command is with the command, so
@@ -9153,62 +9347,13 @@ fn count_stored_sources(state: &Arc<Mutex<State>>) {
 // different badges and a summary of one asked with the tools of the other is a summary written
 // over the wrong conversation.
 fn summary_tools(state: &Arc<Mutex<State>>, chat: &str) -> Option<Value> {
-    let (
-        sandbox_on,
-        code_on,
-        search_on,
-        rag_on,
-        planning_on,
-        access,
-        switches,
-        mcp_tools,
-        compaction_on,
-        goal_on,
-        computer_vision,
-        computer_use_available,
-    ) = {
-        let Ok(guard) = state.lock() else { return None };
-        let held = guard.chat_of(chat);
-        (
-            held.as_ref().map(|c| c.meta.sandbox_enabled).unwrap_or(false),
-            held.as_ref().map(|c| c.meta.code_enabled).unwrap_or(false),
-            held.as_ref().map(|c| c.meta.search_enabled).unwrap_or(false),
-            held.as_ref().map(|c| c.meta.rag_enabled).unwrap_or(false),
-            held.as_ref().map(|c| c.meta.planning).unwrap_or(false),
-            held.as_ref().map(|c| access_of(&c.meta)).unwrap_or_default(),
-            held.as_ref().map(|c| c.meta.tools.clone()).unwrap_or_default(),
-            guard.mcp_definitions(),
-            guard.compaction_on(),
-            held.as_ref().is_some_and(|c| goal_in_prompt(c).is_some()),
-            guard.pictures_can_go_in(chat),
-            guard.computer_use_available,
-        )
+    let guard = state.lock().ok()?;
+    // The list the chat is on, which is the one its answers are asked with.
+    let list = match guard.chat_of(chat).and_then(|one| one.meta.tool_base.as_ref()) {
+        Some(base) => base.tools.clone(),
+        None => guard.offered_now_in(chat),
     };
-    let mut switches = switches;
-    if !computer_vision || !computer_use_available {
-        switches.computer_use = false;
-    }
-    offered_with_goal(
-        sandbox_on,
-        planning_on,
-        code_on,
-        search_on,
-        rag_on,
-        access,
-        &mcp_tools,
-        &switches,
-        compaction_on,
-        goal_on,
-    )
-    .map(|list| with_reason(state, list))
-}
-
-// The terminal tool asks for a summary of its command while the Chatting settings say so.
-fn with_reason(state: &Arc<Mutex<State>>, mut list: Value) -> Value {
-    if reason_wanted(state) {
-        crate::reason::require_in(&mut list);
-    }
-    list
+    (!list.is_empty()).then_some(Value::Array(list))
 }
 
 fn reason_wanted(state: &Arc<Mutex<State>>) -> bool {
@@ -11002,7 +11147,8 @@ fn finish_progress(state: &mut State, chat: &str) -> bool {
 // until the command had run. The text of the call is put into the state as well, so the user
 // sees the command grow. True when the window has something new to draw.
 fn write_calls(state: &mut State, calls: &[ToolCall], chat: &str) -> bool {
-    let mut made = watched(calls);
+    let (calls, _) = state.heeded_calls(chat, calls, false);
+    let mut made = watched(&calls);
     // The meter leaves when a tool call begins, after the text the model was sent.
     let gauge = finish_progress(state, chat);
     // A call that is where it was not being written any more, so the word that records it is
@@ -11558,42 +11704,12 @@ fn run_turn(
             }
         }
         let carried_prompt: &str = carried_prompt.as_str();
-        let (history, code_on, search_on, rag_on, planning_on, switches, computer_vision, computer_use_available, thought,
-         compaction_on, goal_tools) = {
-            let Ok(guard) = state.lock() else { return Ended::Halted };
-            (
-                go_on_words(&guard, chat, carried_prompt),
-                guard.chat_of(chat).map(|c| c.meta.code_enabled).unwrap_or(false),
-                guard
-                    .chat_of(chat)
-                    .map(|c| c.meta.search_enabled)
-                    .unwrap_or(false),
-                guard
-                    .chat_of(chat)
-                    .map(|c| c.meta.rag_enabled)
-                    .unwrap_or(false),
-                guard.planning_open_in(chat),
-                guard
-                    .chat_of(chat)
-                    .map(|c| c.meta.tools.clone())
-                    .unwrap_or_default(),
-                guard.pictures_can_go_in(chat),
-                guard.computer_use_available,
-                guard.thinking_ask(),
-                guard.compaction_on(),
-                guard.chat_of(chat).is_some_and(|one| goal_in_prompt(one).is_some()),
-            )
-        };
-        let mut switches = switches;
-        if !computer_vision || !computer_use_available {
-            switches.computer_use = false;
-        }
         // The tools of the servers of the user's own. A server whose tools were never read is
         // checked here, out of the lock, and once: what the server answered is kept, so the
         // next step and the next answer of this chat ask the server nothing again until the
         // user changes it.
         let looked = match state.lock() {
-            Ok(guard) => guard.mcp_to_look(),
+            Ok(guard) => guard.mcp_to_look(chat),
             Err(_) => return Ended::Halted,
         };
         for server in looked {
@@ -11610,17 +11726,28 @@ fn run_turn(
                 }
             }
         }
-        let mcp_tools = match state.lock() {
-            Ok(guard) => guard.mcp_definitions(),
-            Err(_) => return Ended::Halted,
+        // A resumed answer is asked with no tools: the text the user stopped are at the end of
+        // the conversation, and a call cut in half cannot be mended.
+        let (history, thought, compaction_on, tools_listed) = {
+            let Ok(mut guard) = state.lock() else { return Ended::Halted };
+            if !resuming {
+                let current = guard.offered_now_in(chat);
+                guard.settle_tools_in(chat, &current);
+            }
+            let tools_listed = guard
+                .chat_of(chat)
+                .and_then(|one| one.meta.tool_base.as_ref())
+                .map(|base| base.tools.clone())
+                .unwrap_or_default();
+            (
+                go_on_words(&guard, chat, carried_prompt),
+                guard.thinking_ask(),
+                guard.compaction_on(),
+                tools_listed,
+            )
         };
-        // Any of the tools is enough to let the model request one. A resumed answer is asked
-        // with none: the text the user stopped are at the end of the conversation, and a call
-        // cut in half cannot be mended.
-        let use_tools = !resuming
-            && (code_on || search_on || rag_on || planning_on || !mcp_tools.is_empty()
-                || switches.browser_use || switches.computer_use
-                || goal_tools);
+        // The list stays the one the chat was first sent, whatever has been switched since.
+        let use_tools = !resuming && !tools_listed.is_empty();
         crate::agentic::note_model(&model.id());
         let mut body = json!({
             "stream": true,
@@ -11643,21 +11770,8 @@ fn run_turn(
             body["chat_template_kwargs"] = thought;
         }
         if use_tools {
-            if let Some(list) = offered_with_goal(
-                sandbox_on,
-                planning_on,
-                code_on,
-                search_on,
-                rag_on,
-                access,
-                &mcp_tools,
-                &switches,
-                compaction_on,
-                goal_tools,
-            ) {
-                body["tools"] = with_reason(state, list);
-                body["tool_choice"] = json!("auto");
-            }
+            body["tools"] = Value::Array(tools_listed);
+            body["tool_choice"] = json!("auto");
         }
         // The slot this chat is in. The server takes the request of a named slot, waits while
         // that slot is busy, and is on the conversation it already worked through there;
@@ -11802,7 +11916,7 @@ fn run_turn(
         let context_state = state.clone();
         let tool_state = state.clone();
         asked_room = estimate_tokens(&body["messages"]);
-        let answer = llama::stream_chat(
+        let mut answer = llama::stream_chat(
             &base_url,
             &body,
             cancel,
@@ -12048,6 +12162,9 @@ fn run_turn(
         // The call is over, so the block of the text being written goes. The run of the command
         // is in the chat in its place, and reports what became of it.
         guard.live_mut(chat).live_tools.clear();
+        // The calls as the program takes them: those of switched off tools are not calls.
+        let (heeded, ignored) = guard.heeded_calls(chat, &answer.tool_calls, true);
+        answer.tool_calls = heeded;
         // How long the model spent thinking in this step. The text of the panel is created from
         // this.
         let thought_ms = match (guard.live_ref(chat).thought_start, guard.live_ref(chat).thought_end) {
@@ -12427,11 +12544,13 @@ fn run_turn(
         // A turn stopped in the middle of a call requested something, and the block of that
         // call is what the user is shown of it: a turn that requested a tool writes no line of
         // its own about a missing answer.
+        // A step of nothing but ignored calls is not asked over as a silence would be.
+        let only_ignored = !ignored.is_empty() && !asked_for_tool && no_words;
         match kept_of(
             &answer_text,
             &answer_thinking,
             answer.stopped,
-            asked_for_tool || stopped_call,
+            asked_for_tool || stopped_call || (only_ignored && answer_thinking.trim().is_empty()),
             answer.error.is_some(),
         ) {
             // The text is kept as they arrived, also when the user stopped the run.
@@ -12525,6 +12644,14 @@ fn run_turn(
                 guard.push_message_in(chat, "Assistant", &note, &answer_thinking, thought_ms, false);
             }
             Kept::Nothing => {}
+        }
+
+        if !ignored.is_empty() {
+            let note = format!(
+                "The model wrote a call to {}, which is switched off. The call was ignored and nothing ran.",
+                ignored.join(", ")
+            );
+            guard.push_note_in(chat, &note, false);
         }
 
         // The calls the user stopped are in the chat. The tool never ran, and the block of the
@@ -17757,6 +17884,81 @@ mod tests {
 
     // ------------------------------------------------------------ compaction
     // One message of a conversation, put in the chat that is left open.
+    #[test]
+    fn a_switched_tool_is_told_to_the_model_and_the_head_stays() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        engine.set_code(true);
+        for part in ["files", "tasks"] {
+            engine.set_tool_switch(part, false);
+        }
+        let mut state = engine.state.lock().unwrap();
+        let chat = state.open_id();
+        let ask = |state: &mut State, words: &str| {
+            state.push_message_in(&chat, "You", words, "", 0, false);
+            let current = state.offered_now_in(&chat);
+            state.settle_tools_in(&chat, &current);
+            let history = state.build_history_in(&chat);
+            state.push_message_in(&chat, "Assistant", "Right", "", 0, false);
+            history.as_array().cloned().unwrap()
+        };
+        let switch = |state: &mut State, part: &str, on: bool| {
+            assert!(state.chat_of_mut(&chat).unwrap().meta.tools.set(part, on));
+        };
+        let listed = |state: &State| state.chat_of(&chat).unwrap().meta.tool_base.clone().unwrap().tools;
+        let call = |name: &str, arguments: &str| ToolCall {
+            id: String::from("c1"),
+            name: name.to_string(),
+            arguments: arguments.to_string(),
+        };
+
+        let first = ask(&mut state, "one");
+        let list = listed(&state);
+
+        // Off: told in a message of the system in front of what the user sent, and a call of it
+        // is no call any more.
+        switch(&mut state, "commands", false);
+        let second = ask(&mut state, "two");
+        assert_eq!(second[..first.len()], first[..], "the conversation before stays");
+        assert_eq!(second[second.len() - 2]["role"], json!("system"));
+        assert!(second[second.len() - 2]["content"].as_str().unwrap().contains("DISABLED"));
+        assert_eq!(listed(&state), list);
+        let run = call(tools::TOOL_NAME, r#"{"command":"ls"}"#);
+        let (kept, ignored) = state.heeded_calls(&chat, std::slice::from_ref(&run), true);
+        assert!(kept.is_empty());
+        assert_eq!(ignored, [tools::TOOL_NAME]);
+
+        // On again: short, without the definition.
+        switch(&mut state, "commands", true);
+        let third = ask(&mut state, "three");
+        let told = third[third.len() - 2]["content"].as_str().unwrap();
+        assert!(told.contains("ENABLED") && !told.contains("parameters"), "{told}");
+        assert_eq!(state.heeded_calls(&chat, &[run], true).0.len(), 1);
+
+        // Never shown before: the whole of it, and it is called through the dispatcher.
+        switch(&mut state, "files", true);
+        let fourth = ask(&mut state, "four");
+        let told = fourth[fourth.len() - 2]["content"].as_str().unwrap();
+        assert!(told.contains("NEW TOOLS") && told.contains("parameters"), "{told}");
+        assert_eq!(listed(&state), list);
+        assert_eq!(fourth[0], first[0], "the first message of the system stays");
+        let wrapped = crate::toolnotes::wrap(editfile::CREATE_NAME, r#"{"path":"a"}"#);
+        let (kept, _) = state.heeded_calls(&chat, &[call(crate::toolnotes::DISPATCH, &wrapped)], true);
+        assert_eq!(kept[0].name, editfile::CREATE_NAME);
+        assert_eq!(kept[0].arguments, r#"{"path":"a"}"#);
+        let id = state.begin_tool_in(&chat, &kept[0], "a", "", 0);
+        state.finish_tool_in(&chat, &id, "Created a", true);
+        let after = state.build_history_in(&chat);
+        let replayed = after
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|one| one["tool_calls"][0]["function"]["name"].as_str());
+        assert_eq!(replayed, Some(crate::toolnotes::DISPATCH));
+    }
+
     fn add_message(state: &mut State, role: &str, body: &str) {
         let chat = state.chat_mut().expect("a chat stands open");
         chat.messages.push(Message {
