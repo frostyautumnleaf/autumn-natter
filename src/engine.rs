@@ -8735,6 +8735,7 @@ fn stop_run(state: &Arc<Mutex<State>>, old: &mut Option<Server>) {
         // The memory of the computer is given back here, so the pages stop saying that a model
         // stands loaded. The next message starts a run again and sets the word back.
         guard.model_loaded = false;
+        guard.touch();
     }
     if let Some(mut one) = old.take() {
         one.stop();
@@ -13951,7 +13952,10 @@ fn ensure_server(
             .map(|s| s.ctx_total)
             .unwrap_or(settings.ctx_size as u64);
         if let Ok(mut guard) = state.lock() {
-            guard.model_loaded = true;
+            if !guard.model_loaded {
+                guard.model_loaded = true;
+                guard.touch();
+            }
         }
         return Ok(total);
     }
@@ -13976,6 +13980,8 @@ fn ensure_server(
             drop(held);
             if let Ok(mut state) = state.lock() {
                 state.model_loaded = true;
+                // The pages offer to unload it from this moment, not from its first word.
+                state.touch();
                 for note in notes {
                     if llama::is_warning(&note) {
                         state.report_problem_in(chat, &note);

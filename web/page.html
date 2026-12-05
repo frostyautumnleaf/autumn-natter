@@ -580,9 +580,11 @@ textarea, input { font: inherit; color: inherit; }
 }
 .field-menu button:hover, .field-menu button:focus-visible { background: var(--hover); color: var(--ink); }
 .field-menu button[aria-selected="true"] { color: var(--ink); font-weight: 650; }
-/* A part of its own at the foot of a list, kept in sight while a long list is moved. */
-.field-menu .menu-part { position: sticky; bottom: -5px; margin: 5px -5px -5px; padding: 5px;
-  background: var(--surface-3); border-top: 1px solid var(--line-strong); }
+/* A part of its own at the head of a list, which stays there while a long list is moved. */
+.field-menu .menu-part { position: sticky; top: -5px; z-index: 1; margin: -5px -5px 5px; padding: 5px;
+  background: var(--surface-3); border-bottom: 1px solid var(--line-strong); }
+/* A line of the list brought into view stops under that part rather than behind it. */
+.field-menu [role="option"] { scroll-margin-top: 48px; }
 .field-menu .menu-action { display: flex; align-items: center; gap: 7px; }
 .field-menu .menu-action .svg { width: 13px; height: 13px; flex: 0 0 auto; }
 .field.tagged select { padding-right: 70px; }
@@ -3430,7 +3432,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <div class="field-menu" id="modelMenu" role="listbox" aria-label="Models">
       <!--   The loaded model goes away here, and only the memory it holds goes with it: the choice
         of the model is kept, and the next message loads the same model again. The part is at the
-        foot of the list, and there only while a model is loaded. -->
+        head of the list, and there only while a model is loaded. -->
       <div class="menu-part hidden" id="unloadpart">
         <button class="menu-action hidden" id="unloadmodel" type="button"
           title="Send the loaded model away. Its memory goes back to the computer, and it loads again with the next message.">
@@ -6201,14 +6203,14 @@ function drawBadges(s) {
   fitBadgesSoon();
 }
 
-// The part at the foot of the list of models that sends the loaded model away. The word of a
+// The part at the head of the list of models that sends the loaded model away. The word of a
 // model being loaded comes from the program and not from the settings, so a model that is still
 // being sent away while an answer is on the way keeps the button until the memory is truly given
-// back. The list is made again when the models change, so the part is put back at its foot.
+// back.
 function drawUnload(s) {
   var loaded = !!(s.model && s.model.loaded);
-  if (el.unloadpart.parentNode !== el.modelMenu || el.modelMenu.lastElementChild !== el.unloadpart) {
-    el.modelMenu.appendChild(el.unloadpart);
+  if (el.modelMenu.firstElementChild !== el.unloadpart) {
+    el.modelMenu.insertBefore(el.unloadpart, el.modelMenu.firstChild);
   }
   el.unloadpart.classList.toggle('hidden', !loaded);
   el.unloadmodel.classList.toggle('hidden', !loaded);
@@ -6296,6 +6298,8 @@ function fillBarChoice(select, trigger, text, menu, items, selected, label) {
   selected = selected || items[0] || null;
   text.textContent = selected ? label(selected) : (items.length ? label(items[0]) : 'No model');
   menu.innerHTML = '';
+  // The list of models keeps its button to unload at its head when it is made again.
+  if (menu === el.modelMenu) { menu.appendChild(el.unloadpart); }
   for (var n = 0; n < items.length; n++) {
     (function (item) {
       var choice = make('button');
