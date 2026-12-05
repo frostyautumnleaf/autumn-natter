@@ -1118,14 +1118,27 @@ pub fn build_args(
     args
 }
 
-// A chat template that raises an error over a message of the system after the first, changed to
-// write that message where it stands. Nothing for a template that needs no change, or whose
-// form is not the ChatML one this knows.
+// A chat template that raises an error over a message of the system after the first, or that
+// leaves such a message out, changed to write it where it stands. Nothing for a template that
+// needs no change, or whose form is not one this knows.
 fn late_system_template(template: &str) -> Option<String> {
+    // Qwen3.5 and Qwen3.8 refuse one; the message's words are in `content` there.
     const RAISE: &str = "{{- raise_exception('System message must be at the beginning.') }}";
     const WRITE: &str = "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}";
-    (template.contains(RAISE) && template.contains("<|im_start|>"))
-        .then(|| template.replace(RAISE, WRITE))
+    // Qwen3.6 writes its opening system messages apart, and passes over every system message in
+    // the loop of the conversation, so each one after the opening is written ahead of that test.
+    const SKIP: &str = "{%- if loop.index0 >= num_sys and message.role != \"system\" and message.role != \"developer\" %}";
+    const KEEP: &str = "{%- if loop.index0 >= num_sys and (message.role == \"system\" or message.role == \"developer\") %}{{- '<|im_start|>system\\n' + render_content(message.content, false, true)|trim + '<|im_end|>\\n' }}{%- endif %}";
+    if !template.contains("<|im_start|>") {
+        return None;
+    }
+    if template.contains(RAISE) {
+        Some(template.replace(RAISE, WRITE))
+    } else if template.contains(SKIP) && !template.contains(KEEP) {
+        Some(template.replace(SKIP, &format!("{KEEP}\n    {SKIP}")))
+    } else {
+        None
+    }
 }
 
 // What one ask reports the chat template about thinking, as the json of `chat_template_kwargs`.
@@ -2259,6 +2272,14 @@ mod tests {
         let asked = super::counting_request(&body);
         assert_eq!(asked["tools"].as_array().unwrap().len(), 1);
         assert_eq!(asked["chat_template_kwargs"], serde_json::json!({ "enable_thinking": false }));
+    }
+
+    #[test]
+    fn a_template_that_passes_over_late_system_messages_is_changed_once() {
+        let held = "<|im_start|>{%- if loop.index0 >= num_sys and message.role != \"system\" and message.role != \"developer\" %}x{%- endif %}";
+        let made = super::late_system_template(held).expect("changed");
+        assert!(made.contains("render_content(message.content, false, true)"));
+        assert!(super::late_system_template(&made).is_none());
     }
 
     #[test]
