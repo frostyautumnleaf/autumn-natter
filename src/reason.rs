@@ -35,6 +35,7 @@ const VERBS: &[[&str; 3]] = &[
     ["download", "downloading", "downloaded"],
     ["edit", "editing", "edited"],
     ["end", "ending", "ended"],
+    ["export", "exporting", "exported"],
     ["extract", "extracting", "extracted"],
     ["fetch", "fetching", "fetched"],
     ["find", "finding", "found"],
@@ -55,6 +56,7 @@ const VERBS: &[[&str; 3]] = &[
     ["merge", "merging", "merged"],
     ["move", "moving", "moved"],
     ["open", "opening", "opened"],
+    ["parse", "parsing", "parsed"],
     ["print", "printing", "printed"],
     ["pull", "pulling", "pulled"],
     ["push", "pushing", "pushed"],
@@ -62,7 +64,11 @@ const VERBS: &[[&str; 3]] = &[
     ["read", "reading", "read"],
     ["remove", "removing", "removed"],
     ["rename", "renaming", "renamed"],
+    ["render", "rendering", "rendered"],
+    ["replace", "replacing", "replaced"],
+    ["rerun", "rerunning", "reran"],
     ["restart", "restarting", "restarted"],
+    ["review", "reviewing", "reviewed"],
     ["run", "running", "ran"],
     ["save", "saving", "saved"],
     ["scan", "scanning", "scanned"],
@@ -70,8 +76,11 @@ const VERBS: &[[&str; 3]] = &[
     ["send", "sending", "sent"],
     ["set", "setting", "set"],
     ["show", "showing", "showed"],
+    ["sort", "sorting", "sorted"],
     ["start", "starting", "started"],
     ["stop", "stopping", "stopped"],
+    ["study", "studying", "studied"],
+    ["style", "styling", "styled"],
     ["sync", "syncing", "synced"],
     ["test", "testing", "tested"],
     ["update", "updating", "updated"],
@@ -236,7 +245,9 @@ mod tests {
         assert_eq!(render("|built| it, then |Compare|", Tense::Doing), "Building it, then Comparing");
         assert_eq!(render("|Compare| files", Tense::Done), "Compared files");
         for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
-            "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end"]
+            "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
+            "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
+            "sort", "update", "style", "rerun", "wait"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
