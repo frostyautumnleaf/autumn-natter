@@ -31,10 +31,12 @@ const VERBS: &[[&str; 3]] = &[
     ["compile", "compiling", "compiled"],
     ["compress", "compressing", "compressed"],
     ["configure", "configuring", "configured"],
+    ["connect", "connecting", "connected"],
     ["convert", "converting", "converted"],
     ["copy", "copying", "copied"],
     ["count", "counting", "counted"],
     ["create", "creating", "created"],
+    ["decrease", "decreasing", "decreased"],
     ["delete", "deleting", "deleted"],
     ["download", "downloading", "downloaded"],
     ["dump", "dumping", "dumped"],
@@ -51,6 +53,7 @@ const VERBS: &[[&str; 3]] = &[
     ["format", "formatting", "formatted"],
     ["generate", "generating", "generated"],
     ["get", "getting", "got"],
+    ["increase", "increasing", "increased"],
     ["inspect", "inspecting", "inspected"],
     ["install", "installing", "installed"],
     ["kill", "killing", "killed"],
@@ -66,6 +69,7 @@ const VERBS: &[[&str; 3]] = &[
     ["move", "moving", "moved"],
     ["open", "opening", "opened"],
     ["parse", "parsing", "parsed"],
+    ["paste", "pasting", "pasted"],
     ["perform", "performing", "performed"],
     ["port", "porting", "ported"],
     ["print", "printing", "printed"],
@@ -291,7 +295,7 @@ mod tests {
             "create", "delete", "mark", "filter", "copy", "probe",
             "send", "compress", "compact", "summary", "prompt", "embed", "track", "batch",
             "port", "share", "time", "log", "save", "load", "perform",
-            "serve", "compile"]
+            "serve", "compile", "connect", "increase", "decrease", "paste"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
