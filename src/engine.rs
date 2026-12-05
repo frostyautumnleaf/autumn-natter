@@ -9937,6 +9937,24 @@ fn three_to_tokens(text: &str, limit: usize, room: u64, count: impl Fn(&str) -> 
     best.map(|made| (made, true))
 }
 
+// What the wrapping of one result costs beside its words.
+const RESULT_WRAPPER_TOKENS: u64 = 64;
+
+// `free` tokens shared among results that need `needs`: an even share each, with what the small
+// ones do not use passed on to the large.
+fn share_room(free: u64, needs: &[u64]) -> Vec<u64> {
+    let mut order: Vec<usize> = (0..needs.len()).collect();
+    order.sort_by_key(|&n| needs[n]);
+    let mut shares = vec![0; needs.len()];
+    let mut left = free;
+    for (done, &n) in order.iter().enumerate() {
+        let even = left / (needs.len() - done) as u64;
+        shares[n] = needs[n].min(even);
+        left -= shares[n];
+    }
+    shares
+}
+
 // The least room a result is given, so one that arrives with the context nearly full still
 // says something; the space is then made by a summary as ever.
 const RESULT_LEAST_TOKENS: u64 = 1024;
@@ -9995,9 +10013,13 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
             .map(|m| (m.id.clone(), m.tool.clone()))
             .collect();
         let total = guard.ctx_total;
-        let mut limit = total.saturating_sub(RESULT_HANDOFF_RESERVE);
+        // Room is left for the model to answer in, and enough under the limit of the whole
+        // request that the request is never cut a second time on top of what is done here.
+        let spare = RESULT_HANDOFF_RESERVE + (total / 50).clamp(256, 2048);
+        let mut limit = total.saturating_sub(spare);
         if guard.compaction_on() {
-            limit = limit.min(config::compaction_room(&guard.cfg, total).saturating_sub(1));
+            let edge = config::compaction_room(&guard.cfg, total);
+            limit = limit.min(edge.saturating_sub((edge / 100).clamp(64, 512)));
         }
         let used = if live.ctx_before_results > 0 { live.ctx_before_results } else { live.ctx_used };
         let by_characters = (guard.cfg.chat_truncation != config::TRUNCATE_TOKENIZER)
@@ -10011,40 +10033,53 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
     if results.is_empty() || (by_characters.is_none() && (total == 0 || !counts)) {
         return;
     }
-    let mut used = used;
+    // A token a byte where the count fails, the most it can be.
+    let count = |words: &str| llama::text_token_count(base_url, words).unwrap_or(words.len() as u64);
+    // The results as the limit of characters alone would show them, and what each costs.
+    let first: Vec<(Option<String>, u64)> = results
+        .iter()
+        .map(|(_, text)| {
+            let shown = by_characters.and_then(|chars| cut_three(text, chars));
+            let tokens = if counts && total > 0 { count(shown.as_deref().unwrap_or(text)) } else { 0 };
+            (shown, tokens)
+        })
+        .collect();
+    // What is left is shared so that no result takes the room of the ones after it: those that
+    // need less than an even share keep all they have, and what they leave goes to the others.
+    let wrappers = RESULT_WRAPPER_TOKENS * results.len() as u64;
+    let shares = if counts && total > 0 {
+        let free = limit.saturating_sub(used + wrappers);
+        share_room(free, &first.iter().map(|(_, tokens)| *tokens).collect::<Vec<_>>())
+    } else {
+        vec![u64::MAX; results.len()]
+    };
+    let mut used = used + wrappers;
     let mut cuts = Vec::new();
     // True once something was cut because the context had no room for it.
     let mut crowded = false;
-    for (id, text) in results {
-        let most = total.saturating_sub(used + RESULT_ROOM_MARGIN);
-        let room = limit.saturating_sub(used).max(RESULT_LEAST_TOKENS.min(most));
-        if let Some(chars) = by_characters {
-            let room = if counts && total > 0 { room } else { u64::MAX };
-            let made = three_to_tokens(&text, chars, room, |words| llama::text_token_count(base_url, words));
-            let shown = made.as_ref().map(|(one, _)| one.as_str()).unwrap_or(&text);
-            if counts {
-                used += llama::text_token_count(base_url, shown).unwrap_or(shown.len() as u64);
-            }
-            if let Some((shorter, tight)) = made {
-                crowded |= tight;
+    for (((id, text), (shown, tokens)), share) in results.into_iter().zip(first).zip(shares) {
+        if tokens <= share {
+            used += tokens;
+            if let Some(shorter) = shown {
                 cuts.push((id, shorter));
             }
             continue;
         }
-        let counted = std::cell::Cell::new(0);
-        let count = |words: &str| {
-            // A count that fails part of the way is taken at a token a byte, the most it can be.
-            let tokens = llama::text_token_count(base_url, words).unwrap_or(words.len() as u64);
-            counted.set(tokens);
-            tokens
+        let most = total.saturating_sub(used + RESULT_ROOM_MARGIN);
+        let room = share.max(RESULT_LEAST_TOKENS.min(most));
+        let made = match by_characters {
+            Some(chars) => {
+                three_to_tokens(&text, chars, room, |words| Some(count(words))).map(|(made, _)| made)
+            }
+            None => cut_to_tokens(&text, room, count),
         };
-        match cut_to_tokens(&text, room, count) {
+        match made {
             Some(shorter) => {
-                used += llama::text_token_count(base_url, &shorter).unwrap_or(shorter.len() as u64);
+                used += count(&shorter);
                 crowded = true;
                 cuts.push((id, shorter));
             }
-            None => used += counted.get(),
+            None => used += tokens,
         }
     }
     let Ok(mut guard) = state.lock() else { return };
@@ -18432,6 +18467,14 @@ mod tests {
         assert_eq!(fitted.matches("TRUNCATED HERE").count(), 2);
         let (limited, tight) = three_to_tokens(&long, 20_000, 1_000_000, count).expect("cut");
         assert!(!tight && limited.chars().count() <= 20_000);
+    }
+
+    #[test]
+    fn the_room_is_shared_between_the_results_of_one_turn() {
+        assert_eq!(share_room(1000, &[5000, 5000]), [500, 500]);
+        assert_eq!(share_room(1000, &[100, 5000]), [100, 900]);
+        assert_eq!(share_room(1000, &[5000, 200, 100]), [700, 200, 100]);
+        assert_eq!(share_room(0, &[10]), [0]);
     }
 
     fn add_message(state: &mut State, role: &str, body: &str) {
