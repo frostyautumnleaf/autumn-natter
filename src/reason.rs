@@ -25,8 +25,10 @@ const VERBS: &[[&str; 3]] = &[
     ["clean", "cleaning", "cleaned"],
     ["clone", "cloning", "cloned"],
     ["commit", "committing", "committed"],
+    ["compact", "compacting", "compacted"],
     ["compare", "comparing", "compared"],
     ["compile", "compiling", "compiled"],
+    ["compress", "compressing", "compressed"],
     ["configure", "configuring", "configured"],
     ["convert", "converting", "converted"],
     ["copy", "copying", "copied"],
@@ -63,6 +65,7 @@ const VERBS: &[[&str; 3]] = &[
     ["parse", "parsing", "parsed"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
+    ["prompt", "prompting", "prompted"],
     ["pull", "pulling", "pulled"],
     ["push", "pushing", "pushed"],
     ["query", "querying", "queried"],
@@ -90,6 +93,7 @@ const VERBS: &[[&str; 3]] = &[
     ["stop", "stopping", "stopped"],
     ["study", "studying", "studied"],
     ["style", "styling", "styled"],
+    ["summarise", "summarising", "summarised"],
     ["switch", "switching", "switched"],
     ["sync", "syncing", "synced"],
     ["test", "testing", "tested"],
@@ -102,6 +106,9 @@ const VERBS: &[[&str; 3]] = &[
     ["write", "writing", "wrote"],
 ];
 
+// Tags that are not a form of their verb.
+const ALIASES: &[(&str, &str)] = &[("summary", "summarise")];
+
 // What became of the call, which is the form its tags take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tense {
@@ -112,7 +119,10 @@ pub enum Tense {
 }
 
 fn verb(word: &str) -> Option<&'static [&'static str; 3]> {
-    let word = word.to_ascii_lowercase();
+    let mut word = word.to_ascii_lowercase();
+    if let Some((_, meant)) = ALIASES.iter().find(|(alias, _)| *alias == word) {
+        word = String::from(*meant);
+    }
     // The verb itself first, so a word that is also a form of another stays its own.
     VERBS
         .iter()
@@ -223,7 +233,12 @@ pub fn refusal(summary: &str) -> Option<String> {
 
 // What the model is told of the part, tags and all.
 fn description() -> String {
-    let tags: Vec<String> = VERBS.iter().map(|forms| format!("|{}|", forms[0])).collect();
+    let tags: Vec<String> = VERBS
+        .iter()
+        .map(|forms| forms[0])
+        .chain(ALIASES.iter().map(|(alias, _)| *alias))
+        .map(|word| format!("|{word}|"))
+        .collect();
     format!(
         "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". Tags: {}",
         tags.join(" ")
@@ -256,12 +271,16 @@ mod tests {
         assert_eq!(render(line, Tense::Plain), "Run the tests and compare results");
         assert_eq!(render("|built| it, then |Compare|", Tense::Doing), "Building it, then Comparing");
         assert_eq!(render("|Compare| files", Tense::Done), "Compared files");
+        assert_eq!(render("|summary| of logs", Tense::Doing), "Summarising of logs");
+        assert_eq!(render("|Summary|", Tense::Done), "Summarised");
+        assert_eq!(render("|summary| it", Tense::Plain), "Summarise it");
         for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
             "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
             "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
             "sort", "update", "style", "rerun", "wait", "load", "wire", "trim", "rebuild", "repeat",
             "benchmark", "switch", "fix", "write", "print", "seed", "revert", "dump",
-            "create", "delete", "mark", "filter", "copy", "probe"]
+            "create", "delete", "mark", "filter", "copy", "probe",
+            "send", "compress", "compact", "summary", "prompt"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
