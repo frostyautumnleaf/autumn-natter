@@ -1509,6 +1509,9 @@ pub struct Snap {
 // thinking, progress and speed, and are private to the engine.
 #[derive(Clone, Debug, Default)]
 pub struct ChatLive {
+    // The tokens of the conversation when the model last stopped, which the results that come
+    // back after it are added to.
+    ctx_before_results: u64,
     // True while the answer of this chat waits for its model to be loaded.
     pub loading_model: bool,
     // True while this chat is being answered. Another chat may be answering at the same time,
@@ -9803,7 +9806,7 @@ fn fold_text(text: &str, keep: usize) -> Option<String> {
 // the whole of one. Nothing is said of what the model is to do about it, and the call is not
 // reported as cancelled, for the tool ran and what it printed stands in the chat as far as the
 // space let it in.
-pub const RESULT_TELL_HEAD: &str = "[ The whole of the result of this call is not here. ";
+pub const RESULT_TELL_HEAD: &str = "[ The whole of the result of this call is not here: it was truncated from the middle to fit in the context window, and ";
 pub const RESULT_TELL_TAIL: &str = " characters of it are left out. ]";
 
 // Reserve space for the notice before splitting the remaining bytes between the two ends.
@@ -9826,6 +9829,117 @@ fn cut_middle(text: &str, chars: usize, bytes: usize) -> String {
     let end = &text[tail..];
     let omitted = chars - start.chars().count() - end.chars().count();
     format!("{start}{RESULT_TELL_HEAD}{omitted}{RESULT_TELL_TAIL}{end}")
+}
+
+// The least room a result is given, so one that arrives with the context nearly full still
+// says something; the space is then made by a summary as ever.
+const RESULT_LEAST_TOKENS: u64 = 1024;
+
+// A result cut from the middle until `count` puts it at `room` tokens or fewer. Nothing when it
+// fits as it is.
+fn cut_to_tokens(text: &str, room: u64, count: impl Fn(&str) -> u64) -> Option<String> {
+    let chars = text.chars().count();
+    // A command may print more than is worth counting: a token is seldom eight bytes, so more
+    // than that for each token of room cannot fit.
+    let most = usize::try_from(room.saturating_mul(8)).unwrap_or(usize::MAX);
+    let bounded = cut_middle(text, chars, most.clamp(RESULT_NOTICE_BYTES, MAX_RESULT_BYTES));
+    let whole = count(&bounded);
+    if whole <= room && bounded.len() == text.len() {
+        return None;
+    }
+    if whole <= room {
+        return Some(bounded);
+    }
+    let mut low = RESULT_NOTICE_BYTES;
+    let mut high = bounded.len();
+    let mut best = cut_middle(text, chars, low);
+    // The first try goes by how dense the whole of it is.
+    let mut next = (bounded.len() as u128 * room as u128 / whole.max(1) as u128) as usize;
+    for _ in 0..12 {
+        let size = next.clamp(low, high);
+        let tried = cut_middle(text, chars, size);
+        if count(&tried) <= room {
+            low = size;
+            best = tried;
+        } else {
+            high = size;
+        }
+        if high - low <= 64.max(high / 100) {
+            break;
+        }
+        next = low + (high - low) / 2;
+    }
+    Some(best)
+}
+
+// Count each result that has just come back with the vocabulary of the loaded model, and cut
+// from its middle whatever does not fit in what is left of the context before the limit of the
+// summarisation. It is done before the model or the user is given the result, so both read the
+// same one.
+fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
+    let (results, used, total, limit) = {
+        let Ok(guard) = state.lock() else { return };
+        let live = guard.live_ref(chat);
+        let Some(held) = guard.chat_of(chat) else { return };
+        let results: Vec<(String, String)> = live
+            .unchecked
+            .iter()
+            .filter_map(|one| held.messages.iter().find(|m| m.id == one.id))
+            .filter(|m| !m.tool.is_empty())
+            .map(|m| (m.id.clone(), m.tool.clone()))
+            .collect();
+        let total = guard.ctx_total;
+        let mut limit = total.saturating_sub(RESULT_HANDOFF_RESERVE);
+        if guard.compaction_on() {
+            limit = limit.min(config::compaction_room(&guard.cfg, total).saturating_sub(1));
+        }
+        let used = if live.ctx_before_results > 0 { live.ctx_before_results } else { live.ctx_used };
+        (results, used, total, limit)
+    };
+    // A server that cannot count at all leaves the results to the fitting of the request, which
+    // takes a token for every byte rather than guess low.
+    if results.is_empty() || total == 0 || llama::text_token_count(base_url, "x").is_none() {
+        return;
+    }
+    let mut used = used;
+    let mut cuts = Vec::new();
+    for (id, text) in results {
+        let most = total.saturating_sub(used + RESULT_ROOM_MARGIN);
+        let room = limit.saturating_sub(used).max(RESULT_LEAST_TOKENS.min(most));
+        let counted = std::cell::Cell::new(0);
+        let count = |words: &str| {
+            // A count that fails part of the way is taken at a token a byte, the most it can be.
+            let tokens = llama::text_token_count(base_url, words).unwrap_or(words.len() as u64);
+            counted.set(tokens);
+            tokens
+        };
+        match cut_to_tokens(&text, room, count) {
+            Some(shorter) => {
+                used += llama::text_token_count(base_url, &shorter).unwrap_or(shorter.len() as u64);
+                cuts.push((id, shorter));
+            }
+            None => used += counted.get(),
+        }
+    }
+    let Ok(mut guard) = state.lock() else { return };
+    guard.live_mut(chat).ctx_before_results = used;
+    if cuts.is_empty() {
+        return;
+    }
+    if let Some(held) = guard.chat_of_mut(chat) {
+        for (id, shorter) in cuts {
+            if let Some(message) = held.messages.iter_mut().find(|m| m.id == id) {
+                message.tool = shorter;
+            }
+        }
+    }
+    proglog::note(proglog::ROOM, "A tool result was truncated from the middle to fit in the context window.");
+    // As with a result cut in the request, space is made by a summary once the answer is done.
+    if guard.compaction_on() {
+        guard.live_mut(chat).tool_result_shortened = true;
+    }
+    guard.persist_in(chat);
+    guard.touch();
 }
 
 // The characters of the text of one message of a conversation: what it says, and the thinking
@@ -11791,6 +11905,7 @@ fn run_turn(
                 }
             }
         }
+        shorten_new_results(state, chat, &base_url);
         // A resumed answer is asked with no tools: the text the user stopped are at the end of
         // the conversation, and a call cut in half cannot be mended.
         let (history, thought, compaction_on, (tools_listed, tools_shown), tools_unheard) = {
@@ -12774,6 +12889,9 @@ fn run_turn(
         } else {
             meter_after(used, sent, told)
         };
+        // The results of the calls of this step are fitted into what is left after it.
+        let after_step = guard.live_ref(chat).ctx_used;
+        guard.live_mut(chat).ctx_before_results = after_step;
         // What the meter was made of at the end of a request is the one item a user of the log
         // of the program must have to follow the rest of it. A request that spoke no number at
         // its end reports which of the two other numbers it was on, for the size of the text
@@ -18139,6 +18257,21 @@ mod tests {
         assert_eq!(third[..second.len()], second[..]);
         assert_eq!(listed(&state), list);
         assert!(told(&third).contains("GOAL CLEARED"));
+    }
+
+    #[test]
+    fn a_result_is_cut_from_its_middle_to_the_tokens_that_are_left() {
+        // Two characters to a token here.
+        let count = |text: &str| text.len() as u64 / 2;
+        assert!(cut_to_tokens("short", 100, count).is_none());
+        let long = format!("START{}END", "0123456789".repeat(10_000));
+        let cut = cut_to_tokens(&long, 1000, count).expect("cut");
+        assert!(count(&cut) <= 1000 && count(&cut) > 900, "{}", count(&cut));
+        assert!(cut.starts_with("START") && cut.ends_with("END"));
+        assert!(cut.contains("truncated from the middle"));
+        let left: usize = cut.split(RESULT_TELL_HEAD).nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+        let notice = RESULT_TELL_HEAD.len() + left.to_string().len() + RESULT_TELL_TAIL.len();
+        assert_eq!(left, long.len() - (cut.len() - notice));
     }
 
     fn add_message(state: &mut State, role: &str, body: &str) {

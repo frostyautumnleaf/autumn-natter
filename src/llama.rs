@@ -1444,8 +1444,10 @@ pub fn token_count(llama_dir: &str, model: &str, text: &str, cancel: &AtomicBool
 // Use the running model's template and vocabulary to check the actual request. Neither
 // endpoint runs generation. Image tokens are accounted for by the caller.
 pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
+    // A long conversation takes a while to write out and count; giving up early would leave
+    // only a guess, which reads text dense in numbers far too small.
     let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(60))
         .build();
     let render: Value = match agent
         .post(&format!("{base_url}/apply-template"))
@@ -1472,6 +1474,38 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
         .into_json()
         .ok()?;
     counted["tokens"].as_array().map(|tokens| tokens.len() as u64)
+}
+
+// How many tokens a text is to the model the running server holds, by its own vocabulary.
+// Nothing when the server cannot say.
+pub fn text_token_count(base_url: &str, text: &str) -> Option<u64> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(120))
+        .build();
+    match agent
+        .post(&format!("{base_url}/tokenize"))
+        .send_json(json!({ "content": text, "add_special": false }))
+    {
+        Ok(answer) => {
+            let counted: Value = answer.into_json().ok()?;
+            counted["tokens"].as_array().map(|tokens| tokens.len() as u64)
+        }
+        // Strata counts only whole requests: a message of the text alone, less what the
+        // wrapping of a message costs, which a message of one letter shows.
+        Err(ureq::Error::Status(404, _)) => {
+            let count = |words: &str| -> Option<u64> {
+                let counted: Value = agent
+                    .post(&format!("{base_url}/v1/messages/count_tokens"))
+                    .send_json(json!({ "model": "local", "messages": [{ "role": "user", "content": words }] }))
+                    .ok()?
+                    .into_json()
+                    .ok()?;
+                counted["input_tokens"].as_u64()
+            };
+            Some(count(text)?.saturating_sub(count("x")?.saturating_sub(1)))
+        }
+        Err(_) => None,
+    }
 }
 
 // The words of one message, whether they are one string or parts.
@@ -1510,6 +1544,10 @@ pub fn counting_request(body: &Value) -> Value {
             ),
             "assistant" => {
                 let mut parts = Vec::new();
+                // The thinking that goes back to the model takes its room like any text.
+                if let Some(thought) = message["reasoning_content"].as_str().filter(|one| !one.is_empty()) {
+                    parts.push(json!({ "type": "thinking", "thinking": thought }));
+                }
                 if !words.is_empty() {
                     parts.push(json!({ "type": "text", "text": words }));
                 }

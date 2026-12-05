@@ -54,7 +54,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_json({'prompt': str(count(body))})
             return
         if self.path == '/tokenize':
-            self.send_json({'tokens': [1] * int(body['content'])})
+            # The rendered prompt is a number of tokens; any other text is a token a byte.
+            content = body['content']
+            tokens = int(content) if content.isdigit() else len(content.encode('utf-8'))
+            self.send_json({'tokens': [1] * tokens})
             return
         if self.path != '/v1/chat/completions':
             self.send_json({}, 404)
@@ -222,9 +225,11 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
             .iter()
             .find(|message| message.call_id == "call-large-output")
             .unwrap();
-        assert!(stored.tool.len() as u64 > output_size);
+        // The user reads the result the model was given, cut from its middle.
+        assert!((stored.tool.len() as u64) < output_size.max(limit));
         assert!(!stored.cancelled);
-        assert!(!stored.tool.contains("characters of it are left out"));
+        assert!(stored.tool.contains("truncated from the middle"), "{}", &stored.tool);
+        assert_eq!(stored.tool.trim(), told.trim());
         if sizing {
             assert_eq!(
                 fs::read_to_string(scratch.0.join("countings.log"))

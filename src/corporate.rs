@@ -491,7 +491,7 @@ pub fn streaming_block(
         id: String::from(id),
         call_id: String::from(call_id),
         command: if name == tools::TOOL_NAME {
-            cut(command, ROOM_COMMAND)
+            String::from(command)
         } else {
             String::new()
         },
@@ -526,7 +526,7 @@ fn command_of(name: &str, args: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .trim();
-    cut(text, ROOM_COMMAND)
+    String::from(text)
 }
 
 // The item a call worked on: the file it edited, the image it checked, or the files it
@@ -583,9 +583,9 @@ fn cut(text: &str, room: usize) -> String {
     format!("{}\u{2026}", kept.trim_end())
 }
 
-const ROOM_COMMAND: usize = 400;
+// The command and the result of a call are shown whole: a result too big for the model was cut
+// before it came here, and the user reads what the model reads.
 const ROOM_FILE: usize = 200;
-const ROOM_OUTPUT: usize = 1200;
 
 // A call returned: the header of its block is reported as an event, the marker of an error is
 // with it, what a call that changed a file did to it is with it, and the text that returned is
@@ -600,7 +600,7 @@ pub fn came_back(block: &mut WorkBlock, output: &str, ok: bool, adds: i64, cuts:
     }
     let text = output.trim();
     if !text.is_empty() {
-        block.output = cut(text, ROOM_OUTPUT);
+        block.output = String::from(text);
     }
 }
 
