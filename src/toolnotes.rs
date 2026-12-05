@@ -98,12 +98,12 @@ fn active(base: &Base, notices: &[&Notice]) -> BTreeSet<String> {
 }
 
 // True when the head of the chat can no longer stand for the tools as they are now: a tool the
-// model knows is defined otherwise.
+// model knows is defined otherwise, if only in the order of its parts.
 pub fn outgrown(base: &Base, notices: &[&Notice], current: &[Value]) -> bool {
     let known = known(base, notices);
     current
         .iter()
-        .any(|one| known.get(name_of(one)).is_some_and(|was| was != one))
+        .any(|one| known.get(name_of(one)).is_some_and(|was| was.to_string() != one.to_string()))
 }
 
 // True when a tool is on that the model has never been shown.

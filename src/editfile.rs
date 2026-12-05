@@ -2395,6 +2395,19 @@ mod placement {
 // two ways keeps both ways.
 #[cfg(test)]
 mod marks {
+    #[test]
+    fn the_path_is_listed_first() {
+        for sandbox in [false, true] {
+            for tool in [super::edit_definition(sandbox), super::create_definition(sandbox)] {
+                let parts = tool["function"]["parameters"]["properties"].as_object().unwrap();
+                assert_eq!(parts.keys().next().map(String::as_str), Some("path"));
+                // As it is written into a request.
+                let said = tool["function"]["parameters"]["properties"].to_string();
+                assert!(said.starts_with("{\"path\""), "{said}");
+            }
+        }
+    }
+
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 

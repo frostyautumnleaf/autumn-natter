@@ -42,7 +42,9 @@ live-driver = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# The order of the keys is kept as written: the parameters of a tool are sent to the model in
+# that order, and a model writes a call in the order it is shown.
+serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 dirs = "6"
 getrandom = "0.3"
@@ -122,4 +124,3 @@ strip = "symbols"
 # costs nothing and no new package is read.
 [dev-dependencies]
 ureq = { version = "2", default-features = false, features = ["json"] }
-serde_json = { version = "1", features = ["preserve_order"] }
