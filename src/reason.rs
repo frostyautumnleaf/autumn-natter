@@ -122,6 +122,7 @@ const VERBS: &[[&str; 3]] = &[
     ["paste", "pasting", "pasted"],
     ["perform", "performing", "performed"],
     ["pin", "pinning", "pinned"],
+    ["polish", "polishing", "polished"],
     ["port", "porting", "ported"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
@@ -130,6 +131,7 @@ const VERBS: &[[&str; 3]] = &[
     ["publish", "publishing", "published"],
     ["pull", "pulling", "pulled"],
     ["push", "pushing", "pushed"],
+    ["put", "putting", "put"],
     ["query", "querying", "queried"],
     ["read", "reading", "read"],
     ["rebuild", "rebuilding", "rebuilt"],
@@ -420,7 +422,7 @@ mod tests {
             "unpack", "mount", "append", "insert", "clone", "fork", "secure",
             "use", "reuse", "compile", "translate", "test", "change",
             "inspect", "map", "design", "sleep",
-            "remove", "strengthen", "weaken", "ignore", "pass", "interact"]
+            "remove", "strengthen", "weaken", "ignore", "pass", "interact", "put", "polish"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
