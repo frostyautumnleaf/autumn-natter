@@ -8921,6 +8921,7 @@ function fillLive(turn, m, group) {
   thought.dataset.live = '1';
   body.appendChild(thought);
   var plain = make('div', 'plain');
+  plain.dataset.live = '1';
   turn.appendChild(plain);
   ink.turn = turn; ink.panel = panel; ink.panelWords = body; ink.thought = thought;
   ink.words = plain; ink.caret = make('span', 'caret');
@@ -9711,12 +9712,11 @@ function syncGroupAnswers(turn, items, from, to, isLive) {
     ordered.push(node);
   }
   held.forEach(function (node) { node.remove(); });
+  // What the writer put in the turn itself - the text that was arriving and the blocks of the
+  // calls being written - is its own, and goes with it. The saved copies take their place.
   if (!isLive) {
     Array.from(turn.children).forEach(function (node) {
-      if (node.classList.contains('plain') && !node.classList.contains('answer-words')
-          && !node.querySelector('.think') && node.querySelector('.caret')) {
-        node.remove();
-      }
+      if (node.dataset.live) { node.remove(); }
     });
   }
   var line = Array.from(turn.children).find(function (node) {
