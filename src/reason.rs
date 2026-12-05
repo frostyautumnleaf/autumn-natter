@@ -97,6 +97,8 @@ const VERBS: &[[&str; 3]] = &[
     ["query", "querying", "queried"],
     ["read", "reading", "read"],
     ["rebuild", "rebuilding", "rebuilt"],
+    ["reload", "reloading", "reloaded"],
+    ["remap", "remapping", "remapped"],
     ["remove", "removing", "removed"],
     ["rename", "renaming", "renamed"],
     ["render", "rendering", "rendered"],
@@ -325,7 +327,8 @@ mod tests {
             "wait", "pin", "resize", "scale", "block", "deny", "allow", "bypass", "revoke",
             "document", "use",
             "show", "view", "truncate", "offer", "suggest", "make", "search", "store", "close", "hash", "encrypt", "decrypt",
-            "set", "obfuscate", "deobfuscate", "answer", "accept"]
+            "set", "obfuscate", "deobfuscate", "answer", "accept",
+            "save", "reload", "remap", "measure"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
