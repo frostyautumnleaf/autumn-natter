@@ -26,6 +26,7 @@ pub mod config;
 pub mod contexts;
 pub mod corporate;
 pub mod db;
+pub mod destructive;
 #[cfg(target_os = "linux")]
 mod agent_pointer;
 #[cfg(target_os = "linux")]

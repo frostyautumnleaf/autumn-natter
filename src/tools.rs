@@ -838,6 +838,16 @@ pub fn run_watched(
         };
     }
     let _ = std::fs::create_dir_all(workdir);
+    // Very destructive deletions run in no chat, sandbox or not: see `destructive`.
+    if let Some(reason) = crate::destructive::refusal(command, workdir) {
+        return Outcome {
+            ok: false,
+            output: reason,
+            // Nothing ran, so there is nothing to say of a sandbox that was not used.
+            sandboxed: sandbox,
+            timed_out: false,
+        };
+    }
     if sandbox {
         if let Some(reason) = refused(command, access) {
             return Outcome {
