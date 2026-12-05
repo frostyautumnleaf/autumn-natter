@@ -207,6 +207,38 @@ pub fn largest_expert_bytes(path: &Path) -> Option<u64> {
     answer
 }
 
+/// Whether a file is only the MTP head of another model, which is no model to chat with. A
+/// full model may carry `MTP` in its name too, so the name alone settles it only for the
+/// `mtp-` prefix llama.cpp gives a head. Otherwise the header is read: a head is of a draft
+/// architecture, or holds the layers past the model's own and not the first one. A file that
+/// cannot be read is taken for a model.
+pub fn is_mtp_head(path: &Path) -> bool {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !name.ends_with(".gguf") || !name.contains("mtp") {
+        return false;
+    }
+    if name.starts_with("mtp-") || name.starts_with("mtp_") {
+        return true;
+    }
+    let arch = read_string(path, "general.architecture").unwrap_or_default();
+    if arch.contains("assistant") || arch.contains("mtp") {
+        return true;
+    }
+    let mut layers = false;
+    for file in shards(path) {
+        let Some(all) = tensors(&file) else {
+            return false;
+        };
+        for (tensor, _, _) in all {
+            if tensor.starts_with("blk.0.") {
+                return false;
+            }
+            layers |= tensor.starts_with("blk.");
+        }
+    }
+    layers
+}
+
 // The files of a model that is in several, the one named first among them.
 fn shards(path: &Path) -> Vec<std::path::PathBuf> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");

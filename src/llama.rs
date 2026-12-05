@@ -239,6 +239,10 @@ fn walk(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<ModelInfo>) {
         if lower.contains("mmproj") {
             continue;
         }
+        // Nor is an MTP head: it is loaded beside its model, by `find_mtp`.
+        if crate::gguf::is_mtp_head(&path) {
+            continue;
+        }
         let stem = path
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -3351,6 +3355,36 @@ mod tests {
         let alone = root.join("Alone.gguf");
         fs::write(&alone, b"x").expect("a model alone stands");
         assert!(find_mtp(&alone).is_none(), "no header is in the folder");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // An MTP head is not in the list of models. A full model with the word in its name is.
+    #[test]
+    fn an_mtp_head_is_not_listed_as_a_model() {
+        // A GGUF header with no keys and one tensor of the given name.
+        let gguf = |tensor: &str| {
+            let mut file = b"GGUF".to_vec();
+            file.extend(3u32.to_le_bytes());
+            file.extend(1u64.to_le_bytes());
+            file.extend(0u64.to_le_bytes());
+            file.extend((tensor.len() as u64).to_le_bytes());
+            file.extend(tensor.as_bytes());
+            file.extend(0u32.to_le_bytes());
+            file.extend(0u32.to_le_bytes());
+            file.extend(0u64.to_le_bytes());
+            file.resize(128, 0);
+            file
+        };
+        let root = std::env::temp_dir().join("an-llama-mtp-list");
+        let _ = fs::remove_dir_all(&root);
+        let inner = root.join("Qwen");
+        fs::create_dir_all(&inner).expect("the directory of the model is created");
+        fs::write(inner.join("Qwen-Q4.gguf"), gguf("blk.0.attn.weight")).unwrap();
+        fs::write(inner.join("mtp-Qwen-Q8.gguf"), b"x").unwrap();
+        fs::write(inner.join("Qwen-MTP-Q8.gguf"), gguf("blk.40.attn.weight")).unwrap();
+        fs::write(root.join("Whole-MTP-Q4.gguf"), gguf("blk.0.attn.weight")).unwrap();
+        let names: Vec<String> = list_models(&root).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Qwen", "Whole-MTP-Q4"]);
         let _ = fs::remove_dir_all(&root);
     }
 
