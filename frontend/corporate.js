@@ -656,12 +656,13 @@ function turnEntry(messages, key, from, to, active, processing, state) {
 function moveChildren(parent, wanted, keepPlan) {
   const retained = new Set(wanted);
   for (const child of Array.from(parent.children)) {
-    if (keepPlan && (child.id === 'planask' || child.id === 'modelload')) { continue; }
+    if (keepPlan && (child.id === 'planask' || child.id === 'modelload' || child.id === 'newmark')) { continue; }
     if (!retained.has(child)) { child.remove(); }
   }
   for (let n = 0; n < wanted.length; n++) {
     const node = wanted[n];
-    const others = Array.from(parent.children).filter(child => !(keepPlan && child.id === 'planask'));
+    const others = Array.from(parent.children)
+      .filter(child => !(keepPlan && (child.id === 'planask' || child.id === 'newmark')));
     const anchor = others[n] || (keepPlan && parent.querySelector(':scope > #planask')) || null;
     if (anchor !== node) { parent.insertBefore(node, anchor || null); }
   }
@@ -953,6 +954,7 @@ function drawWorkingThread(state, items) {
     }
   }
   moveChildren(box, ordered, true);
+  newMarks.draw(state, items);
   if (fresh) { el.thread.scrollTop = 0; stick = true; }
   else if (stick) { el.thread.scrollTop = el.thread.scrollHeight; stepHeadShown(); }
 }
@@ -966,3 +968,116 @@ function answerEndNode(parent, key, ending) {
   placeEnd(node, ending);
   return node;
 }
+
+// ------------------------------------------------------------ the "New" heading
+//
+// A chat the user was away from for more than a few seconds - another chat was open, or the
+// window was not in focus - and that has had messages since, is shown with a heading over the
+// first of them. The heading goes when the chat is closed, and a chat opened again within those
+// few seconds has none. A look away from the window as short as that leaves it where it was.
+const newMarks = (() => {
+  const AWAY_MS = 5000;
+  const KEY = 'natter.seen';
+  // What the user last saw of each chat, and when they left it.
+  let seen = {};
+  try { seen = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (error) {}
+  let open = '';        // the chat that is drawn
+  let viewing = '';     // the same while the window is in focus
+  const marks = {};     // the headings that stand, by chat
+
+  const style = document.createElement('style');
+  const wave = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6'%3E"
+    + "%3Cpath d='M0 3q3-3 6 0t6 0' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E\")";
+  style.textContent = `
+    #newmark { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--dim);
+      font-size: 13px; user-select: none; }
+    #newmark::before, #newmark::after { content: ''; flex: 1 1 auto; height: 6px; background: var(--accent);
+      opacity: .75; -webkit-mask: ${wave} left center repeat-x; mask: ${wave} left center repeat-x; }`;
+  document.head.appendChild(style);
+
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(seen)); } catch (error) {} };
+  const arriving = message => String(message.id).startsWith('live');
+  const sent = items => items.filter(message => message.role === 'You').length;
+  function lastSaved(items) {
+    for (let n = items.length - 1; n >= 0; n--) {
+      if (!arriving(items[n])) { return items[n].id; }
+    }
+    return '';
+  }
+  // The place of the first message after `after` that the user did not write, or -1.
+  function firstNew(items, after) {
+    let from = 0;
+    if (after) {
+      from = items.findIndex(message => message.id === after) + 1;
+      if (!from) { return -1; }
+    }
+    for (let n = from; n < items.length; n++) {
+      if (items[n].role !== 'You') { return n; }
+    }
+    return -1;
+  }
+  function leave() {
+    if (viewing && seen[viewing]) { seen[viewing].at = Date.now(); save(); }
+    viewing = '';
+  }
+
+  // Take note of what is drawn and of whether the user is looking.
+  function look(chat, items, busy, focused) {
+    if (open !== chat) {
+      delete marks[open];
+      leave();
+      open = chat;
+    }
+    if (!focused) { leave(); return; }
+    if (!chat) { return; }
+    if (viewing !== chat) {
+      const was = seen[chat];
+      if (was && Date.now() - was.at > AWAY_MS) {
+        const at = firstNew(items, was.last);
+        // An answer that was already arriving when the user left is not news by itself.
+        if (at >= 0 && !(was.busy && arriving(items[at]))) {
+          marks[chat] = { after: was.last, sent: sent(items) };
+        } else {
+          delete marks[chat];
+        }
+      }
+      viewing = chat;
+    }
+    // A message of the user's own means the new ones have been read.
+    if (marks[chat] && sent(items) > marks[chat].sent) { delete marks[chat]; }
+    const last = lastSaved(items);
+    const changed = !seen[chat] || seen[chat].last !== last;
+    seen[chat] = { last, busy, at: Date.now() };
+    if (changed) { save(); }
+  }
+
+  // Put the heading before the block that holds the first new message, or take it away.
+  function place(items) {
+    let node = document.getElementById('newmark');
+    const mark = marks[open];
+    const at = mark ? firstNew(items, mark.after) : -1;
+    const before = at < 0 ? null : Array.from(el.col.children)
+      .find(child => child.dataset.to !== undefined && Number(child.dataset.to) > at);
+    if (!before) { node?.remove(); return; }
+    if (!node) {
+      node = document.createElement('div');
+      node.id = 'newmark';
+      node.setAttribute('role', 'separator');
+      node.append('New');
+    }
+    if (node.parentNode !== el.col || node.nextSibling !== before) { el.col.insertBefore(node, before); }
+  }
+
+  function draw(state, items) {
+    look(state.chat && state.chat.id || '', items, !!state.generating,
+      !document.hidden && document.hasFocus());
+    place(items);
+  }
+  // Leaving and coming back change nothing of the state, so they are watched for themselves.
+  const again = () => { if (cur && open) { draw(cur, threadItems()); } };
+  window.addEventListener('blur', again);
+  window.addEventListener('focus', again);
+  document.addEventListener('visibilitychange', again);
+  window.addEventListener('pagehide', leave);
+  return { draw };
+})();
