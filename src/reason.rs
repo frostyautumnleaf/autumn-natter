@@ -15,9 +15,11 @@ const ROOM: usize = 120;
 // Every tag: the verb, what it reads as while the call runs, and what it reads as once it has.
 // A tag may be written in any of the three forms.
 const VERBS: &[[&str; 3]] = &[
+    ["accept", "accepting", "accepted"],
     ["add", "adding", "added"],
     ["allow", "allowing", "allowed"],
     ["analyze", "analyzing", "analyzed"],
+    ["answer", "answering", "answered"],
     ["apply", "applying", "applied"],
     ["batch", "batching", "batched"],
     ["benchmark", "benchmarking", "benchmarked"],
@@ -323,7 +325,7 @@ mod tests {
             "wait", "pin", "resize", "scale", "block", "deny", "allow", "bypass", "revoke",
             "document", "use",
             "show", "view", "truncate", "offer", "suggest", "make", "search", "store", "close", "hash", "encrypt", "decrypt",
-            "set", "obfuscate", "deobfuscate"]
+            "set", "obfuscate", "deobfuscate", "answer", "accept"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
