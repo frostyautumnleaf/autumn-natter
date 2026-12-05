@@ -236,26 +236,47 @@ fn tag_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
     Some((verb(&rest[..end])?, end + 2))
 }
 
-// True when the first word of the summary is a tag, as the model is told it must be.
+// A first word that is a form of a verb, written without its bars: its forms, and the bytes it
+// takes. Models often write "Checking the logs" for "|check| the logs", and mean the same by it.
+fn bare_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let word = text[..end].to_ascii_lowercase();
+    let forms = VERBS.iter().find(|forms| forms[0] == word);
+    let forms = forms.or_else(|| VERBS.iter().find(|forms| forms.contains(&word.as_str())))?;
+    Some((forms, end))
+}
+
+// True when the first word of the summary is a tag, as the model is told it must be, or a verb
+// of the tags that was written bare.
 pub fn starts_with_tag(summary: &str) -> bool {
-    tag_at(line(summary)).is_some()
+    let line = line(summary);
+    tag_at(line).is_some() || bare_at(line).is_some()
+}
+
+fn form(forms: &'static [&'static str; 3], tense: Tense) -> &'static str {
+    match tense {
+        Tense::Plain => forms[0],
+        Tense::Doing => forms[1],
+        Tense::Done => forms[2],
+    }
 }
 
 // The line as the user reads it. A tag written with a capital keeps it, and the first letter of
 // the line is a capital either way. Text between bars that is no tag stays as it was written.
 pub fn render(summary: &str, tense: Tense) -> String {
     let mut rest = line(summary);
-    let leads = rest.starts_with('|');
+    let mut leads = rest.starts_with('|');
     let mut out = String::new();
+    if let Some((forms, length)) = bare_at(rest) {
+        out.push_str(form(forms, tense));
+        rest = &rest[length..];
+        leads = true;
+    }
     while let Some(at) = rest.find('|') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if let Some((forms, length)) = tag_at(rest) {
-            let word = match tense {
-                Tense::Plain => forms[0],
-                Tense::Doing => forms[1],
-                Tense::Done => forms[2],
-            };
+            let word = form(forms, tense);
             if rest[1..].starts_with(|one: char| one.is_ascii_uppercase()) {
                 out.push_str(&capital(word));
             } else {
@@ -308,7 +329,7 @@ pub fn refusal(summary: &str) -> Option<String> {
         "has a reason_summary whose first word is not a tag"
     };
     Some(format!(
-        "The command did not run, because the call {why}. Call {} again with a reason_summary of one very short line that starts with a tag, for example \"|run| the unit tests\".",
+        "The command did not run, because the call {why}. Call {} again with a reason_summary of one very short line that starts with a tag, a verb between vertical bars from the list the reason_summary part gives, for example \"|run| the unit tests\".",
         tools::TOOL_NAME
     ))
 }
@@ -322,7 +343,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". Tags: {}",
+        "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Always write the bars: write \"|check| the logs\", not \"Checking the logs\". Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". Tags: {}",
         tags.join(" ")
     )
 }
@@ -394,9 +415,23 @@ mod tests {
     }
 
     #[test]
+    fn a_first_verb_without_bars_counts_as_a_tag() {
+        let line = "Checking the working directory";
+        assert!(refusal(line).is_none());
+        assert_eq!(render(line, Tense::Doing), "Checking the working directory");
+        assert_eq!(render(line, Tense::Done), "Checked the working directory");
+        assert_eq!(render(line, Tense::Plain), "Check the working directory");
+        // Only the first word: a later one may well be a noun.
+        assert_eq!(render("read the build log", Tense::Done), "Read the build log");
+        assert_eq!(render("check it, then |list|", Tense::Doing), "Checking it, then listing");
+    }
+
+    #[test]
     fn a_call_needs_a_line_that_starts_with_a_tag() {
         assert!(refusal("").is_some());
-        assert!(refusal("Listing |list| files").is_some());
+        assert!(refusal("The |list| of files").is_some());
+        assert!(refusal("Summary of files").is_some());
+        assert!(refusal("Listing.sh runs").is_some());
         assert!(refusal("|list| files").is_none());
         assert_eq!(of_arguments(r#"{"reason_summary":"|list| files","command":"ls"}"#), "|list| files");
         assert_eq!(of_arguments(r#"{"reason_summary":"|list| fi"#), "|list| fi");
