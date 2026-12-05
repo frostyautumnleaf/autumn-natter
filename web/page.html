@@ -6533,6 +6533,14 @@ function enhanceSettingsSelects() {
     var entry = { select: select, picker: picker, trigger: trigger, text: text, menu: menu, key: '' };
     settingsPickers.push(entry);
     wireSettingsPicker(entry);
+    // A value the page puts in the list raises no event, so the words on the picker would keep
+    // the choice before it until the list was opened.
+    var held = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    Object.defineProperty(select, 'value', {
+      configurable: true,
+      get: function () { return held.get.call(select); },
+      set: function (value) { held.set.call(select, value); drawSettingsPicker(entry); }
+    });
   });
 }
 
