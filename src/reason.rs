@@ -20,6 +20,7 @@ const VERBS: &[[&str; 3]] = &[
     ["allow", "allowing", "allowed"],
     ["analyze", "analyzing", "analyzed"],
     ["answer", "answering", "answered"],
+    ["append", "appending", "appended"],
     ["apply", "applying", "applied"],
     ["approve", "approving", "approved"],
     ["archive", "archiving", "archived"],
@@ -78,6 +79,7 @@ const VERBS: &[[&str; 3]] = &[
     ["find", "finding", "found"],
     ["finish", "finishing", "finished"],
     ["fix", "fixing", "fixed"],
+    ["fork", "forking", "forked"],
     ["format", "formatting", "formatted"],
     ["generate", "generating", "generated"],
     ["get", "getting", "got"],
@@ -85,6 +87,7 @@ const VERBS: &[[&str; 3]] = &[
     ["hash", "hashing", "hashed"],
     ["hold", "holding", "held"],
     ["increase", "increasing", "increased"],
+    ["insert", "inserting", "inserted"],
     ["inspect", "inspecting", "inspected"],
     ["install", "installing", "installed"],
     ["issue", "issuing", "issued"],
@@ -146,6 +149,7 @@ const VERBS: &[[&str; 3]] = &[
     ["scale", "scaling", "scaled"],
     ["scan", "scanning", "scanned"],
     ["search", "searching", "searched"],
+    ["secure", "securing", "secured"],
     ["seed", "seeding", "seeded"],
     ["send", "sending", "sent"],
     ["serve", "serving", "served"],
@@ -371,7 +375,7 @@ mod tests {
             "guide", "draft", "publish", "debug", "package", "call", "choose", "approve",
             "control", "request", "limit", "continue", "cache", "search", "lock", "unlock", "comment",
             "check", "release", "checkout", "skip", "finish", "compress", "profile", "pack",
-            "unpack", "mount"]
+            "unpack", "mount", "append", "insert", "clone", "fork", "secure"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
