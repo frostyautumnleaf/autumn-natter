@@ -17,7 +17,9 @@ const ROOM: usize = 120;
 const VERBS: &[[&str; 3]] = &[
     ["accept", "accepting", "accepted"],
     ["add", "adding", "added"],
+    ["adjust", "adjusting", "adjusted"],
     ["allow", "allowing", "allowed"],
+    ["analyse", "analysing", "analysed"],
     ["analyze", "analyzing", "analyzed"],
     ["answer", "answering", "answered"],
     ["append", "appending", "appended"],
@@ -28,6 +30,7 @@ const VERBS: &[[&str; 3]] = &[
     ["benchmark", "benchmarking", "benchmarked"],
     ["block", "blocking", "blocked"],
     ["build", "building", "built"],
+    ["bump", "bumping", "bumped"],
     ["bypass", "bypassing", "bypassed"],
     ["cache", "caching", "cached"],
     ["calculate", "calculating", "calculated"],
@@ -43,6 +46,8 @@ const VERBS: &[[&str; 3]] = &[
     ["clear", "clearing", "cleared"],
     ["clone", "cloning", "cloned"],
     ["close", "closing", "closed"],
+    ["collect", "collecting", "collected"],
+    ["combine", "combining", "combined"],
     ["comment", "commenting", "commented"],
     ["commit", "committing", "committed"],
     ["compact", "compacting", "compacted"],
@@ -51,6 +56,7 @@ const VERBS: &[[&str; 3]] = &[
     ["complete", "completing", "completed"],
     ["compress", "compressing", "compressed"],
     ["configure", "configuring", "configured"],
+    ["confirm", "confirming", "confirmed"],
     ["connect", "connecting", "connected"],
     ["continue", "continuing", "continued"],
     ["control", "controlling", "controlled"],
@@ -65,7 +71,12 @@ const VERBS: &[[&str; 3]] = &[
     ["delete", "deleting", "deleted"],
     ["deny", "denying", "denied"],
     ["deobfuscate", "deobfuscating", "deobfuscated"],
+    ["deploy", "deploying", "deployed"],
     ["design", "designing", "designed"],
+    ["detect", "detecting", "detected"],
+    ["diagnose", "diagnosing", "diagnosed"],
+    ["diff", "diffing", "diffed"],
+    ["disable", "disabling", "disabled"],
     ["document", "documenting", "documented"],
     ["download", "downloading", "downloaded"],
     ["draft", "drafting", "drafted"],
@@ -73,8 +84,11 @@ const VERBS: &[[&str; 3]] = &[
     ["dump", "dumping", "dumped"],
     ["edit", "editing", "edited"],
     ["embed", "embedding", "embedded"],
+    ["enable", "enabling", "enabled"],
     ["encrypt", "encrypting", "encrypted"],
     ["end", "ending", "ended"],
+    ["examine", "examining", "examined"],
+    ["execute", "executing", "executed"],
     ["explore", "exploring", "explored"],
     ["export", "exporting", "exported"],
     ["extract", "extracting", "extracted"],
@@ -90,20 +104,28 @@ const VERBS: &[[&str; 3]] = &[
     ["guide", "guiding", "guided"],
     ["hash", "hashing", "hashed"],
     ["hold", "holding", "held"],
+    ["identify", "identifying", "identified"],
     ["ignore", "ignoring", "ignored"],
+    ["import", "importing", "imported"],
     ["increase", "increasing", "increased"],
+    ["init", "initialising", "initialised"],
+    ["initialise", "initialising", "initialised"],
+    ["initialize", "initializing", "initialized"],
     ["insert", "inserting", "inserted"],
     ["inspect", "inspecting", "inspected"],
     ["install", "installing", "installed"],
     ["interact", "interacting", "interacted"],
+    ["investigate", "investigating", "investigated"],
     ["issue", "issuing", "issued"],
     ["keep", "keeping", "kept"],
     ["kill", "killing", "killed"],
     ["launch", "launching", "launched"],
     ["limit", "limiting", "limited"],
+    ["link", "linking", "linked"],
     ["lint", "linting", "linted"],
     ["list", "listing", "listed"],
     ["load", "loading", "loaded"],
+    ["locate", "locating", "located"],
     ["lock", "locking", "locked"],
     ["log", "logging", "logged"],
     ["make", "making", "made"],
@@ -113,20 +135,27 @@ const VERBS: &[[&str; 3]] = &[
     ["measure", "measuring", "measured"],
     ["merge", "merging", "merged"],
     ["message", "messaging", "messaged"],
+    ["modify", "modifying", "modified"],
+    ["monitor", "monitoring", "monitored"],
     ["mount", "mounting", "mounted"],
     ["move", "moving", "moved"],
     ["obfuscate", "obfuscating", "obfuscated"],
     ["offer", "offering", "offered"],
     ["open", "opening", "opened"],
+    ["optimise", "optimising", "optimised"],
+    ["optimize", "optimizing", "optimized"],
     ["pack", "packing", "packed"],
     ["package", "packaging", "packaged"],
     ["parse", "parsing", "parsed"],
     ["pass", "passing", "passed"],
     ["paste", "pasting", "pasted"],
+    ["patch", "patching", "patched"],
     ["perform", "performing", "performed"],
     ["pin", "pinning", "pinned"],
+    ["plan", "planning", "planned"],
     ["polish", "polishing", "polished"],
     ["port", "porting", "ported"],
+    ["prepare", "preparing", "prepared"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
     ["profile", "profiling", "profiled"],
@@ -137,6 +166,7 @@ const VERBS: &[[&str; 3]] = &[
     ["put", "putting", "put"],
     ["query", "querying", "queried"],
     ["read", "reading", "read"],
+    ["rebase", "rebasing", "rebased"],
     ["rebuild", "rebuilding", "rebuilt"],
     ["refactor", "refactoring", "refactored"],
     ["release", "releasing", "released"],
@@ -145,17 +175,24 @@ const VERBS: &[[&str; 3]] = &[
     ["remove", "removing", "removed"],
     ["rename", "renaming", "renamed"],
     ["render", "rendering", "rendered"],
+    ["repair", "repairing", "repaired"],
     ["repeat", "repeating", "repeated"],
     ["replace", "replacing", "replaced"],
+    ["reproduce", "reproducing", "reproduced"],
     ["request", "requesting", "requested"],
     ["rerun", "rerunning", "reran"],
+    ["reset", "resetting", "reset"],
     ["resize", "resizing", "resized"],
+    ["resolve", "resolving", "resolved"],
     ["restart", "restarting", "restarted"],
+    ["restore", "restoring", "restored"],
     ["resume", "resuming", "resumed"],
+    ["retry", "retrying", "retried"],
     ["reuse", "reusing", "reused"],
     ["revert", "reverting", "reverted"],
     ["review", "reviewing", "reviewed"],
     ["revoke", "revoking", "revoked"],
+    ["rewrite", "rewriting", "rewrote"],
     ["run", "running", "ran"],
     ["save", "saving", "saved"],
     ["scale", "scaling", "scaled"],
@@ -171,7 +208,10 @@ const VERBS: &[[&str; 3]] = &[
     ["skip", "skipping", "skipped"],
     ["sleep", "sleeping", "slept"],
     ["sort", "sorting", "sorted"],
+    ["split", "splitting", "split"],
+    ["stage", "staging", "staged"],
     ["start", "starting", "started"],
+    ["stash", "stashing", "stashed"],
     ["stop", "stopping", "stopped"],
     ["store", "storing", "stored"],
     ["strengthen", "strengthening", "strengthened"],
@@ -179,6 +219,7 @@ const VERBS: &[[&str; 3]] = &[
     ["style", "styling", "styled"],
     ["suggest", "suggesting", "suggested"],
     ["summarise", "summarising", "summarised"],
+    ["summarize", "summarizing", "summarized"],
     ["switch", "switching", "switched"],
     ["sync", "syncing", "synced"],
     ["tag", "tagging", "tagged"],
@@ -189,21 +230,33 @@ const VERBS: &[[&str; 3]] = &[
     ["translate", "translating", "translated"],
     ["trim", "trimming", "trimmed"],
     ["truncate", "truncating", "truncated"],
+    ["undo", "undoing", "undid"],
+    ["uninstall", "uninstalling", "uninstalled"],
     ["unlock", "unlocking", "unlocked"],
     ["unpack", "unpacking", "unpacked"],
+    ["unzip", "unzipping", "unzipped"],
     ["update", "updating", "updated"],
+    ["upgrade", "upgrading", "upgraded"],
     ["upload", "uploading", "uploaded"],
     ["use", "using", "used"],
+    ["validate", "validating", "validated"],
     ["verify", "verifying", "verified"],
     ["view", "viewing", "viewed"],
     ["wait", "waiting", "waited"],
+    ["watch", "watching", "watched"],
     ["weaken", "weakening", "weakened"],
     ["wire", "wiring", "wired"],
     ["write", "writing", "wrote"],
+    ["zip", "zipping", "zipped"],
 ];
 
 // Tags that are not a form of their verb.
 const ALIASES: &[(&str, &str)] = &[("summary", "summarise")];
+
+// American forms of a verb that is spelled alike in its first form. They are taken as written
+// by the other spelling, and the model is not told of them. Verbs whose first form differs, such
+// as "analyse" and "analyze", are tags of their own.
+const AMERICAN: &[(&str, &str)] = &[("canceling", "cancel"), ("canceled", "cancel")];
 
 // What became of the call, which is the form its tags take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +269,7 @@ pub enum Tense {
 
 fn verb(word: &str) -> Option<&'static [&'static str; 3]> {
     let mut word = word.to_ascii_lowercase();
-    if let Some((_, meant)) = ALIASES.iter().find(|(alias, _)| *alias == word) {
+    if let Some((_, meant)) = ALIASES.iter().chain(AMERICAN).find(|(alias, _)| *alias == word) {
         word = String::from(*meant);
     }
     // The verb itself first, so a word that is also a form of another stays its own.
@@ -427,10 +480,27 @@ mod tests {
             "use", "reuse", "compile", "translate", "test", "change",
             "inspect", "map", "design", "sleep",
             "remove", "strengthen", "weaken", "ignore", "pass", "interact", "put", "polish",
-            "trace", "check", "keep", "correct", "cause"]
+            "trace", "check", "keep", "correct", "cause",
+            "diagnose", "investigate", "reproduce", "repair", "resolve", "retry",
+            "diff", "examine", "validate", "confirm", "identify", "locate",
+            "detect", "analyse", "modify", "patch", "adjust", "rewrite",
+            "split", "combine", "unzip", "link", "stage", "rebase",
+            "stash", "restore", "reset", "undo", "bump", "deploy",
+            "upgrade", "uninstall", "enable", "disable", "init", "initialise",
+            "initialize", "execute", "monitor", "watch", "prepare", "plan",
+            "collect", "import", "optimise", "optimize", "summarize", "zip"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
+    }
+
+    #[test]
+    fn both_spellings_are_tags() {
+        assert_eq!(render("|analyse| it", Tense::Doing), "Analysing it");
+        assert_eq!(render("|analyze| it", Tense::Doing), "Analyzing it");
+        assert_eq!(render("|summarize| it", Tense::Done), "Summarized it");
+        assert_eq!(render("|summarise| it", Tense::Done), "Summarised it");
+        assert_eq!(render("|canceled| it", Tense::Plain), "Cancel it");
     }
 
     #[test]
