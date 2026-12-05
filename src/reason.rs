@@ -18,6 +18,7 @@ const VERBS: &[[&str; 3]] = &[
     ["add", "adding", "added"],
     ["analyze", "analyzing", "analyzed"],
     ["apply", "applying", "applied"],
+    ["benchmark", "benchmarking", "benchmarked"],
     ["build", "building", "built"],
     ["capture", "capturing", "captured"],
     ["check", "checking", "checked"],
@@ -62,9 +63,11 @@ const VERBS: &[[&str; 3]] = &[
     ["push", "pushing", "pushed"],
     ["query", "querying", "queried"],
     ["read", "reading", "read"],
+    ["rebuild", "rebuilding", "rebuilt"],
     ["remove", "removing", "removed"],
     ["rename", "renaming", "renamed"],
     ["render", "rendering", "rendered"],
+    ["repeat", "repeating", "repeated"],
     ["replace", "replacing", "replaced"],
     ["rerun", "rerunning", "reran"],
     ["restart", "restarting", "restarted"],
@@ -81,12 +84,15 @@ const VERBS: &[[&str; 3]] = &[
     ["stop", "stopping", "stopped"],
     ["study", "studying", "studied"],
     ["style", "styling", "styled"],
+    ["switch", "switching", "switched"],
     ["sync", "syncing", "synced"],
     ["test", "testing", "tested"],
+    ["trim", "trimming", "trimmed"],
     ["update", "updating", "updated"],
     ["upload", "uploading", "uploaded"],
     ["verify", "verifying", "verified"],
     ["wait", "waiting", "waited"],
+    ["wire", "wiring", "wired"],
     ["write", "writing", "wrote"],
 ];
 
@@ -247,7 +253,8 @@ mod tests {
         for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
             "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
             "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
-            "sort", "update", "style", "rerun", "wait"]
+            "sort", "update", "style", "rerun", "wait", "load", "wire", "trim", "rebuild", "repeat",
+            "benchmark", "switch", "fix"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
