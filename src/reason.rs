@@ -39,6 +39,7 @@ const VERBS: &[[&str; 3]] = &[
     ["clear", "clearing", "cleared"],
     ["clone", "cloning", "cloned"],
     ["close", "closing", "closed"],
+    ["comment", "commenting", "commented"],
     ["commit", "committing", "committed"],
     ["compact", "compacting", "compacted"],
     ["compare", "comparing", "compared"],
@@ -92,6 +93,7 @@ const VERBS: &[[&str; 3]] = &[
     ["lint", "linting", "linted"],
     ["list", "listing", "listed"],
     ["load", "loading", "loaded"],
+    ["lock", "locking", "locked"],
     ["log", "logging", "logged"],
     ["make", "making", "made"],
     ["mark", "marking", "marked"],
@@ -162,6 +164,7 @@ const VERBS: &[[&str; 3]] = &[
     ["track", "tracking", "tracked"],
     ["trim", "trimming", "trimmed"],
     ["truncate", "truncating", "truncated"],
+    ["unlock", "unlocking", "unlocked"],
     ["update", "updating", "updated"],
     ["upload", "uploading", "uploaded"],
     ["use", "using", "used"],
@@ -359,7 +362,7 @@ mod tests {
             "explore", "complete", "filter", "archive", "message", "issue", "tag",
             "stop", "resume", "cancel", "convert", "release", "sort",
             "guide", "draft", "publish", "debug", "package", "call", "choose", "approve",
-            "control", "request", "limit", "continue", "cache", "search"]
+            "control", "request", "limit", "continue", "cache", "search", "lock", "unlock", "comment"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
