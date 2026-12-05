@@ -14,7 +14,18 @@ const SERVER: &str = r#"#!/usr/bin/env python3
 import http.server
 import json
 from pathlib import Path
+import os
 import sys
+import threading
+import time
+
+# The test may end before the engine has stopped its server, so the server ends with it.
+parent = os.getppid()
+def watch():
+    while os.getppid() == parent:
+        time.sleep(0.2)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
 
 root = Path(__file__).parent
 port = int(sys.argv[sys.argv.index('--port') + 1])
