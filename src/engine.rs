@@ -3436,8 +3436,17 @@ impl State {
         pictures: Vec<Attachment>,
     ) {
         let text = self.with_stopped_head(output);
+        let took = self
+            .live_ref(chat_id)
+            .running
+            .as_ref()
+            .filter(|one| one.id == id)
+            .map(|one| one.watch.elapsed().as_millis().max(1) as u64);
         if let Some(chat) = self.chat_of_mut(chat_id) {
             if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
+                if message.tool_name == tools::TOOL_NAME {
+                    message.took_ms = took.unwrap_or(0);
+                }
                 message.tool = text.clone();
                 message.failed = !ok;
                 message.attachments = pictures;
@@ -6678,6 +6687,23 @@ impl Engine {
         }
         state.touch_structure();
         state.set_status(&words);
+    }
+
+    // What the command running in the open chat has printed so far, and how long it has run, for
+    // the Background tasks tab. Nothing when no call is running.
+    pub fn running_output(&self) -> Value {
+        const MOST: usize = 16 * 1024;
+        let Ok(state) = self.state.lock() else {
+            return json!({});
+        };
+        match state.live().running.as_ref() {
+            Some(one) => json!({
+                "id": one.id,
+                "output": one.watch.printed(MOST),
+                "elapsed_ms": one.watch.elapsed().as_millis() as u64,
+            }),
+            None => json!({}),
+        }
     }
 
     // Take one chat away for good. The window goes to the first screen when it was the chat
@@ -15567,6 +15593,55 @@ mod tests {
             .unwrap()
             .iter()
             .all(|one| one["summary"] == "" && one["answer_head"] != "Compare two files"));
+    }
+
+    // The Background tasks tab reads what a running command has printed, and how long a
+    // finished one took.
+    #[test]
+    fn a_command_is_read_while_it_runs_and_timed_when_it_ends() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config {
+            chat_reason_summary: false,
+            ..Config::default()
+        });
+        let chat = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            state.push_message_in(&chat, "You", "Count", "", 0, false);
+            chat
+        };
+        let workdir = config::paths().data.join("work");
+        let state = engine.state.clone();
+        let run = std::thread::spawn(move || {
+            let call = ToolCall {
+                id: String::from("slow"),
+                name: String::from(tools::TOOL_NAME),
+                arguments: String::from(r#"{"command":"echo first; sleep 2; echo second"}"#),
+            };
+            run_command(&call, "", 0, &state, &workdir, false, tools::Access::default(), &chat);
+        });
+        let began = Instant::now();
+        loop {
+            let said = engine.running_output();
+            if said["output"] == "first" {
+                break;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "nothing was read: {said}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        run.join().unwrap();
+        assert_eq!(engine.running_output(), json!({}));
+        let made = crate::web::state(&engine.snapshot(), None);
+        let took = made["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|one| one["role"] == "Tool")
+            .and_then(|one| one["took_ms"].as_u64())
+            .expect("the command is timed");
+        assert!(took >= 1900, "{took}");
     }
 
     // A repository is named again, and the folder it is in follows the name, for the directory

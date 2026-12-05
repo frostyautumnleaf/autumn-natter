@@ -30,6 +30,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/corporate.js"),
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),
+            include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
@@ -280,6 +281,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "summary": summary_line,
                 "mono": m.mono,
                 "failed": m.failed,
+                // How long a terminal command ran, for the Background tasks tab.
+                "took_ms": m.took_ms,
                 // A call the context window filled under. The block of it reports what the tool
                 // was for, and this reports the page that the writing of it was stopped rather
                 // than the running of it failed.
@@ -1385,6 +1388,8 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         // The user truncated the call of a tool that is running, from the header of its block.
         // The command that was started is stopped, and everything it had printed by then still
         // goes back to the model.
+        // What the running command has printed so far, for the Background tasks tab.
+        "/api/running_output" | "running_output" => engine.running_output(),
         "/api/tool_cancel" | "tool_cancel" => {
             engine.cancel_running_tool();
             done()

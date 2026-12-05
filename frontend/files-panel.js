@@ -178,7 +178,12 @@
     box.append(icon('search'), input);
     var results = el('ul', 'fp-results');
     var said = el('div', 'fp-note');
-    page.append(box, results, said);
+    var tasks = press('fp-act', '', null, function () {
+      if (window.autumnTasks) { window.autumnTasks.open(record.id); }
+    });
+    tasks.textContent = 'Background tasks';
+    tasks.style.padding = '0 14px';
+    page.append(box, results, said, tasks);
     var record = sidebar.add({ label: 'New tab', icon: 'plus', fresh: true, input: input });
     record.pane.appendChild(page);
     var at = 0;

@@ -650,6 +650,10 @@ pub struct Message {
     // Where each reasoning phase began in the assistant's visible text, in UTF-16 units.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub thought_offsets: Vec<usize>,
+    // How long a terminal command ran, in milliseconds. Zero for other messages, for a command
+    // that never ran, and for one run before this was kept.
+    #[serde(default)]
+    pub took_ms: u64,
     // Tool name plus arguments, for a tool call. Empty for other messages.
     #[serde(default)]
     pub tool: String,

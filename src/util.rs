@@ -54,6 +54,8 @@ pub struct Watch {
     limit: Arc<AtomicU64>,
     // The user requested the call to end now.
     stop: Arc<AtomicBool>,
+    // The two output pipes of the run, so what it has printed can be read while it runs.
+    printed: Arc<Mutex<Vec<Words>>>,
 }
 
 // The number that means a call with no end of time.
@@ -71,7 +73,19 @@ impl Watch {
             began: Instant::now(),
             limit: Arc::new(AtomicU64::new(millis.min(NO_LIMIT))),
             stop: Arc::new(AtomicBool::new(false)),
+            printed: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    // The end of what the run has printed so far, no more than `most` bytes of each pipe.
+    pub fn printed(&self, most: usize) -> String {
+        let Ok(held) = self.printed.lock() else { return String::new() };
+        let parts: Vec<String> = held
+            .iter()
+            .map(|one| one.last(most))
+            .filter(|one| !one.trim().is_empty())
+            .collect();
+        parts.join("\n").trim_end().to_string()
     }
 
     // A call that is given no time at all: it runs until it returns.
@@ -236,6 +250,9 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
     // is over.
     let out_words = Words::new();
     let err_words = Words::new();
+    if let Ok(mut printed) = watch.printed.lock() {
+        *printed = vec![out_words.clone(), err_words.clone()];
+    }
     let out_reader = child
         .stdout
         .take()
@@ -312,7 +329,7 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
 
 // The text of one output pipe, held where the call can read it while the thread that reads
 // the pipe is still adding to them.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Words(Arc<Mutex<Vec<u8>>>);
 
 impl Words {
@@ -326,6 +343,11 @@ impl Words {
         if let Ok(mut held) = self.0.lock() {
             held.extend_from_slice(made);
         }
+    }
+
+    fn last(&self, most: usize) -> String {
+        let Ok(held) = self.0.lock() else { return String::new() };
+        String::from_utf8_lossy(&held[held.len().saturating_sub(most)..]).to_string()
     }
 
     // The text as they are now at this moment.

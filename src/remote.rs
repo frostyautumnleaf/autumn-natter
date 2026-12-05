@@ -301,6 +301,11 @@ fn handle(engine: &Engine, mut request: Request) {
             );
             let _ = request.respond(json_response(&value).with_header(header("cache-control", "no-store")));
         }
+        ("GET", "/tasks-panel.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/tasks-panel.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/files-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/files-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
