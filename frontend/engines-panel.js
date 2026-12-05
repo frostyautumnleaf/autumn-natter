@@ -356,6 +356,14 @@
         return seen.llama.installed ? seen.llama.installed.dir : 'not installed yet';
       }
       return cfg.llama_dir || 'no folder is set';
+    },
+    // The folder Strata is installed in, with what was compiled there, in words.
+    whereStrata: function () {
+      var strata = seen && seen.strata;
+      if (!strata) { return 'not read yet'; }
+      var made = strata.installed;
+      if (!made) { return strata.unsupported || 'not installed'; }
+      return strata.folder + ' (' + made.backend + ', ' + String(made.commit).slice(0, 7) + ')';
     }
   };
 })();

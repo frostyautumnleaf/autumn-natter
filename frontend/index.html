@@ -4324,13 +4324,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
       <div class="pane hidden" id="paneLogs">
         <div class="sec">Logs</div>
         <div class="fld"><span class="lbl">Which log</span>
-          <span class="sub">llama.cpp writes the log of the server. The program writes a log of its own work: the size of the context, the handoff summary and the context meter. Both are in the same directory, and the ten newest of each are kept.</span>
+          <span class="sub">The engine writes the log of the server. The program writes a log of its own work: the size of the context, the handoff summary and the context meter. Both are in the same directory, and the ten newest of each are kept.</span>
           <div class="ctl"><div class="seg" id="logFace" role="group" aria-label="Which log to read">
-              <button class="on" id="logFaceServer" type="button">llama.cpp</button>
+              <button class="on" id="logFaceServer" type="button">Engine</button>
               <button id="logFaceProgram" type="button">Program</button>
             </div></div></div>
         <div class="fld"><span class="lbl">Log</span>
-          <span class="sub">One log for every start of llama-server, or one for every run of the program. The ten newest logs of the chosen type are kept and older ones are deleted. The log this run of the program is writing is flagged Now and is selected by itself.</span>
+          <span class="sub">One log for every start of an engine’s server, or one for every run of the program. The ten newest logs of the chosen type are kept and older ones are deleted. The log this run of the program is writing is flagged Now and is selected by itself.</span>
           <div class="ctl"><select id="logPick" title="Which log to read"></select></div></div>
         <div class="fld"><span class="lbl">Update</span>
           <span class="sub">How often the log is reloaded while this tab is open. Manual reloads nothing until Refresh is pressed; for the other two that button is greyed out, because there is nothing to press.</span>
@@ -4354,7 +4354,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
               <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.2 6.2 8 10l3.8-3.8"/></svg></button>
           </div></div>
         <div class="logstate" id="logState"></div>
-        <pre class="logbody" id="logBody" tabindex="0" aria-label="The log of llama-server"></pre>
+        <pre class="logbody" id="logBody" tabindex="0" aria-label="The log of the engine"></pre>
 
         <div class="sec">About this run</div>
         <div class="fld wide"><span class="lbl">Log folder</span>
@@ -4366,6 +4366,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">llama.cpp folder</span>
           <span class="sub">The directory llama-server is loaded from. The Program tab of the settings changes it.</span>
           <div class="ctl"><span class="ro" id="logLlama"></span></div></div>
+        <div class="fld"><span class="lbl">Strata folder</span>
+          <span class="sub">Where the Strata engine is installed, with the backend and the commit it was compiled from. The Program tab of the settings installs it.</span>
+          <div class="ctl"><span class="ro" id="logStrata"></span></div></div>
         <div class="fld wide" style="border-bottom:0"><span class="lbl">Sandbox</span>
           <span class="sub">What the program found when it checked whether its sandbox holds the promises it makes. A command refused because the sandbox is unavailable records that in the chat too.</span>
           <div class="ctl"><span class="ro" id="logSandbox"></span></div></div>
@@ -15416,12 +15419,12 @@ function showSetTab(tab) {
   else { embedStop(); }
   byId('sheetSub').textContent = tab === 'program'
     ? 'The settings of this program'
-    : tab === 'logs' ? 'The output of llama-server, and the log of the program itself'
+    : tab === 'logs' ? 'The output of the engine, and the log of the program itself'
     : tab === 'mcp' ? 'Servers of your own, reached over MCP'
     : 'One model, and the command line it will use';
   byId('sheetNote').textContent = tab === 'program'
     ? 'The folders are read again the next time the program looks.'
-    : tab === 'logs' ? 'llama-server writes its log, and the program writes its own. Nothing here is saved.'
+    : tab === 'logs' ? 'The engine writes its log, and the program writes its own. Nothing here is saved.'
     : tab === 'mcp' ? 'Each server is kept as soon as it is saved here. Nothing of a server runs in the sandbox.'
     : 'A model that is loaded goes only when a value the server itself starts with has moved.';
   // Nothing of the Logs tab is saved, so the button for saving is offset.
@@ -16492,7 +16495,7 @@ function showLogFace(face) {
   logName = '';
   byId('logBody').setAttribute('aria-label', logFace === 'program'
     ? 'The log of the program'
-    : 'The log of llama-server');
+    : 'The log of the engine');
   loadLogs(false);
 }
 
@@ -16524,6 +16527,7 @@ function loadLogs(quiet) {
     byId('logDir').textContent = made.dir || '';
     byId('logVersion').textContent = made.version || '';
     byId('logLlama').textContent = window.autumnEngines.where(cfg);
+    byId('logStrata').textContent = window.autumnEngines.whereStrata();
     byId('logSandbox').textContent = (cur && cur.sandbox_note) || 'the sandbox was never checked';
     if (!quiet || ids !== logIds) { fillLogPick(); }
     logIds = ids;

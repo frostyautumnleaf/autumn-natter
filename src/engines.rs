@@ -1126,6 +1126,7 @@ pub fn status(cfg: &Config) -> Value {
         "strata": {
             "unsupported": strata_unsupported(),
             "installed": strata,
+            "folder": strata_root().display().to_string(),
             // An installation from before the engine of a shape was compiled with it.
             "incomplete": strata.as_ref().is_some_and(|s| s.backend == "cuda") && !crate::strata_q4::installed(),
             "update": matches!((&head, &strata), (Some(h), Some(s)) if *h != s.commit),
