@@ -446,6 +446,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         // window shows them as blocks of a command being written, so the user sees the text of
         // it and does not wait for the run.
         "live_tools": live_tools,
+        // Set while the open chat waits for its model to load.
+        "loading": snap.loading_model.then(|| json!({ "percent": snap.load_percent })),
         // Tool outcomes and the current card title in corporate display.
         "live_work": snap.live_work,
         "tool_previews": previews,

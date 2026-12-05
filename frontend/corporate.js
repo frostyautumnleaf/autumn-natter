@@ -656,7 +656,7 @@ function turnEntry(messages, key, from, to, active, processing, state) {
 function moveChildren(parent, wanted, keepPlan) {
   const retained = new Set(wanted);
   for (const child of Array.from(parent.children)) {
-    if (keepPlan && child.id === 'planask') { continue; }
+    if (keepPlan && (child.id === 'planask' || child.id === 'modelload')) { continue; }
     if (!retained.has(child)) { child.remove(); }
   }
   for (let n = 0; n < wanted.length; n++) {

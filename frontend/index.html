@@ -2099,6 +2099,13 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
 /* The marker of adding, the words, and the marker of sending or stopping, in one row. The last is
  * drawn on a phone, and elsewhere only while there is an answer to stop. They keep
  * to the foot of the row as the words take more lines. */
+/* The line where the answer will be, while its model is still loading. */
+#modelload { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 14px;
+  font-variant-numeric: tabular-nums; }
+#modelload .load-spin { flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--line-strong); border-top-color: var(--accent);
+  animation: modelload-spin 800ms linear infinite; }
+@keyframes modelload-spin { to { transform: rotate(360deg); } }
 .draft-row { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px; }
 /* The plus stays beside the first line of the message however many lines follow: its holder is as
  * tall as a line of the draft with its padding, at the top of the row. */
@@ -9174,7 +9181,8 @@ function liveMessage(s) {
 function threadItems() {
   var s = cur || {};
   var items = (s.messages || []).slice();
-  if (s.generating && !s.summarising) {
+  // While the model loads there is no answer yet: the line about the load stands in its place.
+  if (s.generating && !s.summarising && !s.loading) {
     items.push(liveMessage(s));
   } else if (s.summarising && chatting.corporate && !hasSavedWorkCard(items)
       && ((s.live_work || []).length || s.live_work_head)) {
@@ -10705,13 +10713,38 @@ function commandKeys(e) {
   return false;
 }
 
+// Where the answer will be, a line says that the model is loading, and how far it is where the
+// engine tells. The node is kept from one look to the next, so its circle turns on smoothly.
+function showModelLoad(s) {
+  var node = byId('modelload');
+  if (!s.loading) {
+    if (node) { node.remove(); }
+    return;
+  }
+  if (!node) {
+    node = make('div', 'turn t-ai');
+    node.id = 'modelload';
+    node.setAttribute('role', 'status');
+    node.append(make('span', 'load-spin'), make('span', 'load-words'));
+  }
+  var percent = s.loading.percent;
+  var words = 'The model is loading...' + (typeof percent === 'number' ? ' ' + percent + '%' : '');
+  if (node.lastChild.textContent !== words) { node.lastChild.textContent = words; }
+  if (node.parentNode !== el.col) {
+    var asking = byId('planask');
+    el.col.insertBefore(node, asking && asking.parentNode === el.col ? asking : null);
+    if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
+  }
+}
+
 // The turns of the conversation, in the order they remain. The questions of the plan are at the
 // end of the same space, and are not a turn: the places of the turns are counted with them left
 // out, so a row is never drawn over a question.
 function threadTurns(box) {
   var out = [];
   for (var n = 0; n < box.children.length; n++) {
-    if (box.children[n].id !== 'planask') { out.push(box.children[n]); }
+    var id = box.children[n].id;
+    if (id !== 'planask' && id !== 'modelload') { out.push(box.children[n]); }
   }
   return out;
 }
@@ -10765,6 +10798,7 @@ function drawThread(s) {
     return;
   }
   drawWorkingThread(s, items);
+  showModelLoad(s);
 }
 
 // Send the blocks of code of a part of the chat back to their first line, when the user never

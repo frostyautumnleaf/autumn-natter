@@ -1478,6 +1478,10 @@ pub struct Snap {
     // The calls of a tool the model is writing right now, in the order it writes them. A block
     // of a command being written is made of these.
     pub live_tools: Vec<LiveTool>,
+    // True while the open chat waits for its model to load, and how far that is where the
+    // engine says.
+    pub loading_model: bool,
+    pub load_percent: Option<u8>,
     // Tool outcomes shown in the corporate card while an answer arrives.
     pub live_work: Vec<corporate::WorkBlock>,
     // The header the one block of the corporate display is at right now.
@@ -1505,6 +1509,8 @@ pub struct Snap {
 // thinking, progress and speed, and are private to the engine.
 #[derive(Clone, Debug, Default)]
 pub struct ChatLive {
+    // True while the answer of this chat waits for its model to be loaded.
+    pub loading_model: bool,
     // True while this chat is being answered. Another chat may be answering at the same time,
     // so this is held per chat and not for the program as a whole.
     pub generating: bool,
@@ -4864,6 +4870,8 @@ impl State {
             prompt_rate: self.live().prompt_rate,
             answer_rate: self.live().answer_rate,
             live_tools: self.live().live_tools.clone(),
+            loading_model: self.live().loading_model,
+            load_percent: self.live().loading_model.then(llama::load_percent).flatten(),
             live_work: self.live().live_work.clone(),
             live_work_head: self.live().live_work_head.clone(),
             ask: self.live().asking.clone(),
@@ -8024,6 +8032,8 @@ impl Snap {
             prompt_rate: 0.0,
             answer_rate: 0.0,
             live_tools: Vec::new(),
+            loading_model: false,
+            load_percent: None,
             live_work: Vec::new(),
             live_work_head: String::new(),
             planning: false,
@@ -14131,6 +14141,12 @@ fn ensure_server(
     // held for all of what follows: a second chat that requests the same model waits for the
     // run it needs instead of starting a second llama-server, and a chat that requests another
     // model is kept off the run by the worker until the chats on it are done.
+    // The chat says it waits for the model from here until this load, or the wait for another
+    // chat's, is over.
+    let mut waiting = state
+        .lock()
+        .is_ok_and(|guard| !guard.model_loaded)
+        .then(|| LoadingMark::new(state, chat));
     let Ok(mut held) = server.lock() else {
         return Err("The server is gone".to_string());
     };
@@ -14157,6 +14173,8 @@ fn ensure_server(
         }
         return Ok(total);
     }
+    // Another model takes the place of the loaded one.
+    waiting.get_or_insert_with(|| LoadingMark::new(state, chat));
     stop_run(state, &mut held);
     if cancel.load(Ordering::Relaxed) {
         return Err(llama::STOPPED_LOAD_WORDS.to_string());
@@ -14195,6 +14213,49 @@ fn ensure_server(
         Err(problem) => {
             stop_run(state, &mut held);
             Err(problem)
+        }
+    }
+}
+
+// Marks a chat as waiting for its model for as long as this is held, and has the pages look
+// again as the load goes on.
+struct LoadingMark {
+    state: Arc<Mutex<State>>,
+    chat: String,
+    over: Arc<AtomicBool>,
+}
+
+impl LoadingMark {
+    fn new(state: &Arc<Mutex<State>>, chat: &str) -> LoadingMark {
+        if let Ok(mut guard) = state.lock() {
+            guard.live_mut(chat).loading_model = true;
+            guard.touch();
+        }
+        let over = Arc::new(AtomicBool::new(false));
+        let (done, watched) = (over.clone(), state.clone());
+        std::thread::spawn(move || {
+            let mut shown = None;
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                let percent = llama::load_percent();
+                if percent != shown {
+                    shown = percent;
+                    if let Ok(mut guard) = watched.lock() {
+                        guard.touch();
+                    }
+                }
+            }
+        });
+        LoadingMark { state: state.clone(), chat: chat.to_string(), over }
+    }
+}
+
+impl Drop for LoadingMark {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+        if let Ok(mut guard) = self.state.lock() {
+            guard.live_mut(&self.chat).loading_model = false;
+            guard.touch();
         }
     }
 }

@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering, AtomicU8};
 use std::time::{Duration, Instant};
 
 use crate::config::ModelSettings;
@@ -716,6 +716,8 @@ impl Server {
     // not when the reading ends - which, for a model of many parts, is not an hour the user
     // stopped has any wish to wait for.
     fn wait_ready(&mut self, log_place: Option<&Path>, cancel: Option<&AtomicBool>) -> Result<Value, Fail> {
+        // How far the load is, read off the server while it is waited for.
+        let _watch = LoadWatch::start(&self.url);
         let deadline = Instant::now() + Duration::from_secs(900);
         // The status of the last health call, for the error text. Every round of the loop sets
         // it before the text is created.
@@ -761,6 +763,78 @@ impl Server {
             std::thread::sleep(Duration::from_millis(300));
         }
     }
+}
+
+// How far the model being loaded is, in percent; `NO_PERCENT` while that is not known.
+static LOAD_PERCENT: AtomicU8 = AtomicU8::new(NO_PERCENT);
+const NO_PERCENT: u8 = u8::MAX;
+
+pub fn load_percent() -> Option<u8> {
+    Some(LOAD_PERCENT.load(Ordering::Relaxed)).filter(|&one| one <= 100)
+}
+
+// Reads the events a llama-server sends of its load, for as long as this is held. A server
+// that sends none, as an older build does, leaves the percent unknown.
+struct LoadWatch(std::sync::Arc<AtomicBool>);
+
+impl LoadWatch {
+    fn start(url: &str) -> LoadWatch {
+        LOAD_PERCENT.store(NO_PERCENT, Ordering::Relaxed);
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let (done, url) = (over.clone(), format!("{url}/models/sse"));
+        std::thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_millis(500))
+                .timeout_read(Duration::from_secs(60))
+                .build();
+            while !done.load(Ordering::Relaxed) {
+                match agent.get(&url).call() {
+                    Ok(response) => {
+                        let lines = std::io::BufRead::lines(std::io::BufReader::new(response.into_reader()));
+                        for line in lines.map_while(Result::ok) {
+                            if done.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            if let Some(percent) = percent_of(&line) {
+                                // A load never goes backwards, whatever a stage starts at.
+                                let held = load_percent().unwrap_or(0);
+                                LOAD_PERCENT.store(percent.max(held), Ordering::Relaxed);
+                            }
+                        }
+                        return;
+                    }
+                    // The server has no such address: there is nothing to wait for.
+                    Err(ureq::Error::Status(404, _)) => return,
+                    Err(_) => std::thread::sleep(Duration::from_millis(100)),
+                }
+            }
+        });
+        LoadWatch(over)
+    }
+}
+
+impl Drop for LoadWatch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        LOAD_PERCENT.store(NO_PERCENT, Ordering::Relaxed);
+    }
+}
+
+// The percent one line of those events speaks of. A load is in stages, such as the model and
+// then the part of it that reads pictures: the first is the bulk of the file, so it is given
+// most of the way.
+fn percent_of(line: &str) -> Option<u8> {
+    let event: Value = serde_json::from_str(line.strip_prefix("data:")?.trim()).ok()?;
+    let progress = &event["data"]["progress"];
+    let value = progress["value"].as_f64()?.clamp(0.0, 1.0);
+    let stages = progress["stages"].as_array()?;
+    let at = stages.iter().position(|one| *one == progress["current"])?;
+    let share = match (stages.len(), at) {
+        (1, _) => value,
+        (_, 0) => value * 0.9,
+        (many, at) => 0.9 + (at as f64 - 1.0 + value) * 0.1 / (many - 1) as f64,
+    };
+    Some((share * 100.0).floor().clamp(0.0, 100.0) as u8)
 }
 
 // The words the wait for a ready server gives back when the answer it was begun for was stopped
@@ -2261,6 +2335,20 @@ mod tests {
     // tools of a chat, the thinking mode and the keeping of the thinking are all extracted from
     // that template and go out with the request, so the flag can be no longer over for one of
     // them alone -- and a start without it would take all three away from the chat.
+    #[test]
+    fn the_percent_of_a_load_is_read_over_its_stages() {
+        let line = |stages: &str, current: &str, value: f64| {
+            format!("data: {{\"data\":{{\"progress\":{{\"stages\":{stages},\"current\":\"{current}\",\"value\":{value}}}}}}}")
+        };
+        let one = "[\"text_model\"]";
+        let two = "[\"text_model\",\"mmproj_model\"]";
+        assert_eq!(super::percent_of(&line(one, "text_model", 0.5)), Some(50));
+        assert_eq!(super::percent_of(&line(two, "text_model", 1.0)), Some(90));
+        assert_eq!(super::percent_of(&line(two, "mmproj_model", 0.5)), Some(95));
+        assert_eq!(super::percent_of("data: {\"data\":{\"status\":\"loaded\"}}"), None);
+        assert_eq!(super::percent_of(": keep"), None);
+    }
+
     #[test]
     fn counting_takes_the_tools_that_are_written_into_the_prompt() {
         let tool = |name: &str| serde_json::json!({ "function": { "name": name } });
