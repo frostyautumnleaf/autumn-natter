@@ -161,6 +161,7 @@ const VERBS: &[[&str; 3]] = &[
     ["share", "sharing", "shared"],
     ["show", "showing", "showed"],
     ["skip", "skipping", "skipped"],
+    ["sleep", "sleeping", "slept"],
     ["sort", "sorting", "sorted"],
     ["start", "starting", "started"],
     ["stop", "stopping", "stopped"],
@@ -331,7 +332,7 @@ pub fn refusal(summary: &str) -> Option<String> {
         "has a reason_summary whose first word is not a tag"
     };
     Some(format!(
-        "The command did not run, because the call {why}. Call {} again with a reason_summary of one very short line that starts with a tag, a verb between vertical bars from the list the reason_summary part gives, for example \"|run| the unit tests\".",
+        "The command did not run, because the call {why}. Call {} again with a reason_summary of one very short line that starts with a tag, a verb between vertical bars, for example \"|run| the unit tests\". Use ONLY a tag from the list the reason_summary part gives and never make one up; if none fits, start with |run|.",
         tools::TOOL_NAME
     ))
 }
@@ -345,7 +346,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Always write the bars: write \"|check| the logs\", not \"Checking the logs\". Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". Tags: {}",
+        "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Always write the bars: write \"|check| the logs\", not \"Checking the logs\". Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
         tags.join(" ")
     )
 }
@@ -403,7 +404,7 @@ mod tests {
             "check", "release", "checkout", "skip", "finish", "compress", "profile", "pack",
             "unpack", "mount", "append", "insert", "clone", "fork", "secure",
             "use", "reuse", "compile", "translate", "test", "change",
-            "inspect", "map", "design"]
+            "inspect", "map", "design", "sleep"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
