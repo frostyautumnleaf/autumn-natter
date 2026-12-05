@@ -41,14 +41,17 @@ fn quoted(path: &str) -> String {
     out
 }
 
-fn entry(program: &Path) -> String {
+// The icon is given by its place, not by its name. A desktop already running when the icon
+// folder is first made does not look in it, and shows no icon for the name until the next login.
+fn entry(program: &Path, icon: &Path) -> String {
+    let icon = icon.display().to_string().replace('\\', "\\\\");
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
          Name=Autumn Natter\n\
          Comment=Chat with models that run on this computer\n\
          Exec={}\n\
-         Icon={APP_NAME}\n\
+         Icon={icon}\n\
          Terminal=false\n\
          Categories=Utility;\n\
          StartupWMClass={APP_NAME}\n\
@@ -73,15 +76,13 @@ fn put(path: &Path, text: &str) -> io::Result<bool> {
 /// Place the icon and the entry under `data`, for the program at `program`. True when anything
 /// was written. An entry of this name that the user wrote or changed to be theirs is kept.
 pub fn install(data: &Path, program: &Path) -> io::Result<bool> {
-    let icon = put(
-        &data.join("icons/hicolor/scalable/apps").join(format!("{APP_NAME}.svg")),
-        ICON,
-    )?;
+    let picture = data.join("icons/hicolor/scalable/apps").join(format!("{APP_NAME}.svg"));
+    let icon = put(&picture, ICON)?;
     let desktop = data.join("applications").join(format!("{APP_NAME}.desktop"));
     if fs::read_to_string(&desktop).is_ok_and(|held| !held.contains(OURS)) {
         return Ok(icon);
     }
-    Ok(put(&desktop, &entry(program))? || icon)
+    Ok(put(&desktop, &entry(program, &picture))? || icon)
 }
 
 #[cfg(test)]
@@ -98,8 +99,9 @@ mod tests {
         let desktop = room.join("applications/autumn-natter.desktop");
         let held = fs::read_to_string(&desktop).unwrap();
         assert!(held.contains("Exec=\"/opt/my apps/\\\\$new/autumn-natter\"\n"), "{held}");
-        assert!(held.contains("Icon=autumn-natter\n"));
-        assert!(room.join("icons/hicolor/scalable/apps/autumn-natter.svg").is_file());
+        let picture = room.join("icons/hicolor/scalable/apps/autumn-natter.svg");
+        assert!(held.contains(&format!("Icon={}\n", picture.display())), "{held}");
+        assert!(picture.is_file());
         // A program moved elsewhere is recorded where it now is.
         assert!(install(&room, Path::new("/usr/bin/autumn-natter")).unwrap());
         assert!(fs::read_to_string(&desktop).unwrap().contains("Exec=\"/usr/bin/autumn-natter\""));
