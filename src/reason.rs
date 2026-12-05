@@ -28,6 +28,7 @@ const VERBS: &[[&str; 3]] = &[
     ["check", "checking", "checked"],
     ["clean", "cleaning", "cleaned"],
     ["clone", "cloning", "cloned"],
+    ["close", "closing", "closed"],
     ["commit", "committing", "committed"],
     ["compact", "compacting", "compacted"],
     ["compare", "comparing", "compared"],
@@ -40,6 +41,7 @@ const VERBS: &[[&str; 3]] = &[
     ["count", "counting", "counted"],
     ["create", "creating", "created"],
     ["decrease", "decreasing", "decreased"],
+    ["decrypt", "decrypting", "decrypted"],
     ["delete", "deleting", "deleted"],
     ["deny", "denying", "denied"],
     ["document", "documenting", "documented"],
@@ -48,6 +50,7 @@ const VERBS: &[[&str; 3]] = &[
     ["dump", "dumping", "dumped"],
     ["edit", "editing", "edited"],
     ["embed", "embedding", "embedded"],
+    ["encrypt", "encrypting", "encrypted"],
     ["end", "ending", "ended"],
     ["export", "exporting", "exported"],
     ["extract", "extracting", "extracted"],
@@ -59,6 +62,7 @@ const VERBS: &[[&str; 3]] = &[
     ["format", "formatting", "formatted"],
     ["generate", "generating", "generated"],
     ["get", "getting", "got"],
+    ["hash", "hashing", "hashed"],
     ["hold", "holding", "held"],
     ["increase", "increasing", "increased"],
     ["inspect", "inspecting", "inspected"],
@@ -114,6 +118,7 @@ const VERBS: &[[&str; 3]] = &[
     ["sort", "sorting", "sorted"],
     ["start", "starting", "started"],
     ["stop", "stopping", "stopped"],
+    ["store", "storing", "stored"],
     ["study", "studying", "studied"],
     ["style", "styling", "styled"],
     ["suggest", "suggesting", "suggested"],
@@ -315,7 +320,7 @@ mod tests {
             "hold", "drag", "open", "restart",
             "wait", "pin", "resize", "scale", "block", "deny", "allow", "bypass", "revoke",
             "document", "use",
-            "show", "view", "truncate", "offer", "suggest", "make", "search"]
+            "show", "view", "truncate", "offer", "suggest", "make", "search", "store", "close", "hash", "encrypt", "decrypt"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
