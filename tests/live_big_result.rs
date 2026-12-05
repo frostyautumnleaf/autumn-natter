@@ -77,7 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             repeats = int((root / 'output_size').read_text()) // 4
             command = f'python3 -c "print(\'BEGIN-RESULT\'); print(\'a4*7\' * {repeats}); print(\'END-RESULT\')"'
             delta = {'tool_calls': [{'index': 0, 'id': 'call-large-output', 'type': 'function',
-                     'function': {'name': 'run_terminal', 'arguments': json.dumps({'command': command})}}]}
+                     'function': {'name': 'run_terminal', 'arguments': json.dumps({'reason_summary': '|print| a large result', 'command': command})}}]}
 
         with (root / 'asks.jsonl').open('a') as log:
             log.write(json.dumps({'kind': kind, 'tokens': tokens, 'result': result}) + '\n')

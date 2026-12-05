@@ -499,6 +499,10 @@ pub struct Config {
     // Fold a tool panel up while its command runs.
     #[serde(default = "on_by_default")]
     pub chat_collapse_tools: bool,
+    // Make the model say what each terminal command does, in a `reason_summary` that heads the
+    // block of the command. See `crate::reason`.
+    #[serde(default = "on_by_default")]
+    pub chat_reason_summary: bool,
     // Tell the model the day and the clock time of this computer once, in a message of the role
     // `system` at the start of the conversation. The line is not shown in the chat.
     #[serde(default = "on_by_default")]
@@ -1020,6 +1024,7 @@ impl Default for Config {
             chat_grow_thinking: true,
             chat_tools_in_thinking: true,
             chat_collapse_tools: true,
+            chat_reason_summary: true,
             chat_date_new_chat: true,
             chat_highlight: true,
             chat_bold_markdown: true,
@@ -1629,6 +1634,7 @@ mod tests {
         assert!(cfg.chat_grow_thinking);
         assert!(cfg.chat_tools_in_thinking);
         assert!(cfg.chat_collapse_tools);
+        assert!(cfg.chat_reason_summary);
         assert!(cfg.chat_date_new_chat);
         assert!(cfg.chat_highlight);
         assert!(cfg.chat_colour_text);
@@ -1826,6 +1832,7 @@ mod tests {
         assert!(read.chat_grow_thinking);
         assert!(read.chat_tools_in_thinking);
         assert!(read.chat_collapse_tools);
+        assert!(read.chat_reason_summary);
         assert!(read.chat_date_new_chat);
         assert!(read.chat_highlight);
         // The keeping of the conversations was not in the file either, and it reads on rather

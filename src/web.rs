@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::config::{self, Config, ModelSettings};
 use crate::corporate::{self, WorkBlock};
+use crate::reason::{self, Tense};
 use crate::engine::Snap;
 use crate::llama;
 use crate::planning;
@@ -102,6 +103,32 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
     block
 }
 
+// The `reason_summary` of a terminal run, worded after what became of the run. Empty for any
+// other message, and for a run that gave none.
+fn summary_of(m: &store::Message) -> String {
+    if m.tool_name != crate::tools::TOOL_NAME {
+        return String::new();
+    }
+    let tense = if m.cancelled {
+        Tense::Plain
+    } else if m.tool == "Running ..." {
+        Tense::Doing
+    } else if m.failed {
+        Tense::Plain
+    } else {
+        Tense::Done
+    };
+    reason::render(&reason::of_arguments(&m.tool_args), tense)
+}
+
+// The summary of a call being written, as it is shown while the call is on its way.
+fn live_summary(snap: &Snap, one: &crate::engine::LiveTool) -> String {
+    if !snap.chat_reason_summary {
+        return String::new();
+    }
+    reason::render(&one.summary, Tense::Doing)
+}
+
 // The state as JSON. The page sends the number it already has (since). When nothing changed,
 // the answer stays small.
 pub fn state(snap: &Snap, since: Option<u64>) -> Value {
@@ -163,8 +190,13 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     let mut previews = Vec::new();
     if cards && snap.generating && !snap.summarising {
         for (slot, one) in snap.live_tools.iter().enumerate() {
-            let block = corporate::streaming_block(&one.name, &format!("stream:{}", one.index),
+            let mut block = corporate::streaming_block(&one.name, &format!("stream:{}", one.index),
                 &one.call_id, &one.command, &one.target);
+            let summary = live_summary(snap, one);
+            if !summary.is_empty() {
+                block.head = summary;
+                block.reading = false;
+            }
             if !block.reading {
                 let mut preview = json!(block);
                 preview["slot"] = json!(slot);
@@ -173,22 +205,36 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         }
     }
     let mut activity_tools = Vec::new();
+    // The newest summary among them, which heads their card in place of a count of the calls.
+    let mut activity_summary = None;
     let messages: Vec<Value> = snap
         .messages
         .iter()
         .enumerate()
         .map(|(i, m)| {
-            let activity = (cards && m.role == "Tool" && !m.tool_name.is_empty()
+            let summary_line = if snap.chat_reason_summary {
+                summary_of(m)
+            } else {
+                String::new()
+            };
+            let mut activity = (cards && m.role == "Tool" && !m.tool_name.is_empty()
                 && !matches!(m.tool_name.as_str(), corporate::NAME | corporate::FINISH_NAME))
                 .then(|| tool_activity(m, work.get(m.id.as_str()).copied(), snap.generating));
-            if let Some(block) = &activity {
+            if let Some(block) = &mut activity {
+                if !summary_line.is_empty() {
+                    block.head.clone_from(&summary_line);
+                    block.reading = false;
+                    activity_summary = Some(summary_line.clone());
+                }
                 activity_tools.push(block.clone());
             }
             let ends_activity = (m.role == "Assistant" && !m.body.trim().is_empty())
                 || !snap.messages.get(i + 1)
                     .is_some_and(|next| matches!(next.role.as_str(), "Assistant" | "Tool"));
             let summary = if ends_activity && !activity_tools.is_empty() {
-                let head = corporate::head_after(&activity_tools);
+                let head = activity_summary
+                    .take()
+                    .unwrap_or_else(|| corporate::head_after(&activity_tools));
                 activity_tools.clear();
                 Some(head)
             } else {
@@ -230,6 +276,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 // Which tool this run was: the page puts the marker and the text of that tool
                 // on the header of the block.
                 "tool_name": m.tool_name,
+                // The `reason_summary` of a terminal run, which heads its block.
+                "summary": summary_line,
                 "mono": m.mono,
                 "failed": m.failed,
                 // A call the context window filled under. The block of it reports what the tool
@@ -308,6 +356,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "name": one.name,
                 "command": one.command,
                 "purpose": one.purpose,
+                "summary": live_summary(snap, one),
                 "target": one.target,
                 // The model has moved on from this call, so its text is all in and the block is
                 // no longer being written.
@@ -570,6 +619,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             "grow_thinking": snap.chat_grow_thinking,
             "tools_in_thinking": snap.chat_tools_in_thinking,
             "collapse_tools": snap.chat_collapse_tools,
+            "reason_summary": snap.chat_reason_summary,
             "date_new_chat": snap.chat_date_new_chat,
             "highlight": snap.chat_highlight,
             "bold_markdown": snap.chat_bold_markdown,

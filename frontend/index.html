@@ -3952,6 +3952,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Collapse a command while it runs</span>
           <span class="sub">A tool block shows only its header while its command runs. Clicking the header of a block opens or closes that block.</span>
           <div class="ctl"><input id="fFoldTools" type="checkbox"></div></div>
+        <div class="fld"><span class="lbl">Summarise each command</span>
+          <span class="sub">The model must say in one short line what each terminal command does, and that line is the heading of the command’s block, in Corporate mode too. Its verbs follow the command: “Running” while it runs, “Ran” once it has, and “Run” if it failed. A command sent without the line is not run, and the model is asked to send it again.</span>
+          <div class="ctl"><input id="fReasonSummary" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Colour code blocks</span>
           <span class="sub">Text in a code block is coloured by token type: comment, keyword, string, number. Turn this off to show a block in one colour.</span>
           <div class="ctl"><input id="fHighlight" type="checkbox"></div></div>
@@ -7901,7 +7904,8 @@ function toolBox(m) {
   // The header reports what the tool is doing while it runs, and what it did when
   // it is over, so the block reads as it changes from one to the other. A run
   // that failed did not do the task, so it keeps the name of the attempt.
-  cmd.textContent = shape.offer
+  cmd.textContent = m.summary ? m.summary
+    : shape.offer
     ? offerHead(shape, m, !running && !m.failed && !cut)
     : shape.shown
       ? shownHead(shape, m, !running && !m.failed && !cut)
@@ -7981,7 +7985,7 @@ function writeBox(one) {
   head.type = 'button';
   head.appendChild(mark(shape.mark));
   var cmd = make('span', 'cmd');
-  cmd.textContent = headWords(shape, headName(one, shape), false);
+  cmd.textContent = one.summary || headWords(shape, headName(one, shape), false);
   head.appendChild(cmd);
   // The pill reports 'writing' while the text of the call arrive, and 'written'
   // as soon as the model has moved on: it is thinking again, or writing text of
@@ -8167,6 +8171,7 @@ function feedWrite(list) {
   for (var n = 0; n < made.length; n++) {
     key += made[n].name + '#' + (made[n].command || '').length
         + '#' + (made[n].purpose || '').length
+        + '#' + (made[n].summary || '')
         + '#' + (made[n].target || '').length
         + '#' + (made[n].done ? 'written' : 'writing') + '|';
   }
@@ -8185,7 +8190,7 @@ function feedWrite(list) {
       ink.toolHost.appendChild(box.panel);
     }
     putWords(box.writing, one.command);
-    var line = headWords(box.shape, headName(one, box.shape), false);
+    var line = one.summary || headWords(box.shape, headName(one, box.shape), false);
     if (box.cmd.textContent !== line) { box.cmd.textContent = line; }
     // The pill follows the state of the call: writing while the text come, and
     // written when the model has moved on from them.
@@ -9530,6 +9535,7 @@ function continueMessage(m) {
 function roleStamp(m) {
   return [m.role, m.body.length, m.reasoning ? m.reasoning.length : 0,
     (m.tool || '').length, /^running \.\.\.$/i.test(m.tool) ? 1 : 0, m.when || '',
+    m.summary || '',
     m.attachments ? m.attachments.length : 0, m.cancelled ? 'cut' : '',
     // The blocks of an offer are under the answer, so the row that carries them is rebuilt
     // when an offer arrives or is sent.
@@ -15705,6 +15711,7 @@ function loadProgram() {
     showArtButtons();
     byId('fFoldThink').checked = cfg.chat_collapse_thinking !== false;
     byId('fFoldTools').checked = cfg.chat_collapse_tools !== false;
+    byId('fReasonSummary').checked = cfg.chat_reason_summary !== false;
     byId('fGrowThink').checked = cfg.chat_grow_thinking !== false;
     byId('fToolsInThink').checked = cfg.chat_tools_in_thinking !== false;
     byId('fHighlight').checked = cfg.chat_highlight !== false;
@@ -16326,6 +16333,7 @@ function readProgram() {
   cfg.dark_mode = themeWord === 'dark';
   cfg.chat_collapse_thinking = byId('fFoldThink').checked;
   cfg.chat_collapse_tools = byId('fFoldTools').checked;
+  cfg.chat_reason_summary = byId('fReasonSummary').checked;
   cfg.chat_grow_thinking = byId('fGrowThink').checked;
   cfg.chat_tools_in_thinking = byId('fToolsInThink').checked;
   cfg.chat_highlight = byId('fHighlight').checked;

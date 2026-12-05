@@ -283,6 +283,8 @@ pub struct LiveTool {
     // The reason the model gave for the command, as far as it has come. It is the terminal tool
     // alone in ever requested one.
     pub purpose: String,
+    // The `reason_summary` of a terminal call as far as it has come, tags and all.
+    pub summary: String,
     // The one item the header of the block names: the file a file tool works on. The command of
     // a run names itself, so it remains empty there.
     pub target: String,
@@ -562,7 +564,13 @@ fn watched(calls: &[ToolCall]) -> Vec<LiveTool> {
             continue;
         }
         let (command, purpose, target) = words_of(&call.name, &call.arguments);
+        let summary = if call.name == tools::TOOL_NAME {
+            crate::reason::of_arguments(&call.arguments)
+        } else {
+            String::new()
+        };
         out.push(LiveTool {
+            summary,
             call_id: call.id.clone(),
             index,
             name: call.name.clone(),
@@ -1344,6 +1352,8 @@ pub struct Snap {
     pub chat_collapse_thinking: bool,
     // Whether a tool panel is folded up while its command runs.
     pub chat_collapse_tools: bool,
+    // Whether the terminal tool asks for a summary that heads the block of its command.
+    pub chat_reason_summary: bool,
     // Whether a thinking panel grows with its text instead of stopping at a height.
     pub chat_grow_thinking: bool,
     // Whether a tool block called while thinking is inside the thinking panel.
@@ -4524,6 +4534,7 @@ impl State {
             chat_grow_thinking: self.cfg.chat_grow_thinking,
             chat_tools_in_thinking: self.cfg.chat_tools_in_thinking,
             chat_collapse_tools: self.cfg.chat_collapse_tools,
+            chat_reason_summary: self.cfg.chat_reason_summary,
             chat_date_new_chat: self.cfg.chat_date_new_chat,
             chat_highlight: self.cfg.chat_highlight,
             chat_bold_markdown: self.cfg.chat_bold_markdown,
@@ -7693,6 +7704,7 @@ impl Snap {
             chat_grow_thinking: true,
             chat_tools_in_thinking: true,
             chat_collapse_tools: true,
+            chat_reason_summary: true,
             chat_date_new_chat: true,
             chat_highlight: true,
             chat_bold_markdown: true,
@@ -9161,6 +9173,19 @@ fn summary_tools(state: &Arc<Mutex<State>>, chat: &str) -> Option<Value> {
         compaction_on,
         goal_on,
     )
+    .map(|list| with_reason(state, list))
+}
+
+// The terminal tool asks for a summary of its command while the Chatting settings say so.
+fn with_reason(state: &Arc<Mutex<State>>, mut list: Value) -> Value {
+    if reason_wanted(state) {
+        crate::reason::require_in(&mut list);
+    }
+    list
+}
+
+fn reason_wanted(state: &Arc<Mutex<State>>) -> bool {
+    state.lock().is_ok_and(|guard| guard.cfg.chat_reason_summary)
 }
 
 // One ask of the server for a handoff summary, and what came of it.
@@ -10979,6 +11004,7 @@ impl LiveTool {
         self.name != before.name
             || self.command != before.command
             || self.purpose != before.purpose
+            || self.summary != before.summary
             || self.target != before.target
     }
 }
@@ -11602,7 +11628,7 @@ fn run_turn(
                 compaction_on,
                 goal_tools,
             ) {
-                body["tools"] = list;
+                body["tools"] = with_reason(state, list);
                 body["tool_choice"] = json!("auto");
             }
         }
@@ -13167,6 +13193,15 @@ fn run_command(
     } else {
         format!("{}\nreason: {}", command, purpose)
     };
+    let refused = reason_wanted(state)
+        .then(|| crate::reason::refusal(&crate::reason::of_arguments(&call.arguments)))
+        .flatten();
+    if let Some(note) = refused {
+        let Ok(mut guard) = state.lock() else { return };
+        let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
+        guard.finish_tool_in(chat, &id, &note, false);
+        return;
+    }
     // The clock of the call, from the Chatting settings.
     let watch = tool_watch(state);
     let message_id = {
@@ -15476,6 +15511,62 @@ mod tests {
             assert!(store.load_chat(kept).is_some(), "{kept} was removed");
         }
         assert!(engine.snapshot().home);
+    }
+
+    // A terminal call with no summary does not run, and one with a summary is headed by it, in
+    // the plain display and in the corporate one.
+    #[test]
+    fn a_command_is_headed_by_its_summary() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config {
+            chat_display: String::from(config::CORPORATE_DISPLAY),
+            ..Config::default()
+        });
+        let chat = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            state.push_message_in(&chat, "You", "Look around", "", 0, false);
+            chat
+        };
+        let workdir = config::paths().data.join("work");
+        let run = |id: &str, arguments: &str| {
+            let call = ToolCall {
+                id: String::from(id),
+                name: String::from(tools::TOOL_NAME),
+                arguments: String::from(arguments),
+            };
+            run_command(&call, "", 0, &engine.state, &workdir, false, tools::Access::default(), &chat);
+        };
+        run("bare", r#"{"command":"echo bare"}"#);
+        run("good", r#"{"reason_summary":"|list| the files","command":"true"}"#);
+        run("bad", r#"{"reason_summary":"|Compare| two files","command":"false"}"#);
+
+        let made = crate::web::state(&engine.snapshot(), None);
+        let rows: Vec<&Value> = made["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one["role"] == "Tool")
+            .collect();
+        assert_eq!(rows[0]["failed"], true);
+        assert!(rows[0]["tool"].as_str().unwrap().contains("no reason_summary"));
+        assert_eq!(rows[1]["summary"], "Listed the files");
+        assert_eq!(rows[1]["activity"]["head"], "Listed the files");
+        assert_eq!(rows[2]["summary"], "Compare two files");
+        assert_eq!(rows[2]["activity"]["head"], "Compare two files");
+        assert_eq!(rows[2]["answer_head"], "Compare two files");
+
+        // Switched off, the calls are headed as they were before.
+        engine.state.lock().unwrap().cfg.chat_reason_summary = false;
+        engine.state.lock().unwrap().touch();
+        let made = crate::web::state(&engine.snapshot(), None);
+        assert!(made["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|one| one["summary"] == "" && one["answer_head"] != "Compare two files"));
     }
 
     // A repository is named again, and the folder it is in follows the name, for the directory

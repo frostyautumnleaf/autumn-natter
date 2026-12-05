@@ -1,0 +1,276 @@
+// The `reason_summary` of a terminal call: one short line the model writes about its command,
+// with its verbs written as tags such as `|run|`. The program words each tag after what became
+// of the call: "Running" while it runs, "Ran" once it has, and "Run" when it failed.
+
+use serde_json::{json, Value};
+
+use crate::tools;
+
+// The name of the part of the call that holds the line.
+pub const PART: &str = "reason_summary";
+
+// The most a header shows of a line.
+const ROOM: usize = 120;
+
+// Every tag: the verb, what it reads as while the call runs, and what it reads as once it has.
+// A tag may be written in any of the three forms.
+const VERBS: &[[&str; 3]] = &[
+    ["add", "adding", "added"],
+    ["analyze", "analyzing", "analyzed"],
+    ["apply", "applying", "applied"],
+    ["build", "building", "built"],
+    ["capture", "capturing", "captured"],
+    ["check", "checking", "checked"],
+    ["clean", "cleaning", "cleaned"],
+    ["clone", "cloning", "cloned"],
+    ["commit", "committing", "committed"],
+    ["compare", "comparing", "compared"],
+    ["compile", "compiling", "compiled"],
+    ["configure", "configuring", "configured"],
+    ["convert", "converting", "converted"],
+    ["copy", "copying", "copied"],
+    ["count", "counting", "counted"],
+    ["create", "creating", "created"],
+    ["delete", "deleting", "deleted"],
+    ["download", "downloading", "downloaded"],
+    ["edit", "editing", "edited"],
+    ["end", "ending", "ended"],
+    ["extract", "extracting", "extracted"],
+    ["fetch", "fetching", "fetched"],
+    ["find", "finding", "found"],
+    ["finish", "finishing", "finished"],
+    ["fix", "fixing", "fixed"],
+    ["format", "formatting", "formatted"],
+    ["generate", "generating", "generated"],
+    ["get", "getting", "got"],
+    ["inspect", "inspecting", "inspected"],
+    ["install", "installing", "installed"],
+    ["kill", "killing", "killed"],
+    ["launch", "launching", "launched"],
+    ["lint", "linting", "linted"],
+    ["list", "listing", "listed"],
+    ["load", "loading", "loaded"],
+    ["make", "making", "made"],
+    ["measure", "measuring", "measured"],
+    ["merge", "merging", "merged"],
+    ["move", "moving", "moved"],
+    ["open", "opening", "opened"],
+    ["print", "printing", "printed"],
+    ["pull", "pulling", "pulled"],
+    ["push", "pushing", "pushed"],
+    ["query", "querying", "queried"],
+    ["read", "reading", "read"],
+    ["remove", "removing", "removed"],
+    ["rename", "renaming", "renamed"],
+    ["restart", "restarting", "restarted"],
+    ["run", "running", "ran"],
+    ["save", "saving", "saved"],
+    ["scan", "scanning", "scanned"],
+    ["search", "searching", "searched"],
+    ["send", "sending", "sent"],
+    ["set", "setting", "set"],
+    ["show", "showing", "showed"],
+    ["start", "starting", "started"],
+    ["stop", "stopping", "stopped"],
+    ["sync", "syncing", "synced"],
+    ["test", "testing", "tested"],
+    ["update", "updating", "updated"],
+    ["upload", "uploading", "uploaded"],
+    ["verify", "verifying", "verified"],
+    ["wait", "waiting", "waited"],
+    ["write", "writing", "wrote"],
+];
+
+// What became of the call, which is the form its tags take.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tense {
+    Doing,
+    Done,
+    // Failed, or never run.
+    Plain,
+}
+
+fn verb(word: &str) -> Option<&'static [&'static str; 3]> {
+    let word = word.to_ascii_lowercase();
+    // The verb itself first, so a word that is also a form of another stays its own.
+    VERBS
+        .iter()
+        .find(|forms| forms[0] == word)
+        .or_else(|| VERBS.iter().find(|forms| forms.contains(&word.as_str())))
+}
+
+fn capital(word: &str) -> String {
+    let mut letters = word.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+// The first line of the summary, with its ends cleared.
+fn line(summary: &str) -> &str {
+    summary
+        .lines()
+        .map(str::trim)
+        .find(|one| !one.is_empty())
+        .unwrap_or_default()
+}
+
+// The tag that starts at the head of `text`: its forms, and the bytes it takes.
+fn tag_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
+    let rest = text.strip_prefix('|')?;
+    let end = rest.find('|')?;
+    Some((verb(&rest[..end])?, end + 2))
+}
+
+// True when the first word of the summary is a tag, as the model is told it must be.
+pub fn starts_with_tag(summary: &str) -> bool {
+    tag_at(line(summary)).is_some()
+}
+
+// The line as the user reads it. A tag written with a capital keeps it, and the first letter of
+// the line is a capital either way. Text between bars that is no tag stays as it was written.
+pub fn render(summary: &str, tense: Tense) -> String {
+    let mut rest = line(summary);
+    let leads = rest.starts_with('|');
+    let mut out = String::new();
+    while let Some(at) = rest.find('|') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some((forms, length)) = tag_at(rest) {
+            let word = match tense {
+                Tense::Plain => forms[0],
+                Tense::Doing => forms[1],
+                Tense::Done => forms[2],
+            };
+            if rest[1..].starts_with(|one: char| one.is_ascii_uppercase()) {
+                out.push_str(&capital(word));
+            } else {
+                out.push_str(word);
+            }
+            rest = &rest[length..];
+        } else if tense == Tense::Doing
+            && rest.len() > 1
+            && rest[1..].chars().all(|one| one.is_ascii_alphabetic())
+        {
+            // A tag the model has not finished writing.
+            rest = "";
+        } else {
+            out.push('|');
+            rest = &rest[1..];
+        }
+    }
+    out.push_str(rest);
+    if leads {
+        out = capital(&out);
+    }
+    if out.chars().count() > ROOM {
+        let cut: String = out.chars().take(ROOM).collect();
+        out = format!("{}…", cut.trim_end());
+    }
+    out.trim().to_string()
+}
+
+// The summary in the arguments of a call, whole or still being written.
+pub fn of_arguments(raw: &str) -> String {
+    let cleaned = tools::extract_object(raw).unwrap_or(raw);
+    match serde_json::from_str::<Value>(cleaned) {
+        Ok(value) => value
+            .get(PART)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        Err(_) => tools::partial_text(raw, PART),
+    }
+}
+
+// Why a call may not run with this summary, in words for the model. Nothing when it may.
+pub fn refusal(summary: &str) -> Option<String> {
+    if starts_with_tag(summary) {
+        return None;
+    }
+    let why = if line(summary).is_empty() {
+        "has no reason_summary"
+    } else {
+        "has a reason_summary whose first word is not a tag"
+    };
+    Some(format!(
+        "The command did not run, because the call {why}. Call {} again with a reason_summary of one very short line that starts with a tag, for example \"|run| the unit tests\".",
+        tools::TOOL_NAME
+    ))
+}
+
+// What the model is told of the part, tags and all.
+fn description() -> String {
+    let tags: Vec<String> = VERBS.iter().map(|forms| format!("|{}|", forms[0])).collect();
+    format!(
+        "One very short line saying what the command is doing. Its first word must be a tag, and tags may be used anywhere else in the line too. The program converts each tag for the user: |run| is shown as \"Running\" while the command runs, \"Ran\" once it has finished and \"Run\" if it failed, so write the tag in place of the verb and do not conjugate it yourself. Capitalize a tag, as in |Compare|, to keep its capital. Example: \"|check| the logs and |count| the errors\". Tags: {}",
+        tags.join(" ")
+    )
+}
+
+// Make the part a required one of the terminal tool, where the list of tools has it.
+pub fn require_in(list: &mut Value) {
+    let Some(tools) = list.as_array_mut() else { return };
+    for tool in tools {
+        let function = &mut tool["function"];
+        if function["name"] != tools::TOOL_NAME {
+            continue;
+        }
+        function["parameters"]["properties"][PART] =
+            json!({ "type": "string", "description": description() });
+        function["parameters"]["required"] = json!([PART, "command"]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_follows_what_became_of_the_call() {
+        let line = "|run| the tests and |compare| results";
+        assert_eq!(render(line, Tense::Doing), "Running the tests and comparing results");
+        assert_eq!(render(line, Tense::Done), "Ran the tests and compared results");
+        assert_eq!(render(line, Tense::Plain), "Run the tests and compare results");
+        assert_eq!(render("|built| it, then |Compare|", Tense::Doing), "Building it, then Comparing");
+        assert_eq!(render("|Compare| files", Tense::Done), "Compared files");
+        for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
+            "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end"]
+        {
+            assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
+        }
+    }
+
+    #[test]
+    fn bars_that_are_no_tag_stay() {
+        assert_eq!(render("|check| a || b | wc", Tense::Done), "Checked a || b | wc");
+        assert_eq!(render("|check| |nothing| here", Tense::Done), "Checked |nothing| here");
+        assert_eq!(render("|read| the log and |cou", Tense::Doing), "Reading the log and");
+        assert_eq!(render("|run| one\ntwo", Tense::Done), "Ran one");
+    }
+
+    #[test]
+    fn a_call_needs_a_line_that_starts_with_a_tag() {
+        assert!(refusal("").is_some());
+        assert!(refusal("Listing |list| files").is_some());
+        assert!(refusal("|list| files").is_none());
+        assert_eq!(of_arguments(r#"{"reason_summary":"|list| files","command":"ls"}"#), "|list| files");
+        assert_eq!(of_arguments(r#"{"reason_summary":"|list| fi"#), "|list| fi");
+    }
+
+    #[test]
+    fn the_part_is_required_of_the_terminal_tool_alone() {
+        let mut list = json!([
+            tools::definition(false, tools::Access::default()),
+            crate::search::definition(),
+        ]);
+        let search = list[1].clone();
+        require_in(&mut list);
+        assert_eq!(list[0]["function"]["parameters"]["required"], json!([PART, "command"]));
+        assert!(list[0]["function"]["parameters"]["properties"][PART]["description"]
+            .as_str()
+            .is_some_and(|said| said.contains("|run|") && said.contains("converts")));
+        assert_eq!(list[1], search);
+    }
+}
