@@ -973,8 +973,8 @@ function answerEndNode(parent, key, ending) {
 //
 // A chat the user was away from for more than a few seconds - another chat was open, or the
 // window was not in focus - and that has had messages since, is shown with a heading over the
-// first of them. The heading goes when the chat is closed, and a chat opened again within those
-// few seconds has none. A look away from the window as short as that leaves it where it was.
+// first of them. The heading fades away under the pointer, and goes when the chat is closed; a
+// chat opened again within those few seconds has none. A look away from the window as short as that leaves it where it was.
 const newMarks = (() => {
   const AWAY_MS = 5000;
   const KEY = 'natter.seen';
@@ -990,7 +990,11 @@ const newMarks = (() => {
     + "%3Cpath d='M0 3q3-3 6 0t6 0' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E\")";
   style.textContent = `
     #newmark { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--dim);
-      font-size: 13px; user-select: none; }
+      font-size: 13px; user-select: none; overflow: hidden; }
+    /* Under the pointer the heading fades, then gives up its room, so what is below slides up. */
+    #newmark.going { pointer-events: none; opacity: 0; height: 0 !important; margin-top: 0; margin-bottom: 0;
+      transition: opacity 260ms ease-out, height 260ms ease 180ms, margin 260ms ease 180ms; }
+    @media (prefers-reduced-motion: reduce) { #newmark.going { transition: none; } }
     #newmark::before, #newmark::after { content: ''; flex: 1 1 auto; height: 6px; background: var(--accent);
       opacity: .75; -webkit-mask: ${wave} left center repeat-x; mask: ${wave} left center repeat-x; }`;
   document.head.appendChild(style);
@@ -1051,6 +1055,17 @@ const newMarks = (() => {
     if (changed) { save(); }
   }
 
+  // The pointer came over the heading: it has been seen, and goes.
+  function dismiss(node) {
+    if (node.classList.contains('going')) { return; }
+    delete marks[open];
+    // A height has to be a number for the change away from it to be drawn.
+    node.style.height = node.offsetHeight + 'px';
+    node.offsetHeight;
+    node.classList.add('going');
+    setTimeout(() => node.remove(), 480);
+  }
+
   // Put the heading before the block that holds the first new message, or take it away.
   function place(items) {
     let node = document.getElementById('newmark');
@@ -1058,12 +1073,15 @@ const newMarks = (() => {
     const at = mark ? firstNew(items, mark.after) : -1;
     const before = at < 0 ? null : Array.from(el.col.children)
       .find(child => child.dataset.to !== undefined && Number(child.dataset.to) > at);
-    if (!before) { node?.remove(); return; }
+    // One that is fading is left to finish, unless a new one is wanted.
+    if (!before) { if (!node?.classList.contains('going')) { node?.remove(); } return; }
+    if (node?.classList.contains('going')) { node.remove(); node = null; }
     if (!node) {
       node = document.createElement('div');
       node.id = 'newmark';
       node.setAttribute('role', 'separator');
       node.append('New');
+      node.addEventListener('pointerenter', () => dismiss(node));
     }
     if (node.parentNode !== el.col || node.nextSibling !== before) { el.col.insertBefore(node, before); }
   }
