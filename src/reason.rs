@@ -28,6 +28,7 @@ const VERBS: &[[&str; 3]] = &[
     ["build", "building", "built"],
     ["bypass", "bypassing", "bypassed"],
     ["calculate", "calculating", "calculated"],
+    ["cancel", "cancelling", "cancelled"],
     ["capture", "capturing", "captured"],
     ["check", "checking", "checked"],
     ["clean", "cleaning", "cleaned"],
@@ -106,6 +107,7 @@ const VERBS: &[[&str; 3]] = &[
     ["read", "reading", "read"],
     ["rebuild", "rebuilding", "rebuilt"],
     ["refactor", "refactoring", "refactored"],
+    ["release", "releasing", "released"],
     ["reload", "reloading", "reloaded"],
     ["remap", "remapping", "remapped"],
     ["remove", "removing", "removed"],
@@ -116,6 +118,7 @@ const VERBS: &[[&str; 3]] = &[
     ["rerun", "rerunning", "reran"],
     ["resize", "resizing", "resized"],
     ["restart", "restarting", "restarted"],
+    ["resume", "resuming", "resumed"],
     ["revert", "reverting", "reverted"],
     ["review", "reviewing", "reviewed"],
     ["revoke", "revoking", "revoked"],
@@ -340,7 +343,8 @@ mod tests {
             "set", "obfuscate", "deobfuscate", "answer", "accept",
             "save", "reload", "remap", "measure", "clear", "match",
             "calculate", "refactor", "pull",
-            "explore", "complete", "filter", "archive", "message", "issue", "tag"]
+            "explore", "complete", "filter", "archive", "message", "issue", "tag",
+            "stop", "resume", "cancel", "convert", "release", "sort"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
