@@ -65,6 +65,7 @@ const VERBS: &[[&str; 3]] = &[
     ["move", "moving", "moved"],
     ["open", "opening", "opened"],
     ["parse", "parsing", "parsed"],
+    ["port", "porting", "ported"],
     ["print", "printing", "printed"],
     ["probe", "probing", "probed"],
     ["prompt", "prompting", "prompted"],
@@ -89,6 +90,7 @@ const VERBS: &[[&str; 3]] = &[
     ["seed", "seeding", "seeded"],
     ["send", "sending", "sent"],
     ["set", "setting", "set"],
+    ["share", "sharing", "shared"],
     ["show", "showing", "showed"],
     ["sort", "sorting", "sorted"],
     ["start", "starting", "started"],
@@ -99,6 +101,7 @@ const VERBS: &[[&str; 3]] = &[
     ["switch", "switching", "switched"],
     ["sync", "syncing", "synced"],
     ["test", "testing", "tested"],
+    ["time", "timing", "timed"],
     ["track", "tracking", "tracked"],
     ["trim", "trimming", "trimmed"],
     ["update", "updating", "updated"],
@@ -283,7 +286,8 @@ mod tests {
             "sort", "update", "style", "rerun", "wait", "load", "wire", "trim", "rebuild", "repeat",
             "benchmark", "switch", "fix", "write", "print", "seed", "revert", "dump",
             "create", "delete", "mark", "filter", "copy", "probe",
-            "send", "compress", "compact", "summary", "prompt", "embed", "track", "batch"]
+            "send", "compress", "compact", "summary", "prompt", "embed", "track", "batch",
+            "port", "share", "time"]
         {
             assert!(starts_with_tag(&format!("|{word}| it")), "{word}");
         }
