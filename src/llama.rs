@@ -400,6 +400,9 @@ pub struct Server {
     pub notes: Vec<String>,
     // True when the model runs on Strata, whose process owns a server it must stop itself.
     pub strata: bool,
+    // True when a request may give the server more tools to read calls with than its chat
+    // template writes into the prompt, as `chat_template_kwargs.tools` names them.
+    pub splits_tools: bool,
 }
 
 impl Server {
@@ -460,6 +463,7 @@ impl Server {
             model_id: model.id(),
             notes: start.notes,
             strata: true,
+            splits_tools: false,
         };
         // Strata prepares a model before its first run, which can take far longer than a load.
         let deadline = Instant::now() + Duration::from_secs(3600);
@@ -482,6 +486,7 @@ impl Server {
                     if let Some(context) = health["max_context"].as_u64().filter(|n| *n > 0) {
                         server.ctx_total = context;
                     }
+                    server.splits_tools = health["chat_template_tools_override"] == true;
                     keep_strata_fields(Some((server.url.clone(), ask.settings.request.clone())));
                     return Ok(server);
                 }
@@ -628,6 +633,7 @@ impl Server {
                 model_id: model.id(),
                 notes: notes.clone(),
                 strata: false,
+                splits_tools: true,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {
                 Ok(props) => {

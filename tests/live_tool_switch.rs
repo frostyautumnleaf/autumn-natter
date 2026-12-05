@@ -109,16 +109,21 @@ fn a_switched_off_tool_is_told_and_not_run_and_the_head_stays() {
     let off = say("try", 2);
     engine.set_tool_switch("commands", true);
     say("again", 3);
+    // A tool the chat was never shown: given to the server, and left out of the prompt.
+    engine.set_tool_switch("files", false);
+    say("fewer", 4);
+    engine.set_search(true);
+    say("more", 5);
 
     let asks: Vec<Value> = fs::read_to_string(scratch.join("asks.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
-    assert_eq!(asks.len(), 3, "a call of a switched off tool is not answered or asked over");
+    assert_eq!(asks.len(), 5, "a call of a switched off tool is not answered or asked over");
     assert!(off.messages.iter().all(|m| m.role != "Tool"));
     assert!(off.messages.iter().any(|m| m.role == "Note" && m.body.contains("switched off")));
-    for ask in &asks[1..] {
+    for ask in &asks[1..4] {
         assert_eq!(ask["tools"], asks[0]["tools"], "the list stays");
         let first = asks[0]["messages"].as_array().unwrap();
         assert_eq!(ask["messages"].as_array().unwrap()[..first.len()], first[..]);
@@ -131,6 +136,18 @@ fn a_switched_off_tool_is_told_and_not_run_and_the_head_stays() {
     };
     assert!(told(&asks[1]).contains("TOOLS DISABLED"));
     assert!(told(&asks[2]).contains("TOOLS ENABLED"));
+
+    let names = |list: &Value| -> Vec<String> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|one| one["function"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let last = &asks[4];
+    assert_eq!(last["chat_template_kwargs"]["tools"], asks[0]["tools"], "the prompt keeps its list");
+    assert_eq!(names(&last["tools"]).len(), names(&asks[0]["tools"]).len() + 1);
+    assert!(told(last).contains("NEW TOOLS"));
 
     engine.shutdown();
     let _ = fs::remove_dir_all(&scratch);

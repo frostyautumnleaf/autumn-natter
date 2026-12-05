@@ -3,19 +3,20 @@
 // The list of tools and the texts about them are at the head of every request, and a server keeps
 // its work on a conversation only while that head stays word for word as it was. So a chat keeps
 // the head it was first sent, and a switch that moves afterwards is told to the model in a message
-// of the system, put in front of the next message of the user. A tool the model has never been
-// shown cannot join the list, so it is described in that message and called through one small
-// tool that is in the list from the start.
+// of the system, put in front of the next message of the user. A tool added that way is called by
+// its own name like any other: the server is given it in the list it reads calls with, and is told
+// to write only the first list into the prompt (`chat_template_kwargs.tools`). A server that
+// cannot be told that writes such a call as words, which are read here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::tools;
-
-// The tool that carries a call of a tool added after the list was settled.
-pub const DISPATCH: &str = "use_added_tool";
+// How a model of each family is told to write a call, for a chat whose head has no tools and so
+// never says it.
+pub const XML_FORMAT: &str = "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>";
+pub const JSON_FORMAT: &str = "<tool_call>\n{\"name\": \"{function-name}\", \"arguments\": {arguments-as-json}}\n</tool_call>";
 
 // The head a chat was first sent, as far as the tools go.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,40 +62,22 @@ pub fn name_of(definition: &Value) -> &str {
     definition["function"]["name"].as_str().unwrap_or_default()
 }
 
-pub fn dispatcher() -> Value {
-    json!({
-        "type": "function",
-        "function": {
-            "name": DISPATCH,
-            "description": "Call a tool that a later system message of this conversation added. Use it only for the tools such a message says to call this way.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": { "type": "string", "description": "The name of the added tool." },
-                    "arguments": { "type": "object", "description": "The arguments of that tool, as its description gives them." }
-                },
-                "required": ["name", "arguments"]
-            }
-        }
-    })
-}
-
 // Every tool the model has been shown, with the definition it was shown.
 pub fn known(base: &Base, notices: &[&Notice]) -> BTreeMap<String, Value> {
     base.tools
         .iter()
         .chain(notices.iter().flat_map(|one| one.added.iter()))
-        .filter(|one| name_of(one) != DISPATCH)
         .map(|one| (name_of(one).to_string(), one.clone()))
         .collect()
 }
 
-// The tools the model was shown only in a notice, which it calls through the dispatcher.
-pub fn added_names(notices: &[&Notice]) -> BTreeSet<String> {
-    notices
-        .iter()
-        .flat_map(|one| one.added.iter())
-        .map(|one| name_of(one).to_string())
+// The tools the model was shown only in a notice, in the order of their names.
+pub fn late(base: &Base, notices: &[&Notice]) -> Vec<Value> {
+    let first: BTreeSet<&str> = base.tools.iter().map(name_of).collect();
+    known(base, notices)
+        .into_iter()
+        .filter(|(name, _)| !first.contains(name.as_str()))
+        .map(|(_, definition)| definition)
         .collect()
 }
 
@@ -104,7 +87,6 @@ fn active(base: &Base, notices: &[&Notice]) -> BTreeSet<String> {
         .tools
         .iter()
         .map(|one| name_of(one).to_string())
-        .filter(|name| name != DISPATCH)
         .collect();
     for notice in notices {
         for name in &notice.off {
@@ -116,14 +98,18 @@ fn active(base: &Base, notices: &[&Notice]) -> BTreeSet<String> {
 }
 
 // True when the head of the chat can no longer stand for the tools as they are now: a tool the
-// model knows is defined otherwise, or a new one has no way to be called.
+// model knows is defined otherwise.
 pub fn outgrown(base: &Base, notices: &[&Notice], current: &[Value]) -> bool {
     let known = known(base, notices);
-    let can_add = base.tools.iter().any(|one| name_of(one) == DISPATCH);
-    current.iter().any(|one| match known.get(name_of(one)) {
-        Some(was) => was != one,
-        None => !can_add,
-    })
+    current
+        .iter()
+        .any(|one| known.get(name_of(one)).is_some_and(|was| was != one))
+}
+
+// True when a tool is on that the model has never been shown.
+pub fn has_new(base: &Base, notices: &[&Notice], current: &[Value]) -> bool {
+    let known = known(base, notices);
+    current.iter().any(|one| !known.contains_key(name_of(one)))
 }
 
 fn listed(names: &[String]) -> String {
@@ -161,11 +147,11 @@ pub fn notice(
     notices: &[&Notice],
     current: &[Value],
     goal: Option<&str>,
+    format: Option<&str>,
     texts: impl Fn(&BTreeSet<String>) -> Vec<String>,
 ) -> Option<Notice> {
     let known = known(base, notices);
     let active = active(base, notices);
-    let late = added_names(notices);
     let now: BTreeSet<String> = current.iter().map(|one| name_of(one).to_string()).collect();
     let off: Vec<String> = active.difference(&now).cloned().collect();
     let on: Vec<String> = now.difference(&active).cloned().collect();
@@ -183,15 +169,10 @@ pub fn notice(
         ));
     }
     if !again.is_empty() {
-        let through: Vec<String> = again.iter().filter(|name| late.contains(*name)).cloned().collect();
-        let mut said = format!(
+        parts.push(format!(
             "IMPORTANT - TOOLS ENABLED. The user has switched on again: {}. You may use them from now on, exactly as they were described earlier in this conversation. This overrides any earlier notice that they were disabled.",
             listed(&again)
-        );
-        if !through.is_empty() {
-            said.push_str(&format!(" Call {} through {DISPATCH}.", listed(&through)));
-        }
-        parts.push(said);
+        ));
     }
     let added: Vec<Value> = current
         .iter()
@@ -201,10 +182,13 @@ pub fn notice(
     if !added.is_empty() {
         let definitions: Vec<String> = added.iter().map(|one| one["function"].to_string()).collect();
         parts.push(format!(
-            "IMPORTANT - NEW TOOLS ENABLED. The user has switched on: {}. You may use them from now on. They are not in your list of tools: call each one ONLY through {DISPATCH}, with `name` set to the tool and `arguments` set to its arguments. Their definitions:\n{}",
+            "IMPORTANT - NEW TOOLS ENABLED. The user has switched on: {}. You may use them from now on. Call each one directly by its own name, as you call any tool. Their definitions:\n{}",
             listed(&new),
             definitions.join("\n")
         ));
+        if let Some(format) = format {
+            parts.push(format!("To call a tool, use exactly this format:\n{format}"));
+        }
         parts.extend(texts(&new.iter().cloned().collect()));
     }
     let goal = news.map(|(now, words)| {
@@ -214,87 +198,142 @@ pub fn notice(
     Some(Notice { on, off, added, goal, words: parts.join("\n\n") })
 }
 
-// The call a call of the dispatcher stands for, when it names a tool the model was given that way.
-pub fn unwrap(arguments: &str, late: &BTreeSet<String>) -> Option<(String, String)> {
-    let cleaned = tools::extract_object(arguments).unwrap_or(arguments);
-    let value: Value = serde_json::from_str(cleaned).ok()?;
-    let name = value["name"].as_str()?;
-    if !late.contains(name) {
-        return None;
-    }
-    let inner = match &value["arguments"] {
-        // Some models write the object as a string of JSON.
-        Value::String(text) => text.clone(),
-        Value::Null => String::from("{}"),
-        other => other.to_string(),
-    };
-    Some((name.to_string(), inner))
+// True when the byte at `at` is inside a fenced block of code.
+fn fenced(text: &str, at: usize) -> bool {
+    text[..at].lines().filter(|line| line.trim_start().starts_with("```")).count() % 2 == 1
 }
 
-// The same for a call that is still being written: the name once all of it is there, and the
-// arguments as far as they have come.
-pub fn unwrap_partial(arguments: &str, late: &BTreeSet<String>) -> Option<(String, String)> {
-    let name = tools::partial_text(arguments, "name");
-    if !late.contains(&name) {
-        return None;
-    }
-    let inner = arguments
-        .split_once("\"arguments\"")
-        .and_then(|(_, rest)| rest.trim_start().strip_prefix(':'))
-        .map(str::trim_start)
-        .unwrap_or_default();
-    Some((name, inner.to_string()))
+// Where the first call of one of `tools` written as words begins: at the start of a line,
+// outside a block of code.
+fn call_start(text: &str, tools: &BTreeMap<String, Value>) -> Option<usize> {
+    text.match_indices("<function=").find_map(|(at, mark)| {
+        let name = text[at + mark.len()..].split('>').next()?;
+        if !tools.contains_key(name) {
+            return None;
+        }
+        let before = text[..at].trim_end();
+        let start = if before.ends_with("<tool_call>") { before.len() - "<tool_call>".len() } else { at };
+        let line = text[..start].rsplit('\n').next().unwrap_or_default();
+        (line.trim().is_empty() && !fenced(text, start)).then_some(start)
+    })
 }
 
-// The arguments of the dispatcher for a call it carried, as the model is sent it again.
-pub fn wrap(name: &str, arguments: &str) -> String {
-    let inner = serde_json::from_str::<Value>(arguments)
-        .unwrap_or_else(|_| Value::String(arguments.to_string()));
-    json!({ "name": name, "arguments": inner }).to_string()
+// A value of a parameter, in the type the definition gives it.
+fn typed(definition: &Value, key: &str, raw: &str) -> Value {
+    let kind = &definition["function"]["parameters"]["properties"][key]["type"];
+    if kind != "string" {
+        if let Ok(value) = serde_json::from_str::<Value>(raw.trim()) {
+            return value;
+        }
+    }
+    Value::String(raw.to_string())
+}
+
+// The calls a model wrote as words in the form of the Qwen XML, for the tools a server was not
+// given: where they begin, and each name with its arguments. With `whole`, nothing is a call
+// unless every one of them is complete and nothing follows; without it, the last one is taken as
+// far as it has been written.
+pub fn text_calls(
+    text: &str,
+    tools: &BTreeMap<String, Value>,
+    whole: bool,
+) -> Option<(usize, Vec<(String, String)>)> {
+    let start = call_start(text, tools)?;
+    let mut rest = &text[start..];
+    let mut calls = Vec::new();
+    while !rest.trim().is_empty() {
+        let head = rest.trim_start();
+        let head = head.strip_prefix("<tool_call>").unwrap_or(head).trim_start();
+        let Some((name, mut body)) = head
+            .strip_prefix("<function=")
+            .and_then(|after| after.split_once('>'))
+        else {
+            if whole { return None } else { break }
+        };
+        let Some(definition) = tools.get(name) else { return None };
+        let mut arguments = serde_json::Map::new();
+        let mut complete = false;
+        loop {
+            body = body.trim_start();
+            if let Some(after) = body.strip_prefix("</function>") {
+                body = after.trim_start();
+                rest = body.strip_prefix("</tool_call>").unwrap_or(body);
+                complete = true;
+                break;
+            }
+            let Some((key, value)) = body
+                .strip_prefix("<parameter=")
+                .and_then(|after| after.split_once('>'))
+            else {
+                break;
+            };
+            let value = value.strip_prefix('\n').unwrap_or(value);
+            // The value ends at the first closing tag that another part of the call follows, so
+            // a value that holds the tag itself is kept whole.
+            let end = value.match_indices("</parameter>").find(|(at, mark)| {
+                let next = value[at + mark.len()..].trim_start();
+                next.starts_with("<parameter=") || next.starts_with("</function>")
+            });
+            let (raw, after) = match end {
+                Some((at, mark)) => (&value[..at], &value[at + mark.len()..]),
+                None => (value, ""),
+            };
+            let raw = raw.strip_suffix('\n').unwrap_or(raw);
+            arguments.insert(key.to_string(), typed(definition, key, raw));
+            body = after;
+            if end.is_none() {
+                break;
+            }
+        }
+        calls.push((name.to_string(), Value::Object(arguments).to_string()));
+        if !complete {
+            if whole { return None } else { break }
+        }
+    }
+    (!calls.is_empty()).then_some((start, calls))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn tool(name: &str) -> Value {
         json!({ "type": "function", "function": { "name": name, "description": format!("does {name}") } })
     }
 
     fn base(names: &[&str]) -> Base {
-        let mut tools: Vec<Value> = names.iter().map(|name| tool(name)).collect();
-        tools.push(dispatcher());
-        Base { tools, ..Base::default() }
+        Base { tools: names.iter().map(|name| tool(name)).collect(), ..Base::default() }
     }
 
     #[test]
     fn a_switch_is_told_in_short_and_a_new_tool_in_full() {
         let base = base(&["a"]);
-        assert!(notice(&base, &[], &[tool("a")], None, |_| Vec::new()).is_none());
+        assert!(notice(&base, &[], &[tool("a")], None, None, |_| Vec::new()).is_none());
 
-        let off = notice(&base, &[], &[], None, |_| Vec::new()).unwrap();
+        let off = notice(&base, &[], &[], None, None, |_| Vec::new()).unwrap();
         assert_eq!(off.off, ["a"]);
         assert!(off.words.contains("DISABLED") && !off.words.contains("does a"));
 
-        let again = notice(&base, &[&off], &[tool("a")], None, |_| Vec::new()).unwrap();
+        let again = notice(&base, &[&off], &[tool("a")], None, None, |_| Vec::new()).unwrap();
         assert_eq!(again.on, ["a"]);
         assert!(again.added.is_empty() && !again.words.contains("does a"));
 
-        let new = notice(&base, &[], &[tool("a"), tool("b")], None, |_| vec!["How to b.".into()]).unwrap();
+        let new = notice(&base, &[], &[tool("a"), tool("b")], None, None, |_| vec!["How to b.".into()]).unwrap();
         assert!(new.words.contains("does b") && new.words.contains("How to b."));
         assert!(!new.words.contains("does a"));
 
         // A tool that came in a notice is known after it, and switching it back is short too.
-        let gone = notice(&base, &[&new], &[tool("a")], None, |_| Vec::new()).unwrap();
-        let back = notice(&base, &[&new, &gone], &[tool("a"), tool("b")], None, |_| Vec::new()).unwrap();
+        let gone = notice(&base, &[&new], &[tool("a")], None, None, |_| Vec::new()).unwrap();
+        let back = notice(&base, &[&new, &gone], &[tool("a"), tool("b")], None, None, |_| Vec::new()).unwrap();
         assert!(back.added.is_empty() && !back.words.contains("does b"));
-        assert!(back.words.contains(DISPATCH));
+        assert_eq!(late(&base, &[&new]), [tool("b")]);
     }
 
     #[test]
     fn a_goal_is_told_in_full_once() {
         let base = base(&[]);
-        let tell = |notices: &[&Notice], goal| notice(&base, notices, &[], goal, |_| Vec::new());
+        let tell = |notices: &[&Notice], goal| notice(&base, notices, &[], goal, None, |_| Vec::new());
         let first = tell(&[], Some("ship it")).unwrap();
         assert!(first.words.contains("ACTIVE GOAL") && first.words.contains("ship it"));
         assert!(tell(&[&first], Some("ship it")).is_none());
@@ -305,27 +344,36 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_definition_or_no_way_to_add_settles_the_list_afresh() {
+    fn a_changed_definition_settles_the_list_afresh() {
         let held = base(&["a"]);
         assert!(!outgrown(&held, &[], &[tool("a"), tool("b")]));
+        assert!(has_new(&held, &[], &[tool("a"), tool("b")]));
         let mut other = tool("a");
         other["function"]["description"] = json!("else");
         assert!(outgrown(&held, &[], &[other]));
-        let bare = Base { tools: vec![tool("a")], ..Base::default() };
-        assert!(outgrown(&bare, &[], &[tool("b")]));
     }
 
     #[test]
-    fn the_dispatcher_carries_only_the_tools_it_was_given() {
-        let late: BTreeSet<String> = [String::from("b")].into();
-        let call = r#"{"name":"b","arguments":{"x":1}}"#;
-        assert_eq!(unwrap(call, &late), Some(("b".into(), r#"{"x":1}"#.into())));
-        assert_eq!(unwrap(r#"{"name":"c","arguments":{}}"#, &late), None);
-        assert_eq!(
-            unwrap_partial(r#"{"name":"b","arguments":{"x":"ha"#, &late),
-            Some(("b".into(), r#"{"x":"ha"#.into()))
-        );
-        assert_eq!(serde_json::from_str::<Value>(&wrap("b", r#"{"x":1}"#)).unwrap(),
-            serde_json::from_str::<Value>(call).unwrap());
+    fn a_call_written_as_words_is_read_for_a_known_tool_alone() {
+        let tools: BTreeMap<String, Value> = [(
+            String::from("run"),
+            json!({ "function": { "parameters": { "properties": {
+                "command": { "type": "string" }, "count": { "type": "integer" } } } } }),
+        )]
+        .into();
+        let call = "<tool_call>\n<function=run>\n<parameter=command>\necho '</parameter>'\n</parameter>\n<parameter=count>\n2\n</parameter>\n</function>\n</tool_call>";
+        let text = format!("On it.\n\n{call}");
+        let (start, calls) = text_calls(&text, &tools, true).expect("a call");
+        assert_eq!(&text[..start], "On it.\n\n");
+        let arguments: Value = serde_json::from_str(&calls[0].1).unwrap();
+        assert_eq!(arguments, json!({ "command": "echo '</parameter>'", "count": 2 }));
+        // Quoted in a block of code, in a sentence, of another tool, unfinished, or followed by words.
+        assert!(text_calls(&format!("```\n{call}\n```"), &tools, true).is_none());
+        assert!(text_calls(&format!("Write {call}"), &tools, true).is_none());
+        assert!(text_calls(&call.replace("=run>", "=other>"), &tools, true).is_none());
+        let half = &call[..call.len() - 40];
+        assert!(text_calls(half, &tools, true).is_none());
+        assert_eq!(text_calls(half, &tools, false).unwrap().1[0].0, "run");
+        assert!(text_calls(&format!("{call}\nThat is the form."), &tools, true).is_none());
     }
 }

@@ -1660,6 +1660,8 @@ pub struct State {
     // show what is loaded rather than what the settings name -- the two differ between the
     // sending away of a model and the next message.
     pub model_loaded: bool,
+    // Whether the server that answers takes two lists of tools. See `llama::Server`.
+    splits_tools: bool,
     pub status: String,
     pub ctx_total: u64,
     pub sandbox_available: bool,
@@ -3780,17 +3782,64 @@ impl State {
         list.as_array().cloned().unwrap_or_default()
     }
 
-    // True when the chat template of the model has a place for tools. Nothing when the
-    // template cannot be read.
-    fn template_takes_tools(&self, chat_id: &str) -> Option<bool> {
+    // The chat template of the model of a chat, where it can be read.
+    fn template_of(&self, chat_id: &str) -> Option<String> {
         let model = self.model_of(chat_id)?;
         let custom = self.cfg.model(&model.id()).chat_template;
-        let template = if custom.trim().is_empty() {
-            crate::gguf::read_string(&model.path, "tokenizer.chat_template")?
+        if custom.trim().is_empty() {
+            crate::gguf::read_string(&model.path, "tokenizer.chat_template")
         } else {
-            custom
+            Some(custom)
+        }
+    }
+
+    // The tools of the requests of a chat: the list the server is given, and the one its chat
+    // template is told to write in place of it when the two differ.
+    fn tool_fields(&self, chat_id: &str) -> (Vec<Value>, Option<Value>) {
+        let Some(chat) = self.chat_of(chat_id) else { return (Vec::new(), None) };
+        let Some(base) = chat.meta.tool_base.as_ref() else {
+            return (Vec::new(), None);
         };
-        Some(template.contains("tools"))
+        let late = crate::toolnotes::late(base, &notices_of(&chat.messages));
+        if late.is_empty() || !self.splits_tools {
+            return (base.tools.clone(), None);
+        }
+        let mut list = base.tools.clone();
+        list.extend(late);
+        (list, Some(Value::Array(base.tools.clone())))
+    }
+
+    // The tools of a chat that the server was not given, whose calls it therefore writes as
+    // words. None while the server takes them all.
+    fn unheard_tools(&self, chat_id: &str) -> std::collections::BTreeMap<String, Value> {
+        let chat = self.chat_of(chat_id).filter(|_| !self.splits_tools);
+        let Some((chat, base)) = chat.and_then(|chat| Some((chat, chat.meta.tool_base.as_ref()?))) else {
+            return Default::default();
+        };
+        crate::toolnotes::late(base, &notices_of(&chat.messages))
+            .into_iter()
+            .map(|one| (crate::toolnotes::name_of(&one).to_string(), one))
+            .collect()
+    }
+
+    // The calls written as words at the end of an answer, and where they begin.
+    fn text_calls_in(&self, chat_id: &str, text: &str, whole: bool) -> Option<(usize, Vec<ToolCall>)> {
+        let tools = self.unheard_tools(chat_id);
+        if tools.is_empty() {
+            return None;
+        }
+        let (start, found) = crate::toolnotes::text_calls(text, &tools, whole)?;
+        let calls = found
+            .into_iter()
+            .enumerate()
+            .map(|(place, (name, arguments))| ToolCall {
+                // A call still being written keeps its name from one look to the next.
+                id: if whole { store::new_id() } else { format!("text-{place}") },
+                name,
+                arguments,
+            })
+            .collect();
+        Some((start, calls))
     }
 
     // Bring what the model knows of the tools up to how they are switched now, before a
@@ -3810,16 +3859,35 @@ impl State {
             .rposition(|one| one.role != "Note")
             .filter(|&place| chat.messages[place].role == "You");
         let earlier = notices_of(&chat.messages[..waiting.unwrap_or(chat.messages.len())]);
+        // How the model is to write a call, where the head has no tools to say it; and whether
+        // a tool can be added to this chat at all.
+        let mut format = None;
+        let mut cannot_add = false;
+        if let Some(base) = chat.meta.tool_base.as_ref() {
+            if toolnotes::has_new(base, &earlier, current) {
+                let template = self.template_of(chat_id);
+                cannot_add = template.as_ref().is_some_and(|text| !text.contains("tools"));
+                if base.tools.is_empty() {
+                    format = match &template {
+                        Some(text) if text.contains("<function=") => Some(toolnotes::XML_FORMAT),
+                        Some(text) if text.contains("<tool_call>") => Some(toolnotes::JSON_FORMAT),
+                        Some(_) => None,
+                        // Strata's models are of the Qwen family.
+                        None => Some(toolnotes::XML_FORMAT),
+                    };
+                    cannot_add |= format.is_none();
+                }
+            }
+        }
         let fresh = chat.meta.tool_base.as_ref().is_none_or(|base| {
-            !spoken || base.mark != mark || toolnotes::outgrown(base, &earlier, current)
+            // A chat settled by an earlier version holds a tool that is no longer there.
+            let outdated = base.tools.iter().any(|one| toolnotes::name_of(one) == "use_added_tool");
+            !spoken || outdated || cannot_add || base.mark != mark
+                || toolnotes::outgrown(base, &earlier, current)
         });
         if fresh {
-            let mut list = current.to_vec();
-            if self.template_takes_tools(chat_id).unwrap_or(!list.is_empty()) {
-                list.push(toolnotes::dispatcher());
-            }
             let base = toolnotes::Base {
-                tools: list,
+                tools: current.to_vec(),
                 tasks: chat.meta.tools.tasks,
                 infographics: chat.meta.tools.infographics,
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
@@ -3833,7 +3901,7 @@ impl State {
             }
         } else if let (Some(place), Some(base)) = (waiting, chat.meta.tool_base.as_ref()) {
             let goal = goal_in_prompt(chat);
-            let made = toolnotes::notice(base, &earlier, current, goal.as_deref(), |new| {
+            let made = toolnotes::notice(base, &earlier, current, goal.as_deref(), format, |new| {
                 let mut texts = Vec::new();
                 if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
                     texts.push(tasks::system_prompt().to_string());
@@ -3857,10 +3925,9 @@ impl State {
         self.persist_in(chat_id);
     }
 
-    // The calls of a step with those of the dispatcher turned into the calls they carry, and
-    // those of tools the user has switched off taken out. The names of the latter are given
-    // back beside them. `whole` is false for calls still being written.
-    fn heeded_calls(&self, chat_id: &str, calls: &[ToolCall], whole: bool) -> (Vec<ToolCall>, Vec<String>) {
+    // The calls of a step without those of tools the user has switched off. The names of the
+    // latter are given back beside them.
+    fn heeded_calls(&self, chat_id: &str, calls: &[ToolCall]) -> (Vec<ToolCall>, Vec<String>) {
         use crate::toolnotes;
         let Some((chat, base)) = self
             .chat_of(chat_id)
@@ -3869,35 +3936,12 @@ impl State {
             return (calls.to_vec(), Vec::new());
         };
         let known = toolnotes::known(base, &notices_of(&chat.messages));
-        let names: std::collections::BTreeSet<String> = known.keys().cloned().collect();
         let now = self.offered_now_in(chat_id);
-        let mut kept = Vec::new();
-        let mut off = Vec::new();
-        for call in calls {
-            let mut call = call.clone();
-            if call.name == toolnotes::DISPATCH {
-                let carried = if whole {
-                    toolnotes::unwrap(&call.arguments, &names)
-                } else {
-                    toolnotes::unwrap_partial(&call.arguments, &names)
-                };
-                match carried {
-                    Some((name, arguments)) => {
-                        call.name = name;
-                        call.arguments = arguments;
-                    }
-                    // The name it carries is not all there yet.
-                    None if !whole => continue,
-                    None => {}
-                }
-            }
-            if names.contains(&call.name) && !now.iter().any(|one| toolnotes::name_of(one) == call.name) {
-                off.push(call.name);
-            } else {
-                kept.push(call);
-            }
-        }
-        (kept, off)
+        let (off, kept): (Vec<ToolCall>, Vec<ToolCall>) = calls.iter().cloned().partition(|call| {
+            known.contains_key(&call.name)
+                && !now.iter().any(|one| toolnotes::name_of(one) == call.name)
+        });
+        (kept, off.into_iter().map(|call| call.name).collect())
     }
 
     // Turn the open chat into the message list the API expects. The day and the clock time of
@@ -3945,7 +3989,6 @@ impl State {
         if !header.is_empty() {
             out.push(json!({ "role": "system", "content": header.join("\n\n") }));
         }
-        let late = crate::toolnotes::added_names(&notices_of(&chat.messages));
         let vision_on = self.pictures_can_go_in(chat_id);
         // The records of the attachments of this chat are in a directory of its own space,
         // so that is where their text and images are searched for.
@@ -4057,20 +4100,14 @@ impl State {
                         message.tool_name.as_str()
                     };
                     // One stored message means the call and for its result, so it becomes two
-                    // entries here. A tool that came in a notice was called through the
-                    // dispatcher, and goes back that way.
-                    let (name, arguments) = if late.contains(name) {
-                        (crate::toolnotes::DISPATCH, crate::toolnotes::wrap(name, &message.tool_args))
-                    } else {
-                        (name, message.tool_args.clone())
-                    };
+                    // entries here.
                     let mut call = json!({
                         "role": "assistant",
                         "content": Value::Null,
                         "tool_calls": [{
                             "id": message.call_id,
                             "type": "function",
-                            "function": { "name": name, "arguments": arguments }
+                            "function": { "name": name, "arguments": message.tool_args }
                         }]
                     });
                     // The thinking of a turn that requested a command is with the command, so
@@ -4808,7 +4845,14 @@ impl State {
             handoffs: chat
                 .map(|one| handoff_marks(one, self.live().generating))
                 .unwrap_or_default(),
-            live_text: self.live().live_text.clone(),
+            live_text: {
+                let text = &self.live().live_text;
+                let open = self.current.as_deref().unwrap_or("");
+                match self.text_calls_in(open, text, false) {
+                    Some((start, _)) => text[..start].trim_end().to_string(),
+                    None => text.clone(),
+                }
+            },
             live_reasoning: self.live().live_reasoning.clone(),
             live_thought_offsets: self.live().live_thought_offsets.clone(),
             live_thought_ms: self.live().live_thought_ms,
@@ -5101,6 +5145,7 @@ impl Engine {
             busy: false,
             // Nothing has been loaded yet: the first message starts the run.
             model_loaded: false,
+            splits_tools: false,
             status: String::from("Ready"),
             ctx_total: 0,
             sandbox_available,
@@ -9213,6 +9258,11 @@ fn ask_summary_for_handoff(
         if !thought.is_null() {
             body["chat_template_kwargs"] = thought;
         }
+        // The summary is asked with the tools of an answer, so the head stays the same.
+        if let (list, Some(shown)) = guard.tool_fields(chat) {
+            body["tools"] = Value::Array(list);
+            body["chat_template_kwargs"]["tools"] = shown;
+        }
     }
     // The request goes to the slot the conversation above it was worked through in, so the
     // server is on that work and works through the request alone.
@@ -9355,7 +9405,7 @@ fn summary_tools(state: &Arc<Mutex<State>>, chat: &str) -> Option<Value> {
     let guard = state.lock().ok()?;
     // The list the chat is on, which is the one its answers are asked with.
     let list = match guard.chat_of(chat).and_then(|one| one.meta.tool_base.as_ref()) {
-        Some(base) => base.tools.clone(),
+        Some(_) => guard.tool_fields(chat).0,
         None => guard.offered_now_in(chat),
     };
     (!list.is_empty()).then_some(Value::Array(list))
@@ -11152,7 +11202,7 @@ fn finish_progress(state: &mut State, chat: &str) -> bool {
 // until the command had run. The text of the call is put into the state as well, so the user
 // sees the command grow. True when the window has something new to draw.
 fn write_calls(state: &mut State, calls: &[ToolCall], chat: &str) -> bool {
-    let (calls, _) = state.heeded_calls(chat, calls, false);
+    let (calls, _) = state.heeded_calls(chat, calls);
     let mut made = watched(&calls);
     // The meter leaves when a tool call begins, after the text the model was sent.
     let gauge = finish_progress(state, chat);
@@ -11733,26 +11783,22 @@ fn run_turn(
         }
         // A resumed answer is asked with no tools: the text the user stopped are at the end of
         // the conversation, and a call cut in half cannot be mended.
-        let (history, thought, compaction_on, tools_listed) = {
+        let (history, thought, compaction_on, (tools_listed, tools_shown), tools_unheard) = {
             let Ok(mut guard) = state.lock() else { return Ended::Halted };
             if !resuming {
                 let current = guard.offered_now_in(chat);
                 guard.settle_tools_in(chat, &current);
             }
-            let tools_listed = guard
-                .chat_of(chat)
-                .and_then(|one| one.meta.tool_base.as_ref())
-                .map(|base| base.tools.clone())
-                .unwrap_or_default();
             (
                 go_on_words(&guard, chat, carried_prompt),
                 guard.thinking_ask(),
                 guard.compaction_on(),
-                tools_listed,
+                guard.tool_fields(chat),
+                !guard.unheard_tools(chat).is_empty(),
             )
         };
-        // The list stays the one the chat was first sent, whatever has been switched since.
-        let use_tools = !resuming && !tools_listed.is_empty();
+        // The prompt keeps the list the chat was first sent, whatever has been switched since.
+        let use_tools = !resuming && (!tools_listed.is_empty() || tools_unheard);
         crate::agentic::note_model(&model.id());
         let mut body = json!({
             "stream": true,
@@ -11774,9 +11820,12 @@ fn run_turn(
         if !thought.is_null() {
             body["chat_template_kwargs"] = thought;
         }
-        if use_tools {
+        if !resuming && !tools_listed.is_empty() {
             body["tools"] = Value::Array(tools_listed);
             body["tool_choice"] = json!("auto");
+            if let Some(shown) = tools_shown {
+                body["chat_template_kwargs"]["tools"] = shown;
+            }
         }
         // The slot this chat is in. The server takes the request of a named slot, waits while
         // that slot is busy, and is on the conversation it already worked through there;
@@ -11969,6 +12018,13 @@ fn run_turn(
                     // saying it is being written.
                     if end_writing_calls(&mut guard, chat) {
                         guard.touch();
+                    }
+                    // Words that are a call are shown as the block of one.
+                    let written = guard.text_calls_in(chat, &guard.live_ref(chat).live_text, false);
+                    if let Some((_, calls)) = written {
+                        if write_calls(&mut guard, &calls, chat) {
+                            guard.touch();
+                        }
                     }
                     if read_finished {
                         guard.touch();
@@ -12167,9 +12223,6 @@ fn run_turn(
         // The call is over, so the block of the text being written goes. The run of the command
         // is in the chat in its place, and reports what became of it.
         guard.live_mut(chat).live_tools.clear();
-        // The calls as the program takes them: those of switched off tools are not calls.
-        let (heeded, ignored) = guard.heeded_calls(chat, &answer.tool_calls, true);
-        answer.tool_calls = heeded;
         // How long the model spent thinking in this step. The text of the panel is created from
         // this.
         let thought_ms = match (guard.live_ref(chat).thought_start, guard.live_ref(chat).thought_end) {
@@ -12181,11 +12234,22 @@ fn run_turn(
         guard.live_mut(chat).live_thought_ms = 0;
         guard.live_mut(chat).live_thought_done = false;
         // Both hold the answer. The longer one is the safer one.
-        let answer_text = if answer.text.chars().count() >= live.chars().count() {
+        let mut answer_text = if answer.text.chars().count() >= live.chars().count() {
             answer.text.clone()
         } else {
             live
         };
+        // A server that was not given a tool writes a call of it as words.
+        if answer.tool_calls.is_empty() && !answer.stopped && !answer.interrupted {
+            if let Some((start, calls)) = guard.text_calls_in(chat, &answer_text, true) {
+                answer_text.truncate(answer_text[..start].trim_end().len());
+                answer.text = answer_text.clone();
+                answer.tool_calls = calls;
+            }
+        }
+        // The calls as the program takes them: those of switched off tools are not calls.
+        let (heeded, ignored) = guard.heeded_calls(chat, &answer.tool_calls);
+        answer.tool_calls = heeded;
         // The thinking is kept the same way. Both live buffers are empty from here on, so a
         // stored step is not shown again while the next one is still arriving.
         let answer_thinking = if answer
@@ -14079,11 +14143,13 @@ fn ensure_server(
             .map(|s| ServerWants::covers(&State::server_wears(s), &wants))
             .unwrap_or(false);
     if reusable {
+        let splits = held.as_ref().is_some_and(|s| s.splits_tools);
         let total = held
             .as_ref()
             .map(|s| s.ctx_total)
             .unwrap_or(settings.ctx_size as u64);
         if let Ok(mut guard) = state.lock() {
+            guard.splits_tools = splits;
             if !guard.model_loaded {
                 guard.model_loaded = true;
                 guard.touch();
@@ -14108,10 +14174,12 @@ fn ensure_server(
         Ok(started) => {
             let total = started.ctx_total;
             let notes = started.notes.clone();
+            let splits = started.splits_tools;
             *held = Some(started);
             drop(held);
             if let Ok(mut state) = state.lock() {
                 state.model_loaded = true;
+                state.splits_tools = splits;
                 // The pages offer to unload it from this moment, not from its first word.
                 state.touch();
                 for note in notes {
@@ -17931,7 +17999,7 @@ mod tests {
         assert!(second[second.len() - 2]["content"].as_str().unwrap().contains("DISABLED"));
         assert_eq!(listed(&state), list);
         let run = call(tools::TOOL_NAME, r#"{"command":"ls"}"#);
-        let (kept, ignored) = state.heeded_calls(&chat, std::slice::from_ref(&run), true);
+        let (kept, ignored) = state.heeded_calls(&chat, std::slice::from_ref(&run));
         assert!(kept.is_empty());
         assert_eq!(ignored, [tools::TOOL_NAME]);
 
@@ -17940,7 +18008,7 @@ mod tests {
         let third = ask(&mut state, "three");
         let told = third[third.len() - 2]["content"].as_str().unwrap();
         assert!(told.contains("ENABLED") && !told.contains("parameters"), "{told}");
-        assert_eq!(state.heeded_calls(&chat, &[run], true).0.len(), 1);
+        assert_eq!(state.heeded_calls(&chat, &[run]).0.len(), 1);
 
         // Never shown before: the whole of it, and it is called through the dispatcher.
         switch(&mut state, "files", true);
@@ -17949,11 +18017,19 @@ mod tests {
         assert!(told.contains("NEW TOOLS") && told.contains("parameters"), "{told}");
         assert_eq!(listed(&state), list);
         assert_eq!(fourth[0], first[0], "the first message of the system stays");
-        let wrapped = crate::toolnotes::wrap(editfile::CREATE_NAME, r#"{"path":"a"}"#);
-        let (kept, _) = state.heeded_calls(&chat, &[call(crate::toolnotes::DISPATCH, &wrapped)], true);
-        assert_eq!(kept[0].name, editfile::CREATE_NAME);
-        assert_eq!(kept[0].arguments, r#"{"path":"a"}"#);
-        let id = state.begin_tool_in(&chat, &kept[0], "a", "", 0);
+        // The server is given the new tool beside the list, and the prompt is told the list.
+        state.splits_tools = true;
+        let (given, shown) = state.tool_fields(&chat);
+        assert_eq!(shown, Some(Value::Array(list.clone())));
+        assert!(given.iter().any(|one| one["function"]["name"] == editfile::CREATE_NAME));
+        // A server that cannot be told so writes the call as words, which are read.
+        state.splits_tools = false;
+        assert_eq!(state.tool_fields(&chat), (list.clone(), None));
+        let written = format!("<tool_call>\n<function={}>\n<parameter=path>\na\n</parameter>\n</function>\n</tool_call>", editfile::CREATE_NAME);
+        let (_, calls) = state.text_calls_in(&chat, &written, true).expect("a call");
+        assert_eq!(calls[0].name, editfile::CREATE_NAME);
+        assert_eq!(calls[0].arguments, r#"{"path":"a"}"#);
+        let id = state.begin_tool_in(&chat, &calls[0], "a", "", 0);
         state.finish_tool_in(&chat, &id, "Created a", true);
         let after = state.build_history_in(&chat);
         let replayed = after
@@ -17961,7 +18037,7 @@ mod tests {
             .unwrap()
             .iter()
             .find_map(|one| one["tool_calls"][0]["function"]["name"].as_str());
-        assert_eq!(replayed, Some(crate::toolnotes::DISPATCH));
+        assert_eq!(replayed, Some(editfile::CREATE_NAME));
     }
 
     #[test]
