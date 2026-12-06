@@ -5828,14 +5828,6 @@ impl Engine {
                         return None;
                     }
                 };
-                if let Some(model) = state.model_of(chat) {
-                    if state.settings_for(&model).engine == engines::STRATA
-                        && matches!(request, evaluation::Request::On(_))
-                    {
-                        state.report_problem_in(chat, "Evaluation chats need the llama.cpp engine: Strata is not started with a seed");
-                        return None;
-                    }
-                }
                 if state.chat_of(chat).is_none() {
                     state.report_problem_in(chat, "Start a new chat first");
                     return None;
@@ -15211,7 +15203,11 @@ fn start_on_strata(
         crate::util::free_port().ok_or("No free port on this machine")?,
         data,
     );
-    llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))
+    // Strata takes the seed and the sampling with every request, so the run is the evaluation run
+    // of the chat all the same: it is marked as one, and no other chat is answered by it.
+    let mut server = llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))?;
+    server.evaluation = settings.evaluation;
+    Ok(server)
 }
 
 // What Strata is asked to run for a model with its settings. `cards` carry the choices of the

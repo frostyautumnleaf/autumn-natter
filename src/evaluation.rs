@@ -101,4 +101,20 @@ mod tests {
         let saved = serde_json::to_string(&settings).unwrap();
         assert!(!saved.contains("evaluation"), "{saved}");
     }
+
+    // Strata is not started with the sampling: it is sent with every request, and the seed with it.
+    #[test]
+    fn strata_is_given_the_seed_and_the_same_sampling_with_every_request() {
+        let mut settings = ModelSettings::default();
+        settings.send_default_args = true;
+        settings.spec_index = 2;
+        apply(&mut settings, 42);
+        let made = crate::strata_args::translate(&settings, "qwen35", &[], false, &|| None);
+        assert_eq!(made.request["seed"], serde_json::json!(42));
+        assert_eq!(made.request["temperature"], serde_json::json!(0.0));
+        assert_eq!(made.request["top_k"], serde_json::json!(1));
+        assert!(made.options.iter().any(|o| o == "prompt-cache=0"), "{:?}", made.options);
+        assert!(made.options.iter().any(|o| o == "conversation-cache-mib=0"), "{:?}", made.options);
+        assert!(made.drafting.is_none(), "nothing is guessed ahead");
+    }
 }
