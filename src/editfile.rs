@@ -85,7 +85,7 @@ pub fn edit_definition(sandbox: bool) -> Value {
         "function": {
             "name": EDIT_NAME,
             "description": with_rule(format!(
-                "Edit one existing file by replacing exact text. Copy each old_string exactly, including whitespace. Put all non-overlapping edits for one file in this call. Each old_string must match once unless replace_all is true; if any match fails or is ambiguous, nothing is changed and nearby lines are returned. Use create_file for new files. {} On success, the file contains the requested edits; reread only if needed.",
+                "Edit one existing file by replacing exact text. For one change, give old_string and new_string directly. For several non-overlapping changes to the same file, give the first as old_string and new_string and the rest in `edits`, or put them all in `edits`; all of them go in this one call. Copy each old_string exactly, including whitespace. Each old_string must match once unless replace_all is true; if any match fails or is ambiguous, nothing is changed and nearby lines are returned. Use create_file for new files. {} On success, the file contains the requested edits; reread only if needed.",
                 reach_words(sandbox, false)
             )),
             "parameters": {
@@ -95,9 +95,21 @@ pub fn edit_definition(sandbox: bool) -> Value {
                         "type": "string",
                         "description": path_said
                     },
+                    "old_string": {
+                        "type": "string",
+                        "description": "Exact non-empty text to replace (the first change). Written before new_string and edits."
+                    },
+                    "new_string": {
+                        "type": "string",
+                        "description": "Replacement text for old_string."
+                    },
+                    "replace_all": {
+                        "type": "boolean",
+                        "description": "Replace every occurrence of old_string. Defaults to false, which requires one match."
+                    },
                     "edits": {
                         "type": "array",
-                        "description": "All non-overlapping replacements to apply to this file.",
+                        "description": "Further non-overlapping replacements to apply to this file, after old_string and new_string, if any.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -118,7 +130,7 @@ pub fn edit_definition(sandbox: bool) -> Value {
                         }
                     }
                 },
-                "required": ["path", "edits"]
+                "required": ["path", "old_string", "new_string"]
             }
         }
     })
@@ -793,15 +805,30 @@ fn strict_bool(value: Option<&Value>) -> Option<bool> {
 
 // The changes of a call, read and prepared. All of them is checked before anything is written.
 fn parse_changes(call: &Value) -> Result<Vec<Change>, String> {
-    let items = call
-        .get("edits")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| String::from(
-            "'edits' is required, as a list of {old_string, new_string}. Put every change to this file in that list.",
-        ))?;
+    // A change given straight in the call is the first one, so a single change streams into the
+    // block as it is written; the list holds the rest, or all of them.
+    let mut items: Vec<Value> = Vec::new();
+    if call.get("old_string").is_some() || call.get("new_string").is_some() {
+        let mut first = serde_json::Map::new();
+        for key in ["old_string", "new_string", "replace_all"] {
+            if let Some(value) = call.get(key) {
+                first.insert(String::from(key), value.clone());
+            }
+        }
+        items.push(Value::Object(first));
+    }
+    match call.get("edits") {
+        Some(Value::Array(more)) => items.extend(more.iter().cloned()),
+        Some(Value::Null) | None => {}
+        Some(_) => {
+            return Err(String::from(
+                "'edits' must be a list of {old_string, new_string}. For one change, give old_string and new_string directly.",
+            ))
+        }
+    }
     if items.is_empty() {
         return Err(String::from(
-            "'edits' is empty. Say which text of the file is to be changed.",
+            "Say which text of the file is to be changed: old_string and new_string, or 'edits' as a list of {old_string, new_string}.",
         ));
     }
     if items.len() > MAX_EDITS {
@@ -1250,7 +1277,7 @@ fn receipt(name: &str, before: &str, made: &Made) -> String {
 fn wrong_shape(edit_tool: bool) -> String {
     if edit_tool {
         return String::from(
-            "The call needs the name of a file and a list of changes, as {\"path\": \"notes.txt\", \"edits\": [{\"old_string\": \"the words now\", \"new_string\": \"the words after\"}]}",
+            "The call needs the name of a file and the change, as {\"path\": \"notes.txt\", \"old_string\": \"the words now\", \"new_string\": \"the words after\"}; more changes to the same file go in \"edits\" as a list of {old_string, new_string}.",
         );
     }
     String::from(
@@ -1524,13 +1551,25 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        assert_eq!(keys, vec![String::from("edits"), String::from("path")]);
+        assert_eq!(
+            keys,
+            vec![
+                String::from("edits"),
+                String::from("new_string"),
+                String::from("old_string"),
+                String::from("path"),
+                String::from("replace_all"),
+            ]
+        );
         let want = call
             .get("parameters")
             .and_then(|p| p.get("required"))
             .and_then(|r| r.as_array())
             .expect("the parts that must come are listed");
-        assert_eq!(want, &vec![String::from("path"), String::from("edits")][..]);
+        assert_eq!(
+            want,
+            &vec![String::from("path"), String::from("old_string"), String::from("new_string")][..]
+        );
 
         let made = create_definition(true);
         let call = made.get("function").expect("the tool is a function");
@@ -1836,6 +1875,37 @@ mod tests {
             room(&root).display()
         );
         assert!(place_kept(&root, &shelf, false).is_err());
+    }
+
+    // A change given straight in the call is the first, and the list holds the rest. A server that
+    // reads the parts of a call out of the model's text hands a list over only when it is finished,
+    // while a plain part streams into the block as it is written; so a single change is made plain.
+    #[test]
+    fn a_change_may_be_given_straight_in_the_call() {
+        let root = room_of("chat");
+        let notes = root.join("flat.txt");
+        std::fs::write(&notes, "one\ntwo\nthree\n").unwrap();
+        let out = edit(&root, r#"{"path":"flat.txt","old_string":"one","new_string":"uno"}"#);
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "uno\ntwo\nthree\n");
+        // The first change straight, the others in the list, all written together.
+        let out = edit(
+            &root,
+            r#"{"path":"flat.txt","old_string":"two","new_string":"deux","edits":[{"old_string":"three","new_string":"tri"}]}"#,
+        );
+        assert!(out.ok && out.output.contains("2 replacements"), "{}", out.output);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "uno\ndeux\ntri\n");
+        // Half of one is a refusal that says what is missing, and nothing at all says what to give.
+        let out = edit(&root, r#"{"path":"flat.txt","old_string":"uno"}"#);
+        assert!(!out.ok && out.output.contains("new_string"), "{}", out.output);
+        let out = edit(&root, r#"{"path":"flat.txt"}"#);
+        assert!(!out.ok && out.output.contains("old_string"), "{}", out.output);
+        // What is written in the call is shown as it comes, straight or in a list.
+        assert!(
+            edit_params(r#"{"path":"flat.txt","old_string":"uno","new_string":"un"#).contains("r un"),
+            "{}",
+            edit_params(r#"{"path":"flat.txt","old_string":"uno","new_string":"un"#)
+        );
     }
 
     // A batch is written all at once, or not at all, and the answer reports what was changed,
