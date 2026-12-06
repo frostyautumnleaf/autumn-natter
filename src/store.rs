@@ -326,8 +326,8 @@ pub struct ToolSwitches {
     #[serde(default = "switch_on")]
     pub summarise: bool,
     // The model may keep a list of tasks for the working directory it works in: eight tools under
-    // the line "Tasks suite" of the drop-down. Off at first, for the list is something a model
-    // has to be informed to use, and most chats do not want it. See `crate::tasks`.
+    // the line "Track tasks" of the drop-down. Off in a chat written before the line existed;
+    // on in a fresh install (see `fresh`). See `crate::tasks`.
     #[serde(default)]
     pub tasks: bool,
 }
@@ -360,6 +360,30 @@ impl Default for ToolSwitches {
 }
 
 impl ToolSwitches {
+    // The switches of a program that was just installed: only the three lines of the last
+    // section of the drop-down - track tasks, offer files and offer a step-by-step list - are on.
+    // `Default` is something else on purpose: it is what a chat written before the switches
+    // existed reads as, and that chat proposed every tool it knew.
+    pub fn fresh() -> Self {
+        ToolSwitches {
+            browser_use: false,
+            computer_use: false,
+            computer_target: ComputerTarget::Desktop,
+            dangerous_shortcuts: false,
+            full_resolution: true,
+            commands: false,
+            files: false,
+            picture: false,
+            hand_out: true,
+            ask: false,
+            suggest: false,
+            steps: true,
+            infographics: false,
+            summarise: false,
+            tasks: true,
+        }
+    }
+
     // Turn one line of the drop-down on or off. The name is the name the page sends; a name of
     // another type is answered with nothing done.
     pub fn set(&mut self, part: &str, on: bool) -> bool {
@@ -390,13 +414,14 @@ impl ToolSwitches {
             ("commands", self.commands),
             ("files", self.files),
             ("picture", self.picture),
-            ("hand_out", self.hand_out),
             ("ask", self.ask),
             ("suggest", self.suggest),
-            ("steps", self.steps),
             ("infographics", self.infographics),
             ("summarise", self.summarise),
+            // The last section of the drop-down.
             ("tasks", self.tasks),
+            ("hand_out", self.hand_out),
+            ("steps", self.steps),
         ]
     }
 
@@ -445,6 +470,43 @@ impl ToolSwitches {
             "tasks" => self.tasks,
             _ => true,
         }
+    }
+}
+
+// What the badges of a new chat are on: the tools badge and its drop-down, the search badge, the
+// agentic lines, and the thinking mode. It is kept in a file of the data folder every time the
+// user moves one of them, so a new chat - in this run or in the next - opens as the chat before
+// it was left, and the choices are not reset. Each chat still keeps its own copy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NewChatMemory {
+    pub code: bool,
+    pub tools: ToolSwitches,
+    pub search: bool,
+    pub thinking: String,
+}
+
+impl NewChatMemory {
+    pub const FILE: &'static str = "new_chat.json";
+
+    // What a program that was just installed starts with.
+    pub fn fresh() -> Self {
+        let tools = ToolSwitches::fresh();
+        NewChatMemory { code: tools.any_on(), tools, search: false, thinking: String::from("off") }
+    }
+
+    // The memory of the file, or None when there is none or it cannot be read.
+    pub fn load(path: &Path) -> Option<Self> {
+        let text = fs::read_to_string(path).ok()?;
+        serde_json::from_str(&text).ok()
+    }
+
+    // Write the memory. The file is made whole under another name and moved over the old one, so
+    // a program that stops in the middle leaves the old file and not half of the new.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("json.tmp");
+        fs::write(&tmp, text).map_err(|e| format!("Cannot write {}: {}", tmp.display(), e))?;
+        fs::rename(&tmp, path).map_err(|e| format!("Cannot write {}: {}", path.display(), e))
     }
 }
 

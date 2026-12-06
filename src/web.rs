@@ -1896,9 +1896,16 @@ mod tests {
         }
         assert_eq!(
             held.get("tasks").and_then(|v| v.as_bool()),
-            Some(false),
-            "the tasks suite is off at first, and the state says so rather than saying nothing"
+            Some(true),
+            "track tasks is on at first, and the state says so rather than saying nothing"
         );
+        for part in ["commands", "files", "picture", "ask", "suggest", "summarise", "infographics"] {
+            assert_eq!(
+                held.get(part).and_then(|v| v.as_bool()),
+                Some(false),
+                "{part} is off in a fresh install"
+            );
+        }
     }
 
     // The line of the tasks suite is turned on by the post the page sends, and the state tells
@@ -1913,7 +1920,9 @@ mod tests {
         let _ = config::ensure_dirs();
         let engine = crate::engine::Engine::start(Config::default());
         engine.new_chat();
-        assert!(!engine.snapshot().tool_switches.tasks, "off at first");
+        assert!(engine.snapshot().tool_switches.tasks, "on at first");
+        action(&engine, "/api/tool_switch", "{\"part\":\"tasks\",\"on\":false}");
+        assert!(!engine.snapshot().tool_switches.tasks, "the post turned it off");
         action(&engine, "/api/tool_switch", "{\"part\":\"tasks\",\"on\":true}");
         let snap = engine.snapshot();
         assert!(snap.tool_switches.tasks, "the tasks suite is on");
@@ -1923,7 +1932,7 @@ mod tests {
             "the page is told that the line is on, so the next click means off and not on again"
         );
         assert!(
-            snap.status.contains("Tasks suite"),
+            snap.status.contains("Track tasks"),
             "the line under the chat says what was opened: {}",
             snap.status
         );

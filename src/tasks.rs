@@ -1,7 +1,7 @@
 // The tasks of a working directory: a list of items to be done that the model writes itself, works
 // through, and checks before it ends an answer.
 //
-// The eight tools are behind one line of the badge of the tools, "Tasks suite", which is off
+// The eight tools are behind one line of the badge of the tools, "Track tasks", which is off
 // until the user turns it on. They are: `create_task`, `view_tasks`, `view_task`, `edit_task`,
 // `append_task`, `complete_task`, `cancel_task` and `delete_task`. `edit_task` changes the name,
 // the summary or the content of a task by matching the text to change, as the tool that changes a

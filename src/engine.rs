@@ -1691,6 +1691,13 @@ pub struct State {
     pub new_sandbox_access: tools::Access,
     pub new_thinking: String,
     pub new_preserve: bool,
+    // Where the badges of a new chat are kept between runs. None keeps nothing, which is what
+    // the tests want: they share one data folder and must not hand each other their choices.
+    pub new_chat_file: Option<PathBuf>,
+    // The mode of thinking the user last chose, as the file keeps it. `new_thinking` is that
+    // mode only while the model proposes it: another model may not, and then the badge reads
+    // "off" without the choice being forgotten.
+    pub thinking_kept: String,
     // The MCP servers the next chat starts with, by their id. A new chat takes them from the
     // chat that was at the front, as it takes the badges.
     pub new_mcp: Vec<String>,
@@ -4232,6 +4239,36 @@ impl State {
         self.touch_structure();
     }
 
+    // The badges of a new chat as the file has them, so a program that is started again opens its
+    // next chat as the last one was left and not as a program just installed. A mode of thinking
+    // the model does not propose is put at "off" in memory only: the file keeps what the user
+    // chose, for another model may propose it.
+    fn load_new_chat_memory(&mut self) {
+        let Some(path) = self.new_chat_file.clone() else { return };
+        let Some(kept) = store::NewChatMemory::load(&path) else { return };
+        self.new_tools = kept.tools;
+        self.new_code = kept.code;
+        self.new_search = kept.search;
+        self.thinking_kept = kept.thinking.clone();
+        self.new_thinking = kept.thinking;
+        self.normalize_thinking();
+    }
+
+    // Write the badges of a new chat as they are now. Called by every setter that moves one of
+    // them, so the choice is on disk before the next chat or the next run needs it.
+    fn remember_new_chat(&self) {
+        let Some(path) = self.new_chat_file.as_ref() else { return };
+        let memory = store::NewChatMemory {
+            code: self.new_code,
+            tools: self.new_tools.clone(),
+            search: self.new_search,
+            thinking: self.thinking_kept.clone(),
+        };
+        if let Err(problem) = memory.save(path) {
+            eprintln!("{problem}");
+        }
+    }
+
     // Put the first screen up: no chat is open, so the marker, the line for this hour and the
     // chat composer remain together in the middle of the window. This is what the program shows
     // when it starts, and what `Create new chat` in the side bar goes back to.
@@ -5100,6 +5137,17 @@ pub struct Engine {
 impl Engine {
     // Start the engine and its worker thread.
     pub fn start(cfg: Config) -> Engine {
+        // The tests share one data folder, so they keep nothing between starts.
+        let memory_file = if cfg!(test) {
+            None
+        } else {
+            Some(config::paths().data.join(store::NewChatMemory::FILE))
+        };
+        Self::start_with_memory(cfg, memory_file)
+    }
+
+    // Start with the file the badges of a new chat are kept in, or none.
+    pub fn start_with_memory(cfg: Config, memory_file: Option<PathBuf>) -> Engine {
         // The log of this run is begun before anything else has an item to say, so the run is
         // in the log even when it came to nothing. The window and the browser page both come
         // through here, so both pages are logged.
@@ -5142,8 +5190,8 @@ impl Engine {
             thinking: markdown::ThinkingOptions::default(),
             rev: 0,
             structure_rev: 0,
-            new_code: false,
-            new_tools: store::ToolSwitches::default(),
+            new_code: store::ToolSwitches::fresh().any_on(),
+            new_tools: store::ToolSwitches::fresh(),
             new_search: false,
             new_rag: false,
             new_sandbox: true,
@@ -5160,6 +5208,8 @@ impl Engine {
             // requests the same and lets the user turn it off for a model that proposes the
             // choice.
             new_preserve: true,
+            new_chat_file: memory_file,
+            thinking_kept: String::from("off"),
         };
         state.refresh_lists();
         // The conversations go first, so a repository is found to hold no chat of the model
@@ -5181,6 +5231,7 @@ impl Engine {
         // previews hold the chats that exist.
         state.current = None;
         state.refresh_thinking();
+        state.load_new_chat_memory();
         let state = Arc::new(Mutex::new(state));
 
         let (sender, receiver) = channel::<Job>();
@@ -5841,6 +5892,7 @@ impl Engine {
         }
         // The same choice opens the next chat too, whatever is left open now.
         state.new_code = enabled;
+        state.remember_new_chat();
         state.persist_async();
         state.set_status(if enabled {
             "The model may use the tools of the program"
@@ -5997,6 +6049,7 @@ impl Engine {
                     crate::agentic::close_computer_workspace(chat);
                 }
             }
+            state.remember_new_chat();
             state.persist_async();
             state.set_status(match (part, on) {
                 ("computer_use", true) => "Computer use is enabled for this chat",
@@ -6030,6 +6083,7 @@ impl Engine {
             return;
         }
         state.new_code = state.new_tools.any_on_with(room);
+        state.remember_new_chat();
         state.persist_async();
         let word = tool_group_word(part);
         let words = if on {
@@ -6060,6 +6114,7 @@ impl Engine {
             }
         }
         state.new_tools.computer_target = target;
+        state.remember_new_chat();
         state.persist_async();
         state.set_status(match target {
             store::ComputerTarget::Desktop => "Computer use will use the real desktop",
@@ -6094,6 +6149,7 @@ impl Engine {
         }
         // The same choice opens the next chat too, whatever is left open now.
         state.new_search = enabled;
+        state.remember_new_chat();
         state.persist_async();
         state.set_status(if enabled {
             "The model may search the web"
@@ -6572,6 +6628,8 @@ impl Engine {
         }
         // The same choice opens the next chat too, whatever is left open now.
         state.new_thinking = mode.to_string();
+        state.thinking_kept = mode.to_string();
+        state.remember_new_chat();
         state.persist();
         state.set_status(&format!("Thinking: {}. The change is sent with the next request", mode));
         state.touch();
@@ -13454,7 +13512,7 @@ fn tool_group_word(part: &str) -> String {
         "ask" => String::from("Asking the user"),
         "suggest" => String::from("The proposal of a next step"),
         "infographics" => String::from("Create infographics"),
-        "tasks" => String::from("Tasks suite"),
+        "tasks" => String::from("Track tasks"),
         // The text of the line, in the form the sentence about a tool that was not let through
         // reads well in.
         "summarise" => String::from("Manual summaries"),
@@ -15034,6 +15092,7 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        the_older_lines(&engine);
         {
             let mut state = engine.state.lock().unwrap();
             state.start_chat();
@@ -15525,6 +15584,7 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        the_older_lines(&engine);
         open_a_chat(&engine);
         engine.set_code(true);
         let names = |list: Option<Value>| -> Vec<String> {
@@ -16312,6 +16372,69 @@ mod tests {
         engine.new_chat();
         let mut state = engine.state.lock().unwrap();
         state.start_chat();
+    }
+
+    // A fresh install has only track tasks, offer files and the step-by-step list on. What the
+    // user then moves in the badges of a new chat is kept in a file, so the next chat of the
+    // same run and the first chat of the next run open as the last chat was left, while each
+    // chat keeps its own copy.
+    #[test]
+    fn the_badges_of_a_new_chat_are_kept_between_runs() {
+        let _guard = config::test_turn();
+        setup();
+        let file = std::env::current_dir().unwrap().join("uidata/new-chat-memory.json");
+        let _ = std::fs::remove_file(&file);
+        let on = |engine: &Engine| -> Vec<&'static str> {
+            engine.snapshot().tool_switches.words().into_iter().filter(|(_, on)| *on).map(|(part, _)| part).collect()
+        };
+        let first = Engine::start_with_memory(Config::default(), Some(file.clone()));
+        assert_eq!(on(&first), ["tasks", "hand_out", "steps"], "a fresh install");
+        assert!(first.snapshot().code_enabled, "the badge of the tools is on over them");
+        assert!(!first.snapshot().search_enabled);
+        first.set_tool_switch("commands", true);
+        first.set_tool_switch("steps", false);
+        first.set_tool_switch("browser_use", true);
+        first.set_search(true);
+        // A chat of this run keeps its own choices from here on.
+        open_a_chat(&first);
+        let mine = first.snapshot().tool_switches;
+        assert!(mine.commands && !mine.steps && mine.browser_use);
+        let second = Engine::start_with_memory(Config::default(), Some(file.clone()));
+        assert_eq!(on(&second), ["commands", "tasks", "hand_out"], "the next run");
+        assert!(second.snapshot().tool_switches.browser_use);
+        assert!(second.snapshot().search_enabled);
+        open_a_chat(&second);
+        assert!(second.snapshot().tool_switches.commands, "a new chat is not reset");
+        assert!(second.snapshot().search_enabled);
+        // The first chat of the second run changes its own choice; the file follows it, and a
+        // third run reads that.
+        second.set_tool_switch("commands", false);
+        let third = Engine::start_with_memory(Config::default(), Some(file.clone()));
+        assert!(!third.snapshot().tool_switches.commands);
+        // A mode of thinking the model of this run does not propose reads "off" but is not
+        // forgotten: the next write of the file keeps it.
+        let mut written = store::NewChatMemory::load(&file).expect("the file is there");
+        written.thinking = String::from("low");
+        written.save(&file).unwrap();
+        let fourth = Engine::start_with_memory(Config::default(), Some(file.clone()));
+        fourth.set_tool_switch("ask", true);
+        assert_eq!(store::NewChatMemory::load(&file).unwrap().thinking, "low");
+        // With no file the program starts as just installed.
+        let _ = std::fs::remove_file(&file);
+        let fresh = Engine::start_with_memory(Config::default(), Some(file.clone()));
+        assert_eq!(on(&fresh), ["tasks", "hand_out", "steps"]);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    // The lines of the drop-down as they stood before a fresh install turned most of them off:
+    // every tool of the program on but the tasks, and the badge of the tools off. Tests of one
+    // tool at a time start from this, and move the one line they are about.
+    fn the_older_lines(engine: &Engine) {
+        for part in ["commands", "files", "picture", "ask", "suggest", "summarise", "hand_out", "steps"] {
+            engine.set_tool_switch(part, true);
+        }
+        engine.set_tool_switch("tasks", false);
+        engine.set_code(false);
     }
 
     // One repository row of the side bar, with the chats that are in it.
@@ -17128,6 +17251,7 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        the_older_lines(&engine);
         let workdir = {
             let mut state = engine.state.lock().unwrap();
             state.start_chat();
@@ -17673,6 +17797,7 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        the_older_lines(&engine);
         // No chat is open, so the choice is kept for the chat that comes next.
         engine.set_search(true);
         assert!(engine.snapshot().search_enabled);
@@ -18331,6 +18456,7 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        the_older_lines(&engine);
         engine.state.lock().unwrap().start_chat();
         engine.set_code(true);
         for part in ["files", "tasks"] {
@@ -22779,6 +22905,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
+        engine.set_tool_switch("tasks", false);
         // The eight tools are proposed only while the line of the drop-down is on, and they
         // remain or fall together.
         let names = |on: bool| {

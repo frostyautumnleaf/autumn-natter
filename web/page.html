@@ -5986,21 +5986,24 @@ var TOOL_LINES = [
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
    'The model may look at an image of the chat. The image is read by the program and passed to the model; it is never shown in a window over the chat.'],
-  ['hand_out', 'Offer files',
-   'The model may propose a file of the chat to you in a block with a button. The block only names the file: nothing is fetched, and only the working directory of the chat is opened, so a file outside it is not handed out at all. A click on the block opens the window that reads a file whole.'],
   ['ask', 'Ask questions',
    'The model may stop and ask you a question, with up to five answers to choose from, when it cannot continue without a word from you. An ordinary question is given up after the short wait in the Chatting settings; one the model marked as weighty waits until you answer.'],
   ['suggest', 'Suggest next steps',
    'The model may end an answer with up to three buttons, each one a next step the conversation may take. The buttons appear only once the answer has stopped, and only the newest propose remains: the buttons of an older answer go when you speak again. A press sends the text of that path as a message of your own, so the model is never left waiting for one.'],
-  ['steps', 'Show steps',
-   'The model may end an answer with a step by step list of the work, in a block of its own. The block shows the text of one step at a time, with one button per step under it and buttons for going back and going on. It appears only once the answer has stopped, and it is above the other blocks an answer ends with. The model gives as many steps as the work needs.'],
   ['infographics', 'Create infographics',
    'The model may make a video: a composition of a header and layers - words, tables, charts, shapes, pictures, films and sound - each layer owning a range of the timeline. Five tools write it, and a frame of the work in progress is drawn and shown to the model as an image, so it may mend what it built before any file is rendered. A subject may be keyed out of a green screen, with the numbers of the key measured from the picture. The work is in the infographics directory of the chat, with the still frames under it in a frames directory, and the video is written there too. Rendering takes about a minute for a minute of video, and the status line reports how far it has got.'],
-  ['tasks', 'Tasks suite',
-   'The model may keep a list of tasks for the working directory of the chat: create a task, view every task, view one task with its content, change the name, summary or content of a task, add to its content, complete a task, and cancel or delete a task only when you request it. Each task has a UUID index, and every tool of the suite names the task by that index. The list belongs to the working directory and not to the chat, so two chats of one repository share it, and it is kept in the tasks database of the program: nothing is written into the working directory. While this line is on, the model is set to view the tasks before it ends an answer, so that no task is left open without a word about it.'],
   ['summarise', 'Manually summarise',
    'The model may put the conversation of this chat into a handoff summary, when it requests it or when you ask it to. The program writes the summary where the conversation was cut, and the text it represents go back to the model no more: the work goes on in the space that is created. Nothing you have read is removed, and the files the model wrote remain where they were written. The line remains only while the handoff summary is chosen in the Chatting settings.',
-   'compaction']
+   'compaction'],
+  ['tasks', 'Track tasks',
+   'The model may keep a list of tasks for the working directory of the chat: create a task, view every task, view one task with its content, change the name, summary or content of a task, add to its content, complete a task, and cancel or delete a task only when you request it. Each task has a UUID index, and every tool of the suite names the task by that index. The list belongs to the working directory and not to the chat, so two chats of one repository share it, and it is kept in the tasks database of the program: nothing is written into the working directory. While this line is on, the model is set to view the tasks before it ends an answer, so that no task is left open without a word about it.',
+   '', 'offer'],
+  ['hand_out', 'Offer files',
+   'The model may propose a file of the chat to you in a block with a button. The block only names the file: nothing is fetched, and only the working directory of the chat is opened, so a file outside it is not handed out at all. A click on the block opens the window that reads a file whole.',
+   '', 'offer'],
+  ['steps', 'Offer step-by-step list',
+   'The model may end an answer with a step by step list of the work, in a block of its own. The block shows the text of one step at a time, with one button per step under it and buttons for going back and going on. It appears only once the answer has stopped, and it is above the other blocks an answer ends with. The model gives as many steps as the work needs.',
+   '', 'offer']
 ];
 
 // Whether the size of the context is created by a handoff summary. The line of the drop-down
@@ -6062,6 +6065,8 @@ function fillToolMenu(s) {
   var lines = shownToolLines(s);
   for (var n = 0; n < lines.length; n++) {
     var one = lines[n];
+    // The lines that offer or track something are a section of their own at the foot of the menu.
+    if (one[4] === 'offer' && (n === 0 || lines[n - 1][4] !== 'offer')) { menu.appendChild(make('div', 'sep')); }
     menu.appendChild(toolLine(one[0], one[1], one[2] + (s.code ? ''
       : ' The badge of the tools is off, so no tool is proposed at all.'),
       held[one[0]] !== false));
