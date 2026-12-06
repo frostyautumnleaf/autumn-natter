@@ -388,6 +388,12 @@ fn request_for<'a>(base_url: &str, body: &'a Value) -> std::borrow::Cow<'a, Valu
     }
 }
 
+// Whether a Strata server takes a video, from its `/health`: it says `video` when it has a picture reader, and reads the video as groups of two
+// frames or as pictures, whichever the reader can. A Strata that says nothing is one that drops a video part without a word, so it is sent none.
+fn strata_takes_video(health: &Value) -> bool {
+    health["video"] == true
+}
+
 // The running llama-server process.
 pub struct Server {
     child: Child,
@@ -494,6 +500,7 @@ impl Server {
                         server.ctx_total = context;
                     }
                     server.splits_tools = health["chat_template_tools_override"] == true;
+                    server.video = strata_takes_video(&health);
                     keep_strata_fields(Some((server.url.clone(), ask.settings.request.clone())));
                     return Ok(server);
                 }
@@ -3683,5 +3690,13 @@ mod tests {
         );
         assert!(!args.iter().any(|a| a == "--spec-draft-model"));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn strata_is_sent_a_video_only_when_its_health_says_it_takes_one() {
+        assert!(strata_takes_video(&json!({ "service": "strata", "images": true, "video": true })));
+        assert!(!strata_takes_video(&json!({ "service": "strata", "images": true, "video": false })));
+        // an older Strata has no such key and drops a video part without a word
+        assert!(!strata_takes_video(&json!({ "service": "strata", "images": true })));
     }
 }

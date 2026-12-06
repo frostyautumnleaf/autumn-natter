@@ -3875,7 +3875,7 @@ impl State {
         let why = if !self.pictures_can_go_in(chat) {
             "vision is off for this model, or no projector file (mmproj) is beside it"
         } else if self.model_of(chat).is_some_and(|model| self.settings_for(&model).engine == engines::STRATA) {
-            "Strata reads pictures but not video yet"
+            "this Strata is older than its video input and drops a video without a word: update it"
         } else if !self.video_input {
             "the projector of this model does not read video"
         } else {
