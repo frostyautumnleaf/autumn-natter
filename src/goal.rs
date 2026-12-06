@@ -24,6 +24,7 @@ pub const COMMAND_WORDS: &str = "Pursue a goal through the planning, work and ch
 pub const CRITERIA_NAME: &str = "set_goal_criteria";
 pub const COMPLETE_NAME: &str = "complete_goal";
 pub const PAUSE_NAME: &str = "pause_goal";
+pub const UPDATE_NAME: &str = "update_goal_criterion";
 
 // The instruction of a goal, in the system message at the top of the conversation. It is the
 // same text from the start of the goal to long after it closed: the server keeps its work on a
@@ -35,12 +36,13 @@ pub fn system_prompt(goal: &str) -> String {
          \n\
          Work to the user's actual request and constraints. Before changing anything, call {criteria_tool} to register concise, task-appropriate acceptance criteria and a measurable finish line. Scale the criteria and method to the task: a simple creative task may need only one criterion and an editorial review; do not invent code tests or unnecessary steps. For a nontrivial technical task, inspect the current state, make an ordered plan, implement the needed changes, run relevant checks, inspect their results and the final changes, then repair and rerun failures until every criterion passes. Research goals need sourced, current evidence when available. Use available tools when they materially help, and never say a check passed unless its result supports that claim.\n\
          \n\
-         Preserve every registered criterion and progress in handoff summaries. Add new criteria when the user's clarification adds requirements; never remove or weaken one already registered. If the user explicitly replaces the objective, they can start a new one with /goal. If a tool fails, diagnose it and try a sound alternative. Do not abandon unfinished criteria or call the goal complete because the context is short, a step limit was reached, or work is difficult. If a required decision, permission, or fact is unavailable and you cannot make safe progress without it, use the pause tool with one specific question; otherwise keep working.\n\
+         Preserve every registered criterion and progress in handoff summaries. Add new criteria when the user's clarification adds requirements; never remove or weaken one already registered on your own. A registered criterion can be changed or removed only with {update_tool}, and only when the user, in a message of their own sent after the criteria were last changed, asked for that change or allowed it; the program refuses the call unless it finds their words. A criterion being hard, failing, or out of reach is never a reason: pause with {pause_tool} and ask the user instead. If the user explicitly replaces the objective, they can start a new one with /goal. If a tool fails, diagnose it and try a sound alternative. Do not abandon unfinished criteria or call the goal complete because the context is short, a step limit was reached, or work is difficult. If a required decision, permission, or fact is unavailable and you cannot make safe progress without it, use the pause tool with one specific question; otherwise keep working.\n\
          \n\
          Call the completion tool only after every registered criterion is met. Send a concise result and one check for every registered criterion, naming each by its number from the list the criteria call returned; the goal text does not need repeating. The evidence of a check must describe an actual observable check or result. A failed or unverified criterion means the goal is still active; continue the work instead. If the report is refused, the reply says what to fix: fix that and call again. Once completion is accepted, give the user a concise final report.",
         criteria_tool = CRITERIA_NAME,
         complete_tool = COMPLETE_NAME,
         pause_tool = PAUSE_NAME,
+        update_tool = UPDATE_NAME,
     )
 }
 
@@ -123,6 +125,25 @@ pub fn definitions() -> Vec<Value> {
                         }
                     },
                     "required": ["summary", "checks"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": UPDATE_NAME,
+                "description": tools::with_rule(String::from(
+                    "Change or remove ONE registered acceptance criterion, ONLY because the user asked for exactly that or allowed it, in a message they wrote in this chat after the criteria were last changed. The program checks `user_words` against the user's messages and refuses the call if it does not find them. NEVER use this tool on your own initiative or to make the goal easier: a criterion that is hard, failing, impossible, slow, or beyond your tools or context is not a reason. If you think a criterion is wrong, call pause_goal and ask the user, wait for their reply, and only then use this tool with their reply quoted. To add a criterion, use set_goal_criteria instead.",
+                )),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": { "type": "string", "enum": ["replace", "remove"], "description": "replace: reword the criterion. remove: delete it." },
+                        "criterion": { "type": "integer", "description": "The number of the criterion, as listed when the criteria were registered." },
+                        "new_text": { "type": "string", "description": "For replace: the new wording of the criterion." },
+                        "user_words": { "type": "string", "description": "The user's own words, copied exactly from their message, asking for or allowing this change. Not a paraphrase and not your own words." }
+                    },
+                    "required": ["action", "criterion", "user_words"]
                 }
             }
         }),
@@ -273,6 +294,19 @@ pub fn shown(name: &str, raw: &str) -> String {
             lines.retain(|one| !one.trim().is_empty());
             lines.join("\n")
         }
+        UPDATE_NAME => {
+            let number = value
+                .get("criterion")
+                .and_then(named_by_number)
+                .map(|one| one.to_string())
+                .unwrap_or_default();
+            let first = if text("action") == "remove" {
+                format!("Remove criterion {number}")
+            } else {
+                format!("Replace criterion {number}: {}", text("new_text"))
+            };
+            format!("{first}\nUser said: \u{201c}{}\u{201d}", text("user_words"))
+        }
         PAUSE_NAME => [text("question"), text("reason")]
             .into_iter()
             .filter(|one| !one.is_empty())
@@ -331,6 +365,75 @@ pub fn set_criteria(
         criteria.push(String::from(text));
     }
     Ok(criteria)
+}
+
+// Change or remove one criterion, with nothing checked but the call itself. Used to apply a change that
+// was accepted, and to read it again after a handoff summary.
+pub fn apply_change(raw: &str, criteria: &[String]) -> Result<(Vec<String>, String), String> {
+    let parsed =
+        tools::extract_object(raw).and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let Some(value) = parsed else {
+        return Err(String::from("The change was not valid JSON."));
+    };
+    let action = value.get("action").and_then(Value::as_str).unwrap_or_default().trim();
+    let Some(number) = value.get("criterion").and_then(named_by_number) else {
+        return Err(format!("Name the criterion by its number. The criteria are:\n{}", numbered(criteria)));
+    };
+    if !(1..=criteria.len()).contains(&number) {
+        return Err(format!("There is no criterion {number}. The criteria are:\n{}", numbered(criteria)));
+    }
+    let at = number - 1;
+    let mut changed = criteria.to_vec();
+    let said = match action {
+        "remove" => {
+            if criteria.len() == 1 {
+                return Err(String::from("That is the only criterion; a goal needs at least one. Replace it instead."));
+            }
+            let gone = changed.remove(at);
+            format!("Removed criterion {number}: {gone}")
+        }
+        "replace" => {
+            let text = value.get("new_text").and_then(Value::as_str).unwrap_or_default().trim();
+            if text.is_empty() || text.chars().count() > 500 {
+                return Err(String::from("For replace, `new_text` must be the new wording, under 500 characters."));
+            }
+            if changed.iter().enumerate().any(|(other, one)| other != at && plain(one) == plain(text)) {
+                return Err(String::from("Another criterion already says that."));
+            }
+            let was = std::mem::replace(&mut changed[at], String::from(text));
+            format!("Criterion {number} was: {was}\nCriterion {number} is now: {text}")
+        }
+        _ => return Err(String::from("`action` must be \"replace\" or \"remove\".")),
+    };
+    Ok((changed, said))
+}
+
+// A change of a criterion the user asked for. `user_messages` are the messages the user wrote after the
+// criteria were last changed, and nothing else: the call is refused unless the words it quotes as
+// theirs are in one of them.
+pub fn change_criteria(
+    raw: &str,
+    criteria: &[String],
+    user_messages: &[String],
+) -> Result<(Vec<String>, String), String> {
+    let parsed =
+        tools::extract_object(raw).and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    let quoted = parsed
+        .as_ref()
+        .and_then(|value| value.get("user_words"))
+        .and_then(Value::as_str)
+        .map(plain)
+        .unwrap_or_default();
+    let refusal = || {
+        String::from("REFUSED. Registered criteria may only be changed when the user asked for it or allowed it. The program did not find the words you quoted in any message the user sent after the criteria were last changed, so nothing changed and the goal is as it was. Do not change a criterion on your own, and do not try again with other words of your own. If a criterion cannot be met or seems wrong, call pause_goal and ask the user; only if they then say to change it, call this tool again quoting their reply exactly.")
+    };
+    if quoted.chars().count() < 12 {
+        return Err(refusal());
+    }
+    if !user_messages.iter().any(|message| plain(message).contains(&quoted)) {
+        return Err(refusal());
+    }
+    apply_change(raw, criteria)
 }
 
 // What the model is told once criteria are registered.
@@ -531,6 +634,33 @@ mod tests {
         assert_eq!(again[0], "Story is under 500 words", "a criterion keeps the words it was registered with");
         assert!(set_criteria(r#"{"criteria":[]}"#, "g", &first).is_err());
         assert!(registered_words(&again).contains("3. Has a title"));
+    }
+
+    #[test]
+    fn a_criterion_changes_only_on_words_the_user_wrote() {
+        let criteria = vec![String::from("Tests pass"), String::from("Docs are updated"), String::from("Looks good")];
+        let said = vec![String::from("Please drop the docs criterion, I will write them myself.")];
+        let remove = r#"{"action":"remove","criterion":2,"user_words":"drop the docs criterion"}"#;
+        let (left, told) = change_criteria(remove, &criteria, &said).expect("the user asked for it");
+        assert_eq!(left, ["Tests pass", "Looks good"]);
+        assert!(told.contains("Removed criterion 2"));
+        let replace = r#"{"action":"replace","criterion":"1","new_text":"Unit tests pass","user_words":"Please drop the docs criterion, I will write them myself"}"#;
+        assert_eq!(change_criteria(replace, &criteria, &said).unwrap().0[0], "Unit tests pass");
+        // Words the user never wrote, words of the model, a paraphrase, nothing, and too little.
+        for words in ["make the goal easier", "remove the criterion because it is hard", "", "ok", "docs"] {
+            let call = format!(r#"{{"action":"remove","criterion":2,"user_words":"{words}"}}"#);
+            let refused = change_criteria(&call, &criteria, &said).unwrap_err();
+            assert!(refused.starts_with("REFUSED"), "{words}: {refused}");
+        }
+        assert!(change_criteria(remove, &criteria, &[]).is_err(), "no message of the user at all");
+        assert!(change_criteria("not json", &criteria, &said).is_err());
+        // Even with the user's words, the call itself has to be sound.
+        let bad = r#"{"action":"remove","criterion":9,"user_words":"drop the docs criterion"}"#;
+        assert!(change_criteria(bad, &criteria, &said).unwrap_err().contains("There is no criterion 9"));
+        let lone = vec![String::from("Only one")];
+        let last = r#"{"action":"remove","criterion":1,"user_words":"drop the docs criterion"}"#;
+        assert!(change_criteria(last, &lone, &said).is_err());
+        assert!(shown(UPDATE_NAME, replace).contains("User said:"));
     }
 
     #[test]

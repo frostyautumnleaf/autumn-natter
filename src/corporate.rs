@@ -146,6 +146,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
         goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
+        goal::UPDATE_NAME => ["Changing a goal criterion", "Changed a goal criterion", "Changing goal criteria", "Changed goal criteria"],
         goal::COMPLETE_NAME => ["Checking goal completion", "Verified goal completion", "Checking goal completion", "Verified goal completion"],
         goal::PAUSE_NAME => ["Waiting for user input", "Paused for user input", "Waiting for user input", "Paused for user input"],
         askuser::NAME => ["Asking you a question", "Asked you a question", "Asking you questions", "Asked you questions"],

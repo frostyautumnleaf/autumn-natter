@@ -495,6 +495,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             String::new(),
         ),
+        crate::goal::UPDATE_NAME => (
+            crate::goal::shown(crate::goal::UPDATE_NAME, raw),
+            String::new(),
+            String::new(),
+        ),
         crate::goal::PAUSE_NAME => (
             crate::goal::shown(crate::goal::PAUSE_NAME, raw),
             String::new(),
@@ -1078,21 +1083,34 @@ fn goal_in_prompt(chat: &Chat) -> Option<String> {
         .then(|| closed.clone())
 }
 
-// The criteria of the active goal that were registered before the summary at `cut`, which no
-// later call in the conversation says again.
+// The criteria of the active goal as they stood at the summary at `cut`: every call that registered
+// or changed them before it, played again in order. Calls made after the summary are sent as they are.
 fn criteria_behind(chat: &Chat, cut: usize) -> Option<Vec<String>> {
     chat.meta.goal.as_ref()?;
-    let registered = |message: &Message| {
-        message.tool_name == crate::goal::CRITERIA_NAME && !message.failed
-    };
-    let before = chat.messages.iter().take(cut).rev().find(|message| registered(message));
-    let said = before.and_then(|message| {
-        let call: Value = serde_json::from_str(&message.tool_args).ok()?;
-        serde_json::from_value::<Vec<String>>(call["criteria"].clone()).ok()
+    let mut held: Vec<String> = Vec::new();
+    let mut any = false;
+    for message in chat.messages.iter().take(cut).filter(|one| !one.failed) {
+        match message.tool_name.as_str() {
+            crate::goal::CRITERIA_NAME => {
+                if let Ok(next) = crate::goal::set_criteria(&message.tool_args, "", &held) {
+                    held = next;
+                    any = true;
+                }
+            }
+            crate::goal::UPDATE_NAME => {
+                if let Ok((next, _)) = crate::goal::apply_change(&message.tool_args, &held) {
+                    held = next;
+                }
+            }
+            _ => {}
+        }
+    }
+    let later = chat.messages.iter().skip(cut).any(|message| {
+        matches!(message.tool_name.as_str(), crate::goal::CRITERIA_NAME | crate::goal::UPDATE_NAME)
+            && !message.failed
     });
-    // Calls made after the summary are sent as they are.
-    let later = chat.messages.iter().skip(cut).any(registered);
-    said.or_else(|| (!later).then(|| chat.meta.goal_criteria.clone()))
+    (any.then_some(held))
+        .or_else(|| (!later).then(|| chat.meta.goal_criteria.clone()))
         .filter(|criteria| !criteria.is_empty())
 }
 
@@ -13543,7 +13561,13 @@ fn run_turn(
                     && guard.chat_of(chat).is_some_and(|one| {
                         one.meta.goal.is_some() && one.meta.goal_criteria.is_empty()
                     });
-                let note = if goal_unplanned {
+                let nothing_to_change = call.name == crate::goal::UPDATE_NAME
+                    && guard.chat_of(chat).is_some_and(|one| {
+                        one.meta.goal.is_some() && one.meta.goal_criteria.is_empty()
+                    });
+                let note = if nothing_to_change {
+                    String::from("No acceptance criteria are registered, so there is none to change. Register them with set_goal_criteria.")
+                } else if goal_unplanned {
                     String::from("Register task-appropriate acceptance criteria with set_goal_criteria before reporting completion. The goal remains active.")
                 } else if criteria_missing {
                     String::from("Before using this action, register concise acceptance criteria with set_goal_criteria. Nothing ran.")
@@ -13674,7 +13698,10 @@ fn group_of(name: &str) -> Option<&'static str> {
     match name {
         name if crate::agentic::is_browser(name) => Some("browser_use"),
         crate::agentic::COMPUTER_NAME => Some("computer_use"),
-        crate::goal::CRITERIA_NAME | crate::goal::COMPLETE_NAME | crate::goal::PAUSE_NAME => {
+        crate::goal::CRITERIA_NAME
+        | crate::goal::COMPLETE_NAME
+        | crate::goal::PAUSE_NAME
+        | crate::goal::UPDATE_NAME => {
             Some("goal")
         }
         tools::TOOL_NAME => Some("commands"),
@@ -13730,13 +13757,17 @@ fn tool_allowed(state: &Arc<Mutex<State>>, name: &str) -> bool {
 fn tool_allowed_in(state: &Arc<Mutex<State>>, chat: &str, name: &str) -> bool {
     if matches!(
         name,
-        crate::goal::CRITERIA_NAME | crate::goal::COMPLETE_NAME | crate::goal::PAUSE_NAME
+        crate::goal::CRITERIA_NAME
+            | crate::goal::COMPLETE_NAME
+            | crate::goal::PAUSE_NAME
+            | crate::goal::UPDATE_NAME
     ) {
         let Ok(guard) = state.lock() else { return false };
         return guard.chat_of(chat).is_some_and(|one| {
             one.meta.goal.is_some()
                 && !one.meta.goal_paused
-                && (name != crate::goal::COMPLETE_NAME || !one.meta.goal_criteria.is_empty())
+                && (!matches!(name, crate::goal::COMPLETE_NAME | crate::goal::UPDATE_NAME)
+                    || !one.meta.goal_criteria.is_empty())
         });
     }
     // The search of the sources is on the badge of retrieval and not behind the badge of the
@@ -14282,6 +14313,7 @@ fn run_program_tool(
         planning::ASK_NAME => "Asking about the plan",
         planning::END_NAME => "Letting the plan go",
         crate::goal::CRITERIA_NAME => "Registering acceptance criteria",
+        crate::goal::UPDATE_NAME => "Changing an acceptance criterion",
         crate::goal::COMPLETE_NAME => "Verifying goal completion",
         crate::goal::PAUSE_NAME => "Waiting for essential input",
         media::PROJECT_NAME => "Setting up a composition",
@@ -14424,6 +14456,54 @@ fn run_program_tool(
                 guard.persist_in(chat);
                 guard.touch();
                 (true, text)
+            }
+            Err(problem) => (false, problem),
+        };
+        let Ok(mut guard) = state.lock() else { return };
+        guard.finish_tool_in(chat, &message_id, &output, ok);
+        return;
+    }
+    if call.name == crate::goal::UPDATE_NAME {
+        // The words the user wrote after the criteria were last changed, and nothing the model wrote:
+        // the call is only accepted on a quotation found among them.
+        let (active, criteria, user_words) = state
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.chat_of(chat).map(|one| {
+                    let last = one.messages.iter().rposition(|message| {
+                        matches!(
+                            message.tool_name.as_str(),
+                            crate::goal::CRITERIA_NAME | crate::goal::UPDATE_NAME
+                        ) && !message.failed
+                            && message.id != message_id
+                    });
+                    let said: Vec<String> = one
+                        .messages
+                        .iter()
+                        .skip(last.map_or(0, |at| at + 1))
+                        .filter(|message| message.role == "You")
+                        .map(|message| message.body.clone())
+                        .collect();
+                    (one.meta.goal.clone(), one.meta.goal_criteria.clone(), said)
+                })
+            })
+            .unwrap_or_default();
+        let made = if active.is_some() {
+            crate::goal::change_criteria(&call.arguments, &criteria, &user_words)
+        } else {
+            Err(String::from("There is no active goal."))
+        };
+        let (ok, output) = match made {
+            Ok((changed, said)) => {
+                let Ok(mut guard) = state.lock() else { return };
+                if let Some(one) = guard.chat_of_mut(chat) {
+                    one.meta.goal_criteria = changed.clone();
+                    one.meta.updated = store::now_secs();
+                }
+                guard.persist_in(chat);
+                guard.touch();
+                (true, format!("{said}\nThe criteria are now:\n{}", crate::goal::numbered(&changed)))
             }
             Err(problem) => (false, problem),
         };
@@ -24398,5 +24478,54 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             // Both are worked through in one slot, so the head is not read twice.
             assert_eq!(sub_first["slot"], seen[0]["slot"], "{name}");
         }
+    }
+
+    #[test]
+    fn a_goal_criterion_changes_only_on_words_the_user_wrote_after_it_was_registered() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let (chat, workdir) = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            state.set_goal_in(&chat, Some(String::from("Ship the parser")), false);
+            state.push_message_in(&chat, "You", "Ship the parser and drop nothing, keep every check.", "", 0, false);
+            (chat, config::paths().data)
+        };
+        let run = |name: &str, arguments: &str| {
+            let call = ToolCall { id: String::from("g"), name: name.to_string(), arguments: arguments.to_string() };
+            run_program_tool(&call, "", 0, &engine.state, &workdir, &Arc::new(AtomicBool::new(false)), &chat);
+        };
+        let criteria = || engine.state.lock().unwrap().chat_of(&chat).unwrap().meta.goal_criteria.clone();
+        let last = || {
+            let state = engine.state.lock().unwrap();
+            let one = state.chat_of(&chat).unwrap().messages.last().unwrap().clone();
+            (one.failed, one.tool)
+        };
+        run(crate::goal::CRITERIA_NAME, r#"{"criteria":["The parser compiles","Docs are written"]}"#);
+        assert_eq!(criteria().len(), 2);
+        // The user said nothing since: even words they wrote BEFORE the registration do not count.
+        run(crate::goal::UPDATE_NAME, r#"{"action":"remove","criterion":2,"user_words":"drop nothing, keep every check"}"#);
+        assert!(last().0 && last().1.starts_with("REFUSED"), "{:?}", last());
+        assert_eq!(criteria().len(), 2);
+        // The model's own words are no help either.
+        engine.state.lock().unwrap().push_message_in(&chat, "You", "Please carry on.", "", 0, false);
+        run(crate::goal::UPDATE_NAME, r#"{"action":"remove","criterion":2,"user_words":"the docs criterion is too hard so remove it"}"#);
+        assert!(last().0 && criteria().len() == 2);
+        // The user asks, and the change is made on exactly their words.
+        engine.state.lock().unwrap().push_message_in(&chat, "You", "Actually, the docs criterion is not needed, remove it please.", "", 0, false);
+        run(crate::goal::UPDATE_NAME, r#"{"action":"remove","criterion":2,"user_words":"the docs criterion is not needed, remove it"}"#);
+        assert!(!last().0, "{:?}", last());
+        assert_eq!(criteria(), ["The parser compiles"]);
+        // That message is spent: it cannot be used again for another change.
+        run(crate::goal::CRITERIA_NAME, r#"{"criteria":["Benchmarks are run"]}"#);
+        run(crate::goal::UPDATE_NAME, r#"{"action":"remove","criterion":2,"user_words":"the docs criterion is not needed, remove it"}"#);
+        assert!(last().0, "{:?}", last());
+        assert_eq!(criteria().len(), 2);
+        // After a summary, the criteria are told as the calls left them.
+        let state = engine.state.lock().unwrap();
+        let held = criteria_behind(state.chat_of(&chat).unwrap(), state.chat_of(&chat).unwrap().messages.len());
+        assert_eq!(held.unwrap(), ["The parser compiles", "Benchmarks are run"]);
     }
 }
