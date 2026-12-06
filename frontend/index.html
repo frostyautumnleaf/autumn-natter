@@ -2642,15 +2642,25 @@ img.pic { animation: plate-in 180ms ease-out; }
  * A line of the menu that turns one item on or off, rather than being chosen from a set. A rule
  * keeps it apart from the lines one may choose, and the switch is at the end of the line. */
 .menu .sep { height: 1px; margin: 4px 6px; background: var(--line-strong); }
-.menu .chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 1px 2px 3px; }
-.menu button.chip { flex: 1 1 0; width: auto; justify-content: center; gap: 5px; padding: 5px 8px;
-  border: 1px solid var(--line); border-radius: 8px; font-size: 12px; white-space: nowrap; }
-.menu button.chip .svg { width: 13px; height: 13px; flex: 0 0 auto; }
-.menu button.chip.on { color: var(--ink); background: var(--accent-soft); border-color: var(--accent-line); }
-.menu button.chip .down { width: 11px; height: 11px; margin-left: 1px; opacity: .65; transition: transform .15s ease; }
-.menu button.chip.open .down { transform: rotate(180deg); }
-.menu .chips-label { flex: 0 0 100%; padding: 3px 6px 0; color: var(--dim); font-size: 10.5px; }
+.menu .menu-head { padding: 5px 8px 3px; color: var(--dim); font-size: 10.5px; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase; }
+.menu .menu-sub { display: flex; align-items: center; gap: 7px; padding: 6px 8px 2px;
+  color: var(--text-2); font-size: 12.5px; }
+.menu .menu-sub .svg { width: 13px; height: 13px; flex: 0 0 auto; }
+.menu .menu-group { padding-left: 14px; }
+.menu .menu-group .sep { margin-left: 0; }
 #codemenu { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+/* The menu of the tools is two columns side by side, as wide as the two of them want; where the window has not the room
+   for both they stand one over the other. */
+#codemenu.cols { display: grid; grid-template-columns: auto auto; align-items: start;
+  max-width: min(640px, calc(100vw - 24px), var(--menu-room, 10000px)); }
+#codemenu .menu-col { min-width: 0; padding: 0 2px; }
+#codemenu .menu-col + .menu-col { border-left: 1px solid var(--line-strong); padding-left: 4px; margin-left: 2px; }
+@media (max-width: 640px) {
+  #codemenu.cols { grid-template-columns: minmax(0, 1fr); }
+  #codemenu .menu-col + .menu-col { border-left: 0; border-top: 1px solid var(--line-strong);
+    margin: 4px 0 0; padding: 2px 2px 0; }
+}
 .menu .computer-target-label { padding: 4px 8px 2px; color: var(--text-2); font-size: 11px; }
 .menu .computer-target-note { padding: 2px 8px 5px; color: var(--text-2); font-size: 11px; }
 .menu .badge { display: flex; width: 100%; justify-content: flex-start; }
@@ -6266,38 +6276,46 @@ function fillToolMenu(s) {
   var menu = el.codemenu;
   if (!menu) { return; }
   menu.innerHTML = '';
+  menu.classList.add('cols');
   var held = s.tool_switches || {};
-  // The section that reaches beyond the tools of the program is one row of chips at the head of the menu: the
-  // web, the subchats that do a task apart, and the agents that drive a browser or the computer. The first two
-  // are switches; Agentic unfolds its own choices under the row when it is pressed.
-  var reach = make('div', 'chips');
-  reach.setAttribute('role', 'group');
-  reach.setAttribute('aria-label', 'Search and agents');
-  reach.appendChild(chipLine('Search',
-    'Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.',
-    !!s.search, function () { post('/api/search', { on: !s.search }); }, SEARCH_MARK));
-  reach.appendChild(chipLine('Subchats',
-    'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.',
-    !!held.subchats, function () { post('/api/tool_switch', { part: 'subchats', on: !held.subchats }); }, SUBCHATS_MARK));
-  var agentic = chipLine('Agentic',
-    'Browser use and Computer use for this chat. Press to show or hide their choices.',
-    !!(held.browser_use || held.computer_use), function () { agenticOpen = !agenticOpen; fillToolMenu(cur || s); }, AGENTIC_MARK);
-  agentic.classList.toggle('open', agenticOpen);
-  agentic.setAttribute('aria-expanded', agenticOpen ? 'true' : 'false');
-  agentic.appendChild(mark('M4 6.4 8 10.4 12 6.4', 'down'));
-  reach.appendChild(agentic);
-  menu.appendChild(reach);
-  if (agenticOpen) { appendAgenticChips(menu, s); }
-  menu.appendChild(make('div', 'sep'));
+  // The menu is two columns side by side, so the section that reaches beyond the tools of the program adds
+  // no height to it: the tools of the program on the left, as they always were, and on the right the web, the
+  // subchats that do a task apart, and the agents that drive a browser or the computer. Under a narrow window
+  // the columns stand one over the other.
+  var left = make('div', 'menu-col');
+  var head = make('div', 'menu-head');
+  head.textContent = 'Tools of the program';
+  left.appendChild(head);
   var lines = shownToolLines(s);
   for (var n = 0; n < lines.length; n++) {
     var one = lines[n];
-    // The lines that offer or track something are a section of their own at the foot of the menu.
-    if (one[4] === 'offer' && (n === 0 || lines[n - 1][4] !== 'offer')) { menu.appendChild(make('div', 'sep')); }
-    menu.appendChild(toolLine(one[0], one[1], one[2] + (s.code ? ''
+    // The lines that offer or track something are a section of their own at the foot of the column.
+    if (one[4] === 'offer' && (n === 0 || lines[n - 1][4] !== 'offer')) { left.appendChild(make('div', 'sep')); }
+    left.appendChild(toolLine(one[0], one[1], one[2] + (s.code ? ''
       : ' The badge of the tools is off, so no tool is proposed at all.'),
       held[one[0]] !== false));
   }
+  var right = make('div', 'menu-col');
+  var reach = make('div', 'menu-head');
+  reach.textContent = 'Search and agents';
+  right.appendChild(reach);
+  right.appendChild(switchLine('Search',
+    'Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.',
+    !!s.search, function () { post('/api/search', { on: !s.search }); }, SEARCH_MARK));
+  right.appendChild(switchLine('Subchats',
+    'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.',
+    !!held.subchats, function () { post('/api/tool_switch', { part: 'subchats', on: !held.subchats }); }, SUBCHATS_MARK));
+  var agents = make('div', 'menu-sub');
+  agents.appendChild(mark(AGENTIC_MARK));
+  var agentWord = make('span');
+  agentWord.textContent = 'Agentic';
+  agents.appendChild(agentWord);
+  right.appendChild(agents);
+  var group = make('div', 'menu-group');
+  appendAgenticLines(group, s);
+  right.appendChild(group);
+  menu.appendChild(left);
+  menu.appendChild(right);
 }
 
 function openToolMenu() {
@@ -6311,80 +6329,61 @@ function closeToolMenu() {
   if (el.codemenu) { el.codemenu.classList.add('hidden'); }
 }
 
-// One chip of the menu of the tools: a small switch that stands in a row with others, so the section of the
-// menu that reaches beyond the tools of the program is a row and not a column. With no `act` the chip
-// answers nothing of its own, and a click goes on to whoever listens for it.
-function chipLine(word, tip, on, act, icon) {
-  var chip = make('button', 'chip' + (on ? ' on' : ''));
-  chip.type = 'button';
-  chip.title = tip;
-  chip.setAttribute('aria-pressed', on ? 'true' : 'false');
-  if (icon) { chip.appendChild(mark(icon)); }
-  var text = make('span', 'word');
-  text.textContent = word;
-  chip.appendChild(text);
-  if (act) {
-    chip.addEventListener('click', function (event) {
-      event.stopPropagation();
-      act();
-    });
-  }
-  return chip;
-}
-
-// Whether the choices of Agentic are unfolded under the row of the section. They are folded until the chip
-// is pressed, so the menu is one row taller for the section and no more.
-var agenticOpen = false;
-
-// Browser use and Computer use as chips, and what follows from each while it is on, each kind in a row of its
-// own, put at the end of `menu`.
-function appendAgenticChips(menu, s) {
+// The lines of Browser use and Computer use, with what follows from each when it is on, put at the end
+// of `menu`. They are a group of the section of the menu of the tools that reaches beyond the tools
+// of the program, so the row under the composer holds no badge for them.
+function appendAgenticLines(menu, s) {
   var held = s.tool_switches || {};
-  var uses = make('div', 'chips');
-  uses.appendChild(chipLine('Browser use',
-    'Open public pages, read their text and links, click, type and scroll, manage tabs, and read or edit files in this chat\u2019s workspace.',
-    held.browser_use === true, function () { post('/api/tool_switch', { part: 'browser_use', on: !(held.browser_use === true) }); }));
-  if (s.computer_use_available !== false) {
-    uses.appendChild(chipLine('Computer use',
-      'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.',
-      held.computer_use === true, function () { post('/api/tool_switch', { part: 'computer_use', on: !(held.computer_use === true) }); }));
-  }
-  menu.appendChild(uses);
-  var more = make('div', 'chips');
+  menu.appendChild(toolLine('browser_use', 'Browser use',
+    'Open public pages, read their text and links, click, type and scroll, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
+  if (s.computer_use_available !== false) menu.appendChild(toolLine('computer_use', 'Computer use',
+    'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.', held.computer_use === true));
   if (held.browser_use === true) {
-    var panel = chipLine('Browser panel', 'Open the browser panel and follow the pages the model reads.', false, null);
-    panel.setAttribute('data-agentic-browser-open', '');
-    more.appendChild(panel);
+    var openBrowser = make('button', 'toggle browser-open-row');
+    openBrowser.type = 'button';
+    openBrowser.setAttribute('data-agentic-browser-open', '');
+    openBrowser.title = 'Open the browser panel and follow the pages the model reads.';
+    var browserWord = make('span', 'word');
+    browserWord.textContent = 'Open browser panel';
+    openBrowser.appendChild(browserWord);
+    menu.appendChild(openBrowser);
   }
   if (held.computer_use === true && s.computer_use_available !== false) {
-    more.appendChild(chipLine('Full resolution',
-      'On by default. Sends each screenshot as captured (for example 1920x1080) instead of scaled down to about 1008x560. The model sees more detail but the image costs more context; switch off for the smaller picture.',
-      held.full_resolution !== false, function () { post('/api/tool_switch', { part: 'full_resolution', on: !(held.full_resolution !== false) }); }));
-    more.appendChild(chipLine('Dangerous shortcuts',
-      'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.',
-      held.dangerous_shortcuts === true, function () { post('/api/tool_switch', { part: 'dangerous_shortcuts', on: !(held.dangerous_shortcuts === true) }); }));
+    menu.appendChild(toolLine('full_resolution', 'Full-resolution screenshots',
+      'On by default. Sends each screenshot as captured (for example 1920x1080) instead of scaled down to about 1008x560. The model sees more detail but the image costs more context; switch off for the smaller picture.', held.full_resolution !== false));
+    menu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
+      'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.', held.dangerous_shortcuts === true));
   }
-  if (more.children.length) { menu.appendChild(more); }
   if (s.computer_workspace_available === true) {
     var target = s.computer_target || 'desktop';
-    var where = make('div', 'chips');
-    where.setAttribute('role', 'group');
-    where.setAttribute('aria-label', 'Computer use target');
-    var label = make('div', 'chips-label');
+    menu.appendChild(make('div', 'sep'));
+    var group = make('div');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Computer use target');
+    var label = make('div', 'computer-target-label');
     label.textContent = 'Computer use target';
-    where.appendChild(label);
+    group.appendChild(label);
     [['desktop', 'Real desktop'], ['workspace', 'Private workspace']].forEach(function (option) {
       var selected = option[0] === target;
-      where.appendChild(chipLine(option[1], option[1], selected, function () {
+      var button = make('button', selected ? 'now' : '');
+      button.type = 'button';
+      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      button.appendChild(mark('M3.4 8.4 6.4 11.4 12.6 4.8', 'tick'));
+      var word = make('span', 'word');
+      word.textContent = option[1];
+      button.appendChild(word);
+      button.addEventListener('click', function (event) {
+        event.stopPropagation();
         if (!selected) { post('/api/computer_target', { target: option[0] }); }
-      }));
+      });
+      group.appendChild(button);
     });
     if (s.computer_cursor_shared === true) {
       var note = make('div', 'computer-target-note');
       note.textContent = 'Real desktop shares your cursor on Wayland.';
-      where.appendChild(note);
+      group.appendChild(note);
     }
-    menu.appendChild(where);
+    menu.appendChild(group);
   }
 }
 
