@@ -254,6 +254,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                         "name": a.name,
                         "mime": a.mime,
                         "image": a.image,
+                        "video": a.video,
                     })
                 })
                 .collect();

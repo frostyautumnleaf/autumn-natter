@@ -1755,6 +1755,8 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
  * An image is shown at the size it is: never stretched beyond it, and never shrunk below the
  * space the window has, for the point of the window is to see what the block was too small to
  * show. */
+.look-body video { display: block; max-width: 100%; max-height: 100%; margin: 0 auto;
+  background: #000; border-radius: var(--r-m); }
 .look-body img { display: block; max-width: 100%; height: auto; margin: 0 auto;
   background: var(--surface); border-radius: var(--r-m); }
 .look-body pre { margin: 0; color: var(--text); white-space: pre-wrap;
@@ -2526,6 +2528,12 @@ img.pic { animation: plate-in 180ms ease-out; }
  * A message of files and no text carries no line of its own, so the bubble keeps no space above
  * the blocks for text that was never written. */
 .body:empty { display: none; }
+.bubble .part.video { position: relative; }
+.bubble .part.video::after { content: ''; position: absolute; left: 50%; top: 60px;
+  width: 30px; height: 30px; margin: -15px 0 0 -15px; border-radius: 50%;
+  background: rgba(0, 0, 0, .55) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M6 4.6v6.8L11.6 8z' fill='%23fff'/%3E%3C/svg%3E") center / 18px no-repeat;
+  pointer-events: none; }
+.bubble .part.image video.pic { object-fit: cover; }
 .bubble .part.image .nm { display: block; width: 120px; text-align: center; color: var(--dim);
   font-size: 10.5px; line-height: 1.3; }
 /* A file with no image in it: a card with the marker of a file beside its name. */
@@ -9826,7 +9834,24 @@ function heldFromRecord(one) {
   var kind = fileKind(one.name, one.mime);
   return { name: freeName(one.name), mime: one.mime || '', kind: kind,
     data: one.data || '', text: one.text || '',
-    url: kind === 'image' ? (one.data || '') : '' };
+    url: kind === 'image' ? (one.data || '') : (kind === 'video' ? videoBlobUrl(one.data || '') : '') };
+}
+
+// The address a video can be played from, made from its data URL. A data URL of many megabytes is
+// no address to hand a player, which cannot seek in it, so the bytes are put in a blob. Nothing
+// returns for a video that was not kept.
+function videoBlobUrl(data) {
+  var at = data ? data.indexOf(',') : -1;
+  if (at < 0) { return ''; }
+  var type = data.slice(5, at).split(';')[0] || 'video/mp4';
+  try {
+    var raw = atob(data.slice(at + 1));
+    var bytes = new Uint8Array(raw.length);
+    for (var n = 0; n < raw.length; n++) { bytes[n] = raw.charCodeAt(n); }
+    return URL.createObjectURL(new Blob([bytes], { type: type }));
+  } catch (problem) {
+    return '';
+  }
 }
 
 // Write the text of an answer again where they are. The block of the answer is turned into a
@@ -10335,12 +10360,22 @@ function sentParts(m) {
     var one = m.attachments[n];
     var shown = {
       name: one.name,
-      kind: one.image ? 'image' : 'file',
-      what: one.image || !isDocumentName(one.name, one.mime) ? '' : 'Document',
+      kind: one.image ? 'image' : (one.video ? 'video' : 'file'),
+      what: one.image || one.video || !isDocumentName(one.name, one.mime) ? '' : 'Document',
       url: attPics[one.id] || ''
     };
     var block = partBlock(shown, undefined, lookOfSent(one, attPics));
     row.appendChild(block);
+    if (one.video && !attPics[one.id]) {
+      (function (id, block) {
+        attachmentWords(id).then(function (record) {
+          var url = record && record.data ? videoBlobUrl(String(record.data)) : '';
+          if (!url) { return; }
+          attPics[id] = url;
+          fillFilm(block, url);
+        }, function () {});
+      })(one.id, block);
+    }
     if (one.image && !attPics[one.id]) {
       (function (id, block) {
         attachmentWords(id).then(function (record) {
@@ -10358,6 +10393,24 @@ function sentParts(m) {
 // Set the bytes of an image into its block. The block remains first as a background of its own,
 // for the size of the image is not known until the bytes come; the background is therefore
 // turned into the image itself.
+function filmPlate(url) {
+  var film = make('video', 'pic');
+  film.muted = true;
+  film.preload = 'metadata';
+  film.setAttribute('playsinline', '');
+  film.src = url + '#t=0.1';
+  return film;
+}
+
+// Set the bytes of a video into its block, over the background the block began with.
+function fillFilm(block, url) {
+  var place = block.querySelector('.pic');
+  if (!place) { return null; }
+  var film = filmPlate(url);
+  block.replaceChild(film, place);
+  return film;
+}
+
 function fillPic(block, url, name) {
   var place = block.querySelector('.pic');
   if (!place) { return null; }
@@ -12134,11 +12187,14 @@ function briefWords(text) {
 // What was attached to a message, in a few words: the images are counted apart from the other
 // files, so a user who sees '2 images' knows at once what the message carried.
 function fileWords(files) {
-  var pictures = 0;
-  for (var n = 0; n < files.length; n++) { if (files[n].image) { pictures++; } }
-  var rest = files.length - pictures;
+  var pictures = 0, films = 0;
+  for (var n = 0; n < files.length; n++) {
+    if (files[n].image) { pictures++; } else if (files[n].video) { films++; }
+  }
+  var rest = files.length - pictures - films;
   var parts = [];
   if (pictures) { parts.push(pictures + (pictures === 1 ? ' picture' : ' pictures')); }
+  if (films) { parts.push(films + (films === 1 ? ' video' : ' videos')); }
   if (rest) { parts.push(rest + (rest === 1 ? ' file' : ' files')); }
   return parts.join(' and ');
 }
@@ -12364,6 +12420,10 @@ var TEXT_ENDINGS = 'txt md markdown mdx rst adoc asciidoc org tex bib rs py pyi 
 // most its base64 form may run to.
 var DOCUMENT_ENDINGS = 'pdf rtf';
 var GREATEST_DOCUMENT = 18 * 1024 * 1024;
+// A video goes to a model that can watch one as the bytes of the file, up to the most the program
+// sends. A bigger one remains on the message by its name only.
+var VIDEO_ENDINGS = 'mp4 webm mkv mov avi m4v mpg mpeg ogv 3gp';
+var GREATEST_VIDEO = 64 * 1024 * 1024;
 function isDocumentName(name, mime) {
   mime = (mime || '').toLowerCase();
   if (mime === 'application/pdf' || mime === 'application/rtf' || mime === 'text/rtf') {
@@ -12379,6 +12439,10 @@ function fileKind(name, mime) {
   var end = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   if (mime === 'image/svg+xml' || end === 'svg') { return 'text'; }
   if (mime.indexOf('image/') === 0) { return 'image'; }
+  if (mime.indexOf('video/') === 0
+      || ((!mime || mime === 'application/octet-stream') && VIDEO_ENDINGS.split(' ').indexOf(end) >= 0)) {
+    return 'video';
+  }
   if (TEXT_ENDINGS.split(' ').indexOf(end) >= 0) { return 'text'; }
   if (mime.indexOf('text/') === 0) { return 'text'; }
   if (mime === 'application/json' || mime === 'application/x-sh' ||
@@ -12422,6 +12486,17 @@ function holdFile(file) {
       drawParts();
     };
     reader.readAsDataURL(file);
+  } else if (kind === 'video') {
+    // The block shows the first picture of the video from the file itself, and the bytes are read
+    // for the message when they are not more than the program sends.
+    held.url = URL.createObjectURL(file);
+    if (file.size <= GREATEST_VIDEO) {
+      var film = new FileReader();
+      film.onload = function () { held.data = String(film.result); };
+      film.readAsDataURL(file);
+    } else {
+      held.big = true;
+    }
   } else if (kind === 'text') {
     var words = new FileReader();
     words.onload = function () { held.text = String(words.result); };
@@ -12457,14 +12532,14 @@ function addTaken(list) {
     if (heldFiles.length >= MOST_FILES) { break; }
     var one = list[n];
     if (!one || !one.name) { continue; }
-    var kind = one.kind === 'image' || one.kind === 'text' ? one.kind : 'file';
+    var kind = one.kind === 'image' || one.kind === 'text' || one.kind === 'video' ? one.kind : 'file';
     heldFiles.push({
       name: freeName(one.name),
       mime: one.mime || '',
       kind: kind,
       data: one.data || '',
       text: one.text || '',
-      url: kind === 'image' ? (one.data || '') : ''
+      url: kind === 'image' ? (one.data || '') : (kind === 'video' ? videoBlobUrl(one.data || '') : '')
     });
     took++;
   }
@@ -12576,6 +12651,14 @@ var LOOK_WORDS = 200000;
 
 // One image, at the size it is. The window is scrolled when the image is bigger than the space
 // it has.
+function showFilm(body, url) {
+  var film = make('video');
+  film.controls = true;
+  film.setAttribute('playsinline', '');
+  film.src = url;
+  body.appendChild(film);
+}
+
 function showPicture(body, url, name) {
   var pic = make('img');
   pic.src = url;
@@ -12909,7 +12992,7 @@ function renderViewerContent(one) {
   box.classList.remove('hidden');
   if (el.lookname) { el.lookname.textContent = one.name || 'A file of the chat'; }
   if (el.lookkind) {
-    el.lookkind.textContent = one.kind === 'image' ? 'Image' : (one.what || 'Text');
+    el.lookkind.textContent = one.kind === 'image' ? 'Image' : (one.kind === 'video' ? 'Video' : (one.what || 'Text'));
   }
   var body = el.lookbody;
   if (!body) { return; }
@@ -12929,6 +13012,23 @@ function renderViewerContent(one) {
           if (url) { showPicture(body, url, name); } else { sayNothing(body); }
         }, function () { if (renderTurn === lookTurn) { sayNothing(body); } });
       }(one.name));
+      return;
+    }
+    sayNothing(body);
+    return;
+  }
+  if (one.kind === 'video') {
+    if (one.url) { showFilm(body, one.url); return; }
+    if (one.id) {
+      noteWaiting(body);
+      (function (id) {
+        attachmentWords(id).then(function (record) {
+          if (renderTurn !== lookTurn) { return; }
+          var url = record && record.data ? videoBlobUrl(String(record.data)) : '';
+          body.innerHTML = '';
+          if (url) { attPics[id] = url; showFilm(body, url); } else { sayNothing(body); }
+        }, function () { if (renderTurn === lookTurn) { sayNothing(body); } });
+      }(one.id));
       return;
     }
     sayNothing(body);
@@ -13053,8 +13153,8 @@ function wireViewer() {
 // clicked.
 function lookOfHeld(one) {
   return function () {
-    openViewer({ name: one.name, kind: one.kind === 'image' ? 'image' : 'file',
-                 what: one.kind === 'image' || !isDocumentName(one.name, one.mime) ? '' : 'Document',
+    openViewer({ name: one.name, kind: one.kind === 'image' ? 'image' : (one.kind === 'video' ? 'video' : 'file'),
+                 what: one.kind === 'image' || one.kind === 'video' || !isDocumentName(one.name, one.mime) ? '' : 'Document',
                  url: one.url || '', words: one.text || '', file: one.file });
   };
 }
@@ -13063,8 +13163,8 @@ function lookOfHeld(one) {
 // the attachment when the window is opened, unless they were brought for the block already.
 function lookOfSent(one, pics) {
   return function () {
-    openViewer({ name: one.name, kind: one.image ? 'image' : 'file',
-                 what: one.image || !isDocumentName(one.name, one.mime) ? '' : 'Document',
+    openViewer({ name: one.name, kind: one.image ? 'image' : (one.video ? 'video' : 'file'),
+                 what: one.image || one.video || !isDocumentName(one.name, one.mime) ? '' : 'Document',
                  id: one.id, url: pics[one.id] || '' });
   };
 }
@@ -13106,14 +13206,18 @@ function putWordsInBox(one) {
 function partBlock(one, place, look) {
   // A block of an image and a block of a file are cut differently once they are under a sent
   // message, so each carries word of what it is.
-  var part = make('div', 'part ' + (one.kind === 'image' ? 'image' : 'file'));
+  var part = make('div', 'part ' + (one.kind === 'image' || one.kind === 'video' ? 'image' : 'file')
+    + (one.kind === 'video' ? ' video' : ''));
   part.title = one.name;
   if (one.kind === 'image' && one.url) {
     var pic = make('img', 'pic');
     pic.src = one.url;
     pic.alt = one.name;
     part.appendChild(pic);
-  } else if (one.kind === 'image') {
+  } else if (one.kind === 'video' && one.url) {
+    part.appendChild(filmPlate(one.url));
+    if (one.big) { part.title = one.name + ' - too big to send: only its name goes to the model'; }
+  } else if (one.kind === 'image' || one.kind === 'video') {
     part.appendChild(make('span', 'pic'));
   } else {
     var mark = make('span', 'mark');
@@ -13147,7 +13251,7 @@ function partBlock(one, place, look) {
   // same window. A file over the chat composer has another work, for a click on it puts its
   // text in the box, so it is checked through its own eye instead.
   if (look) {
-    if (one.kind === 'image' || place === undefined) {
+    if (one.kind === 'image' || one.kind === 'video' || place === undefined) {
       part.classList.add('peek');
       part.title = (one.name || '') + ' - click to look at it';
       part.setAttribute('role', 'button');

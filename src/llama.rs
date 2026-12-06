@@ -405,6 +405,9 @@ pub struct Server {
     pub splits_tools: bool,
     // The seed of the evaluation chat this run was started for, or nothing for an ordinary run.
     pub evaluation: Option<i64>,
+    // True when the server said it takes video: the projector reads it, which `/props` names
+    // under `modalities`. Strata reads pictures only, so a run of it is never one.
+    pub video: bool,
 }
 
 impl Server {
@@ -467,6 +470,7 @@ impl Server {
             strata: true,
             splits_tools: false,
             evaluation: None,
+            video: false,
         };
         // Strata prepares a model before its first run, which can take far longer than a load.
         let deadline = Instant::now() + Duration::from_secs(3600);
@@ -638,6 +642,7 @@ impl Server {
                 strata: false,
                 splits_tools: true,
                 evaluation: settings.evaluation,
+                video: false,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {
                 Ok(props) => {
@@ -650,6 +655,7 @@ impl Server {
                             server.ctx_total = n;
                         }
                     }
+                    server.video = props["modalities"]["video"] == true;
                     return Ok(server);
                 }
                 Err(problem) => {

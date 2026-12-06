@@ -1172,7 +1172,12 @@ fn take_one(place: &str) -> Option<Value> {
     let mut words = String::new();
     // Only an image and a text file are worth opening. The rest goes to the model by its name,
     // for nothing else of it would mean anything.
-    if kind != "file" {
+    if kind == "video" {
+        // A video is read up to the most the program sends, and is by its name only beyond it.
+        if let Some(bytes) = read_up_to(Path::new(place), attach::MAX_VIDEO_BYTES) {
+            data = format!("data:{mime};base64,{}", STANDARD.encode(&bytes));
+        }
+    } else if kind != "file" {
         if let Some(bytes) = read_small(Path::new(place)) {
             if kind == "image" {
                 // An image is sent whatever its size, for there is no ceiling on the size of a
@@ -1209,8 +1214,13 @@ fn take_one(place: &str) -> Option<Value> {
 // Nothing returns for a folder, for a place that is not there, or for a file too big to be
 // taken in.
 fn read_small(path: &Path) -> Option<Vec<u8>> {
+    read_up_to(path, MOST_FILE_BYTES)
+}
+
+// The bytes of a file, when it is a file and no bigger than the most given.
+fn read_up_to(path: &Path, most: u64) -> Option<Vec<u8>> {
     let size = std::fs::metadata(path).ok()?.len();
-    if size == 0 || size > MOST_FILE_BYTES {
+    if size == 0 || size > most {
         return None;
     }
     std::fs::read(path).ok()

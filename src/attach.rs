@@ -36,6 +36,11 @@ pub const MAX_ATTACHMENTS: usize = 16;
 // informed that it was cut.
 pub const MAX_TEXT_CHARS: usize = 200_000;
 
+// The most bytes of one video that go to the model. The bytes of a video travel in the request
+// and are kept in the record of the attachment, so a bigger video is on the message by its name
+// only, and the model is told that.
+pub const MAX_VIDEO_BYTES: u64 = 64 * 1024 * 1024;
+
 // The longest file name kept. A name longer than this is cut at the end.
 pub const MAX_NAME_CHARS: usize = 200;
 
@@ -58,6 +63,12 @@ pub const CLOSED_NOTE: &str =
 // Endings that mean an image the vision projector can read.
 const IMAGE_ENDINGS: [&str; 8] = [
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "tif", "tiff",
+];
+
+// Endings that mean a video a video-capable model can watch: the projector hands the file to ffmpeg,
+// which reads all of these.
+const VIDEO_ENDINGS: [&str; 10] = [
+    "mp4", "webm", "mkv", "mov", "avi", "m4v", "mpg", "mpeg", "ogv", "3gp",
 ];
 
 // Endings that mean a text file. The model reads these as they are, so they go out among the
@@ -198,6 +209,21 @@ pub fn is_image(mime: &str, name: &str) -> bool {
     }
 }
 
+// True when the attachment is a video. The type the page gave is believed when it says video; with
+// no type, or the type of a stream of bytes, the ending of the name decides.
+pub fn is_video(mime: &str, name: &str) -> bool {
+    if mime.starts_with("video/") {
+        return true;
+    }
+    if !mime.is_empty() && mime != "application/octet-stream" {
+        return false;
+    }
+    match ending(name) {
+        Some(end) => VIDEO_ENDINGS.contains(&end.as_str()),
+        None => false,
+    }
+}
+
 // True when the attachment is a text file.
 pub fn is_text(mime: &str, name: &str) -> bool {
     if mime.contains("svg") {
@@ -227,6 +253,8 @@ pub fn is_text(mime: &str, name: &str) -> bool {
 pub fn kind_of(name: &str, mime: &str) -> &'static str {
     if is_image(mime, name) {
         "image"
+    } else if is_video(mime, name) {
+        "video"
     } else if is_text(mime, name) {
         "text"
     } else {
@@ -246,6 +274,15 @@ pub fn mime_of(name: &str) -> &'static str {
         Some("bmp") => "image/bmp",
         Some("tif") | Some("tiff") => "image/tiff",
         Some("svg") => "image/svg+xml",
+        Some("mp4") => "video/mp4",
+        Some("webm") => "video/webm",
+        Some("mkv") => "video/x-matroska",
+        Some("mov") => "video/quicktime",
+        Some("avi") => "video/x-msvideo",
+        Some("m4v") => "video/x-m4v",
+        Some("mpg") | Some("mpeg") => "video/mpeg",
+        Some("ogv") => "video/ogg",
+        Some("3gp") => "video/3gpp",
         Some("pdf") => "application/pdf",
         Some("rtf") => "application/rtf",
         Some("doc") => "application/msword",
@@ -387,6 +424,7 @@ pub fn save_at(place: &Path, files: &[Incoming]) -> Vec<store::Attachment> {
             name: file.name.clone(),
             mime: file.mime.clone(),
             image: is_image(&file.mime, &file.name),
+            video: is_video(&file.mime, &file.name),
         });
     }
     out
@@ -461,6 +499,20 @@ fn record_path(place: &Path, id: &str) -> PathBuf {
 // names its number and its file. The images are therefore in the order of the list, and each
 // can be named by its number.
 pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], vision_on: bool) -> Value {
+    content_with(place, body, attachments, vision_on, false)
+}
+
+// The same, for a model that may also be given videos as videos: a video follows its line of text
+// as a part of the type `video_url`, which a server with a projector that reads video takes, and
+// the model watches. `video_on` is false for a model or an engine that cannot, and the video is
+// then named in the list and no more, so the model never claims to have watched it.
+pub fn content_with(
+    place: &Path,
+    body: &str,
+    attachments: &[store::Attachment],
+    vision_on: bool,
+    video_on: bool,
+) -> Value {
     if attachments.is_empty() {
         return json!(body);
     }
@@ -475,7 +527,7 @@ pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], v
     let mut carries: Vec<bool> = Vec::with_capacity(attachments.len());
     let mut told: Vec<Option<&'static str>> = Vec::with_capacity(attachments.len());
     for (number, one) in attachments.iter().enumerate() {
-        if is_image(&one.mime, &one.name) {
+        if is_image(&one.mime, &one.name) || is_video(&one.mime, &one.name) {
             carries.push(false);
             told.push(None);
             continue;
@@ -507,8 +559,16 @@ pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], v
         attachments.len()
     ));
     let mut picture_of = 0usize;
+    let mut film_of = 0usize;
     for (number, one) in attachments.iter().enumerate() {
-        let kind = if is_image(&one.mime, &one.name) {
+        let kind = if is_video(&one.mime, &one.name) {
+            if video_on {
+                film_of += 1;
+                format!("a video, video number {}", film_of)
+            } else {
+                String::from("a video, which this model cannot watch here, so only its name is sent to the model")
+            }
+        } else if is_image(&one.mime, &one.name) {
             if !vision_on {
                 String::from("an image, which this model cannot see, because vision is off")
             } else {
@@ -532,8 +592,41 @@ pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], v
     parts.push(json!({ "type": "text", "text": lead }));
 
     let mut picture_of = 0usize;
+    let mut film_of = 0usize;
     for (number, one) in attachments.iter().enumerate() {
-        if is_image(&one.mime, &one.name) {
+        if is_video(&one.mime, &one.name) {
+            if !video_on {
+                continue;
+            }
+            film_of += 1;
+            let data = kept[number].as_ref().map(|made| made.data.clone()).unwrap_or_default();
+            if data.is_empty() {
+                parts.push(json!({
+                    "type": "text",
+                    "text": format!(
+                        "Video number {}, attachment {} named {}, could not be shown: its bytes are not kept (a video of more than {} MB is kept by its name only), so it was not watched.",
+                        film_of,
+                        number + 1,
+                        one.name,
+                        MAX_VIDEO_BYTES / (1024 * 1024)
+                    ),
+                }));
+                continue;
+            }
+            parts.push(json!({
+                "type": "text",
+                "text": format!(
+                    "Here is video number {}, attachment {} named {}:",
+                    film_of,
+                    number + 1,
+                    one.name
+                ),
+            }));
+            parts.push(json!({
+                "type": "video_url",
+                "video_url": { "url": video_data_url(&data, &one.mime, &one.name) },
+            }));
+        } else if is_image(&one.mime, &one.name) {
             if !vision_on {
                 continue;
             }
@@ -581,6 +674,21 @@ pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], v
         }
     }
     Value::Array(parts)
+}
+
+// The address of a video as the server takes it: a data URL whose type says video. The page names
+// the type of the file it read, and a file with no type, or the type of a stream of bytes, would be
+// refused by the server for it, so the type is put right from the ending of the name.
+fn video_data_url(data: &str, mime: &str, name: &str) -> String {
+    if data.starts_with("data:video/") {
+        return data.to_string();
+    }
+    let Some(at) = data.find(";base64,") else {
+        return data.to_string();
+    };
+    let kind = if mime.starts_with("video/") { mime } else { mime_of(name) };
+    let kind = if kind.starts_with("video/") { kind } else { "video/mp4" };
+    format!("data:{kind}{}", &data[at..])
 }
 
 // The text of a tool result, with the images attached to the same message after it. A tool
@@ -975,5 +1083,76 @@ mod tests {
         // A type of its own outranks the ending, for the computer that handed the file over
         // knows better than a name.
         assert_eq!(kind_of("copy", "image/png"), "image");
+    }
+
+    // A video is known from its type, or from its ending when the type reports nothing, and is
+    // never taken for an image or a file of words.
+    #[test]
+    fn a_video_is_known_from_its_kind_or_its_ending() {
+        assert!(is_video("video/webm", "clip"));
+        assert!(is_video("", "clip.MP4"));
+        assert!(is_video("application/octet-stream", "holiday.mkv"));
+        assert!(!is_video("image/gif", "loop.gif"));
+        assert!(!is_video("text/plain", "clip.mp4"));
+        assert!(!is_video("", "notes.txt"));
+        assert_eq!(kind_of("video.webm", mime_of("video.webm")), "video");
+        assert_eq!(mime_of("video.webm"), "video/webm");
+        assert!(!is_image("video/webm", "video.webm"));
+        assert!(!is_text("video/webm", "video.webm"));
+    }
+
+    // A video goes to a model that can watch one as a `video_url` part with its own line of text
+    // before it, numbered apart from the images, and to a model that cannot as its name alone with
+    // a plain statement that it was not watched.
+    #[test]
+    fn a_video_is_sent_as_a_video_to_a_model_that_can_watch_and_by_name_to_the_rest() {
+        let place = test_shelf();
+        let files = vec![
+            incoming("first.png", "image/png", "data:image/png;base64,AAA=", ""),
+            incoming("video.webm", "video/webm", "data:video/webm;base64,GkXf", ""),
+            incoming("odd.mp4", "", "data:application/octet-stream;base64,AAAA", ""),
+        ];
+        let kept = save_at(&place, &files);
+        assert_eq!(kept.len(), 3);
+        assert!(!kept[0].video && kept[1].video && kept[2].video);
+        assert!(!kept[1].image);
+
+        let watched = content_with(&place, "what happens?", &kept, true, true);
+        let parts = watched.as_array().expect("a list of parts");
+        let lead = parts[0]["text"].as_str().unwrap();
+        assert!(lead.contains("1. first.png (an image, image number 1)"), "{lead}");
+        assert!(lead.contains("2. video.webm (a video, video number 1)"), "{lead}");
+        assert!(lead.contains("3. odd.mp4 (a video, video number 2)"), "{lead}");
+        let films: Vec<&Value> = parts.iter().filter(|p| p["type"] == "video_url").collect();
+        assert_eq!(films.len(), 2);
+        assert_eq!(films[0]["video_url"]["url"], "data:video/webm;base64,GkXf");
+        // A type the server would refuse is put right from the ending of the name.
+        assert_eq!(films[1]["video_url"]["url"], "data:video/mp4;base64,AAAA");
+        let at = parts.iter().position(|p| p["type"] == "video_url").unwrap();
+        assert!(parts[at - 1]["text"].as_str().unwrap().contains("Here is video number 1, attachment 2 named video.webm"));
+
+        // A model that sees pictures but cannot watch: named, not sent, and not claimed.
+        let named = content_with(&place, "what happens?", &kept, true, false);
+        let parts = named.as_array().unwrap();
+        assert!(parts.iter().all(|p| p["type"] != "video_url"));
+        let lead = parts[0]["text"].as_str().unwrap();
+        assert!(lead.contains("2. video.webm (a video, which this model cannot watch here"), "{lead}");
+        // The older entry point never sends one.
+        let older = content_at(&place, "x", &kept, true);
+        assert!(older.to_string().find("video_url").is_none());
+        let _ = fs::remove_dir_all(&place);
+    }
+
+    // A video that was not kept (too big, or the record is gone) is said to be missing when the
+    // model is to watch it, rather than skipped without a word.
+    #[test]
+    fn a_video_that_was_not_kept_is_reported_to_the_model() {
+        let place = test_shelf();
+        let kept = save_at(&place, &[incoming("big.mp4", "video/mp4", "", "")]);
+        let said = content_with(&place, "", &kept, true, true);
+        let text = said.to_string();
+        assert!(text.contains("could not be shown"), "{text}");
+        assert!(!text.contains("video_url"));
+        let _ = fs::remove_dir_all(&place);
     }
 }

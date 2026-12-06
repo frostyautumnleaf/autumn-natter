@@ -1708,6 +1708,8 @@ pub struct State {
     pub model_loaded: bool,
     // Whether the server that answers takes two lists of tools. See `llama::Server`.
     splits_tools: bool,
+    // Whether the server that answers takes video. See `llama::Server`.
+    video_input: bool,
     pub status: String,
     pub ctx_total: u64,
     pub sandbox_available: bool,
@@ -3855,6 +3857,33 @@ impl State {
         }
     }
 
+    // True when the model can be given a video to watch: pictures can go in, and the server that
+    // answers said it takes video. A server that did not say so, Strata among them, is never sent
+    // one: its video would be dropped without a word and the model would answer as if it had seen
+    // it.
+    fn videos_can_go_in(&self, chat: &str) -> bool {
+        self.pictures_can_go_in(chat) && self.video_input && ffmpeg_found()
+    }
+
+    // Why the model of the chat is not given a video as a video, in words for the user: said
+    // once when a message carries one, so a video that goes by its name alone never passes for a
+    // video that was watched. Nothing when the video goes in whole.
+    fn why_no_video(&self, chat: &str) -> Option<String> {
+        if self.videos_can_go_in(chat) {
+            return None;
+        }
+        let why = if !self.pictures_can_go_in(chat) {
+            "vision is off for this model, or no projector file (mmproj) is beside it"
+        } else if self.model_of(chat).is_some_and(|model| self.settings_for(&model).engine == engines::STRATA) {
+            "Strata reads pictures but not video yet"
+        } else if !self.video_input {
+            "the projector of this model does not read video"
+        } else {
+            "ffmpeg is not installed on this computer, and llama.cpp needs it to read a video"
+        };
+        Some(format!("The video was not watched, only its name was sent to the model: {why}."))
+    }
+
     // The words at the head of a conversation that are not about a tool: those in front of the
     // texts of the tools, and those behind them.
     fn head_words(&self, chat: &Chat) -> (Vec<String>, Vec<String>) {
@@ -4186,6 +4215,7 @@ impl State {
             out.push(json!({ "role": "system", "content": head }));
         }
         let vision_on = self.pictures_can_go_in(chat_id);
+        let video_on = self.videos_can_go_in(chat_id);
         // The records of the attachments of this chat are in a directory of its own space,
         // so that is where their text and images are searched for.
         let shelf = self.attach_place_for(chat);
@@ -4234,7 +4264,7 @@ impl State {
                     }
                     out.push(json!({
                         "role": "user",
-                        "content": attach::content_at(&shelf, &message.body, &message.attachments, vision_on),
+                        "content": attach::content_with(&shelf, &message.body, &message.attachments, vision_on, video_on),
                     }));
                 }
                 "Assistant" => {
@@ -5420,6 +5450,7 @@ impl Engine {
             // Nothing has been loaded yet: the first message starts the run.
             model_loaded: false,
             splits_tools: false,
+            video_input: false,
             status: String::from("Ready"),
             ctx_total: 0,
             sandbox_available,
@@ -12292,6 +12323,11 @@ fn run_turn(
             let Ok(mut state) = state.lock() else { return Ended::Halted };
             state.busy = state.any_generating();
             state.ctx_total = total;
+            if files.iter().any(|one| attach::is_video(&one.mime, &one.name)) {
+                if let Some(why) = state.why_no_video(chat) {
+                    state.report_problem_in(chat, &why);
+                }
+            }
             state.set_status("Thinking");
         }
         Err(problem) => {
@@ -15080,12 +15116,14 @@ fn ensure_server(
             .unwrap_or(false);
     if reusable {
         let splits = held.as_ref().is_some_and(|s| s.splits_tools);
+        let video = held.as_ref().is_some_and(|s| s.video);
         let total = held
             .as_ref()
             .map(|s| s.ctx_total)
             .unwrap_or(settings.ctx_size as u64);
         if let Ok(mut guard) = state.lock() {
             guard.splits_tools = splits;
+            guard.video_input = video;
             if !guard.model_loaded {
                 guard.model_loaded = true;
                 guard.touch();
@@ -15113,11 +15151,13 @@ fn ensure_server(
             let total = started.ctx_total;
             let notes = started.notes.clone();
             let splits = started.splits_tools;
+            let video = started.video;
             *held = Some(started);
             drop(held);
             if let Ok(mut state) = state.lock() {
                 state.model_loaded = true;
                 state.splits_tools = splits;
+                state.video_input = video;
                 // The pages offer to unload it from this moment, not from its first word.
                 state.touch();
                 for note in notes {
@@ -15237,6 +15277,30 @@ pub fn strata_ask<'a>(
     }
 }
 
+// True when ffmpeg can be started: llama.cpp reads the frames of a video through it, so a video
+// sent where it is missing only fails the request. Looked for once for the run of the program.
+fn ffmpeg_found() -> bool {
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        std::process::Command::new("ffmpeg")
+            .arg("-version")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    })
+}
+
+// What a video costs the context, from its size in bytes. The projector fits all the frames of a
+// video into a fixed number of pixels, so a video costs more as it grows only up to that number:
+// about 12,300 tokens, which a clip of six seconds at 1080p measured to the token (12,307 asked
+// of the server). Under it the cost follows the size of the file loosely, with a floor so a
+// small clip is never read as free. It is the server's count that counts once it speaks.
+fn video_tokens(bytes: u64) -> u64 {
+    (bytes / 300).clamp(1_500, 12_300)
+}
+
 // Rough token count, used when the server gives no usage numbers, and as the floor under the
 // number the server spoke (see `used_after`). It is the measure of the text that actually go
 // out with the request, so every part of a message the server is sent is counted: the text of
@@ -15264,6 +15328,10 @@ fn estimate_tokens(history: &Value) -> u64 {
                         if part.get("type").and_then(|t| t.as_str()) == Some("image_url") {
                             // An image means a few hundred tokens.
                             chars += 4000;
+                        }
+                        if part.get("type").and_then(|t| t.as_str()) == Some("video_url") {
+                            let size = part["video_url"]["url"].as_str().map_or(0, str::len) as u64 * 3 / 4;
+                            chars += video_tokens(size) * 4;
                         }
                     }
                 }
@@ -24801,5 +24869,92 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_ne!(temp(&seen[2]).as_deref(), Some("0"), "the ordinary chat is not answered by the evaluation run");
         assert_ne!(after("--seed", &seen[2]).as_deref(), Some("42"));
         assert!(!eval.is_empty());
+    }
+
+    // A video reaches a server that said it takes video as a part of the type `video_url`, with the
+    // bytes of the file; a server that did not say so is sent the name alone, and the model is told
+    // plainly that it did not watch. Both are asked of a real run of the engine against a stand-in
+    // for llama-server that logs what it was sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_video_is_sent_to_a_server_that_takes_video_and_named_to_one_that_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        for (name, takes_video) in [("takes", true), ("does-not", false)] {
+            // llama.cpp reads the frames through ffmpeg, so without it no video is ever sent.
+            if takes_video && !ffmpeg_found() {
+                continue;
+            }
+            let room = std::env::current_dir().unwrap().join("uidata/fake-video").join(name);
+            let _ = std::fs::remove_dir_all(&room);
+            std::fs::create_dir_all(room.join("models")).unwrap();
+            let binary = room.join("llama-server");
+            let code = FAKE_SERVER
+                .replace(
+                    "'total_slots': 1})",
+                    &format!("'total_slots': 1, 'modalities': {{'vision': True, 'video': {}}}}})", if takes_video { "True" } else { "False" }),
+                )
+                .replace(
+                    "everything = json.dumps(messages)\n",
+                    "everything = json.dumps(messages)\n        open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies.jsonl'), 'a').write(everything + '\\n')\n",
+                );
+            std::fs::write(&binary, code).unwrap();
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let model = room.join("models/tiny.gguf");
+            std::fs::write(&model, b"GGUF").unwrap();
+            std::fs::write(room.join("models/mmproj-tiny.gguf"), b"GGUF").unwrap();
+            let mut settings = ModelSettings::default();
+            settings.vision = true;
+            let engine = Engine::start(Config {
+                llama_dir: room.display().to_string(),
+                models_dir: room.join("models").display().to_string(),
+                model_settings: [(model.display().to_string(), settings)].into_iter().collect(),
+                ..Config::default()
+            });
+            engine.new_chat();
+            engine.prompt(
+                String::from("what happens in it?"),
+                vec![attach::Incoming {
+                    name: String::from("video.webm"),
+                    mime: String::from("video/webm"),
+                    data: String::from("data:video/webm;base64,GkXfo0AB"),
+                    text: String::new(),
+                }],
+            );
+            let until = Instant::now() + Duration::from_secs(40);
+            while Instant::now() < until {
+                if room.join("bodies.jsonl").exists() && !engine.snapshot().generating {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let notes: Vec<String> = engine.snapshot().messages.iter().map(|one| one.body.clone()).collect();
+            engine.shutdown();
+            let told_user = notes.iter().any(|one| one.contains("The video was not watched"));
+            assert_eq!(told_user, !takes_video, "{notes:?}");
+            let seen = std::fs::read_to_string(room.join("bodies.jsonl")).expect("the server was asked");
+            let first: Value = serde_json::from_str(seen.lines().next().unwrap()).unwrap();
+            let user = first
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|one| one["role"] == "user")
+                .expect("the message of the user");
+            let parts = user["content"].as_array().expect("a message with an attachment is a list of parts");
+            let films: Vec<&Value> = parts.iter().filter(|one| one["type"] == "video_url").collect();
+            let lead = parts[0]["text"].as_str().unwrap();
+            if takes_video {
+                assert_eq!(films.len(), 1, "{user}");
+                assert_eq!(films[0]["video_url"]["url"], "data:video/webm;base64,GkXfo0AB");
+                assert!(lead.contains("a video, video number 1"), "{lead}");
+            } else {
+                assert!(films.is_empty(), "{user}");
+                assert!(lead.contains("which this model cannot watch here"), "{lead}");
+            }
+        }
     }
 }

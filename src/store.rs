@@ -700,6 +700,10 @@ pub struct Attachment {
     // sends it to the model as an image.
     #[serde(default)]
     pub image: bool,
+    // True when the attachment is a video. The program sends it to a model that can watch one as
+    // a video, and names it to every other.
+    #[serde(default)]
+    pub video: bool,
 }
 
 // One message. The role is "You", "Assistant", "Tool", "Note", "Chapter" or "Summary". A
