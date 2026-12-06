@@ -13594,7 +13594,13 @@ fn run_turn(
         let mut settled = false;
         // True when the model let the plan go in this step of the answer.
         let mut letting = false;
-        for call in step_runs.iter() {
+        // The criteria of a goal are registered first. A model that writes them in the same step as
+        // its first command writes them last, and the command was refused for the want of what
+        // stands behind it; the history keeps each call beside its own result, so the order the
+        // calls ran in is the order the model reads them back in.
+        let mut ordered: Vec<&ToolCall> = step_runs.iter().collect();
+        ordered.sort_by_key(|call| call.name != crate::goal::CRITERIA_NAME);
+        for call in ordered {
             // The model requests the size of the context to be made now. The summary is written
             // here, in the middle of the answer, as it is when the writing is stopped under the
             // weight of the conversation: the answer remains aside while the text is written,
@@ -13673,18 +13679,19 @@ fn run_turn(
                         one.meta.goal.is_some() && one.meta.goal_criteria.is_empty()
                     });
                 let note = if nothing_to_change {
-                    String::from("No acceptance criteria are registered, so there is none to change. Register them with set_goal_criteria.")
+                    String::from("No acceptance criteria are registered, so there is nothing to change. Register them with set_goal_criteria first.")
                 } else if goal_unplanned {
                     String::from("Register task-appropriate acceptance criteria with set_goal_criteria before reporting completion. The goal remains active.")
                 } else if criteria_missing {
-                    String::from("Before using this action, register concise acceptance criteria with set_goal_criteria. Nothing ran.")
+                    String::from("Nothing ran: this goal has no acceptance criteria yet. Call set_goal_criteria first, then repeat this action.")
                 } else {
                     format!(
-                        "{} are switched off for this chat, so nothing ran",
+                        "Nothing ran. Switched off for this chat: {}.",
                         tool_group_word(group_of(&call.name).unwrap_or("tools"))
                     )
                 };
-                let id = guard.begin_tool_in(chat, call, &note, "", 0);
+                // The block shows the call as the model wrote it; the refusal is its result.
+                let id = guard.begin_tool_in(chat, call, &call_shown(call), "", 0);
                 guard.finish_tool_in(chat, &id, &note, false);
                 continue;
             }
@@ -13707,7 +13714,7 @@ fn run_turn(
                     continue;
                 };
                 let note = "The command limit for this answer is reached, so the command did not run";
-                let id = guard.begin_tool_in(chat, call, note, "", 0);
+                let id = guard.begin_tool_in(chat, call, &call_shown(call), "", 0);
                 guard.finish_tool_in(chat, &id, note, false);
                 continue;
             }
@@ -13826,6 +13833,19 @@ fn group_of(name: &str) -> Option<&'static str> {
     }
 }
 
+// What the block of a call shows of it: the call as the model wrote it, the way the block of a call that ran
+// shows it. A call that was refused shows the same, and its refusal is the result under it.
+fn call_shown(call: &ToolCall) -> String {
+    let (shown, purpose, target) = words_of(&call.name, &call.arguments);
+    if !target.is_empty() {
+        target
+    } else if call.name == tools::TOOL_NAME && !purpose.trim().is_empty() {
+        format!("{}\nreason: {}", shown, purpose)
+    } else {
+        shown
+    }
+}
+
 fn goal_requires_criteria(name: &str) -> bool {
     matches!(
         name,
@@ -13922,15 +13942,15 @@ fn tool_group_word(part: &str) -> String {
         "browser_use" => String::from("Browser use"),
         "computer_use" => String::from("Computer use"),
         "files" => String::from("File management"),
-        "picture" => String::from("The look at a picture"),
-        "hand_out" => String::from("Handing a file to the user"),
-        "ask" => String::from("Asking the user"),
-        "suggest" => String::from("The proposal of a next step"),
+        "picture" => String::from("View images"),
+        "hand_out" => String::from("Offer files"),
+        "ask" => String::from("Ask questions"),
+        "suggest" => String::from("Suggest next steps"),
         "media" => String::from("Media management"),
         "tasks" => String::from("Track tasks"),
-        // The text of the line, in the form the sentence about a tool that was not let through
-        // reads well in.
-        "summarise" => String::from("Manual summaries"),
+        // The name of the line of the menu of the tools, which is what the sentence about a tool that
+        // was not let through names.
+        "summarise" => String::from("Manually summarise"),
         "goal" => String::from("Goal actions"),
         "subchats" => String::from("Subchats"),
         other => String::from(other),
@@ -24954,6 +24974,71 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             } else {
                 assert!(films.is_empty(), "{user}");
                 assert!(lead.contains("which this model cannot watch here"), "{lead}");
+            }
+        }
+    }
+
+    // A model that writes the criteria of a goal after its first command in one step is not refused for it: the criteria are
+    // registered first. A command that is refused anyway shows the command the model wrote, with the refusal as its result.
+    #[cfg(unix)]
+    #[test]
+    fn a_goal_registers_its_criteria_before_the_commands_of_the_same_step() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        for (name, words, criteria_first) in [("both", "TOOL TWOCALLS go", true), ("alone", "TOOL go", false)] {
+            let room = std::env::current_dir().unwrap().join("uidata/fake-goal-order").join(name);
+            let _ = std::fs::remove_dir_all(&room);
+            std::fs::create_dir_all(room.join("models")).unwrap();
+            let code = FAKE_SERVER.replace(
+                "        if call:\n            delta = {'tool_calls': [{'index': 0, 'id': 'c1', 'type': 'function',\n                     'function': {'name': 'run_terminal', 'arguments': '{\"command\":\"echo hi\"}'}}]}",
+                "        if call:\n            delta = {'tool_calls': [{'index': 0, 'id': 'c1', 'type': 'function',\n                     'function': {'name': 'run_terminal', 'arguments': '{\"command\":\"echo hi\"}'}}]}\n            if 'TWOCALLS' in everything:\n                delta['tool_calls'].append({'index': 1, 'id': 'c2', 'type': 'function', 'function': {'name': 'set_goal_criteria', 'arguments': '{\"criteria\":[\"It works\"]}'}})",
+            );
+            assert!(code.contains("TWOCALLS"), "the stand-in server was not changed");
+            std::fs::write(room.join("llama-server"), code).unwrap();
+            std::fs::set_permissions(room.join("llama-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+            let engine = Engine::start(Config {
+                llama_dir: room.display().to_string(),
+                models_dir: room.join("models").display().to_string(),
+                chat_reason_summary: false,
+                ..Config::default()
+            });
+            // the switches a chat is begun with are the last ones any run left, so they are set here
+            engine.new_chat();
+            engine.set_code(true);
+            engine.set_tool_switch("commands", true);
+            engine.set_sandbox(false);
+            engine.prompt(format!("/goal Make it work. {words}"), Vec::new());
+            let want = if criteria_first { 2 } else { 1 };
+            let until = Instant::now() + Duration::from_secs(40);
+            let mut tools: Vec<Message> = Vec::new();
+            while Instant::now() < until {
+                tools = engine.snapshot().messages.into_iter().filter(|one| one.role == "Tool").collect();
+                if tools.len() >= want && tools.iter().all(|one| one.tool != "Running ...") {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            engine.shutdown();
+            assert!(tools.len() >= want, "{name}: {tools:?}");
+            if criteria_first {
+                // written terminal first, criteria second: the criteria ran first, and the command after them
+                assert_eq!(tools[0].tool_name, crate::goal::CRITERIA_NAME, "{name}");
+                assert!(!tools[0].failed, "{name}: {}", tools[0].tool);
+                assert_eq!(tools[1].tool_name, tools::TOOL_NAME, "{name}");
+                assert!(!tools[1].failed, "{name}: the command was refused: {}", tools[1].tool);
+                assert!(tools[1].tool.contains("hi"), "{name}: {}", tools[1].tool);
+            } else {
+                // no criteria: the command is refused, and the block shows the command, not the refusal
+                assert_eq!(tools[0].tool_name, tools::TOOL_NAME, "{name}");
+                assert!(tools[0].failed, "{name}");
+                assert_eq!(tools[0].body, "echo hi", "{name}: the block must show what the model wrote");
+                assert!(tools[0].tool.contains("no acceptance criteria yet"), "{name}: {}", tools[0].tool);
+                assert!(tools[0].tool.contains("set_goal_criteria"), "{name}");
             }
         }
     }

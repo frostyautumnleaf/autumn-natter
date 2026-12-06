@@ -707,4 +707,36 @@ mod tests {
         assert_eq!(restored.goal_criteria, saved.goal_criteria);
         assert!(restored.goal_paused);
     }
+
+    // The criteria are never refused for the goal text that comes with them: the chat has one active goal, and it is that one.
+    // A model that copies the goal wrongly, or leaves it out, or sends words of its own, registers its criteria all the same.
+    #[test]
+    fn criteria_register_whatever_goal_text_comes_with_them() {
+        for raw in [
+            r#"{"criteria":["It runs"]}"#,
+            r#"{"goal":"","criteria":["It runs"]}"#,
+            r#"{"goal":"something else entirely","criteria":["It runs"]}"#,
+            r#"{"goal":"Make it work","criteria":["It runs"]}"#,
+            r#"{"goal":"\nMake it work ","criteria":["It runs"]}"#,
+        ] {
+            let got = set_criteria(raw, "Make it work", &[]).unwrap_or_else(|why| panic!("{raw}: {why}"));
+            assert_eq!(got, vec![String::from("It runs")], "{raw}");
+        }
+    }
+
+    // What the model is told reads as sentences: no refusal says "are" of one thing, or "none" of a count.
+    #[test]
+    fn the_refusals_read_as_sentences() {
+        let all = [
+            set_criteria("nonsense", "g", &[]).unwrap_err(),
+            set_criteria(r#"{"criteria":[]}"#, "g", &[]).unwrap_err(),
+            set_criteria(r#"{"criteria":[" "]}"#, "g", &[]).unwrap_err(),
+            apply_change(r#"{"action":"remove","criterion":9}"#, &[String::from("a")]).unwrap_err(),
+        ];
+        for one in all {
+            assert!(one.chars().next().is_some_and(|c| c.is_uppercase() || c == '`'), "{one}");
+            assert!(one.trim_end().ends_with(['.', ':', '`']) || one.contains('\n'), "{one}");
+            assert!(!one.contains("do not name") && !one.contains("exact active goal"), "{one}");
+        }
+    }
 }
