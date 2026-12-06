@@ -382,8 +382,8 @@ impl Reader<'_, '_> {
                 (kind, to, "layer and none → --split-engine off, row and tensor → --split-engine on")
             }
             "--mmproj" => {
-                self.made.pictures = Some("on");
-                ("mapped", "--vision on, with the projector Strata finds beside the model".into(), "a projector file")
+                self.made.pictures = Some("gpu");
+                ("mapped", "--vision gpu, with the projector Strata finds beside the model".into(), "a projector file")
             }
             "--no-mmproj" => {
                 self.made.pictures = None;
@@ -396,8 +396,10 @@ impl Reader<'_, '_> {
                 ("mapped", "--vision cpu, when pictures are on".into(), "no value")
             }
             "--mmproj-offload" => {
-                let (kind, to) = covered("Strata picks the card or the processor");
-                (kind, to, "no value")
+                if self.made.pictures.is_some() {
+                    self.made.pictures = Some("gpu");
+                }
+                ("mapped", "--vision gpu, when pictures are on".into(), "no value")
             }
             "--spec-type" => {
                 let kinds: Vec<&str> = value.split(',').collect();
@@ -720,6 +722,9 @@ mod tests {
     #[test]
     fn drafting_and_pictures_join_the_choices_of_a_start() {
         let text = "--spec-type draft-mtp --spec-draft-n-max 3 --mmproj /p.gguf --no-mmproj-offload";
+        // Offloading the projector is the card, and keeping it off the card is the processor.
+        let on_card = read("--mmproj /p.gguf --mmproj-offload", "qwen4exp", true);
+        assert_eq!(on_card.pictures, Some("gpu"));
         let made = read(text, "qwen4exp", true);
         assert_eq!(made.drafting, Some(("mtp", vec!["--set".to_string(), "spec=3".to_string()])));
         assert_eq!(made.pictures, Some("cpu"));

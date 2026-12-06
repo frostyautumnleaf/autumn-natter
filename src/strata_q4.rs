@@ -59,6 +59,8 @@ pub struct Run {
     pub parallel: u32,
     pub gpus: Vec<u32>,
     pub pictures: bool,
+    /// The picture reader runs on the processor (`--vision cpu`); otherwise on the card.
+    pub reader_cpu: bool,
 }
 
 impl Run {
@@ -111,6 +113,7 @@ pub fn run_of(ask: &StrataAsk) -> Run {
         run.put(name, Some(value.into()));
     }
     run.pictures = ask.settings.pictures.is_some();
+    run.reader_cpu = ask.settings.pictures == Some("cpu");
     let words = [ask.settings.options.as_slice(), ask.settings.extra.as_slice()].concat();
     let mut at = 0;
     while at < words.len() {
@@ -127,7 +130,10 @@ pub fn run_of(ask: &StrataAsk) -> Run {
             "--parallel" => run.parallel = value.parse().unwrap_or(1).max(1),
             "--kv" => run.put("--kv", Some(value)),
             "--gpu" => run.gpus = value.split(',').filter_map(|n| n.trim().parse().ok()).collect(),
-            "--vision" => run.pictures = value != "off",
+            "--vision" => {
+                run.pictures = value != "off";
+                run.reader_cpu = value == "cpu";
+            }
             "--set" => {
                 let (name, value) = value.split_once('=').unwrap_or((value.as_str(), "on"));
                 let name = format!("--{}", name.trim_start_matches("--"));
@@ -230,9 +236,10 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
     }
     if let Some((reader, projector)) = &files.vision {
         let threads = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).max(1));
+        // The reader is one program: with "gpu" it reads on the card, without it on the processor.
         cfg["vision"] = json!({
             "exe": word(reader), "mmproj": word(projector), "model": word(files.model),
-            "gpu": false, "max_tokens": 300, "threads": threads,
+            "gpu": !run.reader_cpu, "max_tokens": 300, "threads": threads,
         });
     }
     cfg
@@ -378,7 +385,7 @@ pub fn preview(ask: &StrataAsk) -> String {
         line.push_str(&format!(" --parallel {}", run.parallel));
     }
     if run.pictures {
-        line.push_str(" (pictures on)");
+        line.push_str(if run.reader_cpu { " (pictures on, read on the processor)" } else { " (pictures on, read on the card)" });
     }
     if let Some(ahead) = draft_of(&ask.settings) {
         let file = ask.settings.draft_file.as_ref().map(PathBuf::from).or_else(|| crate::llama::find_mtp(ask.model));
@@ -445,6 +452,30 @@ mod tests {
         assert_eq!(cfg["tokenizer"], "/w/pack/tokenizer");
         assert_eq!((cfg["parallel"].as_u64(), cfg["qwen4_mtp_spec"].as_u64()), (Some(2), Some(4)));
         assert!(cfg.get("vision").is_none() && cfg.get("gpu").is_none());
+    }
+
+    // The run file tells the picture reader which side to read on: the card unless the user kept
+    // it off the card, and a `--vision cpu` of the extra arguments says the same.
+    #[test]
+    fn the_run_file_puts_the_picture_reader_on_the_card_or_the_processor() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let section = |settings: ModelSettings| {
+            let run = run_of(&ask(&settings, model));
+            let files = Files {
+                model,
+                pack: "/w/pack".into(),
+                profile: "/w/p.bin".into(),
+                mtp: None,
+                vision: Some(("/e/strata-vision".into(), "/m/mmproj.gguf".into())),
+            };
+            config(&run, &files, 5, vec![], Path::new("/w/e.log"))["vision"].clone()
+        };
+        let card = section(ModelSettings { vision: true, mmproj_cpu: false, ..ModelSettings::default() });
+        assert_eq!(card["gpu"], json!(true), "pictures are read on the card");
+        let processor = section(ModelSettings { vision: true, mmproj_cpu: true, ..ModelSettings::default() });
+        assert_eq!(processor["gpu"], json!(false), "the reader was kept off the card");
+        let asked = section(ModelSettings { vision: true, extra_args: "--vision cpu".into(), ..ModelSettings::default() });
+        assert_eq!(asked["gpu"], json!(false));
     }
 
     #[test]

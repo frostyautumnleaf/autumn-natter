@@ -213,8 +213,10 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
 
     if settings.vision {
         if projector {
-            // "on" lets Strata pick the card or the processor by the memory of the card.
-            made.pictures = Some(if settings.mmproj_cpu { "cpu" } else { "on" });
+            // Pictures on are read on the graphics card, and on the processor when the user chose
+            // to keep the reader off the card. "on" would leave it to Strata, which reads on the
+            // processor under 24 GiB of card memory whatever was asked.
+            made.pictures = Some(if settings.mmproj_cpu { "cpu" } else { "gpu" });
         } else {
             made.notes.push("No vision projector file is beside the model, so pictures are off".into());
         }
@@ -378,6 +380,20 @@ mod tests {
         assert_eq!(made.extra, ["--set", "prefill=8192"]);
         let note = made.notes.join(" ");
         assert!(note.contains("micro batch size") && note.contains("custom chat template"), "{note}");
+    }
+
+    // Pictures on are read on the card, and on the processor only when the user kept the reader
+    // off the card. "on" would have left it to Strata, which reads on the processor under 24 GiB.
+    #[test]
+    fn the_picture_reader_is_told_the_card_or_the_processor() {
+        let ask = |cpu: bool| {
+            let settings = ModelSettings { vision: true, mmproj_cpu: cpu, ..ModelSettings::default() };
+            translate(&settings, "qwen4exp", &[card("CUDA0", 16000, true)], true).pictures
+        };
+        assert_eq!(ask(false), Some("gpu"));
+        assert_eq!(ask(true), Some("cpu"));
+        let off = ModelSettings { vision: false, ..ModelSettings::default() };
+        assert_eq!(translate(&off, "qwen4exp", &[card("CUDA0", 16000, true)], true).pictures, None);
     }
 
     #[test]
