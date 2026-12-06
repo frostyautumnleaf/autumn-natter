@@ -344,8 +344,8 @@ fn names_of(given: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in ["files", "file", "media", "path"] {
         match given.get(key) {
-            Some(Value::Array(rows)) => out.extend(rows.iter().filter_map(Value::as_str).map(str::to_string)),
-            Some(Value::String(one)) => out.push(one.clone()),
+            Some(Value::Array(rows)) => out.extend(rows.iter().filter_map(Value::as_str).flat_map(crate::download::names_in)),
+            Some(Value::String(one)) => out.extend(crate::download::names_in(one)),
             _ => {}
         }
     }
@@ -471,6 +471,14 @@ pub fn run(given: &Value, workdir: &Path, room: &Path, vision: bool, jailed: boo
 #[cfg(test)]
 mod checks {
     use super::*;
+
+    #[test]
+    fn files_written_as_text_are_read_as_files() {
+        let given = serde_json::json!({"files": "[\"a.mp4\", \"b.mp4\"]"});
+        assert_eq!(names_of(&given), vec!["a.mp4", "b.mp4"]);
+        let given = serde_json::json!({"file": "[\"a.mp4\"]"});
+        assert_eq!(names_of(&given), vec!["a.mp4"]);
+    }
 
     #[test]
     fn a_film_is_told_in_one_line() {

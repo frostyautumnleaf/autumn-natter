@@ -201,23 +201,66 @@ pub fn offer(workdir: &Path, arguments: &str) -> Made {
     }
 }
 
-// The names the model gave. `paths` is what the tool requests; `path` is read as well, for a
-// model that has one file to hand often reaches for it.
+// The names in one thing the model wrote where a name belongs. A model sometimes sends the list as
+// text - `"[\"a.html\"]"` - or several names in one string, or a name in quotation marks; each of
+// these is read as the names it plainly means, and never as a file called `["a.html"]`.
+pub fn names_in(text: &str) -> Vec<String> {
+    let held = text.trim();
+    if held.is_empty() {
+        return Vec::new();
+    }
+    if held.starts_with('[') && held.ends_with(']') {
+        if let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(held) {
+            return rows
+                .iter()
+                .filter_map(Value::as_str)
+                .flat_map(names_in)
+                .collect();
+        }
+        // Not valid JSON (single quotes, a missing quote): take the words between the commas.
+        let inner = &held[1..held.len() - 1];
+        return inner
+            .split(',')
+            .map(|one| one.trim().trim_matches(|c| c == '"' || c == '\'').trim().to_string())
+            .filter(|one| !one.is_empty())
+            .collect();
+    }
+    if held.contains('\n') {
+        return held.lines().flat_map(names_in).collect();
+    }
+    let bare = held.trim_matches(|c| c == '"' || c == '\'').trim();
+    if bare.is_empty() {
+        Vec::new()
+    } else {
+        vec![bare.to_string()]
+    }
+}
+
+// The names the model gave. `paths` is what the tool requests, as a list or, for a model that
+// wrote it as text, as a string; `path` is read as well, for a model that has one file to hand
+// often reaches for it.
 fn asked_paths(value: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    if let Some(list) = value.get("paths").and_then(|v| v.as_array()) {
-        for one in list.iter() {
-            if let Some(text) = one.as_str() {
-                if !text.trim().is_empty() {
-                    out.push(text.trim().to_string());
+    let mut take = |text: &str| {
+        for one in names_in(text) {
+            if !out.contains(&one) {
+                out.push(one);
+            }
+        }
+    };
+    match value.get("paths") {
+        Some(Value::Array(list)) => {
+            for one in list {
+                if let Some(text) = one.as_str() {
+                    take(text);
                 }
             }
         }
+        Some(Value::String(text)) => take(text),
+        _ => {}
     }
     if let Some(text) = value.get("path").and_then(|v| v.as_str()) {
-        if !text.trim().is_empty() {
-            out.push(text.trim().to_string());
-        }
+        take(text);
     }
     out
 }
@@ -421,6 +464,13 @@ pub fn partial_words(arguments: &str) -> String {
         at = read;
     }
     let text = last.unwrap_or_default();
+    // A list written as text is named by its first file, as a real list is.
+    let names = names_in(&text);
+    let text = match names.len() {
+        0 => text.trim_matches(|c| matches!(c, '[' | ']' | '"' | ' ')).to_string(),
+        1 => names[0].clone(),
+        held => format!("{} +{}", names[0].rsplit('/').next().unwrap_or(&names[0]), held - 1),
+    };
     text.rsplit('/').next().unwrap_or(&text).to_string()
 }
 
@@ -549,6 +599,39 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A list written as text, a name in quotation marks, and several names in one string are read
+    // as the files they mean.
+    #[test]
+    fn names_written_as_text_are_read_as_the_files_they_mean() {
+        assert_eq!(names_in(r#"["random.html"]"#), vec!["random.html"]);
+        assert_eq!(names_in(r#"["a.txt", "dir/b.txt"]"#), vec!["a.txt", "dir/b.txt"]);
+        assert_eq!(names_in("['a.txt', 'b.txt']"), vec!["a.txt", "b.txt"]);
+        assert_eq!(names_in("\"page.html\""), vec!["page.html"]);
+        assert_eq!(names_in("a.txt\nb.txt"), vec!["a.txt", "b.txt"]);
+        assert_eq!(names_in("plain.md"), vec!["plain.md"]);
+        assert!(names_in("  ").is_empty());
+        assert!(names_in("[]").is_empty());
+        let value: Value = serde_json::from_str(r#"{"paths":"[\"random.html\"]"}"#).unwrap();
+        assert_eq!(asked_paths(&value), vec!["random.html"], "paths as a string holding a list");
+        let value: Value = serde_json::from_str(r#"{"paths":["[\"a.txt\"]"],"path":"a.txt"}"#).unwrap();
+        assert_eq!(asked_paths(&value), vec!["a.txt"], "a list inside a list, and a name given twice");
+        let value: Value = serde_json::from_str(r#"{"path":"[\"a.txt\", \"b.txt\"]"}"#).unwrap();
+        assert_eq!(asked_paths(&value), vec!["a.txt", "b.txt"]);
+        assert_eq!(partial_words(r#"{"paths":"[\"random.html\"]"}"#), "random.html");
+    }
+
+    // The case of the screenshot: the file is there, and the list was written as text.
+    #[test]
+    fn a_list_written_as_text_still_offers_the_file() {
+        let place = room("text-list");
+        fs::write(place.join("random.html"), "<p>hi</p>").unwrap();
+        let out = offer(&place, r#"{"paths":"[\"random.html\"]"}"#);
+        assert!(out.report.ok, "{}", out.report.output);
+        assert_eq!(out.gifts.len(), 1);
+        assert_eq!(out.gifts[0].path, "random.html");
+        let _ = fs::remove_dir_all(&place);
+    }
 
     // The model is told to offer new files on its own, and never to wait for a request.
     #[test]

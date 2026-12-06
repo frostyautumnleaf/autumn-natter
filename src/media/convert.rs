@@ -236,7 +236,8 @@ pub fn plan(op: &str, given: &Value, workdir: &Path, room: &Path, jailed: bool) 
         }
         "concat" => {
             let names: Vec<String> = match given.get("files") {
-                Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                Some(Value::Array(rows)) => rows.iter().filter_map(Value::as_str).flat_map(crate::download::names_in).collect(),
+                Some(Value::String(one)) => crate::download::names_in(one),
                 _ => Vec::new(),
             };
             if names.len() < 2 {

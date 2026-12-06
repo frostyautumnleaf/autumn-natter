@@ -299,8 +299,8 @@ fn files_of(op: &Value) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in ["files", "file", "media", "clips"] {
         match op.get(key) {
-            Some(Value::Array(rows)) => out.extend(rows.iter().filter_map(Value::as_str).map(str::to_string)),
-            Some(Value::String(one)) => out.push(one.clone()),
+            Some(Value::Array(rows)) => out.extend(rows.iter().filter_map(Value::as_str).flat_map(crate::download::names_in)),
+            Some(Value::String(one)) => out.extend(crate::download::names_in(one)),
             _ => {}
         }
     }
