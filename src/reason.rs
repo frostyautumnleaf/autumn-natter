@@ -268,16 +268,50 @@ pub enum Tense {
     Plain,
 }
 
-fn verb(word: &str) -> Option<&'static [&'static str; 3]> {
+// The three forms of a verb, which may carry the prefix "re" or "re-".
+type Forms = [String; 3];
+
+fn owned(forms: &[&str; 3]) -> Forms {
+    [forms[0].to_string(), forms[1].to_string(), forms[2].to_string()]
+}
+
+// A verb of the list under any of its forms; the aliases and the American spellings too when
+// `aliases` is set.
+fn listed(word: &str, aliases: bool) -> Option<Forms> {
     let mut word = word.to_ascii_lowercase();
-    if let Some((_, meant)) = ALIASES.iter().chain(AMERICAN).find(|(alias, _)| *alias == word) {
-        word = String::from(*meant);
+    if aliases {
+        if let Some((_, meant)) = ALIASES.iter().chain(AMERICAN).find(|(alias, _)| *alias == word) {
+            word = String::from(*meant);
+        }
     }
     // The verb itself first, so a word that is also a form of another stays its own.
     VERBS
         .iter()
         .find(|forms| forms[0] == word)
         .or_else(|| VERBS.iter().find(|forms| forms.contains(&word.as_str())))
+        .map(owned)
+}
+
+// A verb of the list, or one of them done again: "reverify", "re-verified" and "re-ran" are the
+// verb with the prefix, in the spelling the model used.
+fn verb_with(word: &str, aliases: bool) -> Option<Forms> {
+    if let Some(forms) = listed(word, aliases) {
+        return Some(forms);
+    }
+    let lower = word.to_ascii_lowercase();
+    let (prefix, rest) = match lower.strip_prefix("re-") {
+        Some(rest) => ("re-", rest),
+        None => ("re", lower.strip_prefix("re")?),
+    };
+    if rest.len() < 3 {
+        return None;
+    }
+    let forms = listed(rest, aliases)?;
+    Some(forms.map(|one| format!("{prefix}{one}")))
+}
+
+fn verb(word: &str) -> Option<Forms> {
+    verb_with(word, true)
 }
 
 fn capital(word: &str) -> String {
@@ -298,7 +332,7 @@ fn line(summary: &str) -> &str {
 }
 
 // The tag that starts at the head of `text`: its forms, and the bytes it takes.
-fn tag_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
+fn tag_at(text: &str) -> Option<(Forms, usize)> {
     let rest = text.strip_prefix('|')?;
     let end = rest.find('|')?;
     Some((verb(&rest[..end])?, end + 2))
@@ -306,12 +340,9 @@ fn tag_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
 
 // A first word that is a form of a verb, written without its bars: its forms, and the bytes it
 // takes. Models often write "Checking the logs" for "|check| the logs", and mean the same by it.
-fn bare_at(text: &str) -> Option<(&'static [&'static str; 3], usize)> {
+fn bare_at(text: &str) -> Option<(Forms, usize)> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
-    let word = text[..end].to_ascii_lowercase();
-    let forms = VERBS.iter().find(|forms| forms[0] == word);
-    let forms = forms.or_else(|| VERBS.iter().find(|forms| forms.contains(&word.as_str())))?;
-    Some((forms, end))
+    Some((verb_with(&text[..end], false)?, end))
 }
 
 // True when the first word of the summary is a tag, as the model is told it must be, or a verb
@@ -321,11 +352,11 @@ pub fn starts_with_tag(summary: &str) -> bool {
     tag_at(line).is_some() || bare_at(line).is_some()
 }
 
-fn form(forms: &'static [&'static str; 3], tense: Tense) -> &'static str {
+fn form(forms: &Forms, tense: Tense) -> &str {
     match tense {
-        Tense::Plain => forms[0],
-        Tense::Doing => forms[1],
-        Tense::Done => forms[2],
+        Tense::Plain => &forms[0],
+        Tense::Doing => &forms[1],
+        Tense::Done => &forms[2],
     }
 }
 
@@ -364,7 +395,7 @@ pub fn render(summary: &str, tense: Tense) -> String {
     let mut leads = rest.starts_with('|');
     let mut out = String::new();
     if let Some((forms, length)) = bare_at(rest) {
-        out.push_str(form(forms, tense));
+        out.push_str(form(&forms, tense));
         rest = &rest[length..];
         leads = true;
     }
@@ -372,7 +403,7 @@ pub fn render(summary: &str, tense: Tense) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if let Some((forms, length)) = tag_at(rest) {
-            let word = if base_follows(&out) { forms[0] } else { form(forms, tense) };
+            let word = if base_follows(&out) { forms[0].as_str() } else { form(&forms, tense) };
             if rest[1..].starts_with(|one: char| one.is_ascii_uppercase()) {
                 out.push_str(&capital(word));
             } else {
@@ -442,7 +473,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Words that are not used as verbs stay plain. Use a tag only for a verb that begins an action: the first word, or the verb after \"and\", \"then\" or a comma. NEVER write a tag after \"to\", \"will\", \"can\", \"should\", \"must\", \"not\" or any other word that needs the plain form: write the plain word there (\"to run\", not \"to |run|\"). Keep the line to ONE action, as a tag and a short plain phrase after it; do not add a second clause that says why. A word between bars that is not in the list is never allowed: write it plainly, without bars (\"catch\", not \"|catch|\"). Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
+        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Any tag may take the prefix \"re\" or \"re-\" to mean doing it again: |reverify| and |re-verify| both read as the verb done again. Words that are not used as verbs stay plain. Use a tag only for a verb that begins an action: the first word, or the verb after \"and\", \"then\" or a comma. NEVER write a tag after \"to\", \"will\", \"can\", \"should\", \"must\", \"not\" or any other word that needs the plain form: write the plain word there (\"to run\", not \"to |run|\"). Keep the line to ONE action, as a tag and a short plain phrase after it; do not add a second clause that says why. A word between bars that is not in the list is never allowed: write it plainly, without bars (\"catch\", not \"|catch|\"). Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
         tags.join(" ")
     )
 }
@@ -532,6 +563,26 @@ mod tests {
         assert_eq!(render(line, Tense::Done), "Installed jsdom to run a check, which will fail if it can break");
         assert_eq!(render(line, Tense::Doing), "Installing jsdom to run a check, which will fail if it can break");
         assert_eq!(render("|check| it and |run| it", Tense::Done), "Checked it and ran it");
+    }
+
+    #[test]
+    fn a_tag_may_take_the_prefix_re_with_or_without_the_hyphen() {
+        assert_eq!(render("|reverify| the files", Tense::Done), "Reverified the files");
+        assert_eq!(render("|re-verify| the files", Tense::Doing), "Re-verifying the files");
+        assert_eq!(render("|Re-verify| it", Tense::Plain), "Re-verify it");
+        assert_eq!(render("|re-ran| it", Tense::Done), "Re-ran it");
+        assert_eq!(render("|reenable| it, then |re-check|", Tense::Done), "Reenabled it, then re-checked");
+        // The words that already are tags of their own stay what they are.
+        assert_eq!(render("|rebuild| it", Tense::Done), "Rebuilt it");
+        assert_eq!(render("|rerun| it", Tense::Done), "Reran it");
+        // Without bars, as the first word, it is a tag as well.
+        assert!(refusal("Re-verifying all shipped artifacts and evidence").is_none());
+        assert!(refusal("Reverify the artifacts").is_none());
+        assert_eq!(render("Re-verifying all shipped artifacts", Tense::Plain), "Re-verify all shipped artifacts");
+        // A word that only looks like one is not.
+        assert!(refusal("Resting the files").is_some());
+        assert!(refusal("Result of the run").is_some());
+        assert!(starts_with_tag("|re-verify| it"));
     }
 
     #[test]

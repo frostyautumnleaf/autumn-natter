@@ -486,19 +486,19 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::from("the plan is agreed"),
         ),
         crate::goal::COMPLETE_NAME => (
-            tools::live_arguments(raw),
+            crate::goal::shown(crate::goal::COMPLETE_NAME, raw),
             String::new(),
-            String::from("the active goal"),
+            String::new(),
         ),
         crate::goal::CRITERIA_NAME => (
-            tools::live_arguments(raw),
+            crate::goal::shown(crate::goal::CRITERIA_NAME, raw),
             String::new(),
-            String::from("acceptance criteria"),
+            String::new(),
         ),
         crate::goal::PAUSE_NAME => (
-            tools::live_arguments(raw),
+            crate::goal::shown(crate::goal::PAUSE_NAME, raw),
             String::new(),
-            String::from("essential user input"),
+            String::new(),
         ),
         // The handoff summary is named by the conversation it puts away. The reason the model
         // gives with the call rides beside it.
@@ -14415,10 +14415,7 @@ fn run_program_tool(
             .and_then(|active| crate::goal::set_criteria(&call.arguments, active, &existing));
         let (ok, output) = match made {
             Ok(criteria) => {
-                let text = format!(
-                    "Registered {} acceptance criteria. Preserve all of them through the work and verify each before completion.",
-                    criteria.len()
-                );
+                let text = crate::goal::registered_words(&criteria);
                 let Ok(mut guard) = state.lock() else { return };
                 if let Some(one) = guard.chat_of_mut(chat) {
                     one.meta.goal_criteria = criteria;
