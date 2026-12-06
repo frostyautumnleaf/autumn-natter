@@ -25,7 +25,7 @@ use serde_json::Value;
 
 use resvg::tiny_skia::Pixmap;
 
-use crate::infographic::anim::Edge;
+use crate::media::anim::Edge;
 
 // A frame of a picture, a film or a matte: straight (not premultiplied) RGBA bytes.
 #[derive(Clone)]
@@ -630,7 +630,7 @@ fn read_with_resvg(path: &Path, cap: u32) -> Result<Frame, String> {
          <image x=\"0\" y=\"0\" width=\"{width}\" height=\"{height}\" \
          href=\"{head}{body}\" preserveAspectRatio=\"none\"/></svg>"
     );
-    let made = crate::infographic::encode::paint(&svg, width, height, &crate::infographic::fonts::Fonts::new())?;
+    let made = crate::media::encode::paint(&svg, width, height, &crate::media::fonts::Fonts::new())?;
     Ok(Frame::from_pixmap(&made))
 }
 
@@ -1100,11 +1100,11 @@ pub fn shape_mask(
     soft: u32,
 ) -> Result<(), String> {
     if !svg.is_empty() {
-        let made = crate::infographic::encode::paint(
+        let made = crate::media::encode::paint(
             svg,
             frame.width,
             frame.height,
-            &crate::infographic::fonts::Fonts::new(),
+            &crate::media::fonts::Fonts::new(),
         )?;
         let mask = Frame::from_pixmap(&made);
         for (at, share) in frame.rgba.chunks_exact_mut(4).enumerate() {

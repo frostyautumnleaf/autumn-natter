@@ -1906,7 +1906,7 @@ mod tests {
             Some(true),
             "track tasks is on at first, and the state says so rather than saying nothing"
         );
-        for part in ["commands", "files", "picture", "ask", "suggest", "summarise", "infographics"] {
+        for part in ["commands", "files", "picture", "ask", "suggest", "summarise", "media"] {
             assert_eq!(
                 held.get(part).and_then(|v| v.as_bool()),
                 Some(false),

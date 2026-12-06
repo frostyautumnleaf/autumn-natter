@@ -24,7 +24,7 @@ use crate::editfile;
 use crate::embed;
 use crate::engines;
 use crate::gpu::{self, Gpu};
-use crate::infographic;
+use crate::media;
 use crate::llama::{self, ModelInfo, Server, ToolCall};
 use crate::markdown;
 use crate::mcp;
@@ -513,10 +513,10 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             named(viewimage::partial_words(raw), "an image"),
         ),
         // A tool of the infographic suite is named by the tool and the project.
-        name if infographic::is_tool(name) => (
+        name if media::is_tool(name) => (
             tools::live_arguments(raw),
             String::new(),
-            infographic::shown(name, raw),
+            media::shown(name, raw),
         ),
         // The search of the sources is named by the question the model asked them.
         name if name == rag::NAME => (
@@ -3897,7 +3897,7 @@ impl State {
             let base = toolnotes::Base {
                 tools: current.to_vec(),
                 tasks: chat.meta.tools.tasks,
-                infographics: chat.meta.tools.infographics,
+                media: chat.meta.tools.media,
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
                 goal: goal_in_prompt(chat),
                 mark,
@@ -3914,8 +3914,8 @@ impl State {
                 if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
                     texts.push(tasks::system_prompt().to_string());
                 }
-                if !base.infographics && new.iter().any(|name| infographic::is_tool(name)) {
-                    texts.push(infographic::system_prompt().to_string());
+                if !base.media && new.iter().any(|name| media::is_tool(name)) {
+                    texts.push(media::system_prompt().to_string());
                 }
                 if base.rag.is_none() && new.contains(rag::NAME) {
                     texts.push(self.rag_words_for(chat).to_string());
@@ -3971,8 +3971,8 @@ impl State {
         if base.map_or(chat.meta.tools.tasks, |base| base.tasks) {
             header.push(tasks::system_prompt().to_string());
         }
-        if base.map_or(chat.meta.tools.infographics, |base| base.infographics) {
-            header.push(infographic::system_prompt().to_string());
+        if base.map_or(chat.meta.tools.media, |base| base.media) {
+            header.push(media::system_prompt().to_string());
         }
         // A model never told the folder of sources exists does not think to search it. What is
         // in the folder is part of the text, so an empty one costs no searches.
@@ -13442,7 +13442,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         suggest::NAME => Some("suggest"),
         steps::NAME => Some("steps"),
         summarise::NAME => Some("summarise"),
-        name if infographic::is_tool(name) => Some("infographics"),
+        name if media::is_tool(name) => Some("media"),
         name if tasks::is_tool(name) => Some("tasks"),
         _ => None,
     }
@@ -13455,11 +13455,11 @@ fn goal_requires_criteria(name: &str) -> bool {
             | editfile::EDIT_NAME
             | editfile::CREATE_NAME
             | download::NAME
-            | infographic::PROJECT_NAME
-            | infographic::LAYER_NAME
-            | infographic::CUTOUT_NAME
-            | infographic::CHECK_NAME
-            | infographic::RENDER_NAME
+            | media::PROJECT_NAME
+            | media::LAYER_NAME
+            | media::CUTOUT_NAME
+            | media::CHECK_NAME
+            | media::RENDER_NAME
             | tasks::CREATE_NAME
             | tasks::EDIT_NAME
             | tasks::APPEND_NAME
@@ -13526,7 +13526,7 @@ fn tool_group_word(part: &str) -> String {
         "hand_out" => String::from("Handing a file to the user"),
         "ask" => String::from("Asking the user"),
         "suggest" => String::from("The proposal of a next step"),
-        "infographics" => String::from("Create infographics"),
+        "media" => String::from("Media management"),
         "tasks" => String::from("Track tasks"),
         // The text of the line, in the form the sentence about a tool that was not let through
         // reads well in.
@@ -13688,8 +13688,8 @@ fn offered(
         }
         // The five tools of the infographic suite remain or fall as one line of the badge: a
         // script without a renderer draws nothing.
-        if switches.infographics {
-            list.extend(infographic::definitions());
+        if switches.media {
+            list.extend(media::definitions());
         }
         // The eight tools of the tasks suite remain or fall as one line of the badge: a list of
         // tasks with no way of reading it is a list nobody works through.
@@ -13869,11 +13869,11 @@ fn run_program_tool(
         crate::goal::CRITERIA_NAME => "Registering acceptance criteria",
         crate::goal::COMPLETE_NAME => "Verifying goal completion",
         crate::goal::PAUSE_NAME => "Waiting for essential input",
-        infographic::PROJECT_NAME => "Setting up a composition",
-        infographic::LAYER_NAME => "Editing a layer",
-        infographic::CUTOUT_NAME => "Previewing a key",
-        infographic::CHECK_NAME => "Checking a composition",
-        infographic::RENDER_NAME => "Rendering a video",
+        media::PROJECT_NAME => "Setting up a composition",
+        media::LAYER_NAME => "Editing a layer",
+        media::CUTOUT_NAME => "Previewing a key",
+        media::CHECK_NAME => "Checking a composition",
+        media::RENDER_NAME => "Rendering a video",
         tasks::CREATE_NAME => "Making a task",
         tasks::VIEW_ALL_NAME => "Reading the list of tasks",
         tasks::VIEW_ONE_NAME => "Reading a task",
@@ -14323,7 +14323,7 @@ fn run_program_tool(
     // answer with stills as well as with text: the stills ride on the message of the run as
     // attachments of the chat, as the images of the view_images tool do, and go to the model with
     // the text of the result when the history is rebuilt.
-    if infographic::is_tool(&call.name) {
+    if media::is_tool(&call.name) {
         let cancel_render = cancel.clone();
         let told = |one: &str| {
             if let Ok(mut guard) = state.lock() {
@@ -14338,7 +14338,7 @@ fn run_program_tool(
             )
         };
         let made =
-            infographic::run(&call.name, &call.arguments, workdir, seen, jailed, &cancel_render, told);
+            media::run(&call.name, &call.arguments, workdir, seen, jailed, &cancel_render, told);
         let records = if made.pictures.is_empty() {
             Vec::new()
         } else {
@@ -17187,7 +17187,7 @@ mod tests {
         // its parts under their own names.
         let scene = ToolCall {
             id: String::from("call-scene-parts"),
-            name: String::from(infographic::LAYER_NAME),
+            name: String::from(media::LAYER_NAME),
             arguments: String::from(
                 "{\"project\":\"launch\",\"layer\":{\"id\":\"head\",\"kind\":\"text\"}}",
             ),
@@ -17232,11 +17232,11 @@ mod tests {
             planning::READ_NAME,
             planning::ASK_NAME,
             planning::END_NAME,
-            infographic::PROJECT_NAME,
-            infographic::LAYER_NAME,
-            infographic::CUTOUT_NAME,
-            infographic::CHECK_NAME,
-            infographic::RENDER_NAME,
+            media::PROJECT_NAME,
+            media::LAYER_NAME,
+            media::CUTOUT_NAME,
+            media::CHECK_NAME,
+            media::RENDER_NAME,
             tasks::CREATE_NAME,
             tasks::VIEW_ALL_NAME,
             tasks::VIEW_ONE_NAME,
@@ -20101,7 +20101,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             ask: true,
             suggest: true,
             steps: true,
-            infographics: true,
+            media: true,
             tasks: true,
             summarise: true,
             browser_use: true,
@@ -21753,7 +21753,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // switch over it either.
         let mut switches = store::ToolSwitches::default();
         switches.tasks = true;
-        switches.infographics = true;
+        switches.media = true;
         let names = offered(
             false,
             true,

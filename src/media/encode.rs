@@ -23,9 +23,9 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 
 use resvg::tiny_skia::Pixmap;
 
-use crate::infographic::fonts::Fonts;
-use crate::infographic::media;
-use crate::infographic::story;
+use crate::media::fonts::Fonts;
+use crate::media::source;
+use crate::media::story;
 
 // The sound that goes under a film. Every entry is one input of the mixing.
 #[derive(Clone, Debug)]
@@ -66,7 +66,7 @@ pub fn form_of(word: &str) -> Option<Form> {
 
 // Whether the machine has `ffmpeg`. The answer is asked once per run and kept.
 pub fn has_ffmpeg() -> bool {
-    media::has_ffmpeg()
+    source::has_ffmpeg()
 }
 
 // The name of the file a render writes. The words of a name a model wrote are made safe for the
@@ -164,7 +164,7 @@ impl Writer {
         let inner = match form {
             Form::Mp4 => {
                 if !has_ffmpeg() {
-                    return Err(media::need_ffmpeg());
+                    return Err(source::need_ffmpeg());
                 }
                 create_room(room)?;
                 let mut child = start_film(&path, width, height, fps, sounds)?;
@@ -279,7 +279,7 @@ impl Writer {
                     .wait_with_output()
                     .map_err(|why| format!("ffmpeg could not be waited for: {why}"))?;
                 if !made.status.success() {
-                    let said = media::tail_of(&made.stderr);
+                    let said = source::tail_of(&made.stderr);
                     // A file of nothing at all is worse than no file, so it is taken away.
                     let _ = std::fs::remove_file(&self.path);
                     return Err(format!("the film could not be written: {said}"));
@@ -413,7 +413,7 @@ fn start_film(
             let whole = if sound.length > 0.0 {
                 sound.length
             } else {
-                media::probe(&sound.path)
+                source::probe(&sound.path)
                     .map(|one| (one.duration - sound.in_at).max(0.0))
                     .unwrap_or(0.0)
             };

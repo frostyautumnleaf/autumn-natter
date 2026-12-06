@@ -15,8 +15,8 @@
 // what lets a caption be typed a word at a time, and lets one line change colour in the middle of
 // a sentence without the cut being wrong.
 
-use crate::infographic::anim;
-use crate::infographic::fonts::{self, Fonts};
+use crate::media::anim;
+use crate::media::fonts::{self, Fonts};
 
 // A length of text that is drawn the same way throughout.
 #[derive(Clone, Debug, PartialEq)]

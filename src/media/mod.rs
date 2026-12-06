@@ -9,12 +9,12 @@
 //
 // The five tools:
 //
-// * `infographic_project` - the header of a composition, and the whole composition read back.
-// * `infographic_layer` - one layer: added, changed, deleted, or read.
-// * `infographic_cutout` - a subject keyed out of an image or a frame of a video, so the key can
+// * `media_project` - the header of a composition, and the whole composition read back.
+// * `media_layer` - one layer: added, changed, deleted, or read.
+// * `media_cutout` - a subject keyed out of an image or a frame of a video, so the key can
 //   be looked at before it is drawn into every frame.
-// * `infographic_check` - every fault in a composition, with no file written.
-// * `infographic_render` - the frames, encoded as MP4, GIF, or a single PNG.
+// * `media_check` - every fault in a composition, with no file written.
+// * `media_render` - the frames, encoded as MP4, GIF, or a single PNG.
 //
 // The whole vocabulary - canvases, colour palettes, layer kinds, style fields, motion types,
 // keyframe properties, effects - is in `system_prompt`, which is added to the system messages
@@ -33,7 +33,7 @@
 pub mod anim;
 pub mod encode;
 pub mod fonts;
-pub mod media;
+pub mod source;
 pub mod paint;
 pub mod prompts;
 pub mod stage;
@@ -45,16 +45,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{json, Value};
 
-use crate::infographic::story::{Layer, Project};
+use crate::media::story::{Layer, Project};
 use crate::tools::{self, with_rule};
 use crate::util;
 use crate::viewimage::Picture;
 
-pub const PROJECT_NAME: &str = "infographic_project";
-pub const LAYER_NAME: &str = "infographic_layer";
-pub const CUTOUT_NAME: &str = "infographic_cutout";
-pub const CHECK_NAME: &str = "infographic_check";
-pub const RENDER_NAME: &str = "infographic_render";
+pub const PROJECT_NAME: &str = "media_project";
+pub const LAYER_NAME: &str = "media_layer";
+pub const CUTOUT_NAME: &str = "media_cutout";
+pub const CHECK_NAME: &str = "media_check";
+pub const RENDER_NAME: &str = "media_render";
 
 // True for the five names of this suite.
 pub fn is_tool(name: &str) -> bool {
@@ -137,7 +137,7 @@ pub fn definitions() -> Vec<Value> {
             "function": {
                 "name": PROJECT_NAME,
                 "description": with_rule(String::from(
-                    "Create or inspect a composition, set its header, or replace its full layer list. Setting `layers` replaces every existing layer; use `infographic_layer` for individual edits. `preview` returns and saves up to three frames of the current composition. Field definitions are in this suite's system prompt."
+                    "Create or inspect a composition, set its header, or replace its full layer list. Setting `layers` replaces every existing layer; use `media_layer` for individual edits. `preview` returns and saves up to three frames of the current composition. Field definitions are in this suite's system prompt."
                 )),
                 "parameters": {
                     "type": "object",
@@ -291,7 +291,12 @@ pub fn room_of(workdir: &Path, name: &str) -> PathBuf {
         .collect();
     let clean = clean.trim_matches('-');
     let head = if clean.is_empty() { story::DEFAULT_PROJECT } else { clean };
-    workdir.join(story::ROOT).join(head)
+    let room = workdir.join(story::ROOT).join(head);
+    let old = workdir.join(story::LEGACY_ROOT).join(head);
+    if !room.exists() && old.join(story::COMPOSITION_FILE).exists() {
+        return old;
+    }
+    room
 }
 
 // The composition from its folder. None is returned when there is no composition yet.
@@ -593,18 +598,18 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
     };
     let at = given.get("at").and_then(Value::as_f64).unwrap_or(0.0).max(0.0);
     let cap = canvas_of(given, room);
-    let info = match media::probe(&path) {
+    let info = match source::probe(&path) {
         Ok(one) => one,
         Err(why) => return refused(why),
     };
     let mut frame = match info.kind {
-        media::Kind::Picture => match media::read_still(&path, cap) {
+        source::Kind::Picture => match source::read_still(&path, cap) {
             Ok(one) => one,
             Err(why) => return refused(why),
         },
-        media::Kind::Film => {
+        source::Kind::Film => {
             let rate = if info.fps > 0.0 { info.fps } else { 25.0 };
-            match media::Clip::open(&path, cap, rate) {
+            match source::Clip::open(&path, cap, rate) {
                 Err(why) => return refused(why),
                 Ok(mut clip) => match clip.frame(at) {
                     Ok(Some(one)) => one,
@@ -619,7 +624,7 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
                 },
             }
         }
-        media::Kind::Sound => {
+        source::Kind::Sound => {
             return refused("an audio file has no pixels to key out".to_string())
         }
     };
@@ -629,10 +634,10 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
         Ok(one) => one,
         Err(why) => return refused(why),
     };
-    let agreement = media::border_agreement(&frame, colour);
+    let agreement = source::border_agreement(&frame, colour);
     // The bounds of the ramp, measured from this picture, stand under the numbers of the call. A
     // number of the call is honoured; a number left out is the number the picture asked for.
-    let (measured, measured_blend) = media::key_bounds(&frame, colour, 16).unwrap_or((0.08, 0.1));
+    let (measured, measured_blend) = source::key_bounds(&frame, colour, 16).unwrap_or((0.08, 0.1));
     let similarity = given
         .get("similarity")
         .and_then(Value::as_f64)
@@ -642,15 +647,15 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
     let feather = given.get("feather").and_then(Value::as_f64).unwrap_or(0.0).max(0.0) as u32;
     let choke = given.get("choke").and_then(Value::as_f64).unwrap_or(0.0);
     let despill = given.get("despill").and_then(Value::as_f64).unwrap_or(0.0);
-    media::key_out(&mut frame, colour, similarity, blend, spill);
+    source::key_out(&mut frame, colour, similarity, blend, spill);
     if feather > 0 {
-        media::feather(&mut frame, feather);
+        source::feather(&mut frame, feather);
     }
     if choke.abs() > 0.001 {
-        media::choke(&mut frame, choke.clamp(-0.5, 0.5));
+        source::choke(&mut frame, choke.clamp(-0.5, 0.5));
     }
     if despill > 0.0 {
-        media::despill(&mut frame, colour, despill.clamp(0.0, 1.0));
+        source::despill(&mut frame, colour, despill.clamp(0.0, 1.0));
     }
     // What the preview shows: the keyed subject, the alpha matte, or the subject over a colour,
     // which is where a fringe of the screen colour is easiest to see.
@@ -673,7 +678,7 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
     let file = format!("cut-{}.png", stem.replace('.', "-"));
     let made = room.join(&file);
     let _ = std::fs::create_dir_all(room);
-    if let Err(why) = media::write_png(&made, &preview) {
+    if let Err(why) = source::write_png(&made, &preview) {
         return refused(why);
     }
     let kept = frame.kept();
@@ -714,15 +719,15 @@ fn cutout(room: &Path, workdir: &Path, given: &Value, vision: bool, jailed: bool
 }
 
 // The colour a key is taken against, and the reason it could not be found.
-fn key_colour(frame: &media::Frame, named: &str) -> Result<[f64; 3], String> {
+fn key_colour(frame: &source::Frame, named: &str) -> Result<[f64; 3], String> {
     if !named.is_empty() && !named.eq_ignore_ascii_case("auto") {
         return anim::colour_of(named).ok_or_else(|| {
             format!("\"{named}\" is not a colour. Name it as green, or as #00ff00.")
         });
     }
-    let found = media::border_colour(frame)
+    let found = source::border_colour(frame)
         .ok_or_else(|| "the colour of the border of the image could not be read".to_string())?;
-    let agreement = media::border_agreement(frame, found);
+    let agreement = source::border_agreement(frame, found);
     if agreement < 0.4 {
         return Err(format!(
             "the border of the image is not one colour - only {:.0}% of it matches the colour \
@@ -735,7 +740,7 @@ fn key_colour(frame: &media::Frame, named: &str) -> Result<[f64; 3], String> {
 }
 
 // A keyed frame as its alpha matte: white where the subject is, black where the screen was.
-fn matte_of(frame: &media::Frame) -> media::Frame {
+fn matte_of(frame: &source::Frame) -> source::Frame {
     let mut made = frame.clone();
     for share in made.rgba.chunks_exact_mut(4) {
         let value = share[3];
@@ -748,7 +753,7 @@ fn matte_of(frame: &media::Frame) -> media::Frame {
 }
 
 // A keyed frame composited over a colour, which is where a fringe of screen colour is seen.
-fn over(frame: &media::Frame, colour: [f64; 3]) -> media::Frame {
+fn over(frame: &source::Frame, colour: [f64; 3]) -> source::Frame {
     let part = |one: f64| (one.clamp(0.0, 1.0) * 255.0).round() as u8;
     let (back_r, back_g, back_b) = (part(colour[0]), part(colour[1]), part(colour[2]));
     let mut made = frame.clone();
@@ -763,7 +768,7 @@ fn over(frame: &media::Frame, colour: [f64; 3]) -> media::Frame {
 }
 
 // Where the subject of a key sits in the frame.
-fn bounds_words(frame: &media::Frame) -> String {
+fn bounds_words(frame: &source::Frame) -> String {
     match frame.bounds() {
         Some((left, top, width, height)) => format!(
             "The subject occupies {}x{} at {},{} of the {}x{} of the image.",
@@ -941,14 +946,14 @@ fn trouble_of(
         match shots.kind(&path) {
             Ok(info) => {
                 let want = if one.kind == "audio" {
-                    media::Kind::Sound
+                    source::Kind::Sound
                 } else if one.kind == "video" {
-                    media::Kind::Film
+                    source::Kind::Film
                 } else {
-                    media::Kind::Picture
+                    source::Kind::Picture
                 };
                 // A still image in a video layer is allowed: it is drawn as a still frame.
-                if info.kind != want && !(one.kind == "video" && info.kind == media::Kind::Picture)
+                if info.kind != want && !(one.kind == "video" && info.kind == source::Kind::Picture)
                 {
                     out.push(format!(
                         "{}: {} is {} and the layer states {}.",
@@ -975,11 +980,11 @@ fn trouble_of(
 }
 
 // What a file was detected as, in words.
-fn said_kind(kind: media::Kind) -> &'static str {
+fn said_kind(kind: source::Kind) -> &'static str {
     match kind {
-        media::Kind::Picture => "a still image",
-        media::Kind::Film => "a video",
-        media::Kind::Sound => "an audio file",
+        source::Kind::Picture => "a still image",
+        source::Kind::Film => "a video",
+        source::Kind::Sound => "an audio file",
     }
 }
 
@@ -1025,7 +1030,7 @@ fn render(
         .to_string();
     let mut notes: Vec<String> = Vec::new();
     if form == encode::Form::Mp4 && !encode::has_ffmpeg() {
-        return refused(media::need_ffmpeg());
+        return refused(source::need_ffmpeg());
     }
     // The stills of the video, which are how the model judges the work without opening the file.
     let moments = stills_of(given, whole, vision);
@@ -1392,7 +1397,7 @@ fn sounds_of(project: &Project, room: &Path, whole: f64, notes: &mut Vec<String>
     if let Some(bed) = &project.audio {
         if !bed.media.trim().is_empty() {
             let path = stage::media_key(room, &bed.media);
-            match media::probe(&path) {
+            match source::probe(&path) {
                 Ok(info) => {
                     let length = if bed.length > 0.0 {
                         bed.length
@@ -1426,7 +1431,7 @@ fn sounds_of(project: &Project, room: &Path, whole: f64, notes: &mut Vec<String>
             continue;
         }
         let path = stage::media_key(room, &one.media);
-        let info = match media::probe(&path) {
+        let info = match source::probe(&path) {
             Ok(info) => info,
             Err(why) => {
                 notes.push(format!("{}: {why}", story::name_of(one)));
@@ -1624,7 +1629,7 @@ fn fix_media(project: &mut Project, room: &Path, workdir: &Path, faults: &mut Ve
 }
 
 // A frame of pixels as the image a model is shown.
-fn picture(frame: &media::Frame, name: String) -> Picture {
+fn picture(frame: &source::Frame, name: String) -> Picture {
     match frame.png() {
         Ok(bytes) => picture_of(bytes, name),
         Err(_) => Picture {
@@ -2079,7 +2084,7 @@ mod checks {
         // And the whole film is drawn out into a file, with the sound of the clip left out of it.
         let made = seeing(RENDER_NAME, "{\"project\":\"keyed\",\"form\":\"mp4\",\"sound\":false}");
         let file = room.join("keyed.mp4");
-        if media::has_ffmpeg() {
+        if source::has_ffmpeg() {
             assert!(made.report.ok, "the render: {}", made.report.output);
             let bytes = std::fs::read(&file).expect("the video is written");
             assert!(!bytes.is_empty(), "the video holds something");

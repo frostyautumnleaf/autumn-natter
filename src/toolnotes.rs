@@ -28,7 +28,7 @@ pub struct Base {
     #[serde(default)]
     pub tasks: bool,
     #[serde(default)]
-    pub infographics: bool,
+    pub media: bool,
     #[serde(default)]
     pub rag: Option<String>,
     // The goal whose instruction is in the first message of the system.

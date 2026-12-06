@@ -18,7 +18,7 @@
 
 use serde_json::Value;
 
-use crate::infographic::story::{self, Layer};
+use crate::media::story::{self, Layer};
 
 // One number a property may take: a plain number, or a colour as three parts from 0.0 to 1.0.
 #[derive(Clone, Copy, Debug)]
@@ -505,7 +505,7 @@ pub fn ease_names() -> String {
 mod checks {
     use serde_json::json;
 
-    use crate::infographic::story::{Motion, Style, Layer};
+    use crate::media::story::{Motion, Style, Layer};
 
     use super::*;
 

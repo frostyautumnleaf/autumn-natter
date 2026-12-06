@@ -313,11 +313,12 @@ pub struct ToolSwitches {
     // time in a block of its own. See `crate::steps`.
     #[serde(default = "switch_on")]
     pub steps: bool,
-    // The model may make an infographic video: the script, the layout, and the file of frames.
+    // The model may make and edit media: infographics, videos, captions and files of sound and
+    // picture. Read as `infographics` from a chat written before the suite was renamed.
     // The five tools of the suite remain or fall together. Off at first, for a video costs a
     // long run.
-    #[serde(default)]
-    pub infographics: bool,
+    #[serde(default, alias = "infographics")]
+    pub media: bool,
     // The model may put the conversation of the chat into a handoff summary on its own word, or
     // on the word of the user. The tool is nothing without a handoff summary, so it remains
     // only while the settings make the size of the context that way: with compaction off the
@@ -352,7 +353,7 @@ impl Default for ToolSwitches {
             ask: true,
             suggest: true,
             steps: true,
-            infographics: false,
+            media: false,
             summarise: true,
             tasks: false,
         }
@@ -378,7 +379,7 @@ impl ToolSwitches {
             ask: false,
             suggest: false,
             steps: true,
-            infographics: false,
+            media: false,
             summarise: false,
             tasks: true,
         }
@@ -399,7 +400,7 @@ impl ToolSwitches {
             "ask" => self.ask = on,
             "suggest" => self.suggest = on,
             "steps" => self.steps = on,
-            "infographics" => self.infographics = on,
+            "media" => self.media = on,
             "tasks" => self.tasks = on,
             "summarise" => self.summarise = on,
             _ => return false,
@@ -416,7 +417,7 @@ impl ToolSwitches {
             ("picture", self.picture),
             ("ask", self.ask),
             ("suggest", self.suggest),
-            ("infographics", self.infographics),
+            ("media", self.media),
             ("summarise", self.summarise),
             // The last section of the drop-down.
             ("tasks", self.tasks),
@@ -465,7 +466,7 @@ impl ToolSwitches {
             "hand_out" => self.hand_out,
             "ask" => self.ask,
             "suggest" => self.suggest,
-            "infographics" => self.infographics,
+            "media" => self.media,
             "summarise" => self.summarise,
             "tasks" => self.tasks,
             _ => true,

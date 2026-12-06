@@ -51,7 +51,7 @@ pub mod launcher;
 pub mod goal;
 pub mod gpu;
 pub mod greet;
-pub mod infographic;
+pub mod media;
 pub mod llama;
 pub mod logs;
 pub mod markdown;

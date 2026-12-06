@@ -127,11 +127,11 @@ mod checks {
     #[test]
     fn every_list_appears_in_the_text() {
         let ink = Films {
-            project: "infographic_project",
-            layer: "infographic_layer",
-            cutout: "infographic_cutout",
-            check: "infographic_check",
-            render: "infographic_render",
+            project: "media_project",
+            layer: "media_layer",
+            cutout: "media_cutout",
+            check: "media_check",
+            render: "media_render",
             file: "composition.json",
             frames: "frames",
             canvases: "720p (1280x720)",

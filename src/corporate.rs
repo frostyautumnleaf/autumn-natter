@@ -9,7 +9,7 @@ use crate::tasks;
 use crate::rag;
 use crate::planning;
 use crate::mcp;
-use crate::infographic;
+use crate::media;
 use crate::askuser;
 use crate::display;
 use crate::download;
@@ -162,11 +162,11 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         tasks::COMPLETE_NAME => ["Completing a task", "Completed a task", "Completing tasks", "Completed tasks"],
         tasks::CANCEL_NAME => ["Cancelling a task", "Cancelled a task", "Cancelling tasks", "Cancelled tasks"],
         tasks::DELETE_NAME => ["Deleting a task", "Deleted a task", "Deleting tasks", "Deleted tasks"],
-        infographic::PROJECT_NAME => ["Setting up the composition", "Set up the composition", "Setting up the composition", "Set up the composition"],
-        infographic::LAYER_NAME => ["Editing a layer", "Edited a layer", "Editing layers", "Edited layers"],
-        infographic::CUTOUT_NAME => ["Cutting out an image", "Cut out an image", "Cutting out images", "Cut out images"],
-        infographic::CHECK_NAME => ["Checking the composition", "Checked the composition", "Checking the composition", "Checked the composition"],
-        infographic::RENDER_NAME => ["Rendering the composition", "Rendered the composition", "Rendering the composition", "Rendered the composition"],
+        media::PROJECT_NAME => ["Setting up the composition", "Set up the composition", "Setting up the composition", "Set up the composition"],
+        media::LAYER_NAME => ["Editing a layer", "Edited a layer", "Editing layers", "Edited layers"],
+        media::CUTOUT_NAME => ["Cutting out an image", "Cut out an image", "Cutting out images", "Cut out images"],
+        media::CHECK_NAME => ["Checking the composition", "Checked the composition", "Checking the composition", "Checked the composition"],
+        media::RENDER_NAME => ["Rendering the composition", "Rendered the composition", "Rendering the composition", "Rendered the composition"],
         "browser_navigate" => ["Opening a page", "Opened a page", "Opening pages", "Opened pages"],
         "browser_snapshot" => ["Reading the page", "Read the page", "Reading the page", "Read the page"],
         "browser_find" => ["Finding page content", "Found page content", "Finding page content", "Found page content"],

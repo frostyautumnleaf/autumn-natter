@@ -22,12 +22,12 @@ use std::path::{Path, PathBuf};
 
 use resvg::tiny_skia::{BlendMode, Color, FilterQuality, Pixmap, PixmapPaint, Transform};
 
-use crate::infographic::anim::{self, Edge, Pose};
-use crate::infographic::encode;
-use crate::infographic::fonts::Fonts;
-use crate::infographic::media::{self, Frame};
-use crate::infographic::paint;
-use crate::infographic::story::{self, Layer, Palette};
+use crate::media::anim::{self, Edge, Pose};
+use crate::media::encode;
+use crate::media::fonts::Fonts;
+use crate::media::source::{self, Frame};
+use crate::media::paint;
+use crate::media::story::{self, Layer, Palette};
 
 // The work of drawing a whole film, kept between the frames.
 #[derive(Default)]
@@ -35,9 +35,9 @@ pub struct Shots {
     // The still pictures that were read, by the name they were read from.
     stills: HashMap<String, Option<Frame>>,
     // The readers of the films, by the name they were opened from.
-    clips: HashMap<String, media::Clip>,
+    clips: HashMap<String, source::Clip>,
     // What every file was found to be.
-    kinds: HashMap<String, media::Media>,
+    kinds: HashMap<String, source::Media>,
     // The colour a key of a file was found in, when the call said "auto".
     keys: HashMap<String, Key>,
     // The last drawing of a layer, and the words it was drawn from.
@@ -269,7 +269,7 @@ fn laid(
         match effect.kind.as_str() {
             "chroma" => {
                 let found = shots.key_of(&layer.media, key, &effect.colour, &content)?;
-                media::key_out(
+                source::key_out(
                     &mut content,
                     found.colour,
                     if effect.similarity > 0.0 { effect.similarity } else { found.similarity },
@@ -277,25 +277,25 @@ fn laid(
                     if effect.spill > 0.0 { effect.spill } else { 0.6 },
                 );
                 let feather = effect.feather.max(if effect.blend > 0.0 { 0.0 } else { 1.0 });
-                media::feather(&mut content, feather as u32);
+                source::feather(&mut content, feather as u32);
             }
             "despill" => {
                 let found = shots.key_of(&layer.media, key, &effect.colour, &content)?;
-                media::despill(&mut content, found.colour, if effect.strength > 0.0 { effect.strength } else { 0.6 });
+                source::despill(&mut content, found.colour, if effect.strength > 0.0 { effect.strength } else { 0.6 });
             }
-            "blur" => media::blur(&mut content, (effect.radius * radius) as u32),
+            "blur" => source::blur(&mut content, (effect.radius * radius) as u32),
             "grey" | "invert" | "brighten" | "contrast" | "tint" => {
                 let colour = colour_parts(&effect.colour).unwrap_or([0.5, 0.5, 0.5]);
-                media::adjust(&mut content, &effect.kind, colour, if effect.strength == 0.0 { 1.0 } else { effect.strength });
+                source::adjust(&mut content, &effect.kind, colour, if effect.strength == 0.0 { 1.0 } else { effect.strength });
             }
             "sharpen" => sharpen(&mut content, if effect.strength == 0.0 { 0.6 } else { effect.strength }),
             "mask" => {
                 let svg = mask_svg(effect, content.width, content.height, radius);
                 let soft = (effect.feather * radius) as u32;
-                media::shape_mask(&mut content, &svg, fade_of(effect), soft)?;
+                source::shape_mask(&mut content, &svg, fade_of(effect), soft)?;
             }            "edge" => {
                 let soft = (if effect.feather > 0.0 { effect.feather } else { 0.004 } * radius) as u32;
-                media::feather(&mut content, soft.max(1));
+                source::feather(&mut content, soft.max(1));
             }
             // A shadow is laid under the layer, which is the work of `lay`, and needs no pixel
             // work here.
@@ -363,10 +363,10 @@ fn media_laid(
     }
     let info = shots.kind(key)?;
     let held = match info.kind {
-        media::Kind::Picture => shots
+        source::Kind::Picture => shots
             .still(key)?
             .ok_or_else(|| format!("{} could not be read", key.display()))?,
-        media::Kind::Film => {
+        source::Kind::Film => {
             let rate = shots.rate(key)?;
             let speed = if layer.speed.abs() < 0.01 { 1.0 } else { layer.speed.abs() };
             let clip = shots.clip(key, rate * speed)?;
@@ -382,7 +382,7 @@ fn media_laid(
                 None => return Ok(None),
             }
         }
-        media::Kind::Sound => return Err("a sound draws nothing".to_string()),
+        source::Kind::Sound => return Err("a sound draws nothing".to_string()),
     };
     // The parts of the media that are cut away, and then the fit of what remains into the box.
     let cut = if layer.crop_l > 0.0
@@ -597,7 +597,7 @@ fn fade_of(effect: &story::Effect) -> Option<(Edge, f64)> {
 // A picture sharpened: the picture, plus the difference between it and a blurred copy of it.
 fn sharpen(frame: &mut Frame, strength: f64) {
     let mut held = Frame { width: frame.width, height: frame.height, rgba: frame.rgba.clone() };
-    media::blur(&mut held, 1);
+    source::blur(&mut held, 1);
     for (at, share) in frame.rgba.iter_mut().enumerate() {
         if at % 4 == 3 {
             continue;
@@ -625,8 +625,8 @@ fn lay(canvas: &mut Pixmap, made: &Laid, pose: &Pose, layer: &Layer) {
         let dx = (effect.x * width) as i32;
         let dy = (effect.y * height) as i32;
         let strength = if effect.strength > 0.0 { effect.strength } else { 0.5 };
-        let held = media::frame_of(&made.pixmap);
-        let shade = media::shadow(&held, colour, dx, dy, radius.max(1), strength);
+        let held = source::frame_of(&made.pixmap);
+        let shade = source::shadow(&held, colour, dx, dy, radius.max(1), strength);
         if let Some(shade) = shade.to_pixmap() {
             let paint = PixmapPaint {
                 opacity: pose.opacity.clamp(0.0, 1.0) as f32,
@@ -706,21 +706,21 @@ pub fn notes(project: &story::Project, room: &Path, shots: &mut Shots) -> Vec<St
         let path = room.join(&layer.media);
         match shots.kind(&path) {
             Ok(info) => {
-                if layer.kind == "video" && info.kind == media::Kind::Picture {
+                if layer.kind == "video" && info.kind == source::Kind::Picture {
                     out.push(format!(
                         "{}: {} is a still picture; use the kind \"image\".",
                         story::name_of(layer),
                         path.display()
                     ));
                 }
-                if layer.kind == "image" && info.kind == media::Kind::Film {
+                if layer.kind == "image" && info.kind == source::Kind::Film {
                     out.push(format!(
                         "{}: {} is a film; use the kind \"video\".",
                         story::name_of(layer),
                         path.display()
                     ));
                 }
-                if layer.kind == "audio" && !info.has_sound && info.kind != media::Kind::Sound {
+                if layer.kind == "audio" && !info.has_sound && info.kind != source::Kind::Sound {
                     out.push(format!(
                         "{}: {} carries no sound.",
                         story::name_of(layer),
@@ -753,14 +753,14 @@ pub fn notes(project: &story::Project, room: &Path, shots: &mut Shots) -> Vec<St
 
 impl Shots {
     // What a file is, asked once.
-    pub fn kind(&mut self, path: &Path) -> Result<media::Media, String> {
+    pub fn kind(&mut self, path: &Path) -> Result<source::Media, String> {
         let name = path.display().to_string();
         if let Some(found) = self.kinds.get(&name) {
-            if found.width > 0 || found.kind == media::Kind::Sound {
+            if found.width > 0 || found.kind == source::Kind::Sound {
                 return Ok(found.clone());
             }
         }
-        let found = media::probe(path)?;
+        let found = source::probe(path)?;
         self.kinds.insert(name, found.clone());
         Ok(found)
     }
@@ -773,10 +773,10 @@ impl Shots {
     }
 
     // The reader of a film, opened once.
-    fn clip(&mut self, path: &Path, rate: f64) -> Result<&mut media::Clip, String> {
+    fn clip(&mut self, path: &Path, rate: f64) -> Result<&mut source::Clip, String> {
         let name = path.display().to_string();
         if !self.clips.contains_key(&name) {
-            let opened = media::Clip::open(path, self.cap, rate)?;
+            let opened = source::Clip::open(path, self.cap, rate)?;
             self.clips.insert(name.clone(), opened);
         }
         self.clips
@@ -790,7 +790,7 @@ impl Shots {
         if self.stills.contains_key(&name) {
             return Ok(self.stills.get(&name).and_then(|one| one.as_ref()).cloned());
         }
-        let read = media::read_still(path, self.cap);
+        let read = source::read_still(path, self.cap);
         match read {
             Ok(one) => {
                 self.stills.insert(name, Some(one.clone()));
@@ -833,10 +833,10 @@ impl Shots {
             // is not that colour: the model may be taking a colour out of an ordinary picture.
             Some(one) => one,
             None => {
-                let held = media::border_colour(frame).ok_or_else(|| {
+                let held = source::border_colour(frame).ok_or_else(|| {
                     format!("the colour of the border of {} could not be read", path.display())
                 })?;
-                let agreement = media::border_agreement(frame, held);
+                let agreement = source::border_agreement(frame, held);
                 if agreement < 0.5 {
                     return Err(format!(
                         "the border of {} is not one colour: only {:.0}% of it is near the colour \
@@ -849,7 +849,7 @@ impl Shots {
                 held
             }
         };
-        let (similarity, blend) = media::key_bounds(frame, found, 16).unwrap_or((0.08, 0.1));
+        let (similarity, blend) = source::key_bounds(frame, found, 16).unwrap_or((0.08, 0.1));
         let made = Key { colour: found, similarity, blend };
         self.keys.insert(media.to_string(), made);
         Ok(made)
@@ -866,7 +866,7 @@ pub struct Key {
 
 #[cfg(test)]
 mod checks {
-    use crate::infographic::story::{Background, Layer, Style};
+    use crate::media::story::{Background, Layer, Style};
 
     use super::*;
 

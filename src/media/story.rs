@@ -30,7 +30,10 @@ use serde_json::{json, Value};
 // The file a composition stands in, and the folder under the working directory of the chat that
 // holds the projects.
 pub const COMPOSITION_FILE: &str = "composition.json";
-pub const ROOT: &str = "infographics";
+pub const ROOT: &str = "media";
+// The folder compositions were kept in before the suite was renamed; one that is still there is
+// read and written where it stands.
+pub const LEGACY_ROOT: &str = "infographics";
 pub const DEFAULT_PROJECT: &str = "main";
 // The frame size a film gets when nothing was said about one.
 pub const DEFAULT_CANVAS: &str = "1080p";

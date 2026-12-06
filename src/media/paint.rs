@@ -15,10 +15,10 @@
 // picture at 720p and at 4k. `Rule` holds the two measures those parts are taken against, and
 // `part` turns one into pixels.
 
-use crate::infographic::anim::{self, Pose};
-use crate::infographic::fonts::{self, Fonts};
-use crate::infographic::story::{self, Layer, Palette};
-use crate::infographic::text;
+use crate::media::anim::{self, Pose};
+use crate::media::fonts::{self, Fonts};
+use crate::media::story::{self, Layer, Palette};
+use crate::media::text;
 
 // A layer drawn, with what the drawing found wrong with it.
 pub struct Sheet {
@@ -1565,8 +1565,8 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod checks {
-    use crate::infographic::anim;
-    use crate::infographic::story::{Datum, Layer, Palette, Style};
+    use crate::media::anim;
+    use crate::media::story::{Datum, Layer, Palette, Style};
 
     use super::*;
 
@@ -1603,7 +1603,7 @@ mod checks {
     // the words then stand nowhere.
     #[test]
     fn a_layer_of_words_is_painted_into_ink() {
-        use crate::infographic::encode;
+        use crate::media::encode;
         let layer = Layer {
             kind: String::from("text"),
             style: Style { text: String::from("**Autumn**"), size: 0.06, ..Style::default() },
