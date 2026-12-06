@@ -98,6 +98,21 @@
     return sub.state && sub.state.generating ? ['work', 'Working on the task'] : ['', 'Starting'];
   }
 
+  // A writer in its resting state, with the same fields as the page's own.
+  function blankInk() {
+    var blank = {};
+    Object.keys(ink).forEach(function (key) {
+      var value = ink[key];
+      if (key === 'thoughtShape') { blank[key] = { shape: '' }; }
+      else if (typeof value === 'number') { blank[key] = 0; }
+      else if (typeof value === 'string') { blank[key] = ''; }
+      else if (typeof value === 'boolean') { blank[key] = false; }
+      else if (Array.isArray(value)) { blank[key] = []; }
+      else { blank[key] = null; }
+    });
+    return blank;
+  }
+
   // The chat is drawn by the same drawing the main chat is: its globals are put over the subchat for
   // the length of the call and given back after it. The live answer is drawn as a message like any
   // other, for the writing of a live answer belongs to one chat at a time.
@@ -108,7 +123,7 @@
       held.id = 'sub-live';
       if (held.body || held.reasoning || (held.work || []).length || held.work_head) { items.push(held); }
     }
-    var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw };
+    var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw, ink: ink };
     var shown = inner.generating;
     try {
       el.col = view.col;
@@ -116,6 +131,10 @@
       cur = inner;
       stick = view.stick;
       newMarks.draw = function () {};
+      // The writer of the live answer is one for the whole page, and the drawing resets it when no
+      // live answer is in the items. It is given a blank of its own here so that the chat that is
+      // being written is never reset or fed by the drawing of the subchat.
+      ink = blankInk();
       if (items.length) { drawWorkingThread(inner, items); }
     } finally {
       view.stick = stick;
@@ -124,6 +143,7 @@
       cur = saved.cur;
       stick = saved.stick;
       newMarks.draw = saved.marks;
+      ink = saved.ink;
     }
     return shown;
   }
