@@ -399,6 +399,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             // that a plan was let go and may still be read.
             "planning": snap.planning,
             "planned": snap.planned,
+            // The seed of an evaluation chat, and the words of the banner over it.
+            "evaluation": snap.evaluation.map(|seed| json!({ "seed": seed, "words": crate::evaluation::banner_words(seed) })),
             "goal": snap.goal.as_ref().map(|request| {
                 let elapsed = if snap.goal_started > 0 {
                     (store::now_secs() - snap.goal_started).max(0)

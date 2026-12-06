@@ -626,6 +626,9 @@ pub struct ChatMeta {
     // a subchat is never written to disk, so it is never read back either.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subchat: Option<crate::subchat::Link>,
+    // The seed of an evaluation chat: its model is loaded for it alone, with sampling that repeats.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<i64>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -675,6 +678,7 @@ impl Default for ChatMeta {
             goal_closed: None,
             tool_base: None,
             subchat: None,
+            evaluation: None,
             context_used: 0,
         }
     }

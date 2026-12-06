@@ -2009,6 +2009,15 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
 .planhead button:hover { color: var(--accent); border-color: var(--accent); }
 .box.planning { border: 2px dashed var(--accent); }
 /*
+ * An evaluation chat. Its banner is the row of planning mode, and stands under that row when the chat
+ * is planning as well. */
+.evalhead { top: 0; }
+.stage.withplan .evalhead { top: 34px; }
+.evalhead .evalnote { margin-left: auto; letter-spacing: .06em; text-transform: none; font-weight: 500;
+  color: var(--text-2); font-variant-numeric: tabular-nums; }
+.stage.witheval .thread { padding-top: 62px; }
+.stage.witheval.withplan .thread { padding-top: 96px; }
+/*
  * The questions of the plan. The questionnaire is in the conversation itself, at the end of it,
  * on the background of the conversation and with a line at its left, as the block of a run has:
  * it is part of what was stated, and not a window set over it. The boxes of the answers keep a
@@ -3577,6 +3586,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
       background, thick at the top edge and removed a finger lower, and it is above the text: the
       text under it are still text of the chat, to be read, flagged and taken hold of, for the wash
       never catches the pointer. -->
+    <!--   An evaluation chat. The row names it and gives its seed, in the way planning mode is named. -->
+    <div class="planhead evalhead hidden" id="evalhead">
+      <span id="evallabel">Evaluation chat</span>
+      <span class="evalnote" id="evalnote"></span>
+    </div>
     <div class="topfade" aria-hidden="true"></div>
     
     
@@ -4565,7 +4579,7 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'lookraw', 'lookclose', 'lookbody',
   'box', 'dock', 'gauge', 'gaugeNum', 'gaugeText', 'gaugeArc',
   'sumOverlay', 'sumTitle', 'sumMeta', 'sumWords', 'sumClose',
-  'planhead', 'planlabel', 'planopen', 'commands', 'cmdchip', 'prog', 'progmatch'];
+  'planhead', 'planlabel', 'planopen', 'evalhead', 'evallabel', 'evalnote', 'commands', 'cmdchip', 'prog', 'progmatch'];
 var el = {};
 for (var i = 0; i < ids.length; i++) { el[ids[i]] = document.getElementById(ids[i]); }
 // Retrieval and MCP are choices about the tools available to this chat, so they live below the
@@ -10560,6 +10574,22 @@ function showPlanning(s) {
   // The chat composer wears a dashed border while the plan is being made, and while the text of
   // that plan is being worked from.
   el.box.classList.toggle('planning', planning || planned);
+  showEvaluation(s);
+}
+
+// An evaluation chat is named at the top of the conversation, and the model is loaded for it alone with
+// sampling that repeats, so the row says the seed it was given.
+function showEvaluation(s) {
+  var made = (s.chat && s.chat.evaluation) || null;
+  if (el.evalhead) {
+    el.evalhead.classList.toggle('hidden', !made);
+    el.evalhead.title = made ? made.words : '';
+  }
+  el.stage.classList.toggle('witheval', !!made);
+  if (made && el.evalnote) {
+    var said = 'seed ' + made.seed + ' \u00b7 temperature 0 \u00b7 repeatable';
+    if (el.evalnote.textContent !== said) { el.evalnote.textContent = said; }
+  }
 }
 
 // The whole plan, as the engine kept it for this chat. The engine gives the text back from the

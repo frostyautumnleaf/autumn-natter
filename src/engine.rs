@@ -18,6 +18,7 @@ use crate::attach;
 use crate::store::Attachment;
 use crate::config::{self, Config, ModelSettings};
 use crate::contexts;
+use crate::evaluation;
 use crate::display;
 use crate::download;
 use crate::editfile;
@@ -228,6 +229,17 @@ struct ServerWants {
     model_id: String,
     // The engine the model is to run on, as the settings of the model name it.
     engine: String,
+    // The seed of the evaluation chat the run is for. A run for one is shared with no other chat, and
+    // an evaluation chat is answered by no other run: its sampling is set when the model is loaded.
+    evaluation: Option<i64>,
+}
+
+// What names the run a chat is answered by, for the worker to tell whether the chats at work share it.
+fn run_key(model_id: &str, evaluation: Option<i64>) -> String {
+    match evaluation {
+        Some(seed) => format!("{model_id}\u{1}evaluation:{seed}"),
+        None => model_id.to_string(),
+    }
 }
 
 impl ServerWants {
@@ -239,7 +251,7 @@ impl ServerWants {
     // chat template will not be, is no reason to start it again: the second start has the same
     // trouble, and the user was informed of it once already (see `Server::start`).
     fn covers(run: &ServerWants, wants: &ServerWants) -> bool {
-        run.model_id == wants.model_id && run.engine == wants.engine
+        run.model_id == wants.model_id && run.engine == wants.engine && run.evaluation == wants.evaluation
     }
 }
 
@@ -1518,6 +1530,8 @@ pub struct Snap {
     // The subchat the chat has open, drawn as a chat of its own, and what it is. The first is on
     // the snapshot of the chat that made it; the second is on the snapshot of the subchat.
     pub subchat: Option<Box<Snap>>,
+    // The seed of the chat when it is an evaluation chat.
+    pub evaluation: Option<i64>,
     pub subchat_link: Option<crate::subchat::Link>,
     // Goes up when a message changes, so the window redraws them.
     pub rev: u64,
@@ -2423,7 +2437,8 @@ impl State {
     fn server_wants(&self) -> ServerWants {
         let model_id = self.current_model_id();
         let engine = self.cfg.model(&model_id).engine;
-        ServerWants { model_id, engine }
+        let evaluation = self.chat().and_then(|one| one.meta.evaluation);
+        ServerWants { model_id, engine, evaluation }
     }
 
     // What the chat named asks the server to be: the model of that chat. A turn that runs in
@@ -2432,7 +2447,8 @@ impl State {
     fn server_wants_of(&self, chat: &str) -> ServerWants {
         let model_id = self.current_model_id_of(chat);
         let engine = self.cfg.model(&model_id).engine;
-        ServerWants { model_id, engine }
+        let evaluation = self.chat_of(chat).and_then(|one| one.meta.evaluation);
+        ServerWants { model_id, engine, evaluation }
     }
 
     // The model the running server is on, in the same format as the one a chat requests, so the
@@ -2441,6 +2457,7 @@ impl State {
         ServerWants {
             model_id: running.model_id.clone(),
             engine: if running.strata { engines::STRATA.to_string() } else { String::new() },
+            evaluation: running.evaluation,
         }
     }
 
@@ -4569,6 +4586,22 @@ impl State {
     }
 
     // Settings for one model, with the device list fitted to the computer.
+    // The settings the model is loaded with for one chat: those of the model, and for an evaluation
+    // chat the sampling that makes its answers repeat (see `evaluation`).
+    fn settings_for_chat(&self, chat: &str, model: &ModelInfo) -> ModelSettings {
+        let mut settings = self.settings_for(model);
+        if let Some(seed) = self.chat_of(chat).and_then(|one| one.meta.evaluation) {
+            evaluation::apply(&mut settings, seed);
+        }
+        settings
+    }
+
+    // The name of the run the chat is answered by, whichever run that is.
+    fn run_key_of(&self, chat: &str) -> Option<String> {
+        let model = self.model_of(chat)?;
+        Some(run_key(&model.id(), self.chat_of(chat).and_then(|one| one.meta.evaluation)))
+    }
+
     fn settings_for(&self, model: &ModelInfo) -> ModelSettings {
         let mut settings = self.cfg.model(&model.id());
         settings.resize_gpus(self.gpus.len());
@@ -4941,6 +4974,7 @@ impl State {
             model_name: model.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
             planning: chat.map(|c| c.meta.planning).unwrap_or(false),
             planned: chat.map(|c| c.meta.planned).unwrap_or(false),
+            evaluation: chat.and_then(|c| c.meta.evaluation),
             goal: chat.and_then(|c| c.meta.goal.clone()),
             goal_started: chat
                 .map(|c| {
@@ -5785,6 +5819,45 @@ impl Engine {
                     goal_change = Some(objective.clone());
                     objective
                 }
+            }
+            Some(planning::Command::Evaluation) => {
+                let (request, message) = match evaluation::parse(&rest) {
+                    Ok(read) => read,
+                    Err(why) => {
+                        state.report_problem_in(chat, &why);
+                        return None;
+                    }
+                };
+                if let Some(model) = state.model_of(chat) {
+                    if state.settings_for(&model).engine == engines::STRATA
+                        && matches!(request, evaluation::Request::On(_))
+                    {
+                        state.report_problem_in(chat, "Evaluation chats need the llama.cpp engine: Strata is not started with a seed");
+                        return None;
+                    }
+                }
+                if state.chat_of(chat).is_none() {
+                    state.report_problem_in(chat, "Start a new chat first");
+                    return None;
+                }
+                let seed = match request {
+                    evaluation::Request::On(seed) => Some(seed),
+                    evaluation::Request::Off => None,
+                };
+                if let Some(one) = state.chat_of_mut(chat) {
+                    one.meta.evaluation = seed;
+                    one.meta.updated = store::now_secs();
+                }
+                state.persist_in(chat);
+                state.touch_structure();
+                state.set_status(&match seed {
+                    Some(seed) => format!("This is an evaluation chat with the seed {seed}. The model loads for it alone, with sampling that repeats"),
+                    None => String::from("This chat is an ordinary chat again"),
+                });
+                if message.trim().is_empty() && files.is_empty() {
+                    return None;
+                }
+                message
             }
             Some(planning::Command::Summarise) | None => text,
         };
@@ -8323,6 +8396,7 @@ impl Snap {
             live_work_head: String::new(),
             planning: false,
             planned: false,
+            evaluation: None,
             goal: None,
             goal_started: 0,
             goal_paused: false,
@@ -8629,7 +8703,7 @@ fn slots_of(state: &Arc<Mutex<State>>, chat: &str) -> usize {
     let Ok(guard) = state.lock() else { return 1 };
     let most = guard
         .model_of(chat)
-        .map(|model| guard.settings_for(&model).parallel)
+        .map(|model| guard.settings_for_chat(chat, &model).parallel)
         .unwrap_or(1);
     most.max(1) as usize
 }
@@ -8670,8 +8744,7 @@ fn room_for(
         Some(worn) => state
             .lock()
             .ok()
-            .and_then(|guard| guard.model_of(chat))
-            .map(|model| model.id())
+            .and_then(|guard| guard.run_key_of(chat))
             == Some(String::from(worn)),
         // No run remains yet: whoever comes first starts it, and the rest wait for the run to
         // be there before they ask it for anything.
@@ -8835,7 +8908,9 @@ fn dispatch(
         // The model the run carries, read again for every pass: the first turn of a run loads
         // its model in the middle of a pass, and the chats that come after it are judged
         // against the model that remains by then.
-        let worn = server_held(server).map(|(_, model)| model);
+        let worn = server.lock().ok().and_then(|held| {
+            held.as_ref().map(|one| run_key(&one.model_id, one.evaluation))
+        });
         let mut at = 0;
         while at < pending.len() {
             let chat = pending[at].1.clone();
@@ -9127,7 +9202,7 @@ fn context_claim(
             return None;
         }
         // Strata does not write conversations out the way llama-server does.
-        if guard.model_of(chat).is_some_and(|m| guard.settings_for(&m).engine == engines::STRATA) {
+        if guard.model_of(chat).is_some_and(|m| guard.settings_for_chat(chat, &m).engine == engines::STRATA) {
             return None;
         }
         let chat_id = String::from(chat);
@@ -9136,7 +9211,7 @@ fn context_claim(
         // wears, which is not always the model of the chat the side bar has open.
         let slots = guard
             .model_of(chat)
-            .map(|m| guard.settings_for(&m).parallel)
+            .map(|m| guard.settings_for_chat(chat, &m).parallel)
             .unwrap_or(1)
             .max(1) as usize;
         // A subchat works in the slot of the chat that made it. The two begin with the same head,
@@ -10941,7 +11016,7 @@ fn run_handoff(
         guard.live_mut(chat).progress_on = false;
         let id = guard.begin_summary_in(chat);
         guard.set_status("The handoff summary is being written");
-        let wants = guard.settings_for(&model);
+        let wants = guard.settings_for_chat(chat, &model);
         (model, wants, prompt, short, before, history, id)
     };
     // From here to the end of the request the window is informed that a summary is being
@@ -12209,7 +12284,7 @@ fn run_turn(
         // number of a new answer is placed on at once.
         state.live_mut(chat).ctx_at = None;
         state.set_status("The model is loading");
-        let settings = state.settings_for(&model);
+        let settings = state.settings_for_chat(chat, &model);
         (model, settings, workdir, sandbox_on, access)
     };
 
@@ -16291,10 +16366,12 @@ mod tests {
         let running = ServerWants {
             model_id: String::from("one"),
             engine: String::new(),
+            evaluation: None,
         };
         let wants = ServerWants {
             model_id: String::from("one"),
             engine: String::new(),
+            evaluation: None,
         };
         // The chat the server was started for sits on it, of course.
         assert!(ServerWants::covers(&running, &wants));
@@ -16302,6 +16379,7 @@ mod tests {
         let second = ServerWants {
             model_id: String::from("two"),
             engine: String::new(),
+            evaluation: None,
         };
         assert!(!ServerWants::covers(&running, &second));
     }
@@ -24527,5 +24605,178 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let state = engine.state.lock().unwrap();
         let held = criteria_behind(state.chat_of(&chat).unwrap(), state.chat_of(&chat).unwrap().messages.len());
         assert_eq!(held.unwrap(), ["The parser compiles", "Benchmarks are run"]);
+    }
+
+    #[test]
+    fn the_evaluation_command_makes_a_chat_that_loads_its_model_for_it_alone() {
+        let _guard = config::test_turn();
+        setup();
+        let server_dir = std::env::temp_dir().join("autumn-natter-evaluation-command-server");
+        std::fs::create_dir_all(&server_dir).expect("the fake server folder");
+        std::fs::write(server_dir.join("llama-server"), "").expect("the fake server marker");
+        let engine = Engine::start(Config {
+            llama_dir: server_dir.display().to_string(),
+            model_id: String::from("/models/one.gguf"),
+            ..Config::default()
+        });
+        let mut state = engine.state.lock().unwrap();
+        state.models = vec![ModelInfo {
+            path: PathBuf::from("/models/one.gguf"),
+            name: String::from("one"),
+            kind: "GGUF",
+        }];
+        state.cfg.model_settings.insert(
+            String::from("/models/one.gguf"),
+            ModelSettings { temperature: 0.8, parallel: 4, cache_prompt: true, ..ModelSettings::default() },
+        );
+        state.start_chat();
+        let normal = state.open_id();
+        state.start_chat();
+        let eval = state.open_id();
+        let one = state.model_of(&eval).expect("a model is chosen");
+
+        // The command alone sets the mode and sends nothing; with words after it, they are the message.
+        assert!(Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation 42"), Vec::new()).is_none());
+        assert_eq!(state.chat_of(&eval).unwrap().meta.evaluation, Some(42));
+        let sent = Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation 7 run the suite"), Vec::new())
+            .expect("the words after the seed are sent");
+        assert_eq!(sent.text, "run the suite");
+        assert_eq!(state.chat_of(&eval).unwrap().meta.evaluation, Some(7));
+        assert!(Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation 99999999999"), Vec::new()).is_none());
+        assert_eq!(state.chat_of(&eval).unwrap().meta.evaluation, Some(7), "a bad seed changes nothing");
+        assert_eq!(state.chat_of(&normal).unwrap().meta.evaluation, None, "only this chat");
+
+        // The model is loaded for the chat with sampling that repeats, and for no other chat.
+        let own = state.settings_for_chat(&eval, &one);
+        assert_eq!((own.temperature, own.top_k, own.seed, own.parallel, own.cache_prompt), (0.0, 1, 7, 1, false));
+        assert_eq!(own.evaluation, Some(7));
+        let other = state.settings_for_chat(&normal, &one);
+        assert_eq!((other.temperature, other.parallel, other.cache_prompt, other.evaluation), (0.8, 4, true, None));
+        assert_ne!(state.server_wants_of(&eval), state.server_wants_of(&normal));
+        assert!(!ServerWants::covers(&state.server_wants_of(&normal), &state.server_wants_of(&eval)));
+        assert_eq!(state.run_key_of(&normal), Some(one.id()));
+        assert_ne!(state.run_key_of(&eval), Some(one.id()));
+
+        // The page is told, and the saved chat keeps the seed.
+        drop(state);
+        let page = crate::web::state(&engine.snapshot(), None);
+        let state = engine.state.lock().unwrap();
+        assert_eq!(page["chat"]["evaluation"]["seed"], 7, "the open chat is the evaluation chat");
+        assert!(page["chat"]["evaluation"]["words"].as_str().unwrap().contains("Seed 7"));
+        let saved = serde_json::to_string(&state.chat_of(&eval).unwrap().meta).unwrap();
+        assert!(saved.contains("\"evaluation\":7"), "{saved}");
+        drop(state);
+
+        // Off makes it an ordinary chat again.
+        let mut state = engine.state.lock().unwrap();
+        assert!(Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation off"), Vec::new()).is_none());
+        assert_eq!(state.chat_of(&eval).unwrap().meta.evaluation, None);
+        assert_eq!(state.settings_for_chat(&eval, &one).temperature, 0.8);
+    }
+
+    #[test]
+    fn the_worker_keeps_an_evaluation_run_apart_from_an_ordinary_one() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let (normal, eval, model) = {
+            let mut state = engine.state.lock().unwrap();
+            state.models = vec![ModelInfo { path: PathBuf::from("/models/one.gguf"), name: String::from("one"), kind: "GGUF" }];
+            state.cfg.model_id = String::from("/models/one.gguf");
+            state.cfg.model_settings.insert(
+                String::from("/models/one.gguf"),
+                ModelSettings { parallel: 4, ..ModelSettings::default() },
+            );
+            state.start_chat();
+            let normal = state.open_id();
+            state.start_chat();
+            let eval = state.open_id();
+            state.chat_of_mut(&eval).unwrap().meta.evaluation = Some(1);
+            (normal, eval, String::from("/models/one.gguf"))
+        };
+        let mut busy = std::collections::BTreeSet::new();
+        busy.insert(normal.clone());
+        // An ordinary run is at work on an ordinary chat: the evaluation chat waits for it, as a chat
+        // of another model would, and its own run is shared with chats of its own seed only.
+        assert!(!room_for(&engine.state, Some(&model), &busy, &eval));
+        let mut at_eval = std::collections::BTreeSet::new();
+        at_eval.insert(eval.clone());
+        assert!(!room_for(&engine.state, Some(&run_key(&model, Some(1))), &at_eval, &normal));
+        assert!(room_for(&engine.state, Some(&run_key(&model, Some(1))), &at_eval, &eval) || slots_of(&engine.state, &eval) == 1);
+        assert_eq!(slots_of(&engine.state, &eval), 1, "an evaluation chat is answered one at a time");
+    }
+
+    // The model is started again, with the sampling of an evaluation chat, when the chat asks, and
+    // started again with the ordinary sampling for a chat that is not one.
+    #[cfg(unix)]
+    #[test]
+    fn an_evaluation_chat_starts_the_model_with_its_own_sampling_and_the_others_do_not_share_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-evaluation");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        let code = FAKE_SERVER.replace(
+            "LOG = os.path.join(",
+            "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'starts.jsonl'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')\nLOG = os.path.join(",
+        );
+        std::fs::write(&binary, code).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        let starts = || -> Vec<Vec<String>> {
+            std::fs::read_to_string(room.join("starts.jsonl"))
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Vec<String>>(line).ok())
+                .collect()
+        };
+        let after = |flag: &str, run: &Vec<String>| -> Option<String> {
+            run.iter().position(|one| one == flag).and_then(|at| run.get(at + 1)).cloned()
+        };
+        let settle = |runs: usize| {
+            let until = Instant::now() + Duration::from_secs(40);
+            while Instant::now() < until {
+                if starts().len() >= runs && !engine.snapshot().generating {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+        };
+        engine.set_code(true);
+        engine.new_chat();
+        engine.prompt(String::from("hello"), Vec::new());
+        settle(1);
+        let ordinary = engine.state.lock().unwrap().open_id();
+        engine.new_chat();
+        engine.prompt(String::from("/evaluation 42 hello again"), Vec::new());
+        settle(2);
+        let eval = engine.state.lock().unwrap().open_id();
+        // The ordinary chat is answered again: its run is not the evaluation run.
+        engine.state.lock().unwrap().current = Some(ordinary);
+        engine.prompt(String::from("and again"), Vec::new());
+        settle(3);
+        let seen = starts();
+        engine.shutdown();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        let temp = |run: &Vec<String>| after("--temp", run);
+        assert_ne!(temp(&seen[0]).as_deref(), Some("0"), "{:?}", seen[0]);
+        assert_eq!(temp(&seen[1]).as_deref(), Some("0"), "{:?}", seen[1]);
+        assert_eq!(after("--seed", &seen[1]).as_deref(), Some("42"));
+        assert_eq!(after("--top-k", &seen[1]).as_deref(), Some("1"));
+        assert!(seen[1].iter().any(|one| one == "--no-cache-prompt"), "{:?}", seen[1]);
+        assert_ne!(temp(&seen[2]).as_deref(), Some("0"), "the ordinary chat is not answered by the evaluation run");
+        assert_ne!(after("--seed", &seen[2]).as_deref(), Some("42"));
+        assert!(!eval.is_empty());
     }
 }

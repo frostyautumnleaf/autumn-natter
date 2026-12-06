@@ -394,6 +394,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
     for (word, command) in [
         (COMMAND_WORD, Command::Plan),
         (crate::goal::COMMAND_WORD, Command::Goal),
+        (crate::evaluation::COMMAND_WORD, Command::Evaluation),
         (SUMMARISE_WORD, Command::Summarise),
     ] {
         let Some(rest) = trimmed.strip_prefix(word) else {
@@ -413,6 +414,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
 pub enum Command {
     Plan,
     Goal,
+    Evaluation,
     Summarise,
 }
 
@@ -422,6 +424,7 @@ impl Command {
         match self {
             Command::Plan => COMMAND_WORD,
             Command::Goal => crate::goal::COMMAND_WORD,
+            Command::Evaluation => crate::evaluation::COMMAND_WORD,
             Command::Summarise => SUMMARISE_WORD,
         }
     }
@@ -432,6 +435,7 @@ impl Command {
             Command::Summarise => SUMMARISE_WORDS,
             Command::Plan => COMMAND_WORDS,
             Command::Goal => crate::goal::COMMAND_WORDS,
+            Command::Evaluation => crate::evaluation::COMMAND_WORDS,
         }
     }
 }
@@ -446,6 +450,10 @@ pub fn list() -> Vec<Value> {
         json!({
             "name": Command::Goal.word(),
             "words": Command::Goal.words(),
+        }),
+        json!({
+            "name": Command::Evaluation.word(),
+            "words": Command::Evaluation.words(),
         }),
         json!({
             "name": PROGRAM_WORD,
@@ -1201,6 +1209,9 @@ mod tests {
         assert_eq!(goal_alone, Some(Command::Goal));
         assert!(empty.is_empty());
         assert_eq!(split("/summarise").0, Some(Command::Summarise));
+        assert_eq!(split("/evaluation 42").0, Some(Command::Evaluation));
+        assert_eq!(split("/evaluation 42 go on").1, "42 go on");
+        assert_eq!(split("/evaluations").0, None);
         assert_eq!(split("/summarised it").0, None);
         assert!(list().iter().any(|one| one["name"] == "/summarise"));
         let (not_goal, words) = split("/goalkeeper is a word");

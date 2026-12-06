@@ -295,6 +295,11 @@ pub struct ModelSettings {
     pub max_tokens: i64,
     // The seed of the random draw. -1 picks a new one on every start.
     pub seed: i64,
+    // Set only for the run of an evaluation chat: the seed that makes the chat deterministic. It is
+    // never saved with the settings of a model; the run it starts carries it, so a normal chat is
+    // never answered by that run.
+    #[serde(skip)]
+    pub evaluation: Option<i64>,
     // The most context checkpoints the server keeps per slot. 0 turns them off.
     pub ctx_checkpoints: i64,
     // The ceiling of the conversation memory in mebibytes. 0 turns the cache off, and -1 lifts
@@ -370,6 +375,7 @@ impl Default for ModelSettings {
             presence_penalty: 0.0,
             max_tokens: -1,
             seed: -1,
+            evaluation: None,
             ctx_checkpoints: 32,
             cache_ram: 8192,
             cache_prompt: true,

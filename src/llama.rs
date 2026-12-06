@@ -403,6 +403,8 @@ pub struct Server {
     // True when a request may give the server more tools to read calls with than its chat
     // template writes into the prompt, as `chat_template_kwargs.tools` names them.
     pub splits_tools: bool,
+    // The seed of the evaluation chat this run was started for, or nothing for an ordinary run.
+    pub evaluation: Option<i64>,
 }
 
 impl Server {
@@ -464,6 +466,7 @@ impl Server {
             notes: start.notes,
             strata: true,
             splits_tools: false,
+            evaluation: None,
         };
         // Strata prepares a model before its first run, which can take far longer than a load.
         let deadline = Instant::now() + Duration::from_secs(3600);
@@ -634,6 +637,7 @@ impl Server {
                 notes: notes.clone(),
                 strata: false,
                 splits_tools: true,
+                evaluation: settings.evaluation,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {
                 Ok(props) => {
