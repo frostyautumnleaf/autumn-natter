@@ -367,13 +367,16 @@ pub fn definitions() -> Vec<Value> {
             "function": {
                 "name": RENDER_NAME,
                 "description": with_rule(String::from(
-                    "Render the composition to MP4 (requires ffmpeg), GIF or a still PNG; save it in the composition folder. MP4/GIF return up to three stills, sampled across the video by default. Rendering may take time; monitor progress."
+                    "Render the composition to a file in its folder: mp4 (default), webm, mov (keeps transparency), gif, png (one frame), frames (a folder of PNGs), or just the sound as mp3, wav or m4a. Video forms return up to three stills sampled across the video. `from` and `to` render only that stretch. Film forms need ffmpeg. Rendering takes time; progress is reported."
                 )),
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "project": { "type": "string", "description": "Composition name." },
-                        "form": { "type": "string", "description": "Output: mp4 (requires ffmpeg), gif or png." },
+                        "form": { "type": "string", "description": "Output: mp4 (default), webm, mov, gif, png, frames, mp3, wav or m4a." },
+                        "quality": { "type": "string", "description": "high, medium (default) or low, for mp4 and webm." },
+                        "from": { "type": "number", "description": "Render only from this second." },
+                        "to": { "type": "number", "description": "Render only up to this second." },
                         "fps": { "type": "integer", "description": "Output frame rate; defaults to the composition's rate." },
                         "name": { "type": "string", "description": "Output filename without extension; defaults to the composition name." },
                         "at": { "type": "number", "description": "Video second for a PNG still." },
@@ -1151,7 +1154,11 @@ fn render(
     }
     let want = given.get("form").and_then(Value::as_str).unwrap_or("mp4");
     let Some(form) = encode::form_of(want) else {
-        return refused(format!("\"{want}\" is not a file form. Take mp4, gif or png."));
+        return refused(format!("\"{want}\" is not a file form. The forms are {}.", encode::FORMS));
+    };
+    let quality_word = given.get("quality").and_then(Value::as_str).unwrap_or("");
+    let Some(quality) = encode::Quality::of(quality_word) else {
+        return refused(format!("\"{quality_word}\" is not a quality. Take high, medium or low."));
     };
     let (fonts, said) = pair();
     if !said.is_empty() {
@@ -1172,7 +1179,7 @@ fn render(
         .unwrap_or(&project.name)
         .to_string();
     let mut notes: Vec<String> = Vec::new();
-    if form == encode::Form::Mp4 && !encode::has_ffmpeg() {
+    if form.needs_ffmpeg() && !encode::has_ffmpeg() {
         return refused(source::need_ffmpeg());
     }
     // The stills of the video, which are how the model judges the work without opening the file.
@@ -1223,19 +1230,49 @@ fn render(
              composition, or `to` on its layers.".to_string(),
         );
     }
-    // The audio of the composition, which only an MP4 carries.
-    let mixed = given.get("sound").and_then(Value::as_bool).unwrap_or(true);
-    let sounds = if mixed && form == encode::Form::Mp4 {
-        sounds_of(&project, room, whole, &mut notes)
+    // The part of the film that is written: all of it, or the stretch `from`..`to`.
+    let start = given.get("from").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, whole);
+    let end = given
+        .get("to")
+        .and_then(Value::as_f64)
+        .filter(|one| *one > start)
+        .map(|one| one.min(whole))
+        .unwrap_or(whole);
+    let span = end - start;
+    if span <= 0.0 {
+        return refused(format!(
+            "there is nothing between {} and {} s: the film is {} s long.",
+            story::trim(start),
+            story::trim(end),
+            story::trim(whole)
+        ));
+    }
+    // The sound of the composition, which the film forms carry and the sound forms are made of.
+    let mixed = form.is_audio() || given.get("sound").and_then(Value::as_bool).unwrap_or(true);
+    let sounds = if mixed && (form.carries_sound() || form.is_audio()) {
+        window_sounds(sounds_of(&project, room, whole, &mut notes), start, span)
     } else {
         Vec::new()
     };
-    if form == encode::Form::Gif {
-        notes.push("a GIF carries no audio, so the audio of the composition was left out.".to_string());
+    if form.is_audio() {
+        told(&format!("mixing the sound, {} s", story::trim(span)));
+        let path = match encode::write_audio(room, &name, form, &sounds, span) {
+            Ok(one) => one,
+            Err(why) => return refused(why),
+        };
+        let size = std::fs::metadata(&path).map(|one| one.len()).unwrap_or(0);
+        let mut out = format!("The sound is at {} ({} kB, {} s).", path.display(), size / 1024, story::trim(span));
+        out.push_str(&fault_words(&notes));
+        return told_only(out);
     }
-    let frames = ((whole * fps as f64).ceil() as usize).max(1);
+    if matches!(form, encode::Form::Gif | encode::Form::Frames) {
+        notes.push(format!("a {} carries no audio, so the audio of the composition was left out.", if form == encode::Form::Gif { "GIF" } else { "sequence of frames" }));
+    }
+    let frames = ((span * fps as f64).ceil() as usize).max(1);
     let every = (frames / 20).max(1);
-    let mut writer = match encode::Writer::open(room, &name, form, width, height, fps, &sounds) {
+    let alpha = matches!(form, encode::Form::Webm | encode::Form::Mov) && project.background.kind == "none";
+    let options = encode::Options { quality, alpha };
+    let mut writer = match encode::Writer::open_with(room, &name, form, width, height, fps, &sounds, options) {
         Ok(one) => one,
         Err(why) => {
             return refused(if notes.is_empty() {
@@ -1254,10 +1291,10 @@ fn render(
                 step + 1
             ));
         }
-        let at = step as f64 / fps as f64;
+        let at = start + step as f64 / fps as f64;
         match stage::frame(&project, &fonts, room, at, &mut shots) {
             Ok(made) => {
-                if let Err(why) = writer.push(&made, at) {
+                if let Err(why) = writer.push(&made, at - start) {
                     writer.abort();
                     return refused(why);
                 }
@@ -1288,13 +1325,24 @@ fn render(
         }
     };
     let size = std::fs::metadata(&path).map(|one| one.len()).unwrap_or(0);
-    let mut out = format!(
-        "The file is at {} ({} kB, {} at {} fps).",
-        path.display(),
-        size / 1024,
-        story::trim_time(whole),
-        fps
-    );
+    let mut out = if form == encode::Form::Frames {
+        format!(
+            "The frames are in {} ({} numbered PNG files, {} s at {} fps).",
+            path.display(),
+            frames,
+            story::trim(span),
+            fps
+        )
+    } else {
+        format!(
+            "The file is at {} ({} kB, {} s at {} fps{}).",
+            path.display(),
+            size / 1024,
+            story::trim(span),
+            fps,
+            if alpha { ", with transparency" } else { "" }
+        )
+    };
     out.push_str(&fault_words(&notes));
     // The stills, drawn again at the seconds that were asked for. Three frames of a video of a
     // minute take a moment to draw, and they are the only way the model sees its own work. Each of
@@ -1619,6 +1667,46 @@ fn sounds_of(project: &Project, room: &Path, whole: f64, notes: &mut Vec<String>
         });
     }
     out
+}
+
+// The sounds of the whole film, cut to the stretch that is written: each is moved to where it
+// falls in the stretch, the part before the start is dropped from its beginning, and one that
+// falls wholly outside is left out.
+fn window_sounds(sounds: Vec<encode::Sound>, start: f64, span: f64) -> Vec<encode::Sound> {
+    if start <= 0.0 && span <= 0.0 {
+        return sounds;
+    }
+    sounds
+        .into_iter()
+        .filter_map(|mut one| {
+            let speed = if one.speed.abs() < 0.01 { 1.0 } else { one.speed.abs() };
+            let heard = if one.length > 0.0 { one.length / speed } else { f64::MAX };
+            let begins = one.from - start;
+            if begins >= span {
+                return None;
+            }
+            if begins < 0.0 {
+                let skipped = -begins;
+                if skipped >= heard {
+                    return None;
+                }
+                one.in_at += skipped * speed;
+                if one.length > 0.0 {
+                    one.length = (one.length - skipped * speed).max(0.0);
+                }
+                one.from = 0.0;
+                one.fade_in = (one.fade_in - skipped).max(0.0);
+            } else {
+                one.from = begins;
+            }
+            Some(one)
+        })
+        .collect()
+}
+
+// The answer of a call that has words and no picture.
+fn told_only(words: String) -> Made {
+    told(words)
 }
 
 // What was found wrong with the pixels of a video, under the answer.
@@ -2252,3 +2340,24 @@ mod checks {
     }
 }
 
+
+#[cfg(test)]
+mod size_checks {
+    use super::*;
+
+    // The definitions ride with every request while the line is on, beside the other tools of the
+    // program, so they are kept lean: the vocabulary is in the system prompt, once.
+    #[test]
+    fn the_definitions_stay_lean() {
+        let mut total = 0usize;
+        for one in definitions() {
+            let name = one["function"]["name"].as_str().unwrap_or("").to_string();
+            let size = one.to_string().len();
+            println!("{name}: {size} bytes");
+            assert!(size < 5200, "{name} is {size} bytes: move words to the system prompt");
+            total += size;
+        }
+        println!("all nine: {total} bytes");
+        assert!(total < 26_000, "the suite's definitions are {total} bytes");
+    }
+}

@@ -284,9 +284,22 @@ fn laid(
                 source::despill(&mut content, found.colour, if effect.strength > 0.0 { effect.strength } else { 0.6 });
             }
             "blur" => source::blur(&mut content, (effect.radius * radius) as u32),
-            "grey" | "invert" | "brighten" | "contrast" | "tint" => {
+            "grey" | "invert" | "brighten" | "contrast" | "tint" | "saturate" | "hue" | "temperature" | "gamma" => {
                 let colour = colour_parts(&effect.colour).unwrap_or([0.5, 0.5, 0.5]);
-                source::adjust(&mut content, &effect.kind, colour, if effect.strength == 0.0 { 1.0 } else { effect.strength });
+                // A colour effect named with no strength is a visible one, not nothing.
+                let unset = match effect.kind.as_str() {
+                    "saturate" => 0.5,
+                    "hue" => 0.17,
+                    "temperature" => 0.4,
+                    "gamma" => 0.3,
+                    _ => 1.0,
+                };
+                source::adjust(&mut content, &effect.kind, colour, if effect.strength == 0.0 { unset } else { effect.strength });
+            }
+            "flip" => flip(&mut content, &effect.shape),
+            "pixelate" => {
+                let block = if effect.radius > 0.0 { effect.radius * radius } else { 0.02 * radius };
+                pixelate(&mut content, block as u32);
             }
             "sharpen" => sharpen(&mut content, if effect.strength == 0.0 { 0.6 } else { effect.strength }),
             "mask" => {
@@ -595,6 +608,45 @@ fn fade_of(effect: &story::Effect) -> Option<(Edge, f64)> {
 }
 
 // A picture sharpened: the picture, plus the difference between it and a blurred copy of it.
+// The picture turned over: `shape` is horizontal (the default), vertical or both.
+fn flip(frame: &mut Frame, way: &str) {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let across = !matches!(way, "vertical" | "v" | "y");
+    let down = matches!(way, "vertical" | "v" | "y" | "both");
+    let mut made = frame.rgba.clone();
+    for y in 0..h {
+        for x in 0..w {
+            let (sx, sy) = (if across { w - 1 - x } else { x }, if down { h - 1 - y } else { y });
+            let (to, from) = ((y * w + x) * 4, (sy * w + sx) * 4);
+            made[to..to + 4].copy_from_slice(&frame.rgba[from..from + 4]);
+        }
+    }
+    frame.rgba = made;
+}
+
+// The picture made of blocks: each block of `block` pixels takes the colour of its middle.
+fn pixelate(frame: &mut Frame, block: u32) {
+    let block = block.clamp(2, 400) as usize;
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let mut y = 0;
+    while y < h {
+        let mut x = 0;
+        while x < w {
+            let (cx, cy) = ((x + block / 2).min(w - 1), (y + block / 2).min(h - 1));
+            let from = (cy * w + cx) * 4;
+            let colour = [frame.rgba[from], frame.rgba[from + 1], frame.rgba[from + 2], frame.rgba[from + 3]];
+            for by in y..(y + block).min(h) {
+                for bx in x..(x + block).min(w) {
+                    let to = (by * w + bx) * 4;
+                    frame.rgba[to..to + 4].copy_from_slice(&colour);
+                }
+            }
+            x += block;
+        }
+        y += block;
+    }
+}
+
 fn sharpen(frame: &mut Frame, strength: f64) {
     let mut held = Frame { width: frame.width, height: frame.height, rgba: frame.rgba.clone() };
     source::blur(&mut held, 1);
@@ -973,5 +1025,37 @@ mod checks {
         assert_eq!(colour_parts("#c2410c"), Some([0xc2 as f64 / 255.0, 0x41 as f64 / 255.0, 0x0c as f64 / 255.0]));
         assert_eq!(colour_parts("nothing"), None);
         assert!(colour_of("white").is_some());
+    }
+}
+
+#[cfg(test)]
+mod picture_checks {
+    use super::*;
+
+    #[test]
+    fn a_flip_turns_the_picture_over() {
+        let mut frame = Frame { width: 2, height: 2, rgba: vec![1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255] };
+        flip(&mut frame, "horizontal");
+        assert_eq!(frame.rgba.iter().step_by(4).copied().collect::<Vec<u8>>(), vec![2, 1, 4, 3]);
+        flip(&mut frame, "vertical");
+        assert_eq!(frame.rgba.iter().step_by(4).copied().collect::<Vec<u8>>(), vec![4, 3, 2, 1]);
+        flip(&mut frame, "both");
+        assert_eq!(frame.rgba.iter().step_by(4).copied().collect::<Vec<u8>>(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn a_pixelated_picture_is_made_of_blocks() {
+        let mut rgba = Vec::new();
+        for n in 0..16u8 {
+            rgba.extend_from_slice(&[n * 10, 0, 0, 255]);
+        }
+        let mut frame = Frame { width: 4, height: 4, rgba };
+        pixelate(&mut frame, 2);
+        // Each block of four pixels has one colour.
+        for (bx, by) in [(0, 0), (2, 0), (0, 2), (2, 2)] {
+            let at = |x: usize, y: usize| frame.rgba[(y * 4 + x) * 4];
+            let want = at(bx, by);
+            assert!(at(bx + 1, by) == want && at(bx, by + 1) == want && at(bx + 1, by + 1) == want);
+        }
     }
 }

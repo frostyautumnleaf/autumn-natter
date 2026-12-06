@@ -145,6 +145,8 @@ EFFECTS
 - mask clips to rect, round, ellipse, circle, triangle, star, path or fade-up/down/left/right. Set `radius`, SVG `path`/coordinate `view`, and `feather` as needed.
 - edge softens the layer. shadow uses `x`, `y`, `radius`, `strength` and `colour`.
 - glow adds light around bright pixels using `colour`, `radius` and `strength`.
+- Colour grading, with `strength`: saturate (-1 grey, 0 as it was, 1 twice the colour), hue (-1 to 1 is half a turn either way), temperature (-1 cool, 1 warm), gamma (above 0 lifts the middle tones).
+- flip turns the picture over: `shape` is horizontal, vertical or both. pixelate makes blocks: `radius` is the block size as a part of the frame height.
 
 BACKGROUND, AUDIO AND ORDER
 

@@ -1452,6 +1452,24 @@ mod checks {
         assert!((made.seconds - 6.0).abs() < 0.3, "{made:?}");
         assert!(!made.audio_codec.is_empty(), "the sound of the clips is in the film: {made:?}");
         assert_eq!((made.width, made.height), (320, 240));
+        // The same film in other forms, and a stretch of it, and its sound alone.
+        let go = |given: serde_json::Value| crate::media::render(&room, &given, false, &cancel, &mut |_: &str| {});
+        let web = go(json!({"form": "webm", "preview": "none", "from": 1, "to": 3, "name": "part"}));
+        assert!(web.report.ok, "{}", web.report.output);
+        let part = crate::media::probe::info(&room.join("part.webm")).unwrap();
+        assert!((part.seconds - 2.0).abs() < 0.3 && part.video_codec == "vp9", "{part:?}");
+        let mov = go(json!({"form": "mov", "preview": "none", "to": 1, "name": "master"}));
+        assert!(mov.report.ok, "{}", mov.report.output);
+        assert_eq!(crate::media::probe::info(&room.join("master.mov")).unwrap().video_codec, "prores");
+        let sound = go(json!({"form": "mp3", "name": "voice", "from": 2, "to": 4}));
+        assert!(sound.report.ok, "{}", sound.report.output);
+        let heard = crate::media::probe::info(&room.join("voice.mp3")).unwrap();
+        assert!((heard.seconds - 2.0).abs() < 0.3 && heard.kind == "audio", "{heard:?}");
+        let sequence = go(json!({"form": "frames", "preview": "none", "to": 1, "name": "seq"}));
+        assert!(sequence.report.ok && sequence.report.output.contains("numbered PNG"), "{}", sequence.report.output);
+        assert_eq!(std::fs::read_dir(room.join("seq-frames")).unwrap().count(), 10);
+        assert!(!go(json!({"form": "avi"})).report.ok);
+        assert!(!go(json!({"from": 50})).report.ok, "a stretch past the end is refused");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

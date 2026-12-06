@@ -139,6 +139,16 @@ fn apply(made: &mut Pose, motion: &story::Motion, away: f64) {
         "left" => made.x -= motion.distance * away,
         "right" => made.x += motion.distance * away,
         "grow" => made.scale = 1.0 + 0.25 * away,
+        // A turn as it arrives or leaves, which a layer that is a badge or a mark wants.
+        "spin" => {
+            made.rot += 180.0 * away;
+            made.opacity *= 1.0 - away;
+        }
+        // From a point to its size, or back to one, fading as it goes.
+        "zoom" => {
+            made.scale = (1.0 - 0.95 * away).max(0.02);
+            made.opacity *= 1.0 - 0.8 * away;
+        }
         "shrink" => made.scale = 1.0 - 0.25 * away,
         "pop" => {
             // A little more than the size it is going to, so the layer lands with a beat.
@@ -675,5 +685,31 @@ mod checks {
         assert_eq!(colour_of("#c2410c"), colour_of("#C2410C"));
         assert!(colour_of("auto").is_none());
         assert!(colour_of("").is_none());
+    }
+}
+
+#[cfg(test)]
+mod motion_checks {
+    use super::*;
+
+    fn layer(kind: &str) -> Layer {
+        let mut one = Layer::default();
+        one.from = 1.0;
+        one.to = 5.0;
+        one.enter = Some(story::Motion { kind: kind.into(), seconds: 1.0, ease: "linear".into(), distance: 0.1 });
+        one
+    }
+
+    #[test]
+    fn a_spin_turns_in_and_a_zoom_grows_from_a_point() {
+        let start = pose(&layer("spin"), 1.0, 10.0);
+        assert!((start.rot - 180.0).abs() < 1e-6 && start.opacity < 0.01, "{start:?}");
+        let rest = pose(&layer("spin"), 3.0, 10.0);
+        assert!(rest.rot.abs() < 1e-6 && (rest.opacity - 1.0).abs() < 1e-6);
+        let tiny = pose(&layer("zoom"), 1.0, 10.0);
+        assert!(tiny.scale < 0.1, "{tiny:?}");
+        let half = pose(&layer("zoom"), 1.5, 10.0);
+        assert!(half.scale > tiny.scale && half.scale < 1.0);
+        assert!((pose(&layer("zoom"), 3.0, 10.0).scale - 1.0).abs() < 1e-6);
     }
 }

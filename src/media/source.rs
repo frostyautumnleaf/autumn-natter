@@ -1258,6 +1258,45 @@ pub fn adjust(frame: &mut Frame, kind: &str, colour: [f64; 3], amount: f64) {
                     pixel[place] = mix1(pixel[place], colour[place], amount.abs().min(1.0) * 0.6);
                 }
             }
+            // How much colour there is: -1 is grey, 0 is as it was, 1 is twice as much.
+            "saturate" => {
+                let held = pixel[0] * 0.2126 + pixel[1] * 0.7152 + pixel[2] * 0.0722;
+                let factor = (1.0 + amount).clamp(0.0, 4.0);
+                for part in pixel.iter_mut() {
+                    *part = (held + (*part - held) * factor).clamp(0.0, 1.0);
+                }
+            }
+            // The turn of every colour about the grey axis: 1 is half a circle either way.
+            "hue" => {
+                let angle = (amount.clamp(-1.0, 1.0)) * std::f64::consts::PI;
+                let (sin, cos) = angle.sin_cos();
+                let (r, g, b) = (pixel[0], pixel[1], pixel[2]);
+                pixel[0] = (r * (0.213 + cos * 0.787 - sin * 0.213)
+                    + g * (0.715 - cos * 0.715 - sin * 0.715)
+                    + b * (0.072 - cos * 0.072 + sin * 0.928))
+                    .clamp(0.0, 1.0);
+                pixel[1] = (r * (0.213 - cos * 0.213 + sin * 0.143)
+                    + g * (0.715 + cos * 0.285 + sin * 0.140)
+                    + b * (0.072 - cos * 0.072 - sin * 0.283))
+                    .clamp(0.0, 1.0);
+                pixel[2] = (r * (0.213 - cos * 0.213 - sin * 0.787)
+                    + g * (0.715 - cos * 0.715 + sin * 0.715)
+                    + b * (0.072 + cos * 0.928 + sin * 0.072))
+                    .clamp(0.0, 1.0);
+            }
+            // Warm is red up and blue down, cool the other way: -1 to 1.
+            "temperature" => {
+                let a = amount.clamp(-1.0, 1.0);
+                pixel[0] = (pixel[0] * (1.0 + 0.25 * a)).clamp(0.0, 1.0);
+                pixel[2] = (pixel[2] * (1.0 - 0.25 * a)).clamp(0.0, 1.0);
+            }
+            // The middle tones, lifted for a positive amount and pressed for a negative one.
+            "gamma" => {
+                let power = 1.0 / (1.0 + amount.clamp(-0.9, 3.0));
+                for part in pixel.iter_mut() {
+                    *part = part.powf(power).clamp(0.0, 1.0);
+                }
+            }
             _ => {}
         }
         share[0] = (pixel[0] * 255.0).round() as u8;
@@ -1568,5 +1607,48 @@ mod checks {
     fn a_sound_is_known_by_its_tail() {
         assert!(is_sound(&PathBuf::from("/tmp/one.mp3")));
         assert!(!is_sound(&PathBuf::from("/tmp/one.png")));
+    }
+}
+
+#[cfg(test)]
+mod colour_checks {
+    use super::*;
+
+    fn one(rgb: [u8; 3]) -> Frame {
+        Frame { width: 1, height: 1, rgba: vec![rgb[0], rgb[1], rgb[2], 255] }
+    }
+
+    #[test]
+    fn saturation_goes_from_grey_to_vivid() {
+        let mut grey = one([200, 50, 50]);
+        adjust(&mut grey, "saturate", [0.5; 3], -1.0);
+        assert!(grey.rgba[0].abs_diff(grey.rgba[1]) <= 1 && grey.rgba[1].abs_diff(grey.rgba[2]) <= 1, "{:?}", grey.rgba);
+        let (mut plain, mut vivid) = (one([200, 100, 100]), one([200, 100, 100]));
+        adjust(&mut plain, "saturate", [0.5; 3], 0.0);
+        assert_eq!(plain.rgba, vec![200, 100, 100, 255], "an amount of nought changes nothing");
+        adjust(&mut vivid, "saturate", [0.5; 3], 1.0);
+        assert!(vivid.rgba[0] > 200 && vivid.rgba[1] < 100, "{:?}", vivid.rgba);
+    }
+
+    #[test]
+    fn a_hue_half_a_circle_round_turns_red_towards_cyan() {
+        let mut red = one([230, 20, 20]);
+        adjust(&mut red, "hue", [0.5; 3], 1.0);
+        assert!(red.rgba[0] < 120 && red.rgba[2] > 100, "{:?}", red.rgba);
+        let mut same = one([230, 20, 20]);
+        adjust(&mut same, "hue", [0.5; 3], 0.0);
+        assert!(same.rgba[0].abs_diff(230) <= 1);
+    }
+
+    #[test]
+    fn warmth_and_gamma_move_the_tones_the_way_they_are_named() {
+        let (mut warm, mut cool) = (one([100, 100, 100]), one([100, 100, 100]));
+        adjust(&mut warm, "temperature", [0.5; 3], 1.0);
+        adjust(&mut cool, "temperature", [0.5; 3], -1.0);
+        assert!(warm.rgba[0] > warm.rgba[2] && cool.rgba[2] > cool.rgba[0]);
+        let (mut lifted, mut pressed) = (one([100, 100, 100]), one([100, 100, 100]));
+        adjust(&mut lifted, "gamma", [0.5; 3], 0.5);
+        adjust(&mut pressed, "gamma", [0.5; 3], -0.5);
+        assert!(lifted.rgba[0] > 100 && pressed.rgba[0] < 100);
     }
 }

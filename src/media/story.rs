@@ -613,7 +613,7 @@ pub fn kind_names() -> String {
 // The motions a layer may arrive or leave by.
 pub const MOTIONS: &[&str] = &[
     "none", "fade", "rise", "drop", "left", "right", "grow", "shrink", "pop", "wipe-left",
-    "wipe-right", "wipe-up", "wipe-down", "type", "rows", "values",
+    "wipe-right", "wipe-up", "wipe-down", "type", "rows", "values", "spin", "zoom",
 ];
 
 // The properties a keyframe may move.
@@ -625,7 +625,8 @@ pub const PROPS: &[&str] = &[
 // The kinds of effect.
 pub const EFFECTS: &[&str] = &[
     "chroma", "despill", "blur", "shadow", "glow", "mask", "edge", "grey", "invert", "tint",
-    "brighten", "contrast", "sharpen",
+    "brighten", "contrast", "sharpen", "saturate", "hue", "temperature", "gamma", "flip",
+    "pixelate",
 ];
 
 // The blend modes of a layer over what stands under it.

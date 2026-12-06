@@ -51,17 +51,93 @@ pub struct Sound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     Mp4,
+    Webm,
+    Mov,
     Gif,
     Png,
+    // A folder of numbered PNG files, one for each frame.
+    Frames,
+    // The sound of the composition on its own.
+    Mp3,
+    Wav,
+    M4a,
 }
+
+impl Form {
+    // A form that is a moving picture written by `ffmpeg`.
+    pub fn is_film(self) -> bool {
+        matches!(self, Form::Mp4 | Form::Webm | Form::Mov)
+    }
+
+    // A form that is only the sound.
+    pub fn is_audio(self) -> bool {
+        matches!(self, Form::Mp3 | Form::Wav | Form::M4a)
+    }
+
+    // A form that cannot be written without `ffmpeg`.
+    pub fn needs_ffmpeg(self) -> bool {
+        self.is_film() || self.is_audio()
+    }
+
+    // A form that carries the sound of the composition under its pictures.
+    pub fn carries_sound(self) -> bool {
+        self.is_film()
+    }
+}
+
+// The words the forms are known by, for the answer that names them.
+pub const FORMS: &str = "mp4, webm, mov, gif, png, frames, mp3, wav, m4a";
 
 pub fn form_of(word: &str) -> Option<Form> {
     match word.trim().to_ascii_lowercase().as_str() {
-        "" | "mp4" | "video" | "movie" => Some(Form::Mp4),
+        "" | "mp4" | "video" | "movie" | "h264" => Some(Form::Mp4),
+        "webm" | "vp9" => Some(Form::Webm),
+        "mov" | "prores" | "alpha" => Some(Form::Mov),
         "gif" => Some(Form::Gif),
         "png" | "still" | "frame" | "jpg" => Some(Form::Png),
+        "frames" | "sequence" | "png-sequence" => Some(Form::Frames),
+        "mp3" | "audio" => Some(Form::Mp3),
+        "wav" => Some(Form::Wav),
+        "m4a" | "aac" => Some(Form::M4a),
         _ => None,
     }
+}
+
+// How much a film is squeezed. High keeps the most and makes the biggest file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Quality {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
+
+impl Quality {
+    pub fn of(word: &str) -> Option<Quality> {
+        match word.trim().to_ascii_lowercase().as_str() {
+            "" | "medium" | "normal" | "default" => Some(Quality::Medium),
+            "high" | "best" => Some(Quality::High),
+            "low" | "small" | "draft" => Some(Quality::Low),
+            _ => None,
+        }
+    }
+
+    // The constant rate factor of x264, where a lower number keeps more.
+    fn crf(self) -> u32 {
+        match self {
+            Quality::High => 16,
+            Quality::Medium => 20,
+            Quality::Low => 27,
+        }
+    }
+}
+
+// What a film form may be asked for besides its size and rate.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub quality: Quality,
+    // Keep the transparent parts of the picture, in the forms that can (WebM and MOV).
+    pub alpha: bool,
 }
 
 // Whether the machine has `ffmpeg`. The answer is asked once per run and kept.
@@ -86,8 +162,14 @@ pub fn out_name(name: &str, form: Form) -> String {
     let head = if clean.is_empty() { "film" } else { clean };
     let tail = match form {
         Form::Mp4 => "mp4",
+        Form::Webm => "webm",
+        Form::Mov => "mov",
         Form::Gif => "gif",
         Form::Png => "png",
+        Form::Frames => return format!("{head}-frames"),
+        Form::Mp3 => "mp3",
+        Form::Wav => "wav",
+        Form::M4a => "m4a",
     };
     format!("{head}.{tail}")
 }
@@ -146,10 +228,12 @@ enum Inner {
     },
     // A PNG: the first frame is the file, and there is no second.
     Still,
+    // A folder of numbered PNG files.
+    Sequence,
 }
 
 impl Writer {
-    // Open the file. `sounds` is what goes under the film, which only an MP4 carries.
+    // Open the file. `sounds` is what goes under the film, which only the film forms carry.
     pub fn open(
         room: &Path,
         name: &str,
@@ -159,15 +243,41 @@ impl Writer {
         fps: u32,
         sounds: &[Sound],
     ) -> Result<Self, String> {
+        Self::open_with(room, name, form, width, height, fps, sounds, Options::default())
+    }
+
+    // The same, with the quality and the transparency a film form is written with.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with(
+        room: &Path,
+        name: &str,
+        form: Form,
+        width: u32,
+        height: u32,
+        fps: u32,
+        sounds: &[Sound],
+        options: Options,
+    ) -> Result<Self, String> {
         let fps = fps.clamp(story::LEAST_FPS, story::GREATEST_FPS);
         let path = room.join(out_name(name, form));
         let inner = match form {
-            Form::Mp4 => {
+            Form::Mp3 | Form::Wav | Form::M4a => {
+                return Err(String::from("a sound is written with `write_audio`, not frame by frame"));
+            }
+            Form::Frames => {
+                // A folder that is already there is made clean, so the numbers run from the start
+                // and no frame of an older render stays among the new ones.
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path)
+                    .map_err(|why| format!("the folder of the frames could not be made: {why}"))?;
+                Inner::Sequence
+            }
+            Form::Mp4 | Form::Webm | Form::Mov => {
                 if !has_ffmpeg() {
                     return Err(source::need_ffmpeg());
                 }
                 create_room(room)?;
-                let mut child = start_film(&path, width, height, fps, sounds)?;
+                let mut child = start_film(&path, width, height, fps, sounds, form, options)?;
                 let feed = child
                     .stdin
                     .take()
@@ -265,6 +375,14 @@ impl Writer {
                 std::fs::write(&self.path, bytes)
                     .map_err(|why| format!("{} could not be written: {why}", self.path.display()))
             }
+            Inner::Sequence => {
+                let bytes = pixmap
+                    .encode_png()
+                    .map_err(|why| format!("a frame could not be written: {why}"))?;
+                let file = self.path.join(format!("frame-{:05}.png", number + 1));
+                std::fs::write(&file, bytes)
+                    .map_err(|why| format!("{} could not be written: {why}", file.display()))
+            }
         }
     }
 
@@ -297,6 +415,12 @@ impl Writer {
                 }
                 Ok(self.path)
             }
+            Inner::Sequence => {
+                if self.frames == 0 {
+                    return Err("no frame was offered to the sequence".to_string());
+                }
+                Ok(self.path)
+            }
         }
     }
 
@@ -307,7 +431,11 @@ impl Writer {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let _ = std::fs::remove_file(&self.path);
+        if matches!(self.inner, Inner::Sequence) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        } else {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -346,56 +474,59 @@ fn unpremultiply(share: &mut [u8]) {
 
 // ---------------------------------------------------------------- the film
 
-// The process of an MP4, with the frames coming down a pipe and the sound mixed under them.
-fn start_film(
-    path: &Path,
-    width: u32,
-    height: u32,
-    fps: u32,
-    sounds: &[Sound],
-) -> Result<Child, String> {
-    let mut args: Vec<String> = vec![
-        String::from("-hide_banner"),
-        String::from("-loglevel"),
-        String::from("error"),
-        String::from("-y"),
-        // The frames are the first input, and they come in as they are drawn.
-        String::from("-f"),
-        String::from("rawvideo"),
-        String::from("-pix_fmt"),
-        String::from("rgba"),
-        String::from("-s"),
-        format!("{width}x{height}"),
-        String::from("-framerate"),
-        format!("{fps}"),
-        String::from("-i"),
-        String::from("-"),
-    ];
+// The filter that plays a sound `speed` times as fast, in the stages the tempo filter takes, which
+// is between half and twice. Any speed the editor can ask for is reached by chaining them.
+pub fn tempo_filter(speed: f64) -> String {
+    let mut factor = if speed.abs() < 0.06 { 1.0 } else { speed.abs().clamp(0.1, 16.0) };
+    let mut parts: Vec<String> = Vec::new();
+    while factor > 2.0 {
+        parts.push(String::from("atempo=2.0"));
+        factor /= 2.0;
+    }
+    while factor < 0.5 {
+        parts.push(String::from("atempo=0.5"));
+        factor *= 2.0;
+    }
+    parts.push(format!("atempo={factor:.3}"));
+    parts.join(",")
+}
+
+// How the sounds of a composition are mixed: the inputs to give `ffmpeg`, the graph that turns each
+// to its level, holds it to its moment, fades its two ends and pours them into one, and the name of
+// the pad the result comes out at. `first` is the number the first sound has among the inputs of
+// the command.
+struct Mix {
+    inputs: Vec<String>,
+    graph: String,
+    out: Option<String>,
+}
+
+fn mix_plan(sounds: &[Sound], first: usize) -> Result<Mix, String> {
+    let mut inputs: Vec<String> = Vec::new();
     for sound in sounds {
         if !sound.path.exists() {
             return Err(format!("the sound {} is not there", sound.path.display()));
         }
-        args.push(String::from("-ss"));
-        args.push(format!("{:.3}", sound.in_at.max(0.0)));
+        inputs.push(String::from("-ss"));
+        inputs.push(format!("{:.3}", sound.in_at.max(0.0)));
         if sound.length > 0.0 {
-            args.push(String::from("-t"));
-            args.push(format!("{:.3}", sound.length));
+            inputs.push(String::from("-t"));
+            inputs.push(format!("{:.3}", sound.length));
         }
-        args.push(String::from("-i"));
-        args.push(sound.path.display().to_string());
+        inputs.push(String::from("-i"));
+        inputs.push(sound.path.display().to_string());
     }
-    // The graph of the mixing: every sound turned to its level, held to its moment, faded at its
-    // two ends, and all of them poured into one.
     let mut graph = String::new();
     let mut pads: Vec<String> = Vec::new();
     for (place, sound) in sounds.iter().enumerate() {
-        let input = place + 1;
+        let input = first + place;
         let volume = sound.volume.max(0.0);
         let delay = (sound.from.max(0.0) * 1000.0).round() as i64;
         let mut line = format!("[{input}:a]volume={volume:.3}");
-        let speed = if sound.speed.abs() < 0.06 { 1.0 } else { sound.speed.abs().clamp(0.5, 2.0) };
+        let speed = if sound.speed.abs() < 0.06 { 1.0 } else { sound.speed.abs() };
         if (speed - 1.0).abs() > 0.01 {
-            line.push_str(&format!(",atempo={speed:.3}"));
+            line.push(',');
+            line.push_str(&tempo_filter(speed));
         }
         if delay > 0 {
             line.push_str(&format!(",adelay={delay}|{delay}|{delay}"));
@@ -417,10 +548,12 @@ fn start_film(
                     .map(|one| (one.duration - sound.in_at).max(0.0))
                     .unwrap_or(0.0)
             };
-            if whole > sound.fade_out {
+            // The length of a sped-up sound on the film is shorter than the length of the file.
+            let heard = if speed > 0.0 { whole / speed } else { whole };
+            if heard > sound.fade_out {
                 line.push_str(&format!(
                     ",afade=t=out:st={:.3}:d={:.3}",
-                    delay as f64 / 1000.0 + whole - sound.fade_out,
+                    delay as f64 / 1000.0 + heard - sound.fade_out,
                     sound.fade_out
                 ));
             }
@@ -429,38 +562,122 @@ fn start_film(
         graph.push_str(&format!("{line}[{pad}];"));
         pads.push(pad);
     }
-    let mut maps: Vec<String> = vec![String::from("-map"), String::from("0:v:0")];
-    if !pads.is_empty() {
-        let out = if pads.len() == 1 {
-            format!("[{}]", pads[0])
-        } else {
-            graph.push_str(&format!(
-                "{}amix=inputs={}:duration=longest:normalize=0[a]",
-                pads.iter().map(|one| format!("[{one}]")).collect::<String>(),
-                pads.len()
-            ));
-            String::from("[a]")
-        };
-        maps.push(String::from("-map"));
-        maps.push(out);
-    }
-    let mut command = Command::new("ffmpeg");
-    for one in &args {
-        command.arg(one);
-    }
-    if !graph.is_empty() {
-        command.args(["-filter_complex", &graph]).args(&maps);
-        command.args(["-c:a", "aac", "-b:a", "192k"]);
+    let out = if pads.is_empty() {
+        None
+    } else if pads.len() == 1 {
+        Some(format!("[{}]", pads[0]))
     } else {
-        command.args(&maps);
+        graph.push_str(&format!(
+            "{}amix=inputs={}:duration=longest:normalize=0[a]",
+            pads.iter().map(|one| format!("[{one}]")).collect::<String>(),
+            pads.len()
+        ));
+        Some(String::from("[a]"))
+    };
+    // The graph ends in the mix, or in the last `;` of one sound, which ffmpeg does not take.
+    let graph = graph.trim_end_matches(';').to_string();
+    Ok(Mix { inputs, graph, out })
+}
+
+// The sound of a composition, mixed and written as a file of its own.
+pub fn write_audio(room: &Path, name: &str, form: Form, sounds: &[Sound], seconds: f64) -> Result<PathBuf, String> {
+    if !has_ffmpeg() {
+        return Err(source::need_ffmpeg());
     }
-    command.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]);
-    // The colour form of an MP4 wants an even number of pixels on each side, which a canvas of
+    if sounds.is_empty() {
+        return Err(String::from("there is no sound in the composition to write: add an audio layer, a video with `volume` above zero, or a global `audio` track."));
+    }
+    create_room(room)?;
+    let path = room.join(out_name(name, form));
+    let mix = mix_plan(sounds, 0)?;
+    let out = mix.out.ok_or_else(|| String::from("there is no sound to write"))?;
+    let codec = match form {
+        Form::Wav => "pcm_s16le",
+        Form::M4a => "aac",
+        _ => "libmp3lame",
+    };
+    let mut command = Command::new("ffmpeg");
+    command.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    command.args(&mix.inputs);
+    command.args(["-filter_complex", &mix.graph, "-map", &out]);
+    if seconds > 0.0 {
+        command.args(["-t", &format!("{seconds:.3}")]);
+    }
+    command.args(["-c:a", codec]);
+    if codec != "pcm_s16le" {
+        command.args(["-b:a", "192k"]);
+    }
+    command.arg(&path);
+    let made = command
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|why| format!("ffmpeg could not be started: {why}"))?;
+    if !made.status.success() {
+        let _ = std::fs::remove_file(&path);
+        return Err(format!("the sound could not be written: {}", source::tail_of(&made.stderr)));
+    }
+    Ok(path)
+}
+
+// The process of a film, with the frames coming down a pipe and the sound mixed under them.
+fn start_film(
+    path: &Path,
+    width: u32,
+    height: u32,
+    fps: u32,
+    sounds: &[Sound],
+    form: Form,
+    options: Options,
+) -> Result<Child, String> {
+    let mut command = Command::new("ffmpeg");
+    command.args(["-hide_banner", "-loglevel", "error", "-y"]);
+    // The frames are the first input, and they come in as they are drawn.
+    command.args(["-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{width}x{height}")]);
+    command.args(["-framerate", &format!("{fps}"), "-i", "-"]);
+    let mix = mix_plan(sounds, 1)?;
+    command.args(&mix.inputs);
+    command.args(["-map", "0:v:0"]);
+    if let Some(out) = &mix.out {
+        command.args(["-filter_complex", &mix.graph, "-map", out]);
+    }
+    // The colour form of the film wants an even number of pixels on each side, which a canvas of
     // an odd measure does not give.
-    if width % 2 == 1 || height % 2 == 1 {
-        command.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+    let pad = width % 2 == 1 || height % 2 == 1;
+    let crf = options.quality.crf();
+    match form {
+        Form::Webm => {
+            if pad {
+                command.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+            }
+            command.args(["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", &format!("{}", crf + 12), "-row-mt", "1", "-deadline", "good", "-cpu-used", "4"]);
+            command.args(["-pix_fmt", if options.alpha { "yuva420p" } else { "yuv420p" }]);
+            if options.alpha {
+                command.args(["-auto-alt-ref", "0"]);
+            }
+            if mix.out.is_some() {
+                command.args(["-c:a", "libopus", "-b:a", "160k"]);
+            }
+        }
+        Form::Mov => {
+            // ProRes keeps the picture as it was drawn, with its transparency when it has any.
+            command.args(["-c:v", "prores_ks", "-profile:v", if options.alpha { "4" } else { "3" }]);
+            command.args(["-pix_fmt", if options.alpha { "yuva444p10le" } else { "yuv422p10le" }]);
+            if mix.out.is_some() {
+                command.args(["-c:a", "pcm_s16le"]);
+            }
+        }
+        _ => {
+            if pad {
+                command.args(["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]);
+            }
+            command.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &format!("{crf}")]);
+            command.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
+            if mix.out.is_some() {
+                command.args(["-c:a", "aac", "-b:a", "192k"]);
+            }
+        }
     }
-    command.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart", "-shortest"]);
+    command.arg("-shortest");
     command.arg(path);
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped());
     command.spawn().map_err(|why| {
