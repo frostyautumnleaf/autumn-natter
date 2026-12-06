@@ -2642,6 +2642,14 @@ img.pic { animation: plate-in 180ms ease-out; }
  * A line of the menu that turns one item on or off, rather than being chosen from a set. A rule
  * keeps it apart from the lines one may choose, and the switch is at the end of the line. */
 .menu .sep { height: 1px; margin: 4px 6px; background: var(--line-strong); }
+.menu .menu-head { padding: 5px 8px 3px; color: var(--dim); font-size: 10.5px; font-weight: 600;
+  letter-spacing: .06em; text-transform: uppercase; }
+.menu .menu-sub { display: flex; align-items: center; gap: 7px; padding: 6px 8px 2px;
+  color: var(--text-2); font-size: 12.5px; }
+.menu .menu-sub .svg { width: 13px; height: 13px; flex: 0 0 auto; }
+.menu .menu-group { padding-left: 14px; }
+.menu .menu-group .sep { margin-left: 0; }
+#codemenu { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
 .menu .computer-target-label { padding: 4px 8px 2px; color: var(--text-2); font-size: 11px; }
 .menu .computer-target-note { padding: 2px 8px 5px; color: var(--text-2); font-size: 11px; }
 .menu .badge { display: flex; width: 100%; justify-content: flex-start; }
@@ -3837,22 +3845,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
             <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 2.9h4.9l2.2 2.2v2.3M3.6 13.1h5.2M3.6 2.9v10.2"/><circle cx="10.5" cy="10.4" r="2.5"/><path d="M12.4 12.3 14.1 14"/></svg>
             <span id="ragtext">RAG</span>
           </button>
-          <button class="badge" id="search" title="Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.">
-            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6"/></svg>
-            <span id="searchtext">Search</span>
-          </button>
-          <div class="menuwrap" id="agenticwrap">
-            <button class="badge" id="agentic" title="Choose Browser use or Computer use for this chat.">
-              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1"/></svg>
-              <span id="agentictext">Agentic</span>
-              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-            </button>
-            <div class="menu hidden" id="agenticmenu"></div>
-          </div>
-          <button class="badge" id="subchats" title="Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.">
-            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6"/></svg>
-            <span id="subchatstext">Subchats</span>
-          </button>
           <div class="menuwrap" id="mcpwrap">
             <button class="badge" id="mcp" title="The user's own servers, reached over MCP. Click to switch one on or off for this chat. A server runs in the program, not in the sandbox of a command.">
               <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14"/></svg>
@@ -4630,7 +4622,7 @@ var inWindow = !!(window.__TAURI__ && window.__TAURI__.core);
 var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo', 'repoChoice', 'repoChoiceText', 'repoMenu', 'newrepo', 'title', 'ctx', 'ctxtext', 'ctxused', 'ctxtail', 'ctxpct', 'ctxpctnum', 'ctxfill', 'ctxcut',
   'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
   'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'remoteConnectBtn', 'timeline', 'userline',
-  'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'search', 'searchtext', 'agentic', 'agentictext', 'agenticwrap', 'agenticmenu', 'subchats', 'subchatstext', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
+  'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
   'mcp', 'mcptext', 'mcpwrap', 'mcpmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
   'rag', 'ragtext',
@@ -6167,6 +6159,21 @@ function drawMcp(s) {
 // A fourth word, when a line carries one, names the setting the line is under: such a line is
 // drawn only while that setting remains, for the tool behind it has nothing to do without it,
 // and the engine proposes it no more than the page draws it.
+// The markers of the section of the menu of the tools that reaches beyond the tools of the program.
+var SEARCH_MARK = 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6';
+var AGENTIC_MARK = 'M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1';
+var SUBCHATS_MARK = 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6';
+
+// What of that section is switched on for a state, by name: the badge of the tools says how many.
+function reachOn(s) {
+  var held = (s && s.tool_switches) || {};
+  var on = [];
+  if (s && s.search) { on.push('Search'); }
+  if (held.browser_use || held.computer_use) { on.push('Agentic'); }
+  if (held.subchats) { on.push('Subchats'); }
+  return on;
+}
+
 var TOOL_LINES = [
   ['commands', 'Terminal commands',
    'The model may run a command. A command runs in the sandbox when the sandbox is on, and reaches only the working directory of the chat unless the sandbox badge menu grants more.'],
@@ -6226,19 +6233,28 @@ function anyToolOn(s) {
 
 // One line of the menu of the badge: a type of tool, with a switch at the end of it. The menu
 // stays open under a click, so the switch is seen to move.
-function toolLine(part, word, tip, on) {
+function switchLine(word, tip, on, act, icon) {
   var line = make('button', 'toggle' + (on ? ' on' : ''));
   line.type = 'button';
   line.title = tip;
+  if (icon) {
+    var ico = make('span', 'ico');
+    ico.appendChild(mark(icon));
+    line.appendChild(ico);
+  }
   var text = make('span', 'word');
   text.textContent = word;
   line.appendChild(text);
   line.appendChild(make('span', 'sw'));
   line.addEventListener('click', function (event) {
     event.stopPropagation();
-    post('/api/tool_switch', { part: part, on: !on });
+    act();
   });
   return line;
+}
+
+function toolLine(part, word, tip, on) {
+  return switchLine(word, tip, on, function () { post('/api/tool_switch', { part: part, on: !on }); });
 }
 
 // The menu of the badge of the tools: one line for every type of tool the model may reach. The
@@ -6250,6 +6266,28 @@ function fillToolMenu(s) {
   if (!menu) { return; }
   menu.innerHTML = '';
   var held = s.tool_switches || {};
+  // The section that reaches beyond the tools of the program is at the head of the menu: the web,
+  // the agents that drive a browser or the computer, and the subchats that do a task apart. Each of
+  // them is a switch of its own, as the lines under it are.
+  var head = make('div', 'menu-head');
+  head.textContent = 'Search and agents';
+  menu.appendChild(head);
+  menu.appendChild(switchLine('Search',
+    'Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.',
+    !!s.search, function () { post('/api/search', { on: !s.search }); }, SEARCH_MARK));
+  menu.appendChild(switchLine('Subchats',
+    'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.',
+    !!held.subchats, function () { post('/api/tool_switch', { part: 'subchats', on: !held.subchats }); }, SUBCHATS_MARK));
+  var agents = make('div', 'menu-sub');
+  agents.appendChild(mark(AGENTIC_MARK));
+  var agentWord = make('span');
+  agentWord.textContent = 'Agentic';
+  agents.appendChild(agentWord);
+  menu.appendChild(agents);
+  var group = make('div', 'menu-group');
+  appendAgenticLines(group, s);
+  menu.appendChild(group);
+  menu.appendChild(make('div', 'sep'));
   var lines = shownToolLines(s);
   for (var n = 0; n < lines.length; n++) {
     var one = lines[n];
@@ -6272,13 +6310,14 @@ function closeToolMenu() {
   if (el.codemenu) { el.codemenu.classList.add('hidden'); }
 }
 
-function fillAgenticMenu(s) {
-  if (!el.agenticmenu) { return; }
-  el.agenticmenu.innerHTML = '';
+// The lines of Browser use and Computer use, with what follows from each when it is on, put at the end
+// of `menu`. They are a group of the section of the menu of the tools that reaches beyond the tools
+// of the program, so the row under the composer holds no badge for them.
+function appendAgenticLines(menu, s) {
   var held = s.tool_switches || {};
-  el.agenticmenu.appendChild(toolLine('browser_use', 'Browser use',
+  menu.appendChild(toolLine('browser_use', 'Browser use',
     'Open public pages, read their text and links, click, type and scroll, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
-  if (s.computer_use_available !== false) el.agenticmenu.appendChild(toolLine('computer_use', 'Computer use',
+  if (s.computer_use_available !== false) menu.appendChild(toolLine('computer_use', 'Computer use',
     'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.', held.computer_use === true));
   if (held.browser_use === true) {
     var openBrowser = make('button', 'toggle browser-open-row');
@@ -6288,17 +6327,17 @@ function fillAgenticMenu(s) {
     var browserWord = make('span', 'word');
     browserWord.textContent = 'Open browser panel';
     openBrowser.appendChild(browserWord);
-    el.agenticmenu.appendChild(openBrowser);
+    menu.appendChild(openBrowser);
   }
   if (held.computer_use === true && s.computer_use_available !== false) {
-    el.agenticmenu.appendChild(toolLine('full_resolution', 'Full-resolution screenshots',
+    menu.appendChild(toolLine('full_resolution', 'Full-resolution screenshots',
       'On by default. Sends each screenshot as captured (for example 1920x1080) instead of scaled down to about 1008x560. The model sees more detail but the image costs more context; switch off for the smaller picture.', held.full_resolution !== false));
-    el.agenticmenu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
+    menu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
       'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.', held.dangerous_shortcuts === true));
   }
   if (s.computer_workspace_available === true) {
     var target = s.computer_target || 'desktop';
-    el.agenticmenu.appendChild(make('div', 'sep'));
+    menu.appendChild(make('div', 'sep'));
     var group = make('div');
     group.setAttribute('role', 'group');
     group.setAttribute('aria-label', 'Computer use target');
@@ -6325,19 +6364,8 @@ function fillAgenticMenu(s) {
       note.textContent = 'Real desktop shares your cursor on Wayland.';
       group.appendChild(note);
     }
-    el.agenticmenu.appendChild(group);
+    menu.appendChild(group);
   }
-}
-
-function openAgenticMenu() {
-  if (!cur) { return; }
-  fillAgenticMenu(cur);
-  el.agenticmenu.classList.remove('hidden');
-  menuFitOpen();
-}
-
-function closeAgenticMenu() {
-  if (el.agenticmenu) { el.agenticmenu.classList.add('hidden'); }
 }
 
 // The badge itself: the entry point to every tool of the program. The tip reports how many the
@@ -6357,30 +6385,21 @@ function drawTools(s) {
   // before that is read as it is.
   var shown = !!s.code && anyToolOn(s);
   el.code.classList.toggle('on', shown);
+  var reach = reachOn(s);
+  if (el.codetext) { el.codetext.textContent = reach.length ? 'Tools ' + reach.length : 'Tools'; }
   el.code.title = (shown
       ? 'The model may reach the tools of the program in this chat.'
       : 'No tool of the program is proposed to the model in this chat.')
     + (off ? ' ' + off + ' of ' + lines.length + ' are switched off in the menu.' : '')
     + ' Click to switch all of them on or off; the arrow at the right, or a right click over the badge, chooses them one by one.'
     + (off === lines.length
-      ? ' With none of them switched on, the badge opens that menu instead.' : '');
+      ? ' With none of them switched on, the badge opens that menu instead.' : '')
+    + (reach.length ? ' Switched on in the menu besides: ' + reach.join(', ') + '.' : '');
   if (el.codemenu && !el.codemenu.classList.contains('hidden')) { fillToolMenu(s); }
 }
 
 function drawBadges(s) {
   drawTools(s);
-  el.search.classList.toggle('on', !!s.search);
-  var agenticOn = !!((s.tool_switches || {}).browser_use || (s.tool_switches || {}).computer_use);
-  el.agentic.classList.toggle('on', agenticOn);
-  if (el.subchats) {
-    var subchatsOn = !!(s.tool_switches || {}).subchats;
-    el.subchats.classList.toggle('on', subchatsOn);
-    el.subchats.title = subchatsOn
-      ? 'The model may hand a task to a subchat in this chat. Click to switch subchats off.'
-      : 'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.';
-  }
-  el.agentic.title = agenticOn ? 'Agentic tools are enabled for this chat. Click to choose Browser use and Computer use.' : 'Choose Browser use or Computer use for this chat.';
-  if (el.agenticmenu && !el.agenticmenu.classList.contains('hidden')) { fillAgenticMenu(s); }
   el.sandbox.classList.toggle('on', !!s.sandbox);
   el.sandbox.classList.toggle('off', !!s.sandbox && !s.sandbox_available);
   // The badge is a door to the settings of the sandbox, so its text reports what a command of
@@ -14031,7 +14050,7 @@ var badgesWatch = null;
 // arrives, and only a change of these few words can change the breadth the row wants.
 function badgeWords() {
   var one = function (node) { return node ? node.textContent : ''; };
-  return one(el.codetext) + '|' + one(el.ragtext) + '|' + one(el.searchtext) + '|'
+  return one(el.codetext) + '|' + one(el.ragtext) + '|'
     + one(el.mcptext) + '|' + one(el.sandboxtext) + '|' + one(el.thinktext);
 }
 
@@ -14122,7 +14141,7 @@ function watchBadges() {
 // grows afterwards, when a longer name is written over one of its lines, is kept within the
 // window as well. Where the window is narrower than the least breadth of a box, the box is moved
 // back into the window whole.
-var MENUS = ['plusmenu', 'codemenu', 'agenticmenu', 'mcpmenu', 'sandboxmenu', 'thinkmenu'];
+var MENUS = ['plusmenu', 'codemenu', 'mcpmenu', 'sandboxmenu', 'thinkmenu'];
 var MENU_LEAST = 176;
 
 function menuFitOpen() {
@@ -14153,7 +14172,7 @@ function menuFitOpen() {
 // Bring one drop-down up and every other one down, for two menus over one row of badges read as
 // an error in the page.
 function showOnly(opener) {
-  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closeAgenticMenu(); closePlusMenu();
+  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closePlusMenu();
   if (opener) { opener(); }
 }
 
@@ -14167,7 +14186,7 @@ function wireRightClick(badge, opener) {
     event.stopPropagation();
     if (badge.disabled) { return; }
     if (el.plusmenu && el.plusmenu.contains(badge)) {
-      closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closeAgenticMenu();
+      closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu();
       opener();
     } else { showOnly(opener); }
   });
@@ -14177,7 +14196,6 @@ wireRightClick(el.code, openToolMenu);
 wireRightClick(el.sandbox, openSandboxMenu);
 wireRightClick(el.think, openThinkMenu);
 wireRightClick(el.mcp, openMcpMenu);
-wireRightClick(el.agentic, openAgenticMenu);
 // A badge that holds a drop-down of its own answers two places of itself. The right of the
 // badge, from its arrow to its edge, is the way into the menu; the rest of the badge is the
 // switch of the item the badge means. Where that item is a group of switches and none of them
@@ -14192,7 +14210,7 @@ function wireMenuBadge(badge, menu, open, onMain, switchedOn) {
       // RAG and MCP live inside the plus menu. Their own choices open beside them without
       // putting away the menu that contains them.
       if (el.plusmenu && el.plusmenu.contains(badge)) {
-        closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closeAgenticMenu();
+        closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu();
         open();
       } else { showOnly(open); }
     }
@@ -14223,7 +14241,6 @@ wireMenuBadge(el.code, el.codemenu, openToolMenu, function () {
   closeToolMenu();
   if (cur) { post('/api/code', { on: !cur.code }); }
 }, function () { return anyToolOn(cur); });
-el.search.addEventListener('click', function () { if (cur) { post('/api/search', { on: !cur.search }); } });
 // The badge of the sandbox is the sandbox: it is put on or off from the badge whatever the
 // three settings say, for a command is either in the sandbox or out of it. What a command may
 // reach beyond the sandbox is opened from the right of the badge, and never switched from the
@@ -14237,14 +14254,6 @@ wireMenuBadge(el.think, el.thinkmenu, openThinkMenu);
 // The badge of the servers of the user's own opens the list of them, for every server is
 // switched on its own and there is nothing to switch as a whole.
 wireMenuBadge(el.mcp, el.mcpmenu, openMcpMenu);
-wireMenuBadge(el.agentic, el.agenticmenu, openAgenticMenu);
-// The badge of the subchats is a switch with no menu.
-if (el.subchats) {
-  el.subchats.addEventListener('click', function (event) {
-    event.stopPropagation();
-    if (cur) { post('/api/tool_switch', { part: 'subchats', on: !((cur.tool_switches || {}).subchats) }); }
-  });
-}
 // Choices inside the plus menu do not make it an outside click. The attachment and source
 // entries put it away explicitly when they are chosen; the RAG switch and MCP list leave it up.
 if (el.plusmenu) {
@@ -14252,7 +14261,7 @@ if (el.plusmenu) {
 }
 // A click anywhere else in the page puts the menus away.
 document.addEventListener('click', function () {
-  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closeAgenticMenu(); closePlusMenu();
+  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closePlusMenu();
 });
 
 // ------------------------------------------- icons under the pointer
