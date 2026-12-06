@@ -447,8 +447,11 @@ function workingDisclosure(key) {
   }
   header.addEventListener('click', function () {
     if (node.classList.contains('thought-only')) { return; }
-    workFolded.set(key, !node.classList.contains('shut'));
+    const shutNow = !node.classList.contains('shut');
+    workFolded.set(key, shutNow);
     apply();
+    // Where the user shut the block, and what arrived in it while it was shut, once it is opened.
+    if (shutNow) { newMarks.folded(key, node); } else { newMarks.opened(key, node); }
   });
   apply();
   return node;
@@ -722,12 +725,18 @@ function plainMessagesWithoutRepeatedToolThoughts(messages) {
   });
 }
 
+// The children of the body of a working block that are the block's own, which leaves out a "New"
+// heading put in among them.
+function bodyKids(body) {
+  return Array.from(body.children).filter(child => !child.classList.contains('newmark-in'));
+}
+
 function plainWorkRows(body, messages) {
   messages = plainMessagesWithoutRepeatedToolThoughts(messages);
   const spans = thoughtSpans(messages);
   const rows = threadRows(messages, spans);
-  const old = new Map(Array.from(body.children, node => [node.dataset.workRow, node]));
-  const oldRows = Array.from(body.children);
+  const old = new Map(bodyKids(body).map(node => [node.dataset.workRow, node]));
+  const oldRows = bodyKids(body);
   const keep = [];
   for (let n = 0; n < rows.length; n++) {
     const row = rows[n];
@@ -746,11 +755,15 @@ function plainWorkRows(body, messages) {
       syncTurn(node, messages, row);
     }
     node.dataset.workRow = key;
+    // The messages of the block this row shows, for a heading to be put in front of the right one.
+    node.dataset.msgFrom = String(row.from);
+    node.dataset.msgTo = String(row.to);
     keep.push(node);
   }
   for (const stale of old.values()) { stale.remove(); }
   for (let n = 0; n < keep.length; n++) {
-    if (body.children[n] !== keep[n]) { body.insertBefore(keep[n], body.children[n] || null); }
+    const kids = bodyKids(body);
+    if (kids[n] !== keep[n]) { body.insertBefore(keep[n], kids[n] || null); }
   }
   const tail = messages[messages.length - 1];
   if (tail && tail.id === 'live') { feedInk(tail); }
@@ -764,7 +777,7 @@ function workingRowsMatch(before, after) {
 }
 
 function corporateWorkRows(body, messages, state) {
-  const old = new Map(Array.from(body.children, node => [node.dataset.workPart, node]));
+  const old = new Map(bodyKids(body).map(node => [node.dataset.workPart, node]));
   const keep = [];
   let answerIndex = 0;
   for (let at = 0; at < messages.length;) {
@@ -780,6 +793,8 @@ function corporateWorkRows(body, messages, state) {
       if (!node) { node = make('div', 'corp-work-run'); }
       node.dataset.workPart = key;
       node.dataset.row = key;
+      node.dataset.msgFrom = String(from);
+      node.dataset.msgTo = String(at);
       updateCorporateAnswer(node, run, state);
       keep.push(node);
       continue;
@@ -796,12 +811,15 @@ function corporateWorkRows(body, messages, state) {
       node._workingStamp = stamp;
     }
     node.dataset.workPart = key;
+    node.dataset.msgFrom = String(at);
+    node.dataset.msgTo = String(at + 1);
     keep.push(node);
     at++;
   }
   for (const stale of old.values()) { stale.remove(); }
   for (let n = 0; n < keep.length; n++) {
-    if (body.children[n] !== keep[n]) { body.insertBefore(keep[n], body.children[n] || null); }
+    const kids = bodyKids(body);
+    if (kids[n] !== keep[n]) { body.insertBefore(keep[n], kids[n] || null); }
   }
 }
 
@@ -837,6 +855,7 @@ function workingNode(box, item, state) {
     (node.classList.contains('shut') ? ', expand work' : ', collapse work'));
   node.dataset.from = String(item.from);
   node.dataset.to = String(item.to);
+  node.dataset.settled = String(item.messages.filter(message => message.id !== 'live').length);
   const body = node.lastElementChild;
   if (chatting.corporate) { corporateWorkRows(body, item.messages, state); }
   else { plainWorkRows(body, item.messages); }
@@ -1085,13 +1104,13 @@ const newMarks = (() => {
   const wave = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='6'%3E"
     + "%3Cpath d='M0 3q3-3 6 0t6 0' fill='none' stroke='black' stroke-width='1.2'/%3E%3C/svg%3E\")";
   style.textContent = `
-    #newmark { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--dim);
+    #newmark, .newmark-in { display: flex; align-items: center; gap: 12px; margin: 14px 0; color: var(--dim);
       font-size: 13px; user-select: none; overflow: hidden; }
     /* Under the pointer the heading fades, then gives up its room, so what is below slides up. */
-    #newmark.going { pointer-events: none; opacity: 0; height: 0 !important; margin-top: 0; margin-bottom: 0;
+    #newmark.going, .newmark-in.going { pointer-events: none; opacity: 0; height: 0 !important; margin-top: 0; margin-bottom: 0;
       transition: opacity 260ms ease-out, height 260ms ease 180ms, margin 260ms ease 180ms; }
-    @media (prefers-reduced-motion: reduce) { #newmark.going { transition: none; } }
-    #newmark::before, #newmark::after { content: ''; flex: 1 1 auto; height: 6px; background: var(--accent);
+    @media (prefers-reduced-motion: reduce) { #newmark.going, .newmark-in.going { transition: none; } }
+    #newmark::before, #newmark::after, .newmark-in::before, .newmark-in::after { content: ''; flex: 1 1 auto; height: 6px; background: var(--accent);
       opacity: .75; -webkit-mask: ${wave} left center repeat-x; mask: ${wave} left center repeat-x; }`;
   document.head.appendChild(style);
 
@@ -1154,7 +1173,7 @@ const newMarks = (() => {
   // The pointer came over the heading: it has been seen, and goes.
   function dismiss(node) {
     if (node.classList.contains('going')) { return; }
-    delete marks[open];
+    if (node.dataset.kind === 'fold') { delete inside[node.dataset.key]; } else { delete marks[open]; }
     // A height has to be a number for the change away from it to be drawn.
     node.style.height = node.offsetHeight + 'px';
     node.offsetHeight;
@@ -1162,13 +1181,78 @@ const newMarks = (() => {
     setTimeout(() => node.remove(), 480);
   }
 
-  // Put the heading before the block that holds the first new message, or take it away.
+  // Working blocks the user shut, with how many messages they held; and the places inside a block
+  // where what came after the shut is told from what was there before.
+  const shutAt = {};
+  const inside = {};
+  // The block that began before the user left and holds the first new message, with where in it.
+  let awayInside = null;
+
+  // The messages of a block that are in the chat; the answer still arriving at the end of it is not
+  // one of them yet, and is new if the user shut the block before it was written.
+  const countOf = node => Number(node.dataset.settled);
+  function folded(key, node) {
+    shutAt[key] = countOf(node);
+    delete inside[key];
+    node.querySelector(':scope > .work-turn-body > .newmark-in')?.remove();
+  }
+  function opened(key, node) {
+    const was = shutAt[key];
+    delete shutAt[key];
+    if (was !== undefined && countOf(node) > was) { inside[key] = was; }
+    placeInside();
+  }
+
+  // The headings inside working blocks: one for a block the user shut and opened again, one for a
+  // block that began before the user left. A heading stays with the first message that came after.
+  function placeInside() {
+    const wanted = new Map();
+    if (awayInside) { wanted.set(awayInside.key, { at: awayInside.at, kind: 'away' }); }
+    for (const key of Object.keys(inside)) { wanted.set(key, { at: inside[key], kind: 'fold' }); }
+    for (const block of Array.from(el.col.children)) {
+      if (!block.classList.contains('work-turn') || !block.lastElementChild) { continue; }
+      const body = block.lastElementChild;
+      let node = body.querySelector(':scope > .newmark-in');
+      const want = wanted.get(block.dataset.workKey);
+      const before = want && bodyKids(body).find(child =>
+        child.dataset.msgTo !== undefined && Number(child.dataset.msgTo) > want.at);
+      if (!before) { if (!node?.classList.contains('going')) { node?.remove(); } continue; }
+      if (node?.classList.contains('going') || (node && node.dataset.kind !== want.kind)) {
+        node.remove();
+        node = null;
+      }
+      if (!node) {
+        node = document.createElement('div');
+        node.className = 'newmark-in';
+        node.dataset.kind = want.kind;
+        node.dataset.key = block.dataset.workKey;
+        node.setAttribute('role', 'separator');
+        node.append('New');
+        node.addEventListener('pointerenter', () => dismiss(node));
+      }
+      if (node.parentNode !== body || node.nextSibling !== before) { body.insertBefore(node, before); }
+    }
+  }
+
+  // Put the heading before the block that holds the first new message, or take it away. A block
+  // that began before the user left is partly old, so the heading goes inside it, over the first
+  // new message; shut, it is seen when the block is opened.
   function place(items) {
     let node = document.getElementById('newmark');
     const mark = marks[open];
     const at = mark ? firstNew(items, mark.after) : -1;
-    const before = at < 0 ? null : Array.from(el.col.children)
+    let before = at < 0 ? null : Array.from(el.col.children)
       .find(child => child.dataset.to !== undefined && Number(child.dataset.to) > at);
+    awayInside = null;
+    if (before && before.classList.contains('work-turn') && before.dataset.workKey
+        && !before.classList.contains('thought-only')) {
+      const seenAt = items.findIndex(message => message.id === mark.after);
+      if (seenAt >= Number(before.dataset.from)) {
+        awayInside = { key: before.dataset.workKey, at: at - Number(before.dataset.from) };
+        before = null;
+      }
+    }
+    placeInside();
     // One that is fading is left to finish, unless a new one is wanted.
     if (!before) { if (!node?.classList.contains('going')) { node?.remove(); } return; }
     if (node?.classList.contains('going')) { node.remove(); node = null; }
@@ -1193,7 +1277,7 @@ const newMarks = (() => {
   window.addEventListener('focus', again);
   document.addEventListener('visibilitychange', again);
   window.addEventListener('pagehide', leave);
-  return { draw };
+  return { draw, folded, opened };
 })();
 
 // ------------------------------------------------------------ the button back to the end

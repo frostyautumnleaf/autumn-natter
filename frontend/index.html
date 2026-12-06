@@ -1072,6 +1072,17 @@ body.home .gridbg, body.home .fall { display: none; }
 }
 .work-turn-body > .turn:hover .stamp { opacity: 1; pointer-events: auto; }
 .work-turn-body > .turn:has(.answer-end:hover) .stamp { opacity: 0; pointer-events: none; }
+/* The same for the messages of the corporate display, which keep their line in the message and not in
+   the row: pointing at one of them must not push the rest of the block down either. */
+.work-turn-body .corporate-message { position: relative; }
+.work-turn-body .corporate-message > .stamp,
+.work-turn-body .corporate-message:hover > .stamp,
+.work-turn-body .corporate-message:focus-within > .stamp {
+  position: absolute; left: 0; right: 0; top: 100%; height: 15px; margin-top: 0;
+  z-index: 2; pointer-events: none; transition: opacity 160ms;
+}
+.work-turn-body .corporate-message:hover > .stamp,
+.work-turn-body .corporate-message:focus-within > .stamp { opacity: 1; pointer-events: auto; }
 /*
  * What the user may do with a message. The markers are in the line where the time of the
  * message remains, and that line opens when the pointer goes over the message, as the time of
@@ -4573,7 +4584,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=2"></script>
-<script src="corporate.js?v=21"></script>
+<script src="corporate.js?v=22"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=10"></script>
 <script src="files-panel.js?v=1"></script>
