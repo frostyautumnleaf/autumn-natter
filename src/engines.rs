@@ -1220,7 +1220,7 @@ mod tests {
         let choices = strata_choices(&q36);
         assert_eq!(choices.len(), 4);
         let first = strata_line(&q36, &choices[0]).join(" ");
-        assert!(first.contains("--tune skip") && first.contains("--vision on"), "{first}");
+        assert!(first.contains("--tune skip") && first.contains("--vision gpu"), "{first}");
         assert!(first.contains("--drafting mtp --set spec="), "{first}");
         // With the default arguments off the first try tells nothing of the tab, and the
         // words of the user are last.
