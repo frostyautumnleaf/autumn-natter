@@ -17,7 +17,7 @@
 
 use serde_json::{json, Value};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::Url;
 
 use crate::tools::{self, with_rule};
@@ -447,12 +447,108 @@ fn fetch_document_with(address: &str, limit: usize, browser: bool) -> Result<(St
             current = current.join(location).map_err(|_| String::from("redirect destination was invalid"))?;
             continue;
         }
-        let mut bytes: Vec<u8> = Vec::new();
-        response.into_reader().take(limit as u64).read_to_end(&mut bytes)
-            .map_err(|problem| format!("The page could not be read: {problem}"))?;
+        // A page read for the model looks past the menus that open long documentation pages; the
+        // browser panel keeps its own plain limit.
+        let bytes = read_body(response.into_reader(), limit, !browser)?;
         return Ok((current.to_string(), String::from_utf8_lossy(&bytes).to_string()));
     }
     Err(String::from("the page redirected too many times"))
+}
+
+// How far a page may be read to find where its text starts, and for how long.
+const MAX_SCAN_BYTES: usize = 8 * 1024 * 1024;
+const SCAN_TIME: Duration = Duration::from_secs(25);
+// A page whose text starts this near the top is read as it always was.
+const NEAR_TOP: usize = 64 * 1024;
+// The least of a page after the start of its text that is worth giving instead of the top.
+const LEAST_TEXT: usize = 16 * 1024;
+
+// The place in a page where its text starts: the first main, article or top heading tag, at
+// the earliest of the three. Tags such as <header> or <h10> are not these. `from` lets a
+// search go on where the last one stopped.
+fn content_marker(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut at = from;
+    while let Some(found) = bytes.get(at..)?.iter().position(|b| *b == b'<') {
+        let start = at + found;
+        let rest = &bytes[start + 1..];
+        for name in [&b"main"[..], b"article", b"h1"] {
+            if rest.len() > name.len()
+                && rest[..name.len()].eq_ignore_ascii_case(name)
+                && matches!(rest[name.len()], b' ' | b'>' | b'/' | b'\t' | b'\n' | b'\r')
+            {
+                return Some(start);
+            }
+        }
+        at = start + 1;
+    }
+    None
+}
+
+// Whether the start of a body is a page of markup and not a document of another kind.
+fn looks_like_html(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]).to_ascii_lowercase();
+    ["<html", "<!doctype html", "<head", "<body"].iter().any(|mark| head.contains(mark))
+}
+
+// The body of a response, at most `limit` bytes of text. With `look_on` set, a page that fills the
+// first `limit` bytes without its text having started - large documentation sites put more than
+// a megabyte of menus in front of it - is read on until the text starts, and `limit` bytes are
+// given from there. A page whose text starts near the top, and any page that cannot be read to
+// the start of its text within the ceiling or the time, is given as the first `limit` bytes.
+fn read_body(mut reader: impl Read, limit: usize, look_on: bool) -> Result<Vec<u8>, String> {
+    let began = Instant::now();
+    let mut bytes: Vec<u8> = Vec::new();
+    (&mut reader)
+        .take(limit as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|problem| format!("The page could not be read: {problem}"))?;
+    if !look_on || bytes.len() < limit || !looks_like_html(&bytes) {
+        return Ok(bytes);
+    }
+    let mut marker = content_marker(&bytes, 0);
+    if marker.is_some_and(|at| at <= NEAR_TOP) {
+        return Ok(bytes);
+    }
+    let mut scanned = bytes.len();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut ended = false;
+    loop {
+        if marker.is_some_and(|at| bytes.len() >= at + limit) {
+            break;
+        }
+        if bytes.len() >= MAX_SCAN_BYTES || began.elapsed() > SCAN_TIME {
+            break;
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => {
+                ended = true;
+                break;
+            }
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            // A page that fails on the way is given as the top of it, as before.
+            Err(_) => {
+                bytes.truncate(limit);
+                return Ok(bytes);
+            }
+        }
+        if marker.is_none() {
+            marker = content_marker(&bytes, scanned.saturating_sub(8));
+            scanned = bytes.len();
+        }
+    }
+    match marker {
+        // A page that really ended after a short text gives that text; one that was cut off by
+        // the ceiling or the time gives it only when there is enough of it to be worth more than
+        // the top.
+        Some(at) if ended || bytes.len() >= at + LEAST_TEXT => {
+            let end = bytes.len().min(at + limit);
+            Ok(bytes[at..end].to_vec())
+        }
+        _ => {
+            bytes.truncate(limit);
+            Ok(bytes)
+        }
+    }
 }
 
 pub(crate) fn validate_public_url_pub(url: &Url) -> Result<(), String> {
@@ -1271,6 +1367,59 @@ mod tests {
         assert_eq!(found.address, "https://example.org/x");
         assert_eq!(found.title, "Lake & fish");
         assert_eq!(found.words, "deep < wide");
+    }
+
+    // Documentation sites put more than a megabyte of menus before the text. The reader goes on
+    // until the text starts and gives a window from there.
+    fn menus(bytes: usize) -> String {
+        let mut page = String::from("<html><head><title>Docs</title></head><body><div id=\"menu\">");
+        while page.len() < bytes {
+            page.push_str("<ul><li><a href=\"/x\">Menu entry</a></li></ul>");
+        }
+        page.push_str("</div>");
+        page
+    }
+
+    #[test]
+    fn a_page_with_a_megabyte_of_menus_is_read_to_its_text() {
+        let mut page = menus(1_200_000);
+        page.push_str("<main><h2>Install</h2><p>Run the install command here.</p></main></body></html>");
+        let body = read_body(std::io::Cursor::new(page.into_bytes()), MAX_FETCH_BYTES, true).unwrap();
+        let words = to_words(&String::from_utf8_lossy(&body));
+        assert!(words.contains("Run the install command here."), "{words}");
+        assert!(!words.contains("Menu entry"), "the menus were given with the text");
+        // The old reading gave only the menus.
+        let old = read_body(std::io::Cursor::new(menus(1_200_000).into_bytes()), MAX_FETCH_BYTES, false).unwrap();
+        assert!(!to_words(&String::from_utf8_lossy(&old)).contains("install command"));
+    }
+
+    #[test]
+    fn a_page_whose_text_starts_near_the_top_is_read_as_before() {
+        let mut page = String::from("<html><body><main><p>The answer.</p></main>");
+        while page.len() < 900_000 {
+            page.push_str("<p>more text</p>");
+        }
+        let all = page.clone().into_bytes();
+        let body = read_body(std::io::Cursor::new(all.clone()), MAX_FETCH_BYTES, true).unwrap();
+        assert_eq!(body, all[..MAX_FETCH_BYTES].to_vec(), "the same first window");
+    }
+
+    #[test]
+    fn a_page_with_no_start_of_text_gives_its_top_and_other_bodies_are_left_alone() {
+        // No main, article or heading in more than the ceiling: the top is given.
+        let page = menus(MAX_SCAN_BYTES + 100_000).into_bytes();
+        let body = read_body(std::io::Cursor::new(page.clone()), MAX_FETCH_BYTES, true).unwrap();
+        assert_eq!(body, page[..MAX_FETCH_BYTES].to_vec());
+        // A body that is no page is never read on, whatever it holds.
+        let mut json = String::from("{\"k\":\"");
+        while json.len() < 700_000 {
+            json.push_str("<main>");
+        }
+        let body = read_body(std::io::Cursor::new(json.into_bytes()), MAX_FETCH_BYTES, true).unwrap();
+        assert_eq!(body.len(), MAX_FETCH_BYTES);
+        // Tags that only look like the markers are not them.
+        assert_eq!(content_marker(b"<header><h10><mainframe>", 0), None);
+        assert_eq!(content_marker(b"<DIV><Main class=x>", 0), Some(5));
     }
 
     #[test]
