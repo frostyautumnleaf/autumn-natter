@@ -512,7 +512,7 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(viewimage::partial_words(raw), "an image"),
         ),
-        // A tool of the infographic suite is named by the tool and the project.
+        // A tool of the media suite is named by the tool and the project.
         name if media::is_tool(name) => (
             tools::live_arguments(raw),
             String::new(),
@@ -13689,7 +13689,7 @@ fn offered(
         if switches.steps {
             list.push(steps::definition());
         }
-        // The five tools of the infographic suite remain or fall as one line of the badge: a
+        // The nine tools of the media suite remain or fall as one line of the badge: a
         // script without a renderer draws nothing.
         if switches.media {
             list.extend(media::definitions());
@@ -17190,7 +17190,7 @@ mod tests {
         let made = watched(std::slice::from_ref(&plan));
         assert_eq!(made[0].target, "the plan file");
         assert_eq!(made[0].command, "plan: # Plan\nFix the parser");
-        // A tool of the infographic suite is named for the composition it works on, and carries
+        // A tool of the media suite is named for the composition it works on, and carries
         // its parts under their own names.
         let scene = ToolCall {
             id: String::from("call-scene-parts"),

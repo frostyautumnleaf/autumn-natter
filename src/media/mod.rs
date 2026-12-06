@@ -1,26 +1,35 @@
-// Infographic video tools: the tools a model uses, and the folder a composition lives in.
+// Media management: the tools a model uses to make and edit videos, infographics, captions and
+// files of sound and picture.
 //
-// A video is built in several calls, not one. The model writes a composition - a header, plus a
-// list of layers, each layer owning a range of the timeline - checks it, previews a chroma key,
-// and then has the frames encoded into a file. Every call answers with what it found, so a fault
-// is fixed while it is still one line of JSON instead of a minute of nothing on the screen. A
-// render returns stills of the video to the model, so it sees what it made instead of guessing
-// from the numbers it wrote.
+// Two kinds of work share one folder of files. A film is cut from clips on a timeline, which is the
+// editor's work; a graphic is built from layers - text, tables, charts, shapes - each with its own
+// motion, which is the designer's. Both are the same composition underneath: a header and a list
+// of timed layers, so a clip cut with one tool and a chart added with another meet in the same
+// frame. Every call answers with what it did and what stands now, so a fault is fixed while it is
+// still a line of JSON instead of a minute of nothing on the screen, and a render returns stills
+// so the model sees what it made instead of guessing from the numbers it wrote.
 //
-// The five tools:
+// The nine tools:
 //
+// * `media_probe` - what a file is: size, length, sound; frames, scene cuts and silences on ask.
 // * `media_project` - the header of a composition, and the whole composition read back.
 // * `media_layer` - one layer: added, changed, deleted, or read.
-// * `media_cutout` - a subject keyed out of an image or a frame of a video, so the key can
-//   be looked at before it is drawn into every frame.
+// * `media_edit` - the timeline: a list of operations (append, insert, trim, split, cut, remove,
+//   move, speed, volume, fade, transition, overlay, title), applied together or not at all.
+// * `media_captions` - timed captions from cues, SRT or VTT text, a file, or plain text.
+// * `media_cutout` - a subject keyed out of an image or a frame of a video, so the key can be
+//   looked at before it is drawn into every frame.
 // * `media_check` - every fault in a composition, with no file written.
-// * `media_render` - the frames, encoded as MP4, GIF, or a single PNG.
+// * `media_render` - the frames, encoded as MP4, WebM, MOV, GIF, PNG, a folder of frames, or the
+//   sound alone.
+// * `media_convert` - single jobs on files, with no timeline: convert, trim, join, extract sound
+//   or frames, resize, GIF, replace the sound, change the speed.
 //
 // The whole vocabulary - canvases, colour palettes, layer kinds, style fields, motion types,
-// keyframe properties, effects - is in `system_prompt`, which is added to the system messages
-// while the line of the tool badge is on. It is deliberately not repeated in the tool
-// descriptions: a model that is offered a tool of this suite has that prompt above it, and the
-// descriptions have to fit beside every other tool of the request.
+// keyframe properties, effects, operations, transitions - is in `system_prompt`, which is added to
+// the system messages while the line of the tool badge is on. It is deliberately not repeated in
+// the tool descriptions: a model that is offered a tool of this suite has that prompt above it, and
+// the descriptions have to fit beside every other tool of the request.
 //
 // A composition is one file, `composition.json`, in a folder of the working directory of the
 // chat. None of it is held in the memory of the program, so the work survives closing the chat.
