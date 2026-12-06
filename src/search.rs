@@ -93,14 +93,14 @@ const BETWEEN: &str = "\n\n---\n\n";
 const LAST: &str = "\n\n---\n\nThese are short summaries of each result. To read a whole page, call again with its address, as {\"url\": \"https://...\"}.";
 
 // The text that remains after a page of more text than this program sends.
-const CUT: &str = "(the text of the page was cut here, because the page was longer than this program sends)";
+const CUT: &str = "(the download of this page stopped here; the page itself is longer. Parts after the last one are not read.)";
 
 // The engines, in the order they are worth asking. Two of the well known engines answer this
-// computer with a test to prove that it is not a house of robots, so the engine that asks no
-// such test comes first, and a failure of one engine is passed on quietly to the next. The
-// second of them answers with such a test today as well, and it is kept as a second try for the
-// day the test is removed.
-const ENGINES: [&str; 2] = ["brave", "duckduckgo"];
+// computer with a test to prove that it is not a house of robots, or with a refusal to serve more
+// than a few searches, and they do it for minutes at a time. A failure of one engine is passed on
+// to the next, the engine that failed is left alone for a while (see `cool`), and the engines
+// that are not resting are asked first.
+const ENGINES: [&str; 3] = ["brave", "duckduckgo", "bing"];
 
 // The marker that is in the tag opening one place of a Brave answer. The whole tag cannot be
 // written out: the class of it carries a marker of the build of the engine, and that marker
@@ -125,7 +125,7 @@ pub fn definition() -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(String::from(
-                "Search the web with `query` for ranked results and short summaries. To inspect a result, call again with its returned `url`; do not guess addresses. Page text is truncated, and nothing read is stored.",
+                "Search the web with `query` for ranked results and short summaries. To inspect a result, call again with its returned `url`; do not guess addresses. A long page comes in parts: pass `part` to read on. If a search is refused or rate limited, do not repeat it: read an authoritative page or API directly with `url`, such as a project's release feed or JSON API for a version number. Nothing read is stored.",
             )),
             "parameters": {
                 "type": "object",
@@ -137,6 +137,10 @@ pub fn definition() -> Value {
                     "url": {
                         "type": "string",
                         "description": "Returned page URL to read instead of searching."
+                    },
+                    "part": {
+                        "type": "integer",
+                        "description": "With `url`: which part of a long page to read, from 1."
                     }
                 },
                 "required": []
@@ -146,6 +150,7 @@ pub fn definition() -> Value {
 }
 
 // One place of a search answer.
+#[derive(Clone)]
 struct Place {
     title: String,
     address: String,
@@ -167,6 +172,18 @@ pub fn words_of(raw: &str) -> (String, String) {
     )
 }
 
+// Which part of a long page the call asks for: 1 unless it says.
+pub fn part_of(raw: &str) -> usize {
+    let Some(call) = object(raw) else { return 1 };
+    let one = ["part", "page", "chunk"].iter().find_map(|key| call.get(*key));
+    let number = match one {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(1) as usize,
+        Some(Value::String(text)) => text.trim().parse::<usize>().unwrap_or(1),
+        _ => 1,
+    };
+    number.clamp(1, 20)
+}
+
 // The one item the call named, as far as it has come. The user watches this while the call is
 // written. An address is worth showing whole, for the text to search for may not have come yet.
 pub fn partial_words(raw: &str) -> String {
@@ -178,11 +195,98 @@ pub fn partial_words(raw: &str) -> String {
     tools::partial_text(text, "url")
 }
 
+// How long an engine is left alone after it refused, in seconds: what it asked for when it said,
+// and otherwise by the kind of refusal. A refusal comes in a burst, and asking again in the middle
+// of one only makes it longer.
+fn rest_of(fail: &Fail) -> u64 {
+    match fail.status {
+        429 => fail.retry_after.unwrap_or(90).clamp(10, 300),
+        403 | 202 => 180,
+        UNUSED => 120,
+        500..=599 => 30,
+        0 => 15,
+        _ => 60,
+    }
+}
+
+// The status given to an answer that arrived whole and was not used, because it had nothing to do
+// with the search.
+const UNUSED: u16 = 299;
+
+fn resting() -> &'static std::sync::Mutex<Vec<(String, Instant)>> {
+    static REST: std::sync::OnceLock<std::sync::Mutex<Vec<(String, Instant)>>> = std::sync::OnceLock::new();
+    REST.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+// The seconds an engine still has to rest, when it is resting.
+pub(crate) fn rests(engine: &str) -> Option<u64> {
+    let held = resting().lock().ok()?;
+    let until = held.iter().find(|(name, _)| name == engine)?.1;
+    let now = Instant::now();
+    (until > now).then(|| (until - now).as_secs() + 1)
+}
+
+fn rest(engine: &str, fail: &Fail) {
+    if let Ok(mut held) = resting().lock() {
+        held.retain(|(name, _)| name != engine);
+        held.push((engine.to_string(), Instant::now() + Duration::from_secs(rest_of(fail))));
+    }
+}
+
+// A search made a moment ago is answered from what it found, so a model that asks the same thing
+// twice does not spend an engine's patience on it.
+const KEPT_FOR: Duration = Duration::from_secs(600);
+const KEPT_MOST: usize = 24;
+
+fn kept() -> &'static std::sync::Mutex<Vec<(String, Instant, Vec<Place>, bool)>> {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<Vec<(String, Instant, Vec<Place>, bool)>>> = std::sync::OnceLock::new();
+    KEPT.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn recall(key: &str) -> Option<(Vec<Place>, bool)> {
+    let held = kept().lock().ok()?;
+    held.iter()
+        .find(|(name, at, _, _)| name == key && at.elapsed() < KEPT_FOR)
+        .map(|(_, _, places, encyclopedia)| (places.clone(), *encyclopedia))
+}
+
+fn remember(key: &str, places: &[Place], encyclopedia: bool) {
+    if let Ok(mut held) = kept().lock() {
+        held.retain(|(name, at, _, _)| name != key && at.elapsed() < KEPT_FOR);
+        held.push((key.to_string(), Instant::now(), places.to_vec(), encyclopedia));
+        while held.len() > KEPT_MOST {
+            held.remove(0);
+        }
+    }
+}
+
+// Whether an answer has anything to do with the search: at least one word of the search stands in
+// one of the places. An engine that is refusing sometimes answers with the same stock results for
+// whatever is asked, which is worse than an error, for it looks like an answer.
+fn mentions(wanted: &str, places: &[Place]) -> bool {
+    const SKIP: [&str; 20] = [
+        "the", "and", "for", "are", "what", "which", "how", "with", "from", "that", "this", "latest",
+        "newest", "new", "current", "about", "does", "best", "into", "who",
+    ];
+    let lowered = wanted.to_lowercase();
+    let words: Vec<&str> = lowered
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|one| (one.chars().count() >= 3 || one.chars().any(|c| !c.is_ascii())) && !SKIP.contains(one))
+        .collect();
+    if words.is_empty() {
+        return true;
+    }
+    places.iter().any(|place| {
+        let held = format!("{} {} {}", place.title, place.words, place.address).to_lowercase();
+        words.iter().any(|word| held.contains(word))
+    })
+}
+
 // Look an item up, or read a page. The answer is the text the model is given.
 pub fn run(raw: &str) -> tools::Report {
     let (query, address) = words_of(raw);
     if !address.trim().is_empty() {
-        return read_page(address.trim());
+        return read_page(address.trim(), part_of(raw));
     }
     let wanted = query.trim();
     if wanted.is_empty() {
@@ -193,24 +297,78 @@ pub fn run(raw: &str) -> tools::Report {
             ),
         };
     }
+    let key = wanted.to_lowercase();
+    if let Some((places, encyclopedia)) = recall(&key) {
+        return told(places, encyclopedia);
+    }
     let mut trouble: Vec<String> = Vec::new();
+    let mut refused = false;
+    // The engines that are not resting go first, in their order.
+    let mut waiting: Vec<(&str, u64)> = Vec::new();
+    let mut tried: Vec<&str> = Vec::new();
     for engine in ENGINES {
+        if let Some(left) = rests(engine) {
+            waiting.push((engine, left));
+            continue;
+        }
+        tried.push(engine);
+    }
+    let ask_one = |engine: &str, trouble: &mut Vec<String>, refused: &mut bool| -> Option<Vec<Place>> {
         match ask(engine, wanted) {
-            Ok(places) if !places.is_empty() => return told(places, false),
-            Ok(_) => trouble.push(format!("{} found nothing", engine)),
-            Err(problem) => trouble.push(format!("{}: {}", engine, problem)),
+            Ok(places) if !places.is_empty() => Some(places),
+            Ok(_) => {
+                trouble.push(format!("{engine} found nothing"));
+                None
+            }
+            Err(fail) => {
+                if matches!(fail.status, 429 | 403 | 202) {
+                    *refused = true;
+                }
+                rest(engine, &fail);
+                trouble.push(format!("{engine}: {}", fail.message));
+                None
+            }
+        }
+    };
+    for engine in &tried {
+        if let Some(places) = ask_one(engine, &mut trouble, &mut refused) {
+            remember(&key, &places, false);
+            return told(places, false);
         }
     }
+    // The engines that are resting are asked as a last resort, the one that rests least first,
+    // and only one of them: their rest is a guess, and it is cheaper to be wrong once than not to try.
+    waiting.sort_by_key(|(_, left)| *left);
+    let mut spared: Vec<String> = Vec::new();
+    for (place, (engine, left)) in waiting.iter().enumerate() {
+        if place == 0 {
+            if let Some(places) = ask_one(engine, &mut trouble, &mut refused) {
+                remember(&key, &places, false);
+                return told(places, false);
+            }
+        } else {
+            spared.push(format!("{engine} was left alone: it refused a moment ago, and rests for about {left} s more"));
+        }
+    }
+    trouble.extend(spared);
     // The encyclopedia is the last place, and it is named as such in the answer.
     match encyclopedia(wanted) {
-        Ok(places) if !places.is_empty() => return told(places, true),
+        Ok(places) if !places.is_empty() => {
+            remember(&key, &places, true);
+            return told(places, true);
+        }
         Ok(_) => trouble.push(String::from("the encyclopedia found nothing")),
         Err(problem) => trouble.push(format!("the encyclopedia: {}", problem)),
     }
+    let advice = if refused {
+        " The search engines are refusing this computer, so repeating the search will not help. Read an authoritative page or API directly with `url` (for a software version, the project's own release feed or JSON API), or try again in a few minutes."
+    } else {
+        ""
+    };
     tools::Report {
         ok: false,
         output: format!(
-            "Nothing was found for \"{}\". {}",
+            "Nothing was found for \"{}\". {}.{advice}",
             first_words(wanted, 120),
             trouble.join("; ")
         ),
@@ -246,8 +404,93 @@ fn told(places: Vec<Place>, encyclopedia: bool) -> tools::Report {
     }
 }
 
-// Read one page of the web, and give back its text.
-fn read_page(address: &str) -> tools::Report {
+// The copy of a page the Internet Archive holds, for a site that is down: the text, and the
+// day the copy was made. Nothing is asked of the archive but the address of the page.
+fn archived(address: &str, limit: usize) -> Option<(String, String, bool)> {
+    let api = format!("https://archive.org/wayback/available?url={}", urlencoding::encode(address));
+    let said = fetch(&api).ok()?;
+    let held: Value = serde_json::from_str(&said).ok()?;
+    let near = held.get("archived_snapshots")?.get("closest")?;
+    if near.get("available").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let stamp = near.get("timestamp")?.as_str()?.to_string();
+    if stamp.len() < 8 || !stamp.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    // `id_` asks for the page as it was kept, without the bar of the archive over it.
+    let raw = format!("https://web.archive.org/web/{stamp}id_/{address}");
+    let got = fetch_full(&raw, limit, false).ok()?;
+    Some((got.text, format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]), got.cut))
+}
+
+// A page, read as far as `limit` bytes. A site that says too many requests is given a moment and
+// asked once more. A site that is down or gone is read through the copy the Internet Archive holds,
+// when there is one, and the answer says so. A site that refuses automated readers is respected:
+// the answer says it refuses, and that another source is wanted, and no way round it is tried.
+fn fetch_page(address: &str, limit: usize) -> Result<(String, Option<String>, bool), String> {
+    let mut fail = match fetch_full(address, limit, false) {
+        Ok(got) => return Ok((got.text, None, got.cut)),
+        Err(fail) => fail,
+    };
+    if matches!(fail.status, 429 | 503) {
+        std::thread::sleep(Duration::from_secs(fail.retry_after.unwrap_or(2).clamp(1, 5)));
+        match fetch_full(address, limit, false) {
+            Ok(got) => return Ok((got.text, None, got.cut)),
+            Err(again) => fail = again,
+        }
+    }
+    if matches!(fail.status, 410 | 500..=599) {
+        if let Some((text, day, cut)) = archived(address, limit) {
+            return Ok((
+                text,
+                Some(format!(
+                    "The site is not answering ({}), so this is the copy the Internet Archive made on {day}; it may be out of date.",
+                    fail.message
+                )),
+                cut,
+            ));
+        }
+        return Err(fail.message);
+    }
+    if matches!(fail.status, 401 | 403 | 429 | 451) {
+        return Err(format!(
+            "{}. This site does not let automated readers in, or limits them, and this tool does not try to get round that. Look for an official API or feed of the same information, or another site that reports it",
+            fail.message
+        ));
+    }
+    Err(fail.message)
+}
+
+// The part of a page's words that the call asks for, and how many parts there are: each part is as
+// long as one answer may be, cut at the end of a word, and the next begins where this one ends.
+fn page_of(words: &str, part: usize) -> Option<(String, usize)> {
+    let mut starts: Vec<usize> = vec![0];
+    let mut at = 0usize;
+    loop {
+        let rest = &words[at..];
+        if rest.chars().count() <= MAX_PAGE_CHARS {
+            break;
+        }
+        let cut = cut_words(rest, MAX_PAGE_CHARS).len().max(1);
+        at += cut;
+        at += words[at..].len() - words[at..].trim_start().len();
+        starts.push(at);
+        if starts.len() > 400 {
+            break;
+        }
+    }
+    let parts = starts.len();
+    if part == 0 || part > parts {
+        return None;
+    }
+    let from = starts[part - 1];
+    let to = starts.get(part).copied().unwrap_or(words.len());
+    Some((words[from..to].trim().to_string(), parts))
+}
+
+// Read one page of the web, and give back its text. A long page is given in parts.
+fn read_page(address: &str, part: usize) -> tools::Report {
     if !address.starts_with("http://") && !address.starts_with("https://") {
         return tools::Report {
             ok: false,
@@ -257,34 +500,60 @@ fn read_page(address: &str) -> tools::Report {
             ),
         };
     }
-    match fetch(address) {
-        Err(problem) => tools::Report {
-            ok: false,
-            output: format!("the page at {} could not be read: {}", address, problem),
-        },
-        Ok(page) => {
-            let mut words = to_words(&page);
-            if words.chars().count() > MAX_PAGE_CHARS {
-                words = cut_words(&words, MAX_PAGE_CHARS);
-                words.push('\n');
-                words.push_str(CUT);
-            }
-            if words.trim().is_empty() {
-                return tools::Report {
-                    ok: false,
-                    output: format!("the page at {} held no text to read", address),
-                };
-            }
-            tools::Report {
-                ok: true,
-                output: format!("The text of {}:\n\n{}", address, words),
+    // A later part is further into the page, so more of it is read.
+    let limit = (MAX_FETCH_BYTES * part.max(1)).min(MAX_SCAN_BYTES);
+    let (page, note, cut) = match fetch_page(address, limit) {
+        Err(problem) => {
+            return tools::Report {
+                ok: false,
+                output: format!("the page at {} could not be read: {}", address, problem),
             }
         }
+        Ok(got) => got,
+    };
+    let words = to_words(&page);
+    if words.trim().is_empty() {
+        return tools::Report {
+            ok: false,
+            output: format!("the page at {} held no text to read", address),
+        };
     }
+    let Some((text, parts)) = page_of(&words, part) else {
+        let (_, parts) = page_of(&words, 1).unwrap_or_default();
+        return tools::Report {
+            ok: false,
+            output: format!(
+                "the page at {} has {} part{} as far as it is read, so there is no part {}.",
+                address,
+                parts,
+                if parts == 1 { "" } else { "s" },
+                part
+            ),
+        };
+    };
+    let mut output = if parts > 1 {
+        format!("The text of {address} (part {part} of {parts}):")
+    } else {
+        format!("The text of {address}:")
+    };
+    if let Some(note) = note {
+        output.push_str(&format!("\n({note})"));
+    }
+    output.push_str("\n\n");
+    output.push_str(&text);
+    if part < parts {
+        output.push_str(&format!(
+            "\n\n(The page goes on. To read the next part, call again with the same url and \"part\": {}.)",
+            part + 1
+        ));
+    } else if cut {
+        output.push_str(&format!("\n\n{CUT}"));
+    }
+    tools::Report { ok: true, output }
 }
 
 // Ask one engine for the text of a search.
-fn ask(engine: &str, wanted: &str) -> Result<Vec<Place>, String> {
+fn ask(engine: &str, wanted: &str) -> Result<Vec<Place>, Fail> {
     let address = match engine {
         "brave" => format!(
             "https://search.brave.com/search?q={}",
@@ -294,13 +563,111 @@ fn ask(engine: &str, wanted: &str) -> Result<Vec<Place>, String> {
             "https://html.duckduckgo.com/html/?q={}",
             urlencoding::encode(wanted)
         ),
-        other => return Err(format!("no engine of that name: {}", other)),
+        "bing" => format!(
+            "https://www.bing.com/search?q={}&setlang=en",
+            urlencoding::encode(wanted)
+        ),
+        other => return Err(Fail::plain(format!("no engine of that name: {}", other))),
     };
-    let page = fetch(&address)?;
-    Ok(match engine {
-        "brave" => brave_places(&page),
-        _ => duckduckgo_places(&page),
-    })
+    let got = fetch_full(&address, MAX_FETCH_BYTES, false)?;
+    // The test of DuckDuckGo arrives as a page that says it succeeded, so it is told by what it is.
+    if engine == "duckduckgo" && (got.status == 202 || got.text.contains("anomaly-modal")) {
+        return Err(Fail {
+            status: 202,
+            retry_after: None,
+            message: String::from("it answered with a test of whether this is a robot, and no results (HTTP 202)"),
+        });
+    }
+    let places = match engine {
+        "brave" => brave_places(&got.text),
+        "bing" => bing_places(&got.text),
+        _ => duckduckgo_places(&got.text),
+    };
+    if !places.is_empty() && !mentions(wanted, &places) {
+        return Err(Fail {
+            status: UNUSED,
+            retry_after: None,
+            message: String::from("its results do not mention any word of the search, so they were not used"),
+        });
+    }
+    Ok(places)
+}
+
+// The address Bing hides behind its own: the `u` of the link holds the real one, in base 64 with
+// the two letters `a1` in front.
+fn bing_target(href: &str) -> Option<String> {
+    let link = href.replace("&amp;", "&");
+    if !link.contains("bing.com/ck/") {
+        return link.starts_with("http").then_some(link);
+    }
+    let at = link.find("&u=").or_else(|| link.find("?u="))? + 3;
+    let coded = link[at..].split('&').next()?;
+    let coded = coded.strip_prefix("a1").unwrap_or(coded);
+    let made = base64_url_decode(coded)?;
+    let text = String::from_utf8(made).ok()?;
+    text.starts_with("http").then_some(text)
+}
+
+// Base 64 as it is written in an address (`-` and `_`), with or without the `=` at the end.
+fn base64_url_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    let (mut bits, mut have) = (0u32, 0u32);
+    for c in text.trim_end_matches('=').bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        } as u32;
+        bits = (bits << 6) | value;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push(((bits >> have) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
+
+// The places of an answer of Bing: every place is a list item of the class `b_algo`, with its
+// title in a heading, and its short text in the caption.
+fn bing_places(page: &str) -> Vec<Place> {
+    const OPEN: &str = "<li class=\"b_algo\"";
+    let mut out: Vec<Place> = Vec::new();
+    let mut at = 0usize;
+    while out.len() < MAX_PLACES {
+        let Some(open) = find_from(page, at, OPEN) else { break };
+        let end = find_from(page, open + OPEN.len(), OPEN).unwrap_or(page.len());
+        at = end;
+        let block = &page[open..end];
+        let Some(h2) = block.find("<h2") else { continue };
+        let Some(link) = find_from(block, h2, "href=\"") else { continue };
+        let from = link + "href=\"".len();
+        let Some(stop) = find_from(block, from, "\"") else { continue };
+        let Some(address) = bing_target(&block[from..stop]) else { continue };
+        let Some(gt) = find_from(block, stop, ">") else { continue };
+        let Some(close) = find_from(block, gt, "</a>") else { continue };
+        let title = words_of_marks(&block[gt + 1..close]);
+        let mut said = String::new();
+        if let Some(caption) = find_from(block, close, "class=\"b_caption\"") {
+            if let Some(paragraph) = find_from(block, caption, "<p") {
+                if let Some(open_p) = find_from(block, paragraph, ">") {
+                    let stop_p = find_from(block, open_p, "</p>").unwrap_or(block.len());
+                    said = words_of_marks(&block[open_p + 1..stop_p]);
+                    if let Some(more) = said.rfind("Read more") {
+                        said.truncate(more);
+                    }
+                    said = said.trim().to_string();
+                }
+            }
+        }
+        if !title.is_empty() && !out.iter().any(|one| one.address == address) {
+            out.push(Place { title, address, words: said });
+        }
+    }
+    out
 }
 
 // The places of an answer of Brave. Every place of its own accord opens with a marker that
@@ -453,56 +820,118 @@ fn wiki_places(page: &str) -> Vec<Place> {
     out
 }
 
+// What a failed request says, so the caller can tell a rate limit from a block from a page that is
+// gone, and decide whether to wait, to try another place, or to give up.
+#[derive(Clone, Debug)]
+pub(crate) struct Fail {
+    // The status of the answer, or 0 when there was none (no connection, a refused address).
+    pub status: u16,
+    // The seconds the site asked to wait, when it said.
+    pub retry_after: Option<u64>,
+    pub message: String,
+}
+
+impl Fail {
+    fn plain(message: impl Into<String>) -> Fail {
+        Fail { status: 0, retry_after: None, message: message.into() }
+    }
+}
+
+// What a successful request brought.
+struct Fetched {
+    address: String,
+    text: String,
+    status: u16,
+    // True when the page filled everything that is read of it, so more of it may be there.
+    cut: bool,
+}
+
+// What a status means, in the words the model reads.
+pub(crate) fn status_words(code: u16) -> String {
+    match code {
+        401 => String::from("the page needs a login (HTTP 401)"),
+        403 => String::from("the site refuses automated readers (HTTP 403)"),
+        404 => String::from("there is no such page (HTTP 404)"),
+        410 => String::from("the page is gone (HTTP 410)"),
+        429 => String::from("rate limited: too many requests from this computer (HTTP 429)"),
+        451 => String::from("the page is blocked for legal reasons (HTTP 451)"),
+        500..=599 => format!("the site had an error (HTTP {code})"),
+        other => format!("HTTP {other}"),
+    }
+}
+
 // Get one address, and read what returns. The bytes are stopped at the cap, so a page that goes
 // on for ever does not hold the program.
 fn fetch(address: &str) -> Result<String, String> {
-    fetch_document(address, MAX_FETCH_BYTES).map(|(_, page)| page)
+    fetch_full(address, MAX_FETCH_BYTES, false).map(|one| one.text).map_err(|one| one.message)
 }
 
 // Fetch one bounded public page and retain the final address after checked redirects. Browser
-// previews use the same reader as search, so their navigation cannot bypass its URL checks.
-fn fetch_document(address: &str, limit: usize) -> Result<(String, String), String> {
-    fetch_document_with(address, limit, false)
+// previews use the same reader as search, so their navigation cannot bypass its URL checks. With
+// `browser` set the cookies of the site go with the request, and the cookies it sets are kept for
+// the pages that follow.
+fn fetch_document_with(address: &str, limit: usize, browser: bool) -> Result<(String, String), String> {
+    fetch_full(address, limit, browser).map(|one| (one.address, one.text)).map_err(|one| one.message)
 }
 
-// The same, as the browser panel reads a page: the cookies of the site go with the request, and
-// the cookies it sets are kept for the pages that follow.
-fn fetch_document_with(address: &str, limit: usize, browser: bool) -> Result<(String, String), String> {
+// The request itself, with the failures told apart.
+fn fetch_full(address: &str, limit: usize, browser: bool) -> Result<Fetched, Fail> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(8))
         .timeout_read(Duration::from_secs(20))
         .redirects(0)
         .build();
-    let mut current = Url::parse(address).map_err(|_| String::from("invalid URL"))?;
+    let mut current = Url::parse(address).map_err(|_| Fail::plain("invalid URL"))?;
     for _ in 0..=5 {
-        validate_public_url(&current)?;
-        let mut call = agent.get(current.as_str())
+        validate_public_url(&current).map_err(Fail::plain)?;
+        // The headers a browser sends: a site that sees fewer of them is more likely to take the
+        // reader for a robot.
+        let mut call = agent
+            .get(current.as_str())
             .set("user-agent", AGENT)
-            .set("accept-language", "en");
+            .set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
+            .set("accept-language", "en-US,en;q=0.9");
         if browser {
             if let Some(cookie) = crate::page_proxy::header_for(&current) {
                 call = call.set("cookie", &cookie);
             }
         }
-        let response = call
-            .call()
-            .map_err(|problem| first_words(&problem.to_string(), 200))?;
+        let response = match call.call() {
+            Ok(one) => one,
+            Err(ureq::Error::Status(code, one)) => {
+                return Err(Fail {
+                    status: code,
+                    retry_after: one.header("retry-after").and_then(|text| text.trim().parse::<u64>().ok()),
+                    message: status_words(code),
+                });
+            }
+            Err(other) => return Err(Fail::plain(first_words(&other.to_string(), 200))),
+        };
         if browser {
             for cookie in response.all("set-cookie") {
                 crate::page_proxy::store(&current, cookie);
             }
         }
         if (300..400).contains(&response.status()) {
-            let location = response.header("Location").ok_or_else(|| String::from("redirect had no destination"))?;
-            current = current.join(location).map_err(|_| String::from("redirect destination was invalid"))?;
+            let location = response
+                .header("Location")
+                .ok_or_else(|| Fail::plain("redirect had no destination"))?;
+            current = current.join(location).map_err(|_| Fail::plain("redirect destination was invalid"))?;
             continue;
         }
         // A page read for the model looks past the menus that open long documentation pages; the
         // browser panel keeps its own plain limit.
-        let bytes = read_body(response.into_reader(), limit, !browser)?;
-        return Ok((current.to_string(), String::from_utf8_lossy(&bytes).to_string()));
+        let status = response.status();
+        let bytes = read_body(response.into_reader(), limit, !browser).map_err(Fail::plain)?;
+        let cut = bytes.len() >= limit;
+        return Ok(Fetched {
+            address: current.to_string(),
+            text: String::from_utf8_lossy(&bytes).to_string(),
+            status,
+            cut,
+        });
     }
-    Err(String::from("the page redirected too many times"))
+    Err(Fail::plain("the page redirected too many times"))
 }
 
 // How far a page may be read to find where its text starts, and for how long.
@@ -1496,6 +1925,110 @@ mod tests {
         // A failed read names nothing, and neither does an address that is no address of the web.
         assert!(sources_of(r#"{"url":"https://docs.example.com/a"}"#, "the page could not be read").is_empty());
         assert!(sources_of(r#"{"url":"file:///etc/passwd"}"#, "The text of file:///etc/passwd:").is_empty());
+    }
+
+    // One answer of Bing as it comes: the title and the address are in the heading, the address is
+    // hidden in the `u` of a link of Bing's own, and the short text is in the caption.
+    #[test]
+    fn a_bing_answer_gives_its_places_with_the_real_addresses() {
+        let page = concat!(
+            r#"<ol id="b_results"><li class="b_algo" data-id iid=SERP.1><div class="b_tpcn"><a class="tilk" href="https://www.bing.com/ck/a?!&amp;&amp;p=zz&amp;u=a1aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw&amp;ntb=1">x</a></div>"#,
+            r#"<h2><a target="_blank" href="https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;ptn=3&amp;u=a1aHR0cHM6Ly9ydXN0LWxhbmcub3JnLw&amp;ntb=1" h="ID=SERP,1.2"><strong>Rust</strong> Programming Language</a></h2>"#,
+            r#"<div class="b_caption"><p class="b_lineclamp2">A language empowering everyone to build reliable software.<a class="b_algoReadMore" href="https://www.bing.com/ck/a?x">Read more</a></p></div></li>"#,
+            r#"<li class="b_algo" data-id><h2><a href="https://www.bing.com/ck/a?!&amp;&amp;p=q&amp;u=a1aHR0cHM6Ly9lbi53aWtpcGVkaWEub3JnL3dpa2kvUnVzdF8ocHJvZ3JhbW1pbmdfbGFuZ3VhZ2Up&amp;ntb=1">Rust (programming language) - Wikipedia</a></h2>"#,
+            r#"<div class="b_caption"><p>Rust is a general-purpose programming language.</p></div></li></ol>"#
+        );
+        let found = bing_places(page);
+        assert_eq!(found.len(), 2, "{}", found.len());
+        assert_eq!(found[0].address, "https://rust-lang.org/");
+        assert_eq!(found[0].title, "Rust Programming Language");
+        assert_eq!(found[0].words, "A language empowering everyone to build reliable software.");
+        assert_eq!(found[1].address, "https://en.wikipedia.org/wiki/Rust_(programming_language)");
+        assert_eq!(bing_target("https://example.com/a"), Some(String::from("https://example.com/a")));
+        assert_eq!(bing_target("javascript:x"), None);
+    }
+
+    // Results that do not mention the search are not an answer; stock results for any question are
+    // what an engine gives when it is refusing.
+    #[test]
+    fn results_that_ignore_the_search_are_not_used() {
+        let place = |title: &str| Place { title: title.into(), address: "https://x.example/".into(), words: String::new() };
+        assert!(mentions("rust borrow checker", &[place("Rust Programming Language")]));
+        assert!(!mentions("sourdough starter ratio", &[place("Minecraft - Explore, Build and Survive")]));
+        assert!(mentions("the new what", &[place("anything")]), "a search of only little words cannot be judged");
+        // A search in another script is judged by its own letters.
+        assert!(mentions("我的世界 版本", &[place("我的世界 官方网站")]));
+        assert!(!mentions("我的世界 版本", &[place("Rust Programming Language")]));
+    }
+
+    // A long page comes in parts that follow one another with nothing lost and nothing twice.
+    #[test]
+    fn a_long_page_comes_in_parts_that_follow_each_other() {
+        let words: String = (0..9000).map(|n| format!("word{n} ")).collect();
+        let (first, parts) = page_of(&words, 1).unwrap();
+        assert!(parts >= 3, "{parts}");
+        assert!(first.chars().count() <= MAX_PAGE_CHARS && first.starts_with("word0 "));
+        let mut joined = String::new();
+        for part in 1..=parts {
+            let (text, count) = page_of(&words, part).unwrap();
+            assert_eq!(count, parts);
+            joined.push_str(&text);
+            joined.push(' ');
+        }
+        assert_eq!(joined.split_whitespace().count(), 9000, "no word is lost or repeated");
+        assert!(page_of(&words, parts + 1).is_none());
+        assert_eq!(page_of("short page", 1).unwrap(), (String::from("short page"), 1));
+        assert!(page_of("short page", 2).is_none());
+    }
+
+    #[test]
+    fn the_part_of_a_page_is_read_from_the_call() {
+        assert_eq!(part_of(r#"{"url":"https://a.example","part":3}"#), 3);
+        assert_eq!(part_of(r#"{"url":"https://a.example","part":"2"}"#), 2);
+        assert_eq!(part_of(r#"{"url":"https://a.example"}"#), 1);
+        assert_eq!(part_of(r#"{"url":"https://a.example","part":0}"#), 1);
+        assert_eq!(part_of(r#"{"url":"https://a.example","part":999}"#), 20);
+    }
+
+    // An engine that refused is left alone for the time it asked for, or for a time that fits the
+    // kind of refusal.
+    #[test]
+    fn an_engine_that_refused_is_left_alone() {
+        let limited = Fail { status: 429, retry_after: Some(45), message: String::new() };
+        assert_eq!(rest_of(&limited), 45);
+        assert_eq!(rest_of(&Fail { status: 429, retry_after: None, message: String::new() }), 90);
+        assert_eq!(rest_of(&Fail { status: 429, retry_after: Some(5000), message: String::new() }), 300);
+        assert_eq!(rest_of(&Fail { status: 202, retry_after: None, message: String::new() }), 180);
+        assert_eq!(rest_of(&Fail { status: UNUSED, retry_after: None, message: String::new() }), 120);
+        assert_eq!(rests("no-such-engine"), None);
+        rest("test-engine-a", &limited);
+        let left = rests("test-engine-a").expect("it rests");
+        assert!((40..=46).contains(&left), "{left}");
+        assert_eq!(status_words(429), "rate limited: too many requests from this computer (HTTP 429)");
+        assert!(status_words(403).contains("refuses automated readers"));
+    }
+
+    // A search made a moment ago is answered from what it found.
+    #[test]
+    fn a_repeated_search_is_answered_from_memory() {
+        let places = vec![Place { title: "T".into(), address: "https://a.example/".into(), words: "w".into() }];
+        remember("a very particular test query", &places, false);
+        let (again, encyclopedia) = recall("a very particular test query").expect("it is kept");
+        assert_eq!((again.len(), encyclopedia), (1, false));
+        assert!(recall("another query").is_none());
+    }
+
+    // Against the real engines, which answer differently from one day to the next, so it is asked
+    // for by name:   cargo test -p autumn-natter-core --lib -- --ignored --nocapture live_search
+    #[test]
+    #[ignore = "asks the real engines"]
+    fn live_search() {
+        let said = run(r#"{"query":"rust borrow checker explained"}"#);
+        println!("{}\n---", said.output.chars().take(900).collect::<String>());
+        let again = run(r#"{"query":"rust borrow checker explained"}"#);
+        println!("second call equal: {}", again.output == said.output);
+        let page = run(r#"{"url":"https://en.wikipedia.org/wiki/Rust_(programming_language)","part":2}"#);
+        println!("{}", page.output.chars().take(300).collect::<String>());
     }
 
     #[test]
