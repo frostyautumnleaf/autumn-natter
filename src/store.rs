@@ -290,6 +290,10 @@ pub struct ToolSwitches {
     // 1920x1080). On at first; off sends the smaller picture that costs the model less context.
     #[serde(default = "switch_on")]
     pub full_resolution: bool,
+    // The model may hand a task to a subchat: a chat of its own that does the reading and brings
+    // back a short result (see `crate::subchat`). Off at first.
+    #[serde(default)]
+    pub subchats: bool,
     // A command of the terminal tool may run.
     #[serde(default = "switch_on")]
     pub commands: bool,
@@ -346,6 +350,7 @@ impl Default for ToolSwitches {
             computer_target: ComputerTarget::Desktop,
             dangerous_shortcuts: false,
             full_resolution: true,
+            subchats: false,
             commands: true,
             files: true,
             picture: true,
@@ -372,6 +377,7 @@ impl ToolSwitches {
             computer_target: ComputerTarget::Desktop,
             dangerous_shortcuts: false,
             full_resolution: true,
+            subchats: false,
             commands: false,
             files: false,
             picture: false,
@@ -393,6 +399,7 @@ impl ToolSwitches {
             "computer_use" => self.computer_use = on,
             "dangerous_shortcuts" => self.dangerous_shortcuts = on,
             "full_resolution" => self.full_resolution = on,
+            "subchats" => self.subchats = on,
             "commands" => self.commands = on,
             "files" => self.files = on,
             "picture" => self.picture = on,
@@ -433,6 +440,7 @@ impl ToolSwitches {
             ("computer_use", self.computer_use),
             ("dangerous_shortcuts", self.dangerous_shortcuts),
             ("full_resolution", self.full_resolution),
+            ("subchats", self.subchats),
         ]
     }
 
@@ -460,6 +468,7 @@ impl ToolSwitches {
             "computer_use" => self.computer_use,
             "dangerous_shortcuts" => self.dangerous_shortcuts,
             "full_resolution" => self.full_resolution,
+            "subchats" => self.subchats,
             "commands" => self.commands,
             "files" => self.files,
             "picture" => self.picture,
@@ -613,6 +622,10 @@ pub struct ChatMeta {
     // Absent until the chat has asked something of the model. See `toolnotes`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_base: Option<crate::toolnotes::Base>,
+    // Set on a subchat: whose it is and what it was given. A chat of the user's never has it, and
+    // a subchat is never written to disk, so it is never read back either.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subchat: Option<crate::subchat::Link>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -661,6 +674,7 @@ impl Default for ChatMeta {
             goal_paused: false,
             goal_closed: None,
             tool_base: None,
+            subchat: None,
             context_used: 0,
         }
     }

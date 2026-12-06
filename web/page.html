@@ -3756,6 +3756,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
             </button>
             <div class="menu hidden" id="agenticmenu"></div>
           </div>
+          <button class="badge" id="subchats" title="Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6"/></svg>
+            <span id="subchatstext">Subchats</span>
+          </button>
           <div class="menuwrap" id="mcpwrap">
             <button class="badge" id="mcp" title="The user's own servers, reached over MCP. Click to switch one on or off for this chat. A server runs in the program, not in the sandbox of a command.">
               <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14"/></svg>
@@ -4489,9 +4493,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="../frontend/markdown.js?v=1"></script>
 <script src="../frontend/corporate.js?v=21"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=9"></script>
+<script src="agentic-browser.js?v=10"></script>
 <script src="files-panel.js?v=1"></script>
 <script src="tasks-panel.js?v=1"></script>
+<script src="subchat-panel.js?v=1"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
 
@@ -4520,7 +4525,7 @@ window.addEventListener('autumn-agentic-action', function (event) {
 var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo', 'repoChoice', 'repoChoiceText', 'repoMenu', 'newrepo', 'title', 'ctx', 'ctxtext', 'ctxused', 'ctxtail', 'ctxpct', 'ctxpctnum', 'ctxfill', 'ctxcut',
   'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
   'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'timeline', 'userline',
-  'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'search', 'searchtext', 'agentic', 'agentictext', 'agenticwrap', 'agenticmenu', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
+  'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'search', 'searchtext', 'agentic', 'agentictext', 'agenticwrap', 'agenticmenu', 'subchats', 'subchatstext', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
   'mcp', 'mcptext', 'mcpwrap', 'mcpmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
   'rag', 'ragtext',
@@ -6204,6 +6209,13 @@ function drawBadges(s) {
   el.search.classList.toggle('on', !!s.search);
   var agenticOn = !!((s.tool_switches || {}).browser_use || (s.tool_switches || {}).computer_use);
   el.agentic.classList.toggle('on', agenticOn);
+  if (el.subchats) {
+    var subchatsOn = !!(s.tool_switches || {}).subchats;
+    el.subchats.classList.toggle('on', subchatsOn);
+    el.subchats.title = subchatsOn
+      ? 'The model may hand a task to a subchat in this chat. Click to switch subchats off.'
+      : 'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.';
+  }
   el.agentic.title = agenticOn ? 'Agentic tools are enabled for this chat. Click to choose Browser use and Computer use.' : 'Choose Browser use or Computer use for this chat.';
   if (el.agenticmenu && !el.agenticmenu.classList.contains('hidden')) { fillAgenticMenu(s); }
   el.sandbox.classList.toggle('on', !!s.sandbox);
@@ -7775,6 +7787,29 @@ var TOOL_SHAPES = {
     mark: 'M2.6 3.4h10.8M2.6 12.6h10.8M8 5.6v4.8M6.2 8.8 8 10.6l1.8-1.8',
     head: 'Summarising ', done: 'Summarised ', word: 'reason', end: 'result',
     empty: 'the conversation of this chat', begun: 'the conversation of this chat'
+  },
+  // The four tools of subchats. The main chat hands a task over and answers a question; the
+  // subchat asks one and ends with its result. The text of the call is the first thing the header
+  // reports, and the result of the call is what the other side sent back.
+  subchat_create: {
+    mark: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6',
+    head: 'Handing a task to a subchat: ', done: 'Handed a task to a subchat: ', word: 'task', end: 'result',
+    empty: 'no task', begun: 'the task being written'
+  },
+  subchat_reply: {
+    mark: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6',
+    head: 'Answering the subchat: ', done: 'Answered the subchat: ', word: 'answer', end: 'result',
+    empty: 'no answer', begun: 'the answer being written'
+  },
+  subchat_ask: {
+    mark: 'M6.1 5.5a1.95 1.95 0 1 1 2.7 1.8c-.7.3-1 .7-1 1.4M8 11.4v.5',
+    head: 'Asking the main chat: ', done: 'Asked the main chat: ', word: 'question', end: 'result',
+    empty: 'no question', begun: 'the question being written'
+  },
+  subchat_complete: {
+    mark: 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM5.4 8.1 7.3 10l3.4-3.8',
+    head: 'Finishing the task: ', done: 'Finished the task: ', word: 'result', end: 'result',
+    empty: 'no result', begun: 'the result being written'
   }
 };
 
@@ -13866,6 +13901,13 @@ wireMenuBadge(el.think, el.thinkmenu, openThinkMenu);
 // switched on its own and there is nothing to switch as a whole.
 wireMenuBadge(el.mcp, el.mcpmenu, openMcpMenu);
 wireMenuBadge(el.agentic, el.agenticmenu, openAgenticMenu);
+// The badge of the subchats is a switch with no menu.
+if (el.subchats) {
+  el.subchats.addEventListener('click', function (event) {
+    event.stopPropagation();
+    if (cur) { post('/api/tool_switch', { part: 'subchats', on: !((cur.tool_switches || {}).subchats) }); }
+  });
+}
 // Choices inside the plus menu do not make it an outside click. The attachment and source
 // entries put it away explicitly when they are chosen; the RAG switch and MCP list leave it up.
 if (el.plusmenu) {

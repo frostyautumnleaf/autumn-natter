@@ -52,6 +52,7 @@ pub mod goal;
 pub mod gpu;
 pub mod greet;
 pub mod media;
+pub mod subchat;
 pub mod llama;
 pub mod logs;
 pub mod markdown;

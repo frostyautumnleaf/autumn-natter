@@ -193,7 +193,9 @@
     file: 'M4 2.2h5l3 3v8.6H4zM9 2.2v3h3',
     plus: 'M8 3v10M3 8h10',
     // Two terminal windows, one at work behind the other.
-    tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4'
+    tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',
+    // Two speech bubbles, one inside the reach of the other.
+    subchat: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6'
   };
   function iconOf(name) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

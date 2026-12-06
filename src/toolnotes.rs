@@ -29,6 +29,9 @@ pub struct Base {
     pub tasks: bool,
     #[serde(default)]
     pub media: bool,
+    // Whether the first message of the system says what subchats are for.
+    #[serde(default)]
+    pub subchats: bool,
     #[serde(default)]
     pub rag: Option<String>,
     // The goal whose instruction is in the first message of the system.

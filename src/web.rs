@@ -31,6 +31,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/tasks-panel.js"),
+            include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
@@ -427,6 +428,20 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         // changed and not on every look.
         "structure_rev": snap.structure_rev,
         "messages": messages,
+        // The subchat of the open chat, when it has one: what it was given, where it stands, and its
+        // conversation as the state of a chat of its own, which the page draws in the side bar.
+        "subchat": snap.subchat.as_ref().map(|sub| {
+            let link = sub.subchat_link.clone().unwrap_or_default();
+            json!({
+                "id": sub.chat_id,
+                "title": sub.chat_title,
+                "phase": link.phase,
+                "details": link.details,
+                "context": link.context,
+                "question": link.question,
+                "state": state(sub, None),
+            })
+        }),
         // The summarisations of the open chat, oldest first. The line at the right of the chat
         // is made of these, and of nothing else.
         "handoffs": handoffs,
