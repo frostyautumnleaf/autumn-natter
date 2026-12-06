@@ -404,8 +404,8 @@ fn told(places: Vec<Place>, encyclopedia: bool) -> tools::Report {
     }
 }
 
-// The copy of a page the Internet Archive holds, for a site that is down: the text, and the
-// day the copy was made. Nothing is asked of the archive but the address of the page.
+// The copy of a page the Internet Archive holds, for a page the site itself did not give: the
+// text, and the day the copy was made. Nothing is asked of the archive but the address of the page.
 fn archived(address: &str, limit: usize) -> Option<(String, String, bool)> {
     let api = format!("https://archive.org/wayback/available?url={}", urlencoding::encode(address));
     let said = fetch(&api).ok()?;
@@ -425,9 +425,10 @@ fn archived(address: &str, limit: usize) -> Option<(String, String, bool)> {
 }
 
 // A page, read as far as `limit` bytes. A site that says too many requests is given a moment and
-// asked once more. A site that is down or gone is read through the copy the Internet Archive holds,
-// when there is one, and the answer says so. A site that refuses automated readers is respected:
-// the answer says it refuses, and that another source is wanted, and no way round it is tried.
+// asked once more. A site that refuses a reader, limits it, or is down or gone is read through the
+// copy the Internet Archive holds, when there is one, and the answer says so: the program is a
+// personal tool that reads a page the way its user would by looking it up, and the archive is a
+// public copy made for that. A page that needs a login is not looked for there.
 fn fetch_page(address: &str, limit: usize) -> Result<(String, Option<String>, bool), String> {
     let mut fail = match fetch_full(address, limit, false) {
         Ok(got) => return Ok((got.text, None, got.cut)),
@@ -440,24 +441,26 @@ fn fetch_page(address: &str, limit: usize) -> Result<(String, Option<String>, bo
             Err(again) => fail = again,
         }
     }
-    if matches!(fail.status, 410 | 500..=599) {
+    if matches!(fail.status, 403 | 410 | 429 | 451 | 500..=599) {
         if let Some((text, day, cut)) = archived(address, limit) {
             return Ok((
                 text,
                 Some(format!(
-                    "The site is not answering ({}), so this is the copy the Internet Archive made on {day}; it may be out of date.",
+                    "The site did not give the page ({}), so this is the copy the Internet Archive made on {day}; it may be out of date.",
                     fail.message
                 )),
                 cut,
             ));
         }
-        return Err(fail.message);
-    }
-    if matches!(fail.status, 401 | 403 | 429 | 451) {
-        return Err(format!(
-            "{}. This site does not let automated readers in, or limits them, and this tool does not try to get round that. Look for an official API or feed of the same information, or another site that reports it",
+        // No copy: for a refusal, the way on is another source.
+        return Err(if matches!(fail.status, 403 | 429 | 451) {
+            format!(
+                "{}. The Internet Archive has no copy of it either. Look for an official API or feed of the same information, or another site that reports it",
+                fail.message
+            )
+        } else {
             fail.message
-        ));
+        });
     }
     Err(fail.message)
 }
@@ -874,6 +877,17 @@ fn fetch_document_with(address: &str, limit: usize, browser: bool) -> Result<(St
     fetch_full(address, limit, browser).map(|one| (one.address, one.text)).map_err(|one| one.message)
 }
 
+// The body of an answer as plain bytes: a body the site sent in gzip is unpacked as it is read, so
+// the limit that follows counts the text and not the compressed bytes. Nothing but gzip is asked
+// for, and a body in another coding is left as it came.
+fn decoded(reader: Box<dyn Read + Send + Sync + 'static>, encoding: &str) -> Box<dyn Read + Send + Sync + 'static> {
+    if encoding.contains("gzip") {
+        Box::new(flate2::read::MultiGzDecoder::new(reader))
+    } else {
+        reader
+    }
+}
+
 // The request itself, with the failures told apart.
 fn fetch_full(address: &str, limit: usize, browser: bool) -> Result<Fetched, Fail> {
     let agent = ureq::AgentBuilder::new()
@@ -890,7 +904,10 @@ fn fetch_full(address: &str, limit: usize, browser: bool) -> Result<Fetched, Fai
             .get(current.as_str())
             .set("user-agent", AGENT)
             .set("accept", "text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.8,*/*;q=0.7")
-            .set("accept-language", "en-US,en;q=0.9");
+            .set("accept-language", "en-US,en;q=0.9")
+            // Plain text is asked for; a site that sends it compressed anyway is read through
+            // `decoded`.
+            .set("accept-encoding", "identity");
         if browser {
             if let Some(cookie) = crate::page_proxy::header_for(&current) {
                 call = call.set("cookie", &cookie);
@@ -922,7 +939,8 @@ fn fetch_full(address: &str, limit: usize, browser: bool) -> Result<Fetched, Fai
         // A page read for the model looks past the menus that open long documentation pages; the
         // browser panel keeps its own plain limit.
         let status = response.status();
-        let bytes = read_body(response.into_reader(), limit, !browser).map_err(Fail::plain)?;
+        let encoding = response.header("content-encoding").unwrap_or("").to_ascii_lowercase();
+        let bytes = read_body(decoded(response.into_reader(), &encoding), limit, !browser).map_err(Fail::plain)?;
         let cut = bytes.len() >= limit;
         return Ok(Fetched {
             address: current.to_string(),
@@ -2016,6 +2034,32 @@ mod tests {
         let (again, encyclopedia) = recall("a very particular test query").expect("it is kept");
         assert_eq!((again.len(), encyclopedia), (1, false));
         assert!(recall("another query").is_none());
+    }
+
+    // A body a site sends in gzip is read as the text it holds.
+    #[test]
+    fn a_gzip_body_is_unpacked_as_it_is_read() {
+        use std::io::Write;
+        let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        packed.write_all(b"<html><body><main><p>Hello from a packed page.</p></main></body></html>").unwrap();
+        let bytes = packed.finish().unwrap();
+        let plain: Box<dyn Read + Send + Sync> = decoded(Box::new(std::io::Cursor::new(bytes.clone())), "gzip");
+        let body = read_body(plain, MAX_FETCH_BYTES, true).unwrap();
+        assert!(to_words(&String::from_utf8_lossy(&body)).contains("Hello from a packed page."));
+        // Without the word of the site that it is packed, the bytes are left as they are.
+        let left: Box<dyn Read + Send + Sync> = decoded(Box::new(std::io::Cursor::new(bytes.clone())), "");
+        assert_eq!(read_body(left, MAX_FETCH_BYTES, false).unwrap(), bytes);
+    }
+
+    // The archive path, on a page that is not in dispute: the copy the Internet Archive holds of
+    // the front page of a public project.
+    #[test]
+    #[ignore = "asks the real web"]
+    fn live_archive_copy() {
+        let (text, day, _) = archived("https://www.rust-lang.org/", MAX_FETCH_BYTES).expect("the archive holds a copy");
+        println!("copy of {day}: {} bytes, words: {}", text.len(), to_words(&text).chars().take(120).collect::<String>());
+        assert!(to_words(&text).to_lowercase().contains("rust"));
+        assert_eq!(day.len(), 10);
     }
 
     // Against the real engines, which answer differently from one day to the next, so it is asked
