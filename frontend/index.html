@@ -4614,7 +4614,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="agentic-browser.js?v=10"></script>
 <script src="files-panel.js?v=1"></script>
 <script src="tasks-panel.js?v=1"></script>
-<script src="subchat-panel.js?v=3"></script>
+<script src="subchat-panel.js?v=4"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
 
@@ -10187,6 +10187,15 @@ function syncGroup(turn, items, from, to, isLive) {
   held.forEach(function (node) { node.remove(); });
   var streamed = Array.from(body.children).filter(function (node) { return node.dataset.live; });
   if (!isLive) { streamed.forEach(function (node) { node.remove(); }); }
+  // A panel that was made for one message, and so has no marked parts, grows into a group when a second
+  // message of the same train of thought arrives. What it drew then belongs to no part of the group and
+  // to no writer, and was left standing under the parts: a tool block that said "Running" for good, below
+  // everything that came after it. Whatever is neither a part of the group nor the writer's own goes.
+  var inOrder = new Set(ordered);
+  Array.from(body.children).forEach(function (node) {
+    if (inOrder.has(node) || (isLive && node.dataset.live)) { return; }
+    node.remove();
+  });
   for (var n = 0; n < ordered.length; n++) {
     var anchor = body.children[n] || null;
     if (anchor !== ordered[n]) { body.insertBefore(ordered[n], anchor); }

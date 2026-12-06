@@ -252,7 +252,8 @@
     if (!view) { return out; }
     var st = sub.state || {};
     var ids = (st.messages || []).map(function (m) { return m.id; });
-    var all = Array.prototype.map.call(view.col.querySelectorAll('[data-mid]'), function (n) { return n.getAttribute('data-mid'); })
+    // Rows and blocks only: the writer's own parts inside a row carry the id of the row, and are not rows.
+    var all = Array.prototype.map.call(view.col.querySelectorAll('.turn[data-mid], .tool[data-mid]'), function (n) { return n.getAttribute('data-mid'); })
       .filter(function (x, at, list) { return x !== list[at - 1]; });
     var committed = all.filter(function (x) { return ids.indexOf(x) >= 0; });
     if (JSON.stringify(committed) !== JSON.stringify(ids)) { out.push('committed rows are not in the order of the state'); }
@@ -271,6 +272,12 @@
       if (live && shown.indexOf(live.slice(-25)) < 0) { out.push('the live row is behind the live text'); }
       if (!live && shown && !(st.reasoning || (st.live_work || []).length)) { out.push('the live row shows text the state no longer has: ' + head(shown, 60)); }
     } else if (live) { out.push('the state has live text and no live row is drawn'); }
+    // More blocks of tool runs than the state has: what a panel that grew left standing under its parts.
+    if (!(typeof chatting !== 'undefined' && chatting.corporate)) {
+      var blocks = view.col.querySelectorAll('.tool').length;
+      var wanted = (st.messages || []).filter(function (m) { return m.role === 'Tool'; }).length + (st.live_tools || []).length;
+      if (blocks !== wanted) { out.push('tool blocks drawn ' + blocks + ', the state has ' + wanted); }
+    }
     var running = 0;
     Array.prototype.forEach.call(view.col.querySelectorAll('*'), function (n) {
       if (n.children.length === 0 && /^Running \.\.\.$/.test((n.textContent || '').trim())) { running += 1; }
