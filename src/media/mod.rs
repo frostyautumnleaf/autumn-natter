@@ -31,10 +31,14 @@
 // every tool of this program that is not a terminal command.
 
 pub mod anim;
+pub mod captions;
+pub mod convert;
+pub mod edit;
 pub mod encode;
 pub mod fonts;
 pub mod source;
 pub mod paint;
+pub mod probe;
 pub mod prompts;
 pub mod stage;
 pub mod story;
@@ -55,12 +59,16 @@ pub const LAYER_NAME: &str = "media_layer";
 pub const CUTOUT_NAME: &str = "media_cutout";
 pub const CHECK_NAME: &str = "media_check";
 pub const RENDER_NAME: &str = "media_render";
+pub const PROBE_NAME: &str = "media_probe";
+pub const EDIT_NAME: &str = "media_edit";
+pub const CAPTIONS_NAME: &str = "media_captions";
+pub const CONVERT_NAME: &str = "media_convert";
 
 // True for the five names of this suite.
 pub fn is_tool(name: &str) -> bool {
     matches!(
         name,
-        PROJECT_NAME | LAYER_NAME | CUTOUT_NAME | CHECK_NAME | RENDER_NAME
+        PROJECT_NAME | LAYER_NAME | CUTOUT_NAME | CHECK_NAME | RENDER_NAME | PROBE_NAME | EDIT_NAME | CAPTIONS_NAME | CONVERT_NAME
     )
 }
 
@@ -101,6 +109,10 @@ pub fn shown(name: &str, raw: &str) -> String {
         CUTOUT_NAME => "Previewing a key",
         CHECK_NAME => "Checking a composition",
         RENDER_NAME => "Rendering a video",
+        PROBE_NAME => "Looking at media",
+        EDIT_NAME => "Editing the timeline",
+        CAPTIONS_NAME => "Laying captions",
+        CONVERT_NAME => "Converting a file",
         _ => "Working on a composition",
     };
     let given = object(raw);
@@ -132,6 +144,25 @@ pub fn definitions() -> Vec<Value> {
     let canvases = story::canvas_words();
     let palettes = story::palette_names();
     vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": PROBE_NAME,
+                "description": with_rule(String::from(
+                    "Look at media files before editing them: size, length, frame rate, codecs and sound, several files per call. `frames` also returns pictures, `scenes` lists the cuts of a video, `silence` lists its quiet parts."
+                )),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "file": { "type": "string", "description": "One video, audio or image file: a path, or a name in the working directory." },
+                        "files": { "type": "array", "items": { "type": "string" }, "description": "Several files, up to eight." },
+                        "frames": { "description": "Pictures to look at: a count (spread over the video) or a list of seconds. At most six.", "oneOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "number" } }] },
+                        "scenes": { "type": "boolean", "description": "List the seconds a video changes scene. Reads the whole file." },
+                        "silence": { "type": "boolean", "description": "List the stretches that are silent. Reads the whole file." }
+                    }
+                }
+            }
+        }),
         json!({
             "type": "function",
             "function": {
@@ -177,6 +208,114 @@ pub fn definitions() -> Vec<Value> {
                         "remove": { "type": "boolean", "description": "Delete the selected layer." },
                         "preview": { "type": "string", "description": "Return and save up to 3 frames: 'now', a second as text, or 'film'." }
                     }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": EDIT_NAME,
+                "description": with_rule(format!(
+                    "Edit a video's timeline: join, trim, cut, split, move and layer clips, with transitions. Send `ops`, a list applied together (all or none). The answer shows the whole timeline, so the next call is written from it. Times are seconds on the film. Creates the composition when there is none; the first clip sets the canvas. Operations: {}.",
+                    edit::OPS.join(", ")
+                )),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string", "description": "Composition name; defaults to this chat's." },
+                        "ops": {
+                            "type": "array",
+                            "description": "Operations in order. append {files, transition?, in?, out?, seconds?, speed?, volume?} adds clips after the last. insert {file, at}. trim {clip, head? tail? in? out? seconds?} (head/tail in seconds on the film; in/out in the file). split {clip, at}. cut {from, to} removes a stretch and closes the gap. remove {clip}. move {clip, to? after?}. speed {clip, factor}. volume {clip, level?, fade_in?, fade_out?} (level 0 mutes). fade {clip, in?, out?}. transition {clip (the later one), kind, seconds}. overlay {file, at, seconds?, position?, size?, opacity?} lays a clip or picture over the film. title {text, at, seconds, position}.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "op": { "type": "string", "enum": edit::OPS },
+                                    "file": { "type": "string", "description": "A video, audio or image: a path, or a name in the working directory." },
+                                    "files": { "type": "array", "items": { "type": "string" }, "description": "Several files for append or insert, in order." },
+                                    "clip": { "type": "string", "description": "A clip id from the timeline (c1), its name, or its number. Omitted: the last clip of the film." },
+                                    "at": { "type": "number", "description": "A second of the film." },
+                                    "from": { "type": "number" },
+                                    "to": { "type": "number" },
+                                    "seconds": { "type": "number", "description": "How long, in seconds on the film." },
+                                    "in": { "type": "number", "description": "Where in the file to start, in seconds." },
+                                    "out": { "type": "number", "description": "Where in the file to stop, in seconds." },
+                                    "head": { "type": "number", "description": "Seconds to take off the start of the clip." },
+                                    "tail": { "type": "number", "description": "Seconds to take off the end of the clip." },
+                                    "factor": { "type": "number", "description": "Speed: 2 is twice as fast, 0.5 half." },
+                                    "level": { "type": "number", "description": "Volume: 1 is full, 0 silent." },
+                                    "transition": { "description": "With append: how it joins the clip before, a name or {kind, seconds}.", "oneOf": [{ "type": "string", "enum": edit::TRANSITIONS }, { "type": "object" }] },
+                                    "kind": { "type": "string", "description": format!("For transition: {}.", edit::TRANSITIONS.join(", ")) },
+                                    "position": { "type": "string", "description": "center, top-left, top-right, bottom-left, bottom-right, top, bottom (title: also lower-third)." },
+                                    "size": { "type": "number", "description": "For overlay: width as a part of the frame, default 0.3." },
+                                    "text": { "type": "string", "description": "For title." },
+                                    "track": { "type": "string", "description": "The lane: main (default), overlay, audio, titles." }
+                                },
+                                "required": ["op"]
+                            }
+                        },
+                        "preview": { "type": "string", "description": "Return up to 3 frames: 'now' (the clip last touched), a second, or 'film'." }
+                    },
+                    "required": ["ops"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": CAPTIONS_NAME,
+                "description": with_rule(String::from(
+                    "Lay captions over the video as timed text, in one readable style. Give the words as `cues`, as `srt` text, as a `file` (.srt or .vtt), or as plain `text` with `from` and `to` to be spread over that stretch by length. A call replaces the captions already there; `clear` removes them."
+                )),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "project": { "type": "string", "description": "Composition name." },
+                        "cues": { "type": "array", "description": "Captions: [{text, from, to}] in seconds, or 00:00:01,500.", "items": { "type": "object", "properties": { "text": { "type": "string" }, "from": { "description": "Seconds or 00:00:01,500.", "oneOf": [{ "type": "number" }, { "type": "string" }] }, "to": { "description": "Seconds or 00:00:01,500.", "oneOf": [{ "type": "number" }, { "type": "string" }] } }, "required": ["text", "from"] } },
+                        "srt": { "type": "string", "description": "The text of an SRT or VTT file." },
+                        "file": { "type": "string", "description": "A .srt or .vtt file." },
+                        "text": { "type": "string", "description": "Plain words to spread over `from`..`to`." },
+                        "from": { "type": "number", "description": "With `text`: where the words start, in seconds." },
+                        "to": { "type": "number", "description": "With `text`: where they end." },
+                        "offset": { "type": "number", "description": "Seconds to shift every caption by." },
+                        "position": { "type": "string", "description": "bottom (default), top or center." },
+                        "size": { "type": "number", "description": "Letter size as a part of the frame height; default 0.048." },
+                        "colour": { "type": "string", "description": "Letter colour; default white." },
+                        "box": { "type": "boolean", "description": "A dark box behind the words." },
+                        "clear": { "type": "boolean", "description": "Remove all captions instead of laying any." },
+                        "preview": { "type": "string", "description": "Return up to 3 frames: 'now' (the first caption), a second, or 'film'." }
+                    }
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": CONVERT_NAME,
+                "description": with_rule(format!(
+                    "Do one job on a media file, with no timeline: {}. The original is never changed; the result is a new file beside it, and the answer describes it. Use it for quick work such as a GIF, the sound of a video, a trimmed copy, or four clips joined.",
+                    convert::OPS.join(", ")
+                )),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "op": { "type": "string", "enum": convert::OPS, "description": "convert (to `format`), trim (`from`..`to`), concat (`files` in order), audio (take the sound out), frames (`at` seconds or `every`), resize (`width`/`height`), gif, mux (put `audio` under the film), speed (`factor`)." },
+                        "file": { "type": "string", "description": "The file to work on." },
+                        "files": { "type": "array", "items": { "type": "string" }, "description": "For concat: two or more, in order." },
+                        "audio": { "type": "string", "description": "For mux: the sound file." },
+                        "from": { "type": "number", "description": "Start, in seconds." },
+                        "to": { "type": "number", "description": "End, in seconds." },
+                        "seconds": { "type": "number", "description": "Length, in seconds." },
+                        "format": { "type": "string", "description": "mp4, webm, mov, mkv, mp3, m4a, wav, flac, ogg, gif or png." },
+                        "width": { "type": "integer", "description": "Pixels; the other side follows." },
+                        "height": { "type": "integer" },
+                        "factor": { "type": "number", "description": "For speed: 2 is twice as fast." },
+                        "at": { "type": "array", "items": { "type": "number" }, "description": "For frames: the seconds to take pictures at." },
+                        "every": { "type": "number", "description": "For frames: seconds between pictures." },
+                        "fps": { "type": "number", "description": "For gif or concat." },
+                        "copy": { "type": "boolean", "description": "For trim: copy without re-encoding (fast, cuts at keyframes)." },
+                        "out": { "type": "string", "description": "Name of the result; by default a name beside the original that says what was done." }
+                    },
+                    "required": ["op"]
                 }
             }
         }),
@@ -269,6 +408,10 @@ pub fn run(
         CUTOUT_NAME => cutout(&room, workdir, &given, vision, jailed),
         CHECK_NAME => check(&room, &given, vision),
         RENDER_NAME => render(&room, &given, vision, cancel, &mut told),
+        PROBE_NAME => probe::run(&given, workdir, &room, vision, jailed),
+        EDIT_NAME => edit::run(&room, workdir, &given, vision, jailed),
+        CAPTIONS_NAME => captions::run(&room, workdir, &given, vision, jailed),
+        CONVERT_NAME => convert::run(&given, workdir, &room, vision, jailed, cancel, &mut told),
         other => refused(format!(
             "\"{other}\" is not a tool of the composition suite. The five are \
              {PROJECT_NAME}, {LAYER_NAME}, {CUTOUT_NAME}, {CHECK_NAME} and {RENDER_NAME}."
@@ -1471,8 +1614,8 @@ fn sounds_of(project: &Project, room: &Path, whole: f64, notes: &mut Vec<String>
             in_at: one.in_at,
             speed,
             volume: if one.volume > 0.0 { one.volume } else { 1.0 },
-            fade_in: 0.0,
-            fade_out: 0.0,
+            fade_in: one.fade_in,
+            fade_out: one.fade_out,
         });
     }
     out
@@ -1661,6 +1804,10 @@ pub fn system_prompt() -> String {
         cutout: CUTOUT_NAME,
         check: CHECK_NAME,
         render: RENDER_NAME,
+        probe: PROBE_NAME,
+        edit: EDIT_NAME,
+        captions: CAPTIONS_NAME,
+        convert: CONVERT_NAME,
         file: story::COMPOSITION_FILE,
         frames: FRAMES_DIR,
         canvases: &story::canvas_words(),
@@ -1671,6 +1818,8 @@ pub fn system_prompt() -> String {
         effects: &story::EFFECTS.join(", "),
         blends: &story::BLENDS.join(", "),
         eases: &story::EASES.join(", "),
+        ops: &edit::OPS.join(", "),
+        transitions: &edit::TRANSITIONS.join(", "),
     };
     prompts::films(&ink)
 }
@@ -1702,9 +1851,9 @@ mod checks {
     // The five names of the suite are the five of the definitions, and the names of the previous
     // version of this suite are gone.
     #[test]
-    fn the_five_names_of_the_suite() {
+    fn the_names_of_the_suite() {
         let said = definitions();
-        assert_eq!(said.len(), 5);
+        assert_eq!(said.len(), 9);
         for one in &said {
             let name = one["function"]["name"].as_str().expect("a tool is named");
             assert!(is_tool(name), "\"{name}\" is not known as a tool");
@@ -1981,6 +2130,7 @@ mod checks {
         let said = system_prompt();
         assert!(said.contains("chroma"), "the effects are in the prompt");
         assert!(said.contains("keyframe"), "the keyframes are in the prompt");
+        assert!(said.contains("media_edit") && said.contains("media_convert"), "the new tools are named in the prompt");
         assert!(!said.contains("{{"), "no placeholder of the format text is left");
         assert!(said.contains(PROJECT_NAME), "the names of the tools are in the prompt");
     }

@@ -13460,6 +13460,9 @@ fn goal_requires_criteria(name: &str) -> bool {
             | media::CUTOUT_NAME
             | media::CHECK_NAME
             | media::RENDER_NAME
+            | media::EDIT_NAME
+            | media::CAPTIONS_NAME
+            | media::CONVERT_NAME
             | tasks::CREATE_NAME
             | tasks::EDIT_NAME
             | tasks::APPEND_NAME
@@ -13874,6 +13877,10 @@ fn run_program_tool(
         media::CUTOUT_NAME => "Previewing a key",
         media::CHECK_NAME => "Checking a composition",
         media::RENDER_NAME => "Rendering a video",
+        media::PROBE_NAME => "Looking at media",
+        media::EDIT_NAME => "Editing the timeline",
+        media::CAPTIONS_NAME => "Laying captions",
+        media::CONVERT_NAME => "Converting a file",
         tasks::CREATE_NAME => "Making a task",
         tasks::VIEW_ALL_NAME => "Reading the list of tasks",
         tasks::VIEW_ONE_NAME => "Reading a task",
@@ -17237,6 +17244,10 @@ mod tests {
             media::CUTOUT_NAME,
             media::CHECK_NAME,
             media::RENDER_NAME,
+            media::PROBE_NAME,
+            media::EDIT_NAME,
+            media::CAPTIONS_NAME,
+            media::CONVERT_NAME,
             tasks::CREATE_NAME,
             tasks::VIEW_ALL_NAME,
             tasks::VIEW_ONE_NAME,

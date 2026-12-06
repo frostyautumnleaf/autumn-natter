@@ -340,6 +340,9 @@ pub struct Layer {
     pub hold: bool,
     // The sound of a video layer, and of an audio layer. 0.0 is silence.
     pub volume: f64,
+    // Seconds the sound of the layer takes to rise at its start and to fall at its end.
+    pub fade_in: f64,
+    pub fade_out: f64,
     // The box of the layer, in parts of the canvas: the centre of the box at x, y from the top
     // left, and its width and height.
     pub x: f64,
@@ -382,6 +385,8 @@ impl Default for Layer {
             loop_media: false,
             hold: true,
             volume: 0.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
             x: 0.5,
             y: 0.5,
             w: 0.6,
@@ -579,7 +584,7 @@ pub const PROJECT_PARTS: &[&str] = &[
 
 pub const LAYER_PARTS: &[&str] = &[
     "id", "name", "z", "track", "kind", "from", "to", "media", "in", "out", "speed", "loop",
-    "hold", "volume", "x", "y", "w", "h", "rot", "fit", "crop", "opacity", "blend", "style",
+    "hold", "volume", "fade_in", "fade_out", "x", "y", "w", "h", "rot", "fit", "crop", "opacity", "blend", "style",
     "enter", "exit", "anim", "effects",
 ];
 
@@ -932,6 +937,12 @@ pub fn read_layer(given: &Value, number: usize, faults: &mut Vec<String>) -> Opt
     }
     if let Some(one) = number_of(given, "volume") {
         made.volume = one.clamp(0.0, 4.0);
+    }
+    if let Some(one) = number_of(given, "fade_in") {
+        made.fade_in = one.clamp(0.0, 60.0);
+    }
+    if let Some(one) = number_of(given, "fade_out") {
+        made.fade_out = one.clamp(0.0, 60.0);
     }
     for (key, field) in [("x", 0), ("y", 1), ("w", 2), ("h", 3), ("rot", 4)] {
         if let Some(one) = number_of(given, key) {
@@ -1458,6 +1469,8 @@ pub fn layer_words(one: &Layer) -> Value {
         "loop": one.loop_media,
         "hold": one.hold,
         "volume": trim(one.volume),
+        "fade_in": trim(one.fade_in),
+        "fade_out": trim(one.fade_out),
         "x": trim(one.x),
         "y": trim(one.y),
         "w": trim(one.w),
