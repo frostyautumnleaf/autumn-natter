@@ -4490,7 +4490,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 
-<script src="../frontend/markdown.js?v=1"></script>
+<script src="../frontend/markdown.js?v=2"></script>
 <script src="../frontend/corporate.js?v=21"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=10"></script>
@@ -10820,6 +10820,10 @@ function drawThread(s) {
   var items = threadItems();
   if (!items.length) {
     stopInk();
+    // Nothing is written, so there is no end to go to: the button back to the end goes with the
+    // chat the user was up in, and the chat that comes starts at its end.
+    stick = true;
+    toBottom.look();
     if (el.col.dataset.key !== 'blank') {
       el.col.dataset.key = 'blank';
       el.col.dataset.chat = '';
@@ -12570,6 +12574,22 @@ function showMarks(body, words) {
   body.appendChild(held);
 }
 
+// A link to a place in the same page (`#status`) is read against the address of the frame, which is
+// the address of this program, so a press would take the frame away to the program's own page. The
+// page of a file is given a small script that keeps such a link inside the page: it scrolls to the
+// place the link names, as a page of its own would.
+var LOCAL_LINKS = '<script>(function(){document.addEventListener("click",function(e){'
+  + 'var a=e.target&&e.target.closest?e.target.closest("a[href]"):null;if(!a){return;}'
+  + 'var h=a.getAttribute("href")||"";if(h.charAt(0)!=="#"){return;}e.preventDefault();'
+  + 'var id=decodeURIComponent(h.slice(1));var t=id?(document.getElementById(id)||document.getElementsByName(id)[0]):null;'
+  + 'if(t){t.scrollIntoView({behavior:"smooth",block:"start"});}else if(!id||id==="top"){window.scrollTo({top:0,behavior:"smooth"});}'
+  + '},true);})();<\/script>';
+
+function withLocalLinks(html) {
+  var at = html.lastIndexOf('</body>');
+  return at < 0 ? html + LOCAL_LINKS : html.slice(0, at) + LOCAL_LINKS + html.slice(at);
+}
+
 // A page of html, made as the page it makes. The frame is put under a marker of nothing of its
 // own, so the page inside it can reach neither this page nor the chat, and the text of the file
 // is one press away.
@@ -12582,7 +12602,7 @@ function showMadePage(body, url) {
     var frame = make('iframe', 'look-frame');
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('title', 'The page of the file');
-    frame.srcdoc = words || '';
+    frame.srcdoc = withLocalLinks(words || '');
     body.appendChild(frame);
   }, function () {
     if (turn !== lookTurn) { return; }

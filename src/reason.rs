@@ -329,6 +329,34 @@ fn form(forms: &'static [&'static str; 3], tense: Tense) -> &'static str {
     }
 }
 
+// Words after which a verb stands in its base form whatever became of the call: "to |run|" reads
+// "to run" once the command has run, never "to ran".
+const BASE_AFTER: &[&str] = &[
+    "to", "will", "would", "can", "could", "should", "must", "may", "might", "shall", "cannot",
+    "not", "never", "let", "lets", "dont", "doesnt", "didnt", "wont", "cant", "wouldnt", "shouldnt",
+    "couldnt", "without",
+];
+
+fn base_follows(written: &str) -> bool {
+    let last = written.split_whitespace().next_back().unwrap_or_default();
+    let last: String = last
+        .chars()
+        .filter(|one| one.is_ascii_alphabetic())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    BASE_AFTER.contains(&last.as_str())
+}
+
+// The word between two bars that sit tight against it and are no tag, such as "|catch|", and the
+// bytes it takes: the model meant a verb, so the word is shown as a plain one.
+fn untagged_at(text: &str) -> Option<(&str, usize)> {
+    let rest = text.strip_prefix('|')?;
+    let end = rest.find('|')?;
+    let word = &rest[..end];
+    (!word.is_empty() && word.chars().all(|one| one.is_ascii_alphabetic()))
+        .then_some((word, end + 2))
+}
+
 // The line as the user reads it. A tag written with a capital keeps it, and the first letter of
 // the line is a capital either way. Text between bars that is no tag stays as it was written.
 pub fn render(summary: &str, tense: Tense) -> String {
@@ -344,12 +372,15 @@ pub fn render(summary: &str, tense: Tense) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
         if let Some((forms, length)) = tag_at(rest) {
-            let word = form(forms, tense);
+            let word = if base_follows(&out) { forms[0] } else { form(forms, tense) };
             if rest[1..].starts_with(|one: char| one.is_ascii_uppercase()) {
                 out.push_str(&capital(word));
             } else {
                 out.push_str(word);
             }
+            rest = &rest[length..];
+        } else if let Some((word, length)) = untagged_at(rest) {
+            out.push_str(word);
             rest = &rest[length..];
         } else if tense == Tense::Doing
             && rest.len() > 1
@@ -411,7 +442,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Words that are not used as verbs stay plain. Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
+        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Words that are not used as verbs stay plain. Use a tag only for a verb that begins an action: the first word, or the verb after \"and\", \"then\" or a comma. NEVER write a tag after \"to\", \"will\", \"can\", \"should\", \"must\", \"not\" or any other word that needs the plain form: write the plain word there (\"to run\", not \"to |run|\"). Keep the line to ONE action, as a tag and a short plain phrase after it; do not add a second clause that says why. A word between bars that is not in the list is never allowed: write it plainly, without bars (\"catch\", not \"|catch|\"). Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a call whose first word is not one of these tags is refused and the command does not run. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
         tags.join(" ")
     )
 }
@@ -496,6 +527,14 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_after_to_or_a_modal_keeps_the_base_form() {
+        let line = "|install| jsdom to |run| a check, which will |fail| if it can |break|";
+        assert_eq!(render(line, Tense::Done), "Installed jsdom to run a check, which will fail if it can break");
+        assert_eq!(render(line, Tense::Doing), "Installing jsdom to run a check, which will fail if it can break");
+        assert_eq!(render("|check| it and |run| it", Tense::Done), "Checked it and ran it");
+    }
+
+    #[test]
     fn both_spellings_are_tags() {
         assert_eq!(render("|analyse| it", Tense::Doing), "Analysing it");
         assert_eq!(render("|analyze| it", Tense::Doing), "Analyzing it");
@@ -507,7 +546,12 @@ mod tests {
     #[test]
     fn bars_that_are_no_tag_stay() {
         assert_eq!(render("|check| a || b | wc", Tense::Done), "Checked a || b | wc");
-        assert_eq!(render("|check| |nothing| here", Tense::Done), "Checked |nothing| here");
+        // A word between bars that is no tag is shown as the plain word it is.
+        assert_eq!(render("|check| |nothing| here", Tense::Done), "Checked nothing here");
+        assert_eq!(
+            render("|run| the page with canvas stubbed to |catch| errors", Tense::Doing),
+            "Running the page with canvas stubbed to catch errors"
+        );
         assert_eq!(render("|read| the log and |cou", Tense::Doing), "Reading the log and");
         assert_eq!(render("|run| one\ntwo", Tense::Done), "Ran one");
     }

@@ -584,6 +584,7 @@ function blocksFromLines(lines) {
       while (indents.length > 1 && indent < indents[indents.length - 1]) { indents.pop(); }
       if (indent >= indents[indents.length - 1] + 2) { indents.push(indent); }
       var entry = { text: item[2], ordered: /\d/.test(item[1]), depth: indents.length - 1 };
+      if (entry.ordered) { entry.number = parseInt(item[1], 10); }
       var task = /^\[([ xX])\](?:\s+|$)(.*)$/.exec(entry.text);
       if (task) { entry.task = task[1] !== ' '; entry.text = task[2]; }
       list.push(entry);
@@ -594,6 +595,10 @@ function blocksFromLines(lines) {
       var next = n + 1;
       while (next < lines.length && !lines[next].trim()) { next++; }
       if (list && /^(\t|\s{2,})\s*([-*+]|\d+[.)])\s+/.test(lines[next] || '')) { continue; }
+      // Blank lines between the items of a list leave it one list: a list of numbers whose items
+      // are set apart is not a row of lists that each begin at 1.
+      var after = /^(\s*)([-*+]|\d+[.)])\s+/.exec(lines[next] || '');
+      if (list && after && /\d/.test(after[2]) === list[0].ordered) { continue; }
       flushList(); flushPara();
       continue;
     }
@@ -678,6 +683,9 @@ function taskMark(done) {
 function listNode(items) {
   var ordered = items.some(function (one) { return one.ordered && !one.depth; });
   var open = [make(ordered ? 'ol' : 'ul', 'marks')];
+  // A list that does not begin at 1 says where it begins, so numbers go on after a paragraph.
+  var first = items.find(function (one) { return one.ordered && !one.depth; });
+  if (ordered && first && first.number > 1) { open[0].start = first.number; }
   for (var n = 0; n < items.length; n++) {
     var item = items[n], depth = item.depth || 0;
     while (open.length > depth + 1) { open.pop(); }
@@ -807,7 +815,7 @@ function shapeOf(made) {
     if (block.items) {
       for (var k = 0; k < block.items.length; k++) {
         var item = block.items[k];
-        one += ';' + item.depth + (item.ordered ? 'o' : 'u') + item.task + linkShape(item.text);
+        one += ';' + item.depth + (item.ordered ? 'o' + (item.number || '') : 'u') + item.task + linkShape(item.text);
       }
     }
     if (block.blocks) { one += 'quote(' + shapeOf(block.blocks) + ')'; }
