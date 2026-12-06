@@ -4496,7 +4496,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="agentic-browser.js?v=10"></script>
 <script src="files-panel.js?v=1"></script>
 <script src="tasks-panel.js?v=1"></script>
-<script src="subchat-panel.js?v=1"></script>
+<script src="subchat-panel.js?v=2"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
 
@@ -4635,7 +4635,9 @@ function poll() {
     .then(function (s) {
       if (loadAnewIfOld(s)) { return; }
       rev = s.rev;
-      if (!s.unchanged) { draw(s); }
+      // A fault in one look at the state must not end the looks that follow: a draw that threw left
+      // the page standing as it was until it was loaded again.
+      try { if (!s.unchanged) { draw(s); } } catch (fault) { rev = -1; if (window.console) { console.error(fault); } }
       schedule(!!s.generating);
       pending = false;
     }, function () { schedule(false); pending = false; });

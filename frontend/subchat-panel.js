@@ -123,6 +123,21 @@
       held.id = 'sub-live';
       if (held.body || held.reasoning || (held.work || []).length || held.work_head) { items.push(held); }
     }
+    // The calls the model is writing now stand as blocks of running calls, so a long call, such as the
+    // result of the task, is seen while it is written and not only once it has been sent.
+    var writing = inner.live_tools || [];
+    var previews = (inner.tool_previews || []);
+    for (var w = 0; w < writing.length; w++) {
+      var call = writing[w];
+      var block = {
+        id: 'sub-write-' + w, role: 'Tool', body: call.command || '', tool_name: call.name,
+        tool: 'Running ...', mono: true, failed: false, when: '', summary: call.summary || '',
+        reasoning: '', reasoning_ms: 0, thought_offsets: [], work: [], work_head: '', attachments: [],
+        downloads: [], displayed: [], sources: [], suggestions: [], steps: null
+      };
+      if (previews[w]) { block.activity = Object.assign({}, previews[w]); }
+      items.push(block);
+    }
     var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw, ink: ink };
     var shown = inner.generating;
     try {
