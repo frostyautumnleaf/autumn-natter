@@ -5210,11 +5210,53 @@ impl Engine {
         let worker_state = state.clone();
         let worker_sender = sender.clone();
         std::thread::spawn(move || worker(worker_state, receiver, worker_sender));
+        Self::watch_models(&state);
 
         Engine {
             state,
             jobs: sender,
         }
+    }
+
+    // How often the folder of models is looked at for a model that came or went.
+    const MODEL_SCAN_EVERY: Duration = Duration::from_secs(1);
+
+    // Look at the folder of models once a second, so a model that was put there (or taken away)
+    // while the program runs is in the list of the top bar without a restart. The list is
+    // replaced only when what the folder holds is not what it held at the last look, so a list
+    // that was set by something else is not undone by a look that found nothing new. The thread
+    // holds the state only weakly: it ends with the engine.
+    fn watch_models(state: &Arc<Mutex<State>>) {
+        let weak = Arc::downgrade(state);
+        // What the list holds now is what the first look is compared with, so a model put in
+        // the folder within the first second is not taken for the way things were.
+        let mut last: (String, Vec<String>) = match state.lock() {
+            Ok(held) => (held.cfg.models_dir.clone(), held.models.iter().map(|m| m.id()).collect()),
+            Err(_) => return,
+        };
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Self::MODEL_SCAN_EVERY);
+            let Some(state) = weak.upgrade() else { return };
+            let dir = match state.lock() {
+                Ok(held) => held.cfg.models_dir.clone(),
+                Err(_) => return,
+            };
+            // The folder is read outside the lock: a slow disk must not hold the program.
+            let found = llama::list_models(Path::new(&dir));
+            let now = (dir, found.iter().map(|m| m.id()).collect::<Vec<String>>());
+            if now == last {
+                continue;
+            }
+            let Ok(mut held) = state.lock() else { return };
+            if held.cfg.models_dir != now.0 {
+                // The folder was changed in the settings meanwhile; the next look reads it.
+                continue;
+            }
+            last = now;
+            held.models = found;
+            held.adopt_default_model();
+            held.touch_structure();
+        });
     }
 
     // The settings, for the settings window.
@@ -14709,6 +14751,41 @@ mod tests {
         // the older format and never brings a chat of the computer into the place a check works
         // in.
         migrate::mark_ran(&config::paths().data);
+    }
+
+    // A model put in the folder of models while the program runs is in the list within a few
+    // seconds, and one taken out is gone from it.
+    #[test]
+    fn a_model_put_in_the_folder_appears_in_the_list_without_a_restart() {
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/model-watch");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(&room).unwrap();
+        std::fs::write(room.join("first.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            models_dir: room.display().to_string(),
+            ..Config::default()
+        });
+        let names = |engine: &Engine| -> Vec<String> {
+            engine.snapshot().models.iter().map(|m| m.name.clone()).collect()
+        };
+        assert_eq!(names(&engine), ["first"]);
+        let before = engine.snapshot().structure_rev;
+        std::fs::write(room.join("second.gguf"), b"GGUF").unwrap();
+        let wait = |want: usize| {
+            let until = Instant::now() + Duration::from_secs(5);
+            while names(&engine).len() != want && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        wait(2);
+        assert_eq!(names(&engine), ["first", "second"]);
+        assert!(engine.snapshot().structure_rev > before, "the page is told the lists moved");
+        std::fs::remove_file(room.join("first.gguf")).unwrap();
+        wait(1);
+        assert_eq!(names(&engine), ["second"]);
+        let _ = std::fs::remove_dir_all(&room);
     }
 
     #[test]
