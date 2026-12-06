@@ -1584,7 +1584,9 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
 .thead .hunk .minus { color: var(--hunk-cut); }
 .thead .fold { margin-left: 4px; transition: transform 180ms; stroke: var(--faint); }
 .tool.closed .fold { transform: rotate(-90deg); }
-.tbody { display: flex; gap: 12px; padding: 2px 12px 12px 13px; }
+/* The rail stands under the middle of the mark of the header: 12px of padding and half the 14px
+   mark is 19px, less half the rail. */
+.tbody { display: flex; gap: 12px; padding: 2px 12px 12px 18px; }
 .tool.closed .tbody { display: none; }
 .tbody .rail { flex: 0 0 2px; align-self: stretch; border-radius: 2px; background: var(--line-strong); }
 .tspace { flex: 1 1 auto; min-width: 0; }
