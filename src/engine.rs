@@ -3859,9 +3859,13 @@ impl State {
     // texts of the tools, and those behind them.
     fn head_words(&self, chat: &Chat) -> (Vec<String>, Vec<String>) {
         let mut header: Vec<String> = Vec::new();
-        // The day and the clock first: the model reads them before it reads how to write.
-        if let Some(line) = date_message(&self.cfg, began_of(chat)) {
-            header.extend(line["content"].as_str().map(str::to_string));
+        // The day and the clock first: the model reads them before it reads how to write. An
+        // evaluation chat has none: the moment the chat began is in it, so the same messages in
+        // two chats begun at two moments would not begin with the same words.
+        if chat.meta.evaluation.is_none() {
+            if let Some(line) = date_message(&self.cfg, began_of(chat)) {
+                header.extend(line["content"].as_str().map(str::to_string));
+            }
         }
         // The text the user remains the chat on: the flagged pre-written prompts and the text
         // of their own.
@@ -21126,6 +21130,29 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     // the prompt cache holds. A line written from the clock of the moment made a new header
     // every minute, and the whole context was read over again on every turn with the caching
     // switch on.
+    #[test]
+    fn an_evaluation_chat_sends_the_same_header_whenever_it_was_begun() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        let mut cfg = Config::default();
+        cfg.chat_date_new_chat = true;
+        dated_chat(&mut state, &cfg);
+        let ordinary = date_lines(&state.build_history());
+        assert_eq!(ordinary.len(), 1, "an ordinary chat is told the day");
+        let head_of = |state: &mut State, began: i64| {
+            state.chat_mut().unwrap().meta.created = began;
+            state.chat_mut().unwrap().meta.evaluation = Some(42);
+            let list = state.build_history();
+            list[0]["content"].as_str().unwrap_or_default().to_string()
+        };
+        let first = head_of(&mut state, 1_700_000_000);
+        let later = head_of(&mut state, 1_800_000_000);
+        assert_eq!(first, later, "the moment the chat began is not in the header");
+        assert!(date_lines(&state.build_history()).is_empty(), "no line of the day in an evaluation chat");
+    }
+
     #[test]
     fn the_head_of_the_talk_does_not_move_between_turns() {
         let _guard = config::test_turn();
