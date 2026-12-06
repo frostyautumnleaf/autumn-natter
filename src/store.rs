@@ -771,6 +771,11 @@ pub struct Message {
     // these files again.
     #[serde(default)]
     pub displayed: Vec<crate::display::Shown>,
+    // The web sites a run of the search tool brought to the model: the places of a search, or the
+    // page it read. The page draws the sites of a whole answer as pills under it, once the model
+    // has stopped writing.
+    #[serde(default)]
+    pub sources: Vec<crate::search::Source>,
     // The next steps one run of the suggestion tool proposed. The buttons are at the end of the
     // answer that made the proposal, and only once the model has stopped writing: see
     // `crate::suggest`.

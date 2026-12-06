@@ -315,6 +315,13 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                     "path": one.path,
                     "size": one.size,
                 })).collect::<Vec<Value>>(),
+                // The web sites one run of the search tool brought to the model. The page draws
+                // the sites of a whole answer as pills in the card under it.
+                "sources": m.sources.iter().map(|one| json!({
+                    "title": one.title,
+                    "url": one.url,
+                    "words": one.words,
+                })).collect::<Vec<Value>>(),
                 // The next steps one run of the suggestion tool proposed. The page draws a
                 // button for each of them at the end of the answer that made the proposal, and
                 // only once the model has stopped writing. A press sends the prompt as a

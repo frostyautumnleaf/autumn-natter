@@ -646,7 +646,8 @@ function turnEntry(messages, key, from, to, active, processing, state) {
       to: finalAt >= 0 ? from + finalAt : to,
       ending: finalAt >= 0 ? null : ending },
     ...(final ? [{ kind: 'final', key: 'final:' + final.id, message: final,
-      source: messages[finalAt], index: from + finalAt, ending }] : []),
+      source: messages[finalAt], index: from + finalAt, ending,
+      sources: answerSources(messages) }] : []),
     ...(finalAt >= 0 ? messages.slice(finalAt + 1).map((message, index) => ({
       kind: 'message', message, index: from + finalAt + index + 1
     })) : [])
@@ -881,6 +882,97 @@ function thoughtNode(box, item) {
   return node;
 }
 
+// ------------------------------------------------------------ the sites an answer read
+//
+// The sites a search call brought to the model - the places of a search and the pages it read - are
+// pills under the words of the final message, in the order the calls met them, a site once. The
+// message of the call carries them (`sources`); the page draws them only once the answer is over.
+
+const SOURCES_SHOWN = 8;
+
+function answerSources(messages) {
+  const found = [];
+  const seen = new Set();
+  for (const message of messages) {
+    for (const one of message.sources || []) {
+      if (!one || !one.url || seen.has(one.url)) { continue; }
+      seen.add(one.url);
+      found.push(one);
+    }
+  }
+  return found;
+}
+
+function sourceHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch (why) { return String(url); }
+}
+
+function sourcePill(one) {
+  const host = sourceHost(one.url);
+  const pill = make('a', 'source');
+  pill.href = one.url;
+  pill.target = '_blank';
+  pill.rel = 'noopener noreferrer';
+  // The full address, and what the engine said under the title, are in the tip.
+  pill.title = [one.title || host, one.url, one.words || ''].filter(Boolean).join('\n');
+  // A plate with the first letter of the site: no picture is asked from any other server.
+  const plate = make('span', 'plate');
+  plate.textContent = host.charAt(0).toUpperCase();
+  pill.appendChild(plate);
+  const name = make('span', 'nm');
+  name.textContent = one.title || host;
+  pill.appendChild(name);
+  pill.addEventListener('click', (event) => {
+    // The window hands the address to the browser of the computer, and never opens it itself.
+    if (typeof inWindow !== 'undefined' && inWindow && typeof invoke === 'function') {
+      event.preventDefault();
+      invoke('open_link', { url: one.url }).catch(() => {});
+    }
+  });
+  return pill;
+}
+
+function sourcesRow(list, open, again) {
+  const row = make('div', 'sources');
+  row.setAttribute('aria-label', 'Sites this answer used');
+  const shown = open ? list : list.slice(0, SOURCES_SHOWN);
+  for (const one of shown) { row.appendChild(sourcePill(one)); }
+  if (!open && list.length > shown.length) {
+    const more = make('button', 'source more');
+    more.type = 'button';
+    more.textContent = '+' + (list.length - shown.length) + ' more';
+    more.title = 'Show all ' + list.length + ' sites';
+    more.addEventListener('click', again);
+    row.appendChild(more);
+  }
+  return row;
+}
+
+// Put the pills under the words of a message, above its line of actions, or take them away. What
+// is on the page is checked as well as what the message stated last, for a message that was drawn
+// again lost them with the rest of its content.
+function placeSources(node, list, again) {
+  if (!node) { return; }
+  const held = Array.from(node.children).find(child => child.classList.contains('sources'));
+  const key = JSON.stringify((list || []).map(one => [one.url, one.title]));
+  if (!list || !list.length) {
+    if (held) { held.remove(); }
+    node._sourcesKey = '';
+    return;
+  }
+  if (!again && held && node._sourcesKey === key) { return; }
+  if (node._sourcesKey !== key) { node._sourcesOpen = false; }
+  node._sourcesKey = key;
+  if (held) { held.remove(); }
+  const row = sourcesRow(list, node._sourcesOpen, () => {
+    node._sourcesOpen = true;
+    placeSources(node, list, true);
+  });
+  const before = Array.from(node.children).find(child =>
+    child.classList.contains('stamp') || child.classList.contains('answer-end'));
+  node.insertBefore(row, before || null);
+}
+
 function corporateFinalNode(box, item) {
   let node = Array.from(box.children).find(child => child.dataset.viewKey === item.key);
   if (!node) {
@@ -903,6 +995,8 @@ function corporateFinalNode(box, item) {
   pieces.forEach((text, n) => updateCorporateProse(proses[n], {
     text, message: item.source, actions: n === pieces.length - 1
   }));
+  // The web sites the answer used are pills in the card of the last piece of its words.
+  proses.forEach((prose, n) => placeSources(prose, n === proses.length - 1 ? item.sources : []));
   placeEnd(node, item.ending);
   return node;
 }
@@ -949,6 +1043,7 @@ function drawWorkingThread(state, items) {
           if (actions) { node.append(actions); }
           node._workSourceStamp = sourceStamp;
         }
+        placeSources(node, item.sources);
         placeEnd(node, item.ending);
       }
     }

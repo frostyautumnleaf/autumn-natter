@@ -3352,6 +3352,21 @@ impl State {
         }
     }
 
+    // Keep the web sites a run of the search tool brought to the model on the message of the run,
+    // so the pills under the answer are drawn again when the chat is opened another day.
+    fn set_sources_in(&mut self, chat_id: &str, id: &str, sources: Vec<crate::search::Source>) {
+        if sources.is_empty() {
+            return;
+        }
+        if let Some(chat) = self.chat_of_mut(chat_id) {
+            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
+                message.sources = sources;
+            }
+        }
+        self.persist_in(chat_id);
+        self.touch();
+    }
+
     // The same, with the files a run of the download tool proposed to the user. The proposal
     // rides on the message of the run, so the blocks can be drawn again when the chat is opened
     // another day; the blocks themselves are at the end of the answer, and only once the model
@@ -14025,7 +14040,13 @@ fn run_program_tool(
                 one.meta.goal_closed = closed;
             }
         }
-        guard.finish_tool_in(chat, &message_id, &report.output, report.ok);
+        let sources = if call.name == search::NAME && report.ok {
+        search::sources_of(&call.arguments, &report.output)
+    } else {
+        Vec::new()
+    };
+    guard.finish_tool_in(chat, &message_id, &report.output, report.ok);
+    guard.set_sources_in(chat, &message_id, sources);
         return;
     }
     if call.name == crate::goal::PAUSE_NAME {

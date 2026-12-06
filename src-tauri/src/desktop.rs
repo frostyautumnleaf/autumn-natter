@@ -38,6 +38,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
             commands::workspace,
             commands::workspace_editors,
             commands::workspace_open,
+            commands::open_link,
             commands::get_config,
             commands::get_engines,
             commands::save_config,

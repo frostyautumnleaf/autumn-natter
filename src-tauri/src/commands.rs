@@ -980,6 +980,30 @@ pub async fn workspace_open(
     Ok(json!({ "ok": true }))
 }
 
+// Open a site the answer used in the browser of the computer. Only an address of the public web
+// goes through - the same check the browser panel puts on a page - and it is handed to the opener
+// of the desktop as one argument, never to a shell.
+#[tauri::command]
+pub async fn open_link(url: String) -> Result<Value, String> {
+    let target = autumn_natter_core::search::parse_public_browser_url(&url)?;
+    let desktop = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut child = std::process::Command::new(desktop)
+        .arg(target.as_str())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|problem| format!("{desktop} could not be started: {problem}"))?;
+    std::thread::spawn(move || child.wait());
+    Ok(json!({ "ok": true }))
+}
+
 // The contents of one file of a show, for the window that checks a file whole. The bytes come
 // by the name the block of the show carries, under the same rule of the working directory as the call
 // that made the block: while the sandbox of the chat remains only the working directory of the chat is

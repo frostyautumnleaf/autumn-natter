@@ -25,6 +25,56 @@ use crate::tools::{self, with_rule};
 // The name the model uses to look an item up.
 pub const NAME: &str = "web_search";
 
+// One web site a search call brought to the model: a place of a search, or a page it read. The
+// message of the call keeps these, and the page draws them as pills under the answer that used
+// them.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Source {
+    // The title of the place as the engine gave it; empty for a page that was read by its address.
+    pub title: String,
+    pub url: String,
+    // The short text the engine gave under the title.
+    pub words: String,
+}
+
+// The sites of one finished call, taken from the text it returned: the places of a search, or the
+// one page that was read. Only addresses of the web are kept, for an address is drawn as a link
+// and the engines are not trusted with the scheme of it.
+pub fn sources_of(arguments: &str, output: &str) -> Vec<Source> {
+    let (_, address) = words_of(arguments);
+    let address = address.trim();
+    if !address.is_empty() {
+        return if output.starts_with("The text of ") && is_web_address(address) {
+            vec![Source { title: String::new(), url: address.to_string(), words: String::new() }]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut found: Vec<Source> = Vec::new();
+    for part in output.split(BETWEEN) {
+        let (mut title, mut url, mut words) = (String::new(), String::new(), String::new());
+        for line in part.lines() {
+            if let Some(rest) = line.strip_prefix("Title: ") {
+                title = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("URL: ") {
+                url = rest.trim().to_string();
+            } else if let Some(rest) = line.strip_prefix("Words: ") {
+                words = rest.trim().to_string();
+            }
+        }
+        if is_web_address(&url) && !found.iter().any(|one| one.url == url) {
+            found.push(Source { title, url, words });
+        }
+    }
+    found
+}
+
+fn is_web_address(text: &str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://"))
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && Url::parse(text).is_ok()
+}
+
 // The most bytes of one page that are read. A page of a news house may hold three times this in
 // the markers of its header alone, and none of those markers are text.
 const MAX_FETCH_BYTES: usize = 512 * 1024;
@@ -1420,6 +1470,32 @@ mod tests {
         // Tags that only look like the markers are not them.
         assert_eq!(content_marker(b"<header><h10><mainframe>", 0), None);
         assert_eq!(content_marker(b"<DIV><Main class=x>", 0), Some(5));
+    }
+
+    // The sites of a call are the places of a search, or the page it read, each once, and only
+    // addresses of the web.
+    #[test]
+    fn the_sites_of_a_call_are_taken_from_what_it_returned() {
+        let output = format!(
+            "Title: Lake Erie\nURL: https://en.wikipedia.org/wiki/Lake_Erie\nWords: a big lake{between}\
+             Title: Lake fish\nURL: https://example.com/fish\nWords: deep{between}\
+             Title: Again\nURL: https://example.com/fish\nWords: twice{between}\
+             Title: Bad\nURL: javascript:alert(1)\nWords: no{last}",
+            between = BETWEEN,
+            last = LAST
+        );
+        let found = sources_of(r#"{"query":"lake"}"#, &output);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert_eq!(found[0].title, "Lake Erie");
+        assert_eq!(found[0].url, "https://en.wikipedia.org/wiki/Lake_Erie");
+        assert_eq!(found[0].words, "a big lake");
+        assert_eq!(found[1].url, "https://example.com/fish");
+        // A page that was read is one site, named by its address.
+        let page = sources_of(r#"{"url":"https://docs.example.com/a"}"#, "The text of https://docs.example.com/a:\n\nwords");
+        assert_eq!(page, vec![Source { title: String::new(), url: "https://docs.example.com/a".into(), words: String::new() }]);
+        // A failed read names nothing, and neither does an address that is no address of the web.
+        assert!(sources_of(r#"{"url":"https://docs.example.com/a"}"#, "the page could not be read").is_empty());
+        assert!(sources_of(r#"{"url":"file:///etc/passwd"}"#, "The text of file:///etc/passwd:").is_empty());
     }
 
     #[test]

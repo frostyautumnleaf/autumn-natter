@@ -1805,6 +1805,26 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
 .shown-again .svg { width: 13px; height: 13px; stroke: var(--ink); }
 .shown-again .held { font-size: 11.5px; color: var(--dim); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
+/*
+ * The sites an answer used: pills under the words of its final message, in the card of the
+ * message and not in the card the answer ends with. A pill is a small plate with the first
+ * letter of the site and its title; a click opens the site in the browser of the computer. */
+.sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.source {
+  display: inline-flex; align-items: center; gap: 6px; max-width: 250px; min-width: 0;
+  padding: 3px 11px 3px 4px; border: 1px solid var(--line); border-radius: 999px;
+  background: var(--surface-2); color: var(--ink); font-size: 12px; font-family: inherit;
+  line-height: 1.3; text-decoration: none; cursor: pointer;
+  transition: background var(--t-move) ease, border-color var(--t-move) ease;
+}
+.source:hover { border-color: var(--accent-line); background: var(--tint); }
+.source .plate {
+  flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; border-radius: 50%; background: var(--surface-3);
+  border: 1px solid var(--line); font-size: 10.5px; font-weight: 650; color: var(--dim);
+}
+.source .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source.more { padding: 3px 11px; color: var(--dim); }
 @keyframes look-rise {
   from { opacity: 0; transform: translateY(12px) scale(.985); }
   to { opacity: 1; transform: none; }
@@ -4547,7 +4567,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=1"></script>
-<script src="corporate.js?v=20"></script>
+<script src="corporate.js?v=21"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=9"></script>
 <script src="files-panel.js?v=1"></script>
