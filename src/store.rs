@@ -302,10 +302,6 @@ pub struct ToolSwitches {
     // A file of the chat may be handed to the user in a download block.
     #[serde(default = "switch_on")]
     pub hand_out: bool,
-    // The contents of a file of the chat may be shown to the user in the window of the chat
-    // that checks one file whole.
-    #[serde(default = "switch_on")]
-    pub display: bool,
     // The model may stop and ask the user a question.
     #[serde(default = "switch_on")]
     pub ask: bool,
@@ -353,7 +349,6 @@ impl Default for ToolSwitches {
             files: true,
             picture: true,
             hand_out: true,
-            display: true,
             ask: true,
             suggest: true,
             steps: true,
@@ -377,7 +372,6 @@ impl ToolSwitches {
             "files" => self.files = on,
             "picture" => self.picture = on,
             "hand_out" => self.hand_out = on,
-            "display" => self.display = on,
             "ask" => self.ask = on,
             "suggest" => self.suggest = on,
             "steps" => self.steps = on,
@@ -397,7 +391,6 @@ impl ToolSwitches {
             ("files", self.files),
             ("picture", self.picture),
             ("hand_out", self.hand_out),
-            ("display", self.display),
             ("ask", self.ask),
             ("suggest", self.suggest),
             ("steps", self.steps),
@@ -445,7 +438,6 @@ impl ToolSwitches {
             "files" => self.files,
             "picture" => self.picture,
             "hand_out" => self.hand_out,
-            "display" => self.display,
             "ask" => self.ask,
             "suggest" => self.suggest,
             "infographics" => self.infographics,
@@ -712,7 +704,7 @@ pub struct Message {
     // are at the end of the answer that made them, and never while the model is still writing.
     #[serde(default)]
     pub downloads: Vec<crate::download::Gift>,
-    // The files one run of the display tool put in the window of the chat. The block of the
+    // The files one run of the removed display tool put in the window of the chat. The block of the
     // show is in the conversation with one button in it, and the button opens the window over
     // these files again.
     #[serde(default)]

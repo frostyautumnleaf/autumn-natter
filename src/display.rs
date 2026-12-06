@@ -1,38 +1,26 @@
-// The tool that shows the contents of files to the user.
+// The window the chat has for looking at one file whole, and what it may read.
 //
-// The model names the files, and the program puts a block into the conversation with one button
-// in it. That button opens the window the chat already has for looking at one file whole: the
-// same window, the same ways of closing it. Every file of the call is in the window on a page
-// of its own, and the user turns the pages with the two arrows, for a row of files is read one
-// after the other.
+// The model no longer has a tool of its own to put a file in this window: it offers files with
+// `offer_files`, and a click on such a block opens this window over the file. Blocks that older
+// chats hold from the tool that was removed keep their button, so they open the same window.
 //
 // Only the types the window can really show are let through: text, an image, a drawing of
 // lines, a page of html, and a document of pages. An archive is refused, for a window of the
-// chat is not a folder, and a type nothing knows is refused too. The tool reports which files
-// it let through and which it would not, and a file the user may want to remove is what the
-// proposal tool is for.
+// chat is not a folder, and a type nothing knows is refused too.
 //
 // The window reads the file again when the user opens it, so what is shown is on the computer
-// at that moment and not at the moment the model made the call. The bytes are never kept in the
-// text of the conversation.
+// at that moment. The bytes are never kept in the text of the conversation.
 //
 // The path of a file follows the state of the sandbox, as the file tools do: while the sandbox
 // remains only the working directory of the chat is opened, and with the sandbox off a file of the
-// computer may be shown. The tool is proposed under the badge of the tools, and the drop-down
-// of the badge holds its own line.
+// computer may be shown.
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
 use std::path::Path;
 
-use crate::tools::with_rule;
-
-// Name the model uses to request files to be shown.
+// The name the removed tool had. Chats written while it existed still hold calls under this
+// name, so the heading of such a call is still known.
 pub const NAME: &str = "display_files";
-
-// The most files one call may put in the window. A model that named all of a repository was not
-// asked to, and a page for every file of it is not an item a user turns through.
-pub const GREATEST_FILES: usize = 8;
 
 // The greatest file the window reads. A file above this is named and refused: the window is for
 // reading a page, and a file of that size is taken with the proposal tool instead.
@@ -85,50 +73,6 @@ fn has(list: &str, tail: &str) -> bool {
     list.split(' ').any(|one| one == tail)
 }
 
-// The tool as the model is informed of it. `sandbox` decides only the sentence of the
-// space, as it does for the tools that work on the files.
-pub fn definition(sandbox: bool) -> Value {
-    let paths_said = if sandbox {
-        "Required file paths relative to the chat's working directory; up to eight."
-    } else {
-        "Required file paths relative to the chat or full paths on this computer; up to eight."
-    };
-    let reach = if sandbox {
-        "While the sandbox remains, only a file of that directory may be shown."
-    } else {
-        "Files may be anywhere on this computer when you give a full path."
-    };
-    json!({
-        "type": "function",
-        "function": {
-            "name": NAME,
-            "description": with_rule(format!(
-                "Show up to eight supported files in the chat's viewer. Use only when requested or agreed after asking; if unrequested, ask in your final answer and wait. Supported types are text, images, SVG, HTML and PDF. Unsupported files are refused; use offer_files for downloads. The user opens the viewer after the call, which reads each file as it then exists. {}",
-                reach
-            )),
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "paths": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": paths_said
-                    },
-                    "path": {
-                        "type": "string",
-                        "description": "Optional additional file path."
-                    },
-                    "note": {
-                        "type": "string",
-                        "description": "Optional short label shown above the files."
-                    }
-                },
-                "required": ["paths"]
-            }
-        }
-    })
-}
-
 // One file of one call. The record of the message holds these, so the block is drawn again when
 // the chat is opened another day, and in the page of the remote mode. `path` is the name the
 // window asks the program for, and `shape` is how the window shows that file.
@@ -141,145 +85,6 @@ pub struct Shown {
     pub size: u64,
 }
 
-// What became of one call. The block is in the chat when `shown` holds anything, and the text
-// of the result go back to the model either way.
-pub struct Made {
-    pub report: crate::tools::Report,
-    // The files the window can show, in the order the model named them.
-    pub shown: Vec<Shown>,
-    // The text the model gave for the block, cut to one short line.
-    pub note: String,
-}
-
-// Answer one call. Every file is searched for as the file tools search for a file, and a file
-// the window cannot show, or that is not there, or that is bigger than the window reads, is
-// reported and passed over. A call with nothing showable in it gives no block at all.
-pub fn show(workdir: &Path, arguments: &str, sandbox: bool) -> Made {
-    let value: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-    let note = trim_note(value.get("note").and_then(|v| v.as_str()).unwrap_or(""));
-    let asked = asked_paths(&value);
-    if asked.is_empty() {
-        return Made {
-            report: crate::tools::Report {
-                ok: false,
-                output: String::from("No file was named, so nothing is shown to the user"),
-            },
-            shown: Vec::new(),
-            note,
-        };
-    }
-    let mut shown: Vec<Shown> = Vec::new();
-    let mut missed: Vec<String> = Vec::new();
-    for one in asked.iter().take(GREATEST_FILES) {
-        let Some(place) = place_of(workdir, one, sandbox) else {
-            missed.push(format!("'{}' is not there, or is outside the chat", one));
-            continue;
-        };
-        if !place.is_file() {
-            missed.push(format!("'{}' is not a file", one));
-            continue;
-        }
-        let name = place
-            .file_name()
-            .map(|one| one.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let (_, tail) = crate::download::split_name(&name);
-        if !displayable(&tail) {
-            missed.push(format!(
-                "'{}' is a {} file, which the window does not show",
-                one,
-                if tail.is_empty() {
-                    String::from("file of no known kind")
-                } else {
-                    tail.clone()
-                }
-            ));
-            continue;
-        }
-        let size = std::fs::metadata(&place).map(|m| m.len()).unwrap_or(0);
-        if size > GREATEST_FILE {
-            missed.push(format!(
-                "'{}' is bigger than the window reads ({} MiB)",
-                one,
-                GREATEST_FILE / (1024 * 1024)
-            ));
-            continue;
-        }
-        shown.push(Shown {
-            extension: tail.clone(),
-            shape: shape(&tail).to_string(),
-            path: clean_of(workdir, &place),
-            name: cut_of(&name),
-            size,
-        });
-    }
-    let mut words = if shown.is_empty() {
-        String::from("Nothing of what was named can be shown to the user")
-    } else {
-        let named: Vec<String> = shown.iter().map(full_name).collect();
-        format!("Shown to the user: {}", named.join(", "))
-    };
-    if !missed.is_empty() {
-        words.push_str(". ");
-        words.push_str(&missed.join("; "));
-    }
-    Made {
-        report: crate::tools::Report {
-            ok: !shown.is_empty(),
-            output: words,
-        },
-        shown,
-        note,
-    }
-}
-
-// The files the model named. The array is read first, and one name under `path` is taken when
-// there is no array, as the proposal tool does.
-fn asked_paths(value: &Value) -> Vec<String> {
-    let mut asked: Vec<String> = Vec::new();
-    if let Some(list) = value.get("paths").and_then(|v| v.as_array()) {
-        for one in list {
-            if let Some(text) = one.as_str() {
-                if !text.trim().is_empty() {
-                    asked.push(text.trim().to_string());
-                }
-            }
-        }
-    }
-    if asked.is_empty() {
-        if let Some(text) = value.get("path").and_then(|v| v.as_str()) {
-            if !text.trim().is_empty() {
-                asked.push(text.trim().to_string());
-            }
-        }
-    }
-    asked
-}
-
-// The name of a file as the block shows it, with its tail behind it.
-fn full_name(one: &Shown) -> String {
-    if one.extension.is_empty() {
-        one.name.clone()
-    } else {
-        format!("{}.{}", one.name, one.extension)
-    }
-}
-
-// The name of a file as the block shows it: the part before the tail, cut in the middle when it
-// is too long for a line.
-fn cut_of(name: &str) -> String {
-    let (stem, _) = crate::download::split_name(name);
-    let mut held = String::new();
-    for (number, ch) in stem.chars().enumerate() {
-        if number >= 90 {
-            held.push('\u{2026}');
-            break;
-        }
-        held.push(ch);
-    }
-    held
-}
-
 // The path of a file, read as the file tools read a name. While the sandbox is on, the working
 // directory of the chat is the only place opened; with the sandbox off, a name of this computer
 // is taken as it is given.
@@ -287,62 +92,6 @@ fn place_of(workdir: &Path, asked: &str, sandbox: bool) -> Option<std::path::Pat
     crate::editfile::place_kept(workdir, asked, sandbox)
         .ok()
         .filter(|place| place.is_file())
-}
-
-// The name the window requests. A file inside the working directory of the chat is named from the
-// working directory, as the proposal tool names it; a file outside it keeps the whole path.
-fn clean_of(workdir: &Path, place: &Path) -> String {
-    let room = workdir
-        .canonicalize()
-        .unwrap_or_else(|_| workdir.to_path_buf());
-    match place.strip_prefix(&room) {
-        Ok(tail) => {
-            let words = tail.to_string_lossy().replace('\\', "/");
-            if words.is_empty() {
-                place.to_string_lossy().replace('\\', "/")
-            } else {
-                words
-            }
-        }
-        Err(_) => place.to_string_lossy().replace('\\', "/"),
-    }
-}
-
-// The first line of what the model wrote for the block.
-fn trim_note(words: &str) -> String {
-    let line = words.trim().lines().next().unwrap_or("").trim();
-    let mut held = String::new();
-    for (number, ch) in line.chars().enumerate() {
-        if number >= 120 {
-            held.push('\u{2026}');
-            break;
-        }
-        held.push(ch);
-    }
-    held
-}
-
-// True of the name of this tool, so the engine knows the call is one of the tools the program
-// does itself.
-pub fn is_tool(name: &str) -> bool {
-    name == NAME
-}
-
-// The header of the block of a call that is still being written: the first file the model
-// named, and the count of the rest when it named more than one.
-pub fn partial_words(arguments: &str) -> String {
-    let value: Value = serde_json::from_str(arguments).unwrap_or(Value::Null);
-    let asked = asked_paths(&value);
-    match asked.len() {
-        0 => String::new(),
-        1 => last_of(&asked[0]),
-        held => format!("{} +{}", last_of(&asked[0]), held - 1),
-    }
-}
-
-// The last part of a name the model gave, for the header of a block.
-fn last_of(asked: &str) -> String {
-    asked.replace('\\', "/").rsplit('/').next().unwrap_or("").to_string()
 }
 
 // The bytes of one file of a block, for the window. The name is read the same way the tool read
@@ -401,58 +150,6 @@ mod tests {
         assert!(!displayable("zip"));
     }
 
-    // The files of the call are put in the window in the order they were named, and the file
-    // the window cannot show is set to the model.
-    #[test]
-    fn the_files_of_a_call_are_shown_and_the_rest_are_told() {
-        let room = room_of("call");
-        std::fs::write(room.join("page.html"), "<p>here</p>").expect("the page was written");
-        std::fs::create_dir_all(room.join("notes")).expect("the folder was made");
-        std::fs::write(room.join("notes/plan.md"), "# Plan").expect("the plan was written");
-        std::fs::write(room.join("work.zip"), "not a file to show")
-            .expect("the archive was written");
-        let made = show(
-            &room,
-            r#"{"paths":["page.html","notes/plan.md","work.zip","gone.txt"]}"#,
-            true,
-        );
-        assert!(made.report.ok, "{}", made.report.output);
-        assert_eq!(made.shown.len(), 2, "{}", made.report.output);
-        assert_eq!(made.shown[0].path, "page.html");
-        assert_eq!(made.shown[0].shape, "page");
-        assert_eq!(made.shown[1].path, "notes/plan.md");
-        assert_eq!(made.shown[1].extension, "md");
-        assert!(made.report.output.contains("zip"), "{}", made.report.output);
-        assert!(made.report.output.contains("gone.txt"), "{}", made.report.output);
-        let _ = std::fs::remove_dir_all(&room);
-    }
-
-    // The working directory of the chat is the only place opened while the sandbox is on. With the
-    // sandbox off a file of the computer is shown, which is the rule the file tools work to as
-    // well.
-    #[test]
-    fn the_room_of_the_files_follows_the_state_of_the_sandbox() {
-        let room = room_of("sandbox");
-        let beside = std::env::temp_dir().join(format!(
-            "autumn-natter-display-beside-{}.md",
-            std::process::id()
-        ));
-        std::fs::write(&beside, "a file of the machine").expect("the file was written");
-        let kept = show(&room, r#"{"paths":["../outside.md"]}"#, true);
-        assert!(!kept.report.ok, "a name out of the working directory was shown with the sandbox on");
-        let whole = format!(r#"{{"paths":["{}"]}}"#, beside.display());
-        let let_in = show(&room, &whole, false);
-        assert!(let_in.report.ok, "{}", let_in.report.output);
-        assert_eq!(let_in.shown.len(), 1);
-        assert!(
-            let_in.shown[0].path.ends_with(".md"),
-            "the whole path of the file was lost: {}",
-            let_in.shown[0].path
-        );
-        let _ = std::fs::remove_dir_all(&room);
-        let _ = std::fs::remove_file(&beside);
-    }
-
     // The window requests the bytes by the name the block carries, and the same rule of the
     // space lies over the asking. A type the window does not show is refused there too.
     #[test]
@@ -466,30 +163,5 @@ mod tests {
         assert!(bytes_of(&room, "book.zip", true).is_none(), "an archive was read");
         assert!(bytes_of(&room, "../gone.me", true).is_none());
         let _ = std::fs::remove_dir_all(&room);
-    }
-
-    // The tool is informed of the two rules the model has to keep: it shows nothing the user
-    // did not request, and it asks in text before it shows.
-    #[test]
-    fn the_tool_says_when_it_may_be_called() {
-        let made = definition(true);
-        let call = made.get("function").expect("the tool is a function");
-        assert_eq!(call.get("name").and_then(|v| v.as_str()), Some(NAME));
-        let words = call
-            .get("description")
-            .and_then(|v| v.as_str())
-            .expect("the tool is described");
-        assert!(words.contains("Use only when requested"), "the tool does not wait for a request or agreement");
-        assert!(words.contains("ask in your final answer"), "the tool does not say to ask before displaying");
-        assert!(words.contains("sandbox"), "the space of the files is not stated");
-        let down = definition(false);
-        let said = down
-            .get("function")
-            .and_then(|f| f.get("description"))
-            .and_then(|v| v.as_str())
-            .expect("the tool is described");
-        assert!(said.contains("anywhere on this computer"), "the reach of the tool does not follow the sandbox");
-        assert!(said.contains("full path"), "full file paths are not allowed when unsandboxed");
-        assert!(!said.contains("While the sandbox stands"), "the sandbox is named with the sandbox off");
     }
 }

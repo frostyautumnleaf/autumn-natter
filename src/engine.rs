@@ -426,12 +426,6 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(download::partial_words(raw), "a file"),
         ),
-        // A display of the contents of files is named by its first file.
-        display::NAME => (
-            tools::live_arguments(raw),
-            String::new(),
-            named(display::partial_words(raw), "a file"),
-        ),
         // A question of the user is named by the question.
         askuser::NAME => (
             tools::live_arguments(raw),
@@ -3362,23 +3356,6 @@ impl State {
                 message.tool = text.clone();
                 message.failed = !ok;
                 message.downloads = gifts;
-            }
-        }
-        self.live_mut(chat_id).running = None;
-        self.persist_in(chat_id);
-        self.touch();
-    }
-
-    // The same, with the files one run of the display tool put in the window. The show rides on
-    // the message of the run, so the button of the block opens the same files again when the
-    // chat is opened another day.
-    fn finish_displayed_in(&mut self, chat_id: &str, id: &str, output: &str, ok: bool, displayed: Vec<display::Shown>) {
-        let text = self.with_stopped_head(output);
-        if let Some(chat) = self.chat_of_mut(chat_id) {
-            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
-                message.tool = text.clone();
-                message.failed = !ok;
-                message.displayed = displayed;
             }
         }
         self.live_mut(chat_id).running = None;
@@ -13388,7 +13365,6 @@ fn group_of(name: &str) -> Option<&'static str> {
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
         viewimage::NAME | viewimage::ONE_NAME => Some("picture"),
         download::NAME => Some("hand_out"),
-        display::NAME => Some("display"),
         askuser::NAME => Some("ask"),
         suggest::NAME => Some("suggest"),
         steps::NAME => Some("steps"),
@@ -13475,7 +13451,6 @@ fn tool_group_word(part: &str) -> String {
         "files" => String::from("File management"),
         "picture" => String::from("The look at a picture"),
         "hand_out" => String::from("Handing a file to the user"),
-        "display" => String::from("Showing the contents of a file"),
         "ask" => String::from("Asking the user"),
         "suggest" => String::from("The proposal of a next step"),
         "infographics" => String::from("Create infographics"),
@@ -13624,9 +13599,6 @@ fn offered(
         }
         if switches.hand_out {
             list.push(download::definition());
-        }
-        if switches.display {
-            list.push(display::definition(sandbox));
         }
         if switches.ask {
             list.push(askuser::definition());
@@ -13813,7 +13785,6 @@ fn run_program_tool(
         search::NAME => "Searching the web",
         viewimage::NAME | viewimage::ONE_NAME => "Looking at images",
         download::NAME => "Offering a file",
-        display::NAME => "Showing a file to the user",
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
         steps::NAME => "Writing the steps of the work",
@@ -14245,24 +14216,6 @@ fn run_program_tool(
             "The plan is released. This conversation ends here, and the plan becomes the first message of the work.",
             true,
         );
-        return;
-    }
-    // A display of the contents of files. Nothing is copied and nothing is kept in the text
-    // of the
-    // conversation: the block of the show names the files, and the button of it opens the
-    // window of the chat over them. The window reads each file again when the user opens it,
-    // under the same rule of the space as the call.
-    if call.name == display::NAME {
-        let jailed = match state.lock() {
-            Ok(guard) => guard
-                .chat()
-                .map(|one| one.meta.sandbox_enabled)
-                .unwrap_or(true),
-            Err(_) => true,
-        };
-        let made = display::show(workdir, &call.arguments, jailed);
-        let Ok(mut guard) = state.lock() else { return };
-        guard.finish_displayed_in(chat, &message_id, &made.report.output, made.report.ok, made.shown);
         return;
     }
     // The next steps the user may take with a press. Nothing is waited for: the proposal rides
@@ -17126,7 +17079,6 @@ mod tests {
         let names = [
             search::NAME,
             download::NAME,
-            display::NAME,
             askuser::NAME,
             suggest::NAME,
             viewimage::NAME,
@@ -19999,7 +19951,6 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             files: true,
             picture: true,
             hand_out: true,
-            display: true,
             ask: true,
             suggest: true,
             steps: true,

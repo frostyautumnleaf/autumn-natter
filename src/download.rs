@@ -48,7 +48,7 @@ pub fn definition() -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(String::from(
-                "Offer up to eight existing files from this chat's working directory for download. Use after completing the work when the user requested those files or agreed when asked. Blocks appear below the final answer. Missing files and files over 64 MiB are skipped and reported.",
+                "Offer files from this chat's working directory to the user as download blocks, up to eight per call. ALWAYS call this when your work leaves the user a new or changed file they could want: a file you wrote, generated or edited (code, documents, images, data, archives, reports). Do it on your own at the end of the work, without being asked and without asking first; the user must never have to request the files. Skip it only when the turn produced no new or changed file. Write your closing message first and call this last, because nothing runs after it; name every such file in one call. Blocks appear below the final answer, and a click on one opens the file in a viewer or downloads it. Missing files and files over 64 MiB are skipped and reported.",
             )),
             "parameters": {
                 "type": "object",
@@ -56,7 +56,7 @@ pub fn definition() -> Value {
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Required file paths, relative to this chat's working directory. Up to eight; use one item for one file."
+                        "description": "Required file paths, relative to this chat's working directory: every new or changed file the user may want. Up to eight; use one item for one file."
                     },
                     "path": {
                         "type": "string",
@@ -549,6 +549,18 @@ pub fn crc32(bytes: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The model is told to offer new files on its own, and never to wait for a request.
+    #[test]
+    fn the_tool_tells_the_model_to_offer_new_files_unasked() {
+        let made = definition();
+        let words = made["function"]["description"].as_str().expect("the tool is described");
+        assert!(words.contains("ALWAYS call this"), "{words}");
+        assert!(words.contains("without being asked"), "{words}");
+        assert!(words.contains("without asking first"), "{words}");
+        assert!(!words.contains("requested those files"), "the old wait for a request is still there");
+        assert!(!words.contains("agreed when asked"), "the old wait for agreement is still there");
+    }
     use std::fs;
 
     // A directory of its own for one test, so the tests of this file never are on one another's
