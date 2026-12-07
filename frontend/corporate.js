@@ -605,6 +605,9 @@ function workingEntry(messages, key, from, to, active, processing, state) {
   ];
 }
 
+// The tools whose result is a block under the answer, and not a step of the work.
+const ANSWER_END_TOOLS = new Set(['offer_files', 'offer_suggestions', 'show_steps', 'display_files']);
+
 function turnEntry(messages, key, from, to, active, processing, state) {
   if (chatting.corporate) {
     // What is running now belongs to the turn being answered and to no earlier one.
@@ -620,10 +623,15 @@ function turnEntry(messages, key, from, to, active, processing, state) {
   }
   const ending = active ? null : endPlan(messages, [{ from: 0, to: messages.length }], false)[0];
   let finalAt = -1;
+  // The calls that put a block under the answer - the files offered, the steps, the next paths, the files shown - are
+  // made after the words of the answer, as the last thing the model does. They are no work that comes after the answer,
+  // so the answer is looked for behind them.
+  const closing = [];
   if (!active) {
     for (let n = messages.length - 1; n >= 0; n--) {
       const one = messages[n];
       if (one.role !== 'Assistant' && one.role !== 'Tool') { continue; }
+      if (one.role === 'Tool' && ANSWER_END_TOOLS.has(one.tool_name)) { closing.unshift(one); continue; }
       if (one.role === 'Assistant' && one.id !== 'live' && !one.stopped
           && String(one.body || '').trim()) { finalAt = n; }
       break;
@@ -640,7 +648,9 @@ function turnEntry(messages, key, from, to, active, processing, state) {
     if (!body.slice(finalStart).trim()) { finalAt = -1; }
     else { split = { body, offsets, finalStart }; }
   }
-  const work = messages.slice(0, finalAt >= 0 ? finalAt + 1 : messages.length);
+  // The calls behind the answer stay in the block with the rest of the work, and the answer stands outside it.
+  const work = messages.slice(0, finalAt >= 0 ? finalAt + 1 : messages.length)
+    .concat(finalAt >= 0 ? closing : []);
   if (finalAt >= 0) {
     const original = messages[finalAt];
     work[finalAt] = Object.assign({}, original, {
@@ -669,9 +679,10 @@ function turnEntry(messages, key, from, to, active, processing, state) {
     ...(final ? [{ kind: 'final', key: 'final:' + final.id, message: final,
       source: messages[finalAt], index: from + finalAt, ending,
       sources: answerSources(messages) }] : []),
-    ...(finalAt >= 0 ? messages.slice(finalAt + 1).map((message, index) => ({
-      kind: 'message', message, index: from + finalAt + index + 1
-    })) : [])
+    ...(finalAt >= 0 ? messages.slice(finalAt + 1).filter(message => !closing.includes(message))
+      .map((message, index) => ({
+        kind: 'message', message, index: from + finalAt + index + 1
+      })) : [])
   ];
 }
 
