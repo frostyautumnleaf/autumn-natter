@@ -7230,9 +7230,35 @@ impl Engine {
     // so a name that steps out of that space gives nothing. The rule of the sandbox lies
     // over a download as it lies over a command. The answer is the name of the file, the type
     // of its bytes, and the bytes.
+    // Whether the sandbox is on in the open chat: the rule of the place a name is read in follows it, as it did for the call.
+    fn open_sandbox(&self) -> bool {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|guard| guard.chat().map(|one| one.meta.sandbox_enabled))
+            .unwrap_or(true)
+    }
+
+    // Why a file of an offer cannot be had, in words for the person at the button.
+    pub fn gift_why(&self, asked: &str) -> String {
+        let Some(workdir) = self.open_workdir() else {
+            return String::from("No chat is open, so there is no working directory to take the file from");
+        };
+        match editfile::place_kept(&workdir, asked, self.open_sandbox()) {
+            Err(problem) => problem,
+            Ok(place) if !place.is_file() => format!("There is no file at {} any more", place.display()),
+            Ok(place) => match std::fs::metadata(&place) {
+                Ok(meta) if meta.len() > download::GREATEST_FILE => {
+                    format!("{} is larger than the 64 MiB one block may carry", place.display())
+                }
+                _ => format!("{} could not be read", place.display()),
+            },
+        }
+    }
+
     pub fn gift(&self, asked: &str) -> Option<(String, String, Vec<u8>)> {
         let workdir = self.open_workdir()?;
-        let (name, bytes) = download::bytes_of(&workdir, asked)?;
+        let (name, bytes) = download::bytes_of_kept(&workdir, asked, self.open_sandbox())?;
         let (_, tail) = download::split_name(&name);
         Some((name, download::mime(&tail).to_string(), bytes))
     }
@@ -7260,9 +7286,10 @@ impl Engine {
     // behind.
     pub fn gift_zip(&self, asked: &[String]) -> Option<(String, Vec<u8>)> {
         let workdir = self.open_workdir()?;
+        let sandbox = self.open_sandbox();
         let mut held: Vec<(String, Vec<u8>)> = Vec::new();
         for one in asked.iter().take(download::GREATEST_FILES) {
-            if let Some((name, bytes)) = download::bytes_of(&workdir, one) {
+            if let Some((name, bytes)) = download::bytes_of_kept(&workdir, one, sandbox) {
                 // A file of a folder is in the archive under its own name, and two files of the
                 // same name would otherwise write over one another: the folder they came out of
                 // is put back on the second.

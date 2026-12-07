@@ -11153,10 +11153,18 @@ function failGift(button, words) {
 // directory of the chat is reported as missing instead of being saved empty.
 function takeGift(one, button) {
   if (inWindow) {
-    invoke('get_gift', { path: one.path }).then(function (answer) {
-      if (!answer || answer.ok === false) { failGift(button, 'Not here'); return; }
-      takeDown(answer.data, answer.name || giftWhole(one));
-    }, function () { failGift(button, 'Not here'); });
+    invoke('save_gift', { path: one.path }).then(function (answer) {
+      if (!answer || answer.ok === false) {
+        if (button) { button.title = String((answer && answer.status) || 'The file could not be taken'); }
+        failGift(button, 'Not here');
+        return;
+      }
+      if (button) { button.title = 'Saved as ' + (answer.path || answer.name || ''); }
+      failGift(button, 'Saved to Downloads');
+    }, function (problem) {
+      if (button) { button.title = String(problem); }
+      failGift(button, 'Not saved');
+    });
     return;
   }
   var whole = giftWhole(one);
@@ -11181,10 +11189,18 @@ function takeGift(one, button) {
 function takeGifts(list, button) {
   if (inWindow) {
     var paths = list.map(function (one) { return one.path; });
-    invoke('get_gift_zip', { paths: paths }).then(function (answer) {
-      if (!answer || answer.ok === false) { failGift(button, 'Not here'); return; }
-      takeDown(answer.data, answer.name || giftWhole(list[0]) + '.zip');
-    }, function () { failGift(button, 'Not here'); });
+    invoke('save_gift_zip', { paths: paths }).then(function (answer) {
+      if (!answer || answer.ok === false) {
+        if (button) { button.title = String((answer && answer.status) || 'The files could not be taken'); }
+        failGift(button, 'Not here');
+        return;
+      }
+      if (button) { button.title = 'Saved as ' + (answer.path || answer.name || ''); }
+      failGift(button, 'Saved to Downloads');
+    }, function (problem) {
+      if (button) { button.title = String(problem); }
+      failGift(button, 'Not saved');
+    });
     return;
   }
   var whole = giftWhole(list[0]) + '.zip';
@@ -12708,6 +12724,7 @@ var lookTurn = 0;
 // show.
 var LOOK_PICTURE = 'png jpg jpeg gif webp bmp ico avif';
 var LOOK_VECTOR = 'svg';
+var LOOK_VIDEO = 'mp4 webm mov m4v ogv';
 var LOOK_PAGE = 'html htm xhtml';
 var LOOK_DOCUMENT = 'pdf';
 var LOOK_MARKS = 'md markdown mdx';
@@ -12720,6 +12737,7 @@ function lookShapeOf(name) {
   if (!tail) { return ''; }
   if (oneOf(LOOK_PICTURE, tail)) { return 'picture'; }
   if (oneOf(LOOK_VECTOR, tail)) { return 'vector'; }
+  if (oneOf(LOOK_VIDEO, tail)) { return 'video'; }
   if (oneOf(LOOK_PAGE, tail)) { return 'page'; }
   if (oneOf(LOOK_DOCUMENT, tail)) { return 'document'; }
   if (oneOf(TEXT_ENDINGS, tail)) { return 'words'; }
@@ -12734,6 +12752,7 @@ function oneOf(list, tail) {
 function lookShapeWord(one) {
   if (one.shape === 'picture') { return 'Image'; }
   if (one.shape === 'vector') { return 'Drawing'; }
+  if (one.shape === 'video') { return 'Video'; }
   if (one.shape === 'page') { return 'Page'; }
   if (one.shape === 'document') { return 'Document'; }
   if (one.shape === 'words' && oneOf(LOOK_MARKS, String(one.extension || '').toLowerCase())) {
@@ -12817,6 +12836,12 @@ function drawLookFile() {
 function putLookFile(body, one, url, raw) {
   if (raw) { readLookWords(body, url, one, true); return; }
   if (one.shape === 'picture' || one.shape === 'vector') { showPicture(body, url, one.name); return; }
+  // A film is played from an address of the page's own: the bytes the program gave as data are made into one.
+  if (one.shape === 'video') {
+    var film = url.indexOf('data:') === 0 ? videoBlobUrl(url) : url;
+    if (film) { showFilm(body, film); } else { sayNothing(body); }
+    return;
+  }
   if (one.shape === 'document') { showDocumentLook(body, url, one); return; }
   if (one.shape === 'page') { showMadePage(body, url); return; }
   readLookWords(body, url, one, false);

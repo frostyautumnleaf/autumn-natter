@@ -29,6 +29,10 @@ pub const GREATEST_FILE: u64 = 8 * 1024 * 1024;
 // The types of file the window shows, as an image of a drawing of lines.
 const PICTURE_ENDINGS: &str = "png jpg jpeg gif webp bmp ico avif";
 const VECTOR_ENDINGS: &str = "svg";
+// The films a webview plays by itself.
+const VIDEO_ENDINGS: &str = "mp4 webm mov m4v ogv";
+// A film is read up to the size one block of a download may carry.
+const GREATEST_VIDEO: u64 = 64 * 1024 * 1024;
 const PAGE_ENDINGS: &str = "html htm xhtml";
 const DOCUMENT_ENDINGS: &str = "pdf";
 const WORDS_ENDINGS: &str = "txt text md markdown mdx rst adoc asciidoc org tex bib csv tsv \
@@ -51,6 +55,9 @@ pub fn shape(extension: &str) -> &'static str {
     }
     if has(VECTOR_ENDINGS, tail) {
         return "vector";
+    }
+    if has(VIDEO_ENDINGS, tail) {
+        return "video";
     }
     if has(PAGE_ENDINGS, tail) {
         return "page";
@@ -111,7 +118,8 @@ pub fn bytes_of(
         return None;
     }
     let size = std::fs::metadata(&place).map(|m| m.len()).unwrap_or(0);
-    if size > GREATEST_FILE {
+    let most = if shape(&tail) == "video" { GREATEST_VIDEO } else { GREATEST_FILE };
+    if size > most {
         return None;
     }
     let bytes = std::fs::read(&place).ok()?;
@@ -141,6 +149,9 @@ mod tests {
         assert_eq!(shape("rs"), "words");
         assert_eq!(shape("png"), "picture");
         assert_eq!(shape("svg"), "vector");
+        assert_eq!(shape("MP4"), "video");
+        assert_eq!(shape("webm"), "video");
+        assert_eq!(shape("mkv"), "");
         assert_eq!(shape("html"), "page");
         assert_eq!(shape("pdf"), "document");
         assert_eq!(shape("zip"), "");
@@ -162,6 +173,19 @@ mod tests {
         assert_eq!(made.2, b"the words".to_vec());
         assert!(bytes_of(&room, "book.zip", true).is_none(), "an archive was read");
         assert!(bytes_of(&room, "../gone.me", true).is_none());
+        let _ = std::fs::remove_dir_all(&room);
+    }
+
+    // A film is read up to the size of one block of a download, where a page of words stops at 8 MiB.
+    #[test]
+    fn a_film_is_shown_up_to_the_size_of_a_download() {
+        let room = room_of("film");
+        let film = vec![7u8; 9 * 1024 * 1024];
+        std::fs::write(room.join("clip.mp4"), &film).expect("the film was written");
+        std::fs::write(room.join("big.txt"), &film).expect("the text was written");
+        let made = bytes_of(&room, "clip.mp4", true).expect("the film");
+        assert_eq!((made.0.as_str(), made.1.as_str(), made.2.len()), ("clip.mp4", "video/mp4", film.len()));
+        assert!(bytes_of(&room, "big.txt", true).is_none(), "words above 8 MiB were read");
         let _ = std::fs::remove_dir_all(&room);
     }
 }

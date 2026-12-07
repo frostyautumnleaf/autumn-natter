@@ -478,8 +478,13 @@ pub fn partial_words(arguments: &str) -> String {
 // of the working directory, or that leads into the records of the attachments, is refused, which is
 // rule the file tools work to as well.
 fn place_of(workdir: &Path, asked: &str) -> Option<PathBuf> {
-    let held = crate::editfile::place_in(workdir, asked).ok()?;
-    Some(held)
+    place_kept_of(workdir, asked, true)
+}
+
+// The same under the rule of the chat: with the sandbox off a name of this computer is taken as it is given, which is how
+// the call that proposed the file read it.
+fn place_kept_of(workdir: &Path, asked: &str, sandbox: bool) -> Option<PathBuf> {
+    crate::editfile::place_kept(workdir, asked, sandbox).ok()
 }
 
 // The bytes of a file the user was proposed. The name is read as the tool reads it, and only
@@ -487,7 +492,12 @@ fn place_of(workdir: &Path, asked: &str) -> Option<PathBuf> {
 // and neither does a file above the size one block may carry. This is the path the button of a
 // block drops.
 pub fn bytes_of(workdir: &Path, asked: &str) -> Option<(String, Vec<u8>)> {
-    let inside = place_of(workdir, asked)?;
+    bytes_of_kept(workdir, asked, true)
+}
+
+// The same under the rule of the chat's sandbox.
+pub fn bytes_of_kept(workdir: &Path, asked: &str, sandbox: bool) -> Option<(String, Vec<u8>)> {
+    let inside = place_kept_of(workdir, asked, sandbox)?;
     if !inside.is_file() {
         return None;
     }
@@ -778,5 +788,19 @@ mod tests {
         assert_eq!(partial_words(r#"{"paths":["shared/page.js"],"note":"A page"#), "page.js");
         assert_eq!(partial_words(r#"{"paths":["a.txt"],"note":"say hi"}"#), "a.txt");
         assert_eq!(partial_words(""), "");
+    }
+
+    // With the sandbox off a file the chat named by its place on the computer is had as the call read it.
+    #[test]
+    fn a_file_outside_the_working_directory_follows_the_sandbox_of_the_chat() {
+        let base = std::env::temp_dir().join(format!("autumn-natter-gift-rule-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let work = base.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(base.join("far.txt"), "far").unwrap();
+        let far = base.join("far.txt").display().to_string();
+        assert!(bytes_of_kept(&work, &far, true).is_none());
+        assert_eq!(bytes_of_kept(&work, &far, false).map(|got| got.1), Some(b"far".to_vec()));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

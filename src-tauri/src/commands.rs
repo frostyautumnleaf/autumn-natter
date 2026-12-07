@@ -884,6 +884,39 @@ pub async fn get_gift(engine: State<'_, Engine>, path: String) -> Result<Value, 
     Ok(web::gift_value(&engine, &path))
 }
 
+// Writes a file of an offer straight into the Downloads folder of the user, under a name no file there has. The bytes are
+// not carried through the page: a webview that is given a data address to download does nothing with it on some systems.
+#[tauri::command]
+pub async fn save_gift(app: tauri::AppHandle, engine: State<'_, Engine>, path: String) -> Result<Value, String> {
+    let Some((name, _, bytes)) = engine.gift(&path) else {
+        return Ok(json!({ "ok": false, "status": engine.gift_why(&path) }));
+    };
+    Ok(save_in_downloads(&app, &name, &bytes))
+}
+
+#[tauri::command]
+pub async fn save_gift_zip(app: tauri::AppHandle, engine: State<'_, Engine>, paths: Vec<String>) -> Result<Value, String> {
+    let Some((name, bytes)) = engine.gift_zip(&paths) else {
+        let why = paths.first().map(|one| engine.gift_why(one)).unwrap_or_else(|| String::from("No file was named"));
+        return Ok(json!({ "ok": false, "status": why }));
+    };
+    Ok(save_in_downloads(&app, &name, &bytes))
+}
+
+fn save_in_downloads(app: &tauri::AppHandle, name: &str, bytes: &[u8]) -> Value {
+    let Ok(directory) = app.path().download_dir() else {
+        return json!({ "ok": false, "status": "This computer has no Downloads folder to save into" });
+    };
+    if let Err(problem) = std::fs::create_dir_all(&directory) {
+        return json!({ "ok": false, "status": format!("{}: {problem}", directory.display()) });
+    }
+    let place = unique_download_path(&directory, name);
+    match std::fs::write(&place, bytes) {
+        Ok(()) => json!({ "ok": true, "path": place.display().to_string(), "name": place.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() }),
+        Err(problem) => json!({ "ok": false, "status": format!("{}: {problem}", place.display()) }),
+    }
+}
+
 #[tauri::command]
 pub async fn get_gift_zip(engine: State<'_, Engine>, paths: Vec<String>) -> Result<Value, String> {
     Ok(web::gift_zip_value(&engine, &paths))
