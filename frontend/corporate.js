@@ -457,6 +457,28 @@ function workingDisclosure(key) {
   return node;
 }
 
+// The entries of one stretch of the chat that no message of the user cuts. A handoff summary cuts it too: the heading of
+// the summary stands on its own, outside any block, and what the model does after it - the work it goes on with, or
+// the answer to the next thing - is a block of its own, and does not flow back into the block before the summary.
+function workingStretch(items, from, to, key, state, inFlight) {
+  const plan = [];
+  let start = from;
+  const close = (end, tag) => {
+    if (end <= start) { return; }
+    const last = inFlight && end === items.length;
+    plan.push(...workingEntry(items.slice(start, end), tag, start, end, last,
+      workResultProcessing(items.slice(start, end), state, last), state));
+  };
+  for (let at = from; at < to; at++) {
+    if (items[at].role !== 'Summary') { continue; }
+    close(at, start === from ? key : 'after:' + items[start].id);
+    plan.push({ kind: 'message', message: items[at], index: at });
+    start = at + 1;
+  }
+  close(to, start === from ? key : 'after:' + (items[start] || items[to - 1]).id);
+  return plan;
+}
+
 function workingPlan(items, state) {
   const plan = [];
   let at = 0;
@@ -471,17 +493,13 @@ function workingPlan(items, state) {
       }
       const from = at;
       while (at < items.length && items[at].role !== 'You') { at++; }
-      plan.push(...workingEntry(items.slice(from, at), 'orphan:' + message.id,
-        from, at, inFlight && at === items.length,
-        workResultProcessing(items.slice(from, at), state, inFlight && at === items.length), state));
+      plan.push(...workingStretch(items, from, at, 'orphan:' + message.id, state, inFlight));
       continue;
     }
     plan.push({ kind: 'message', message, index: at++ });
     const from = at;
     while (at < items.length && items[at].role !== 'You') { at++; }
-    plan.push(...workingEntry(items.slice(from, at), 'turn:' + message.id,
-      from, at, inFlight && at === items.length,
-      workResultProcessing(items.slice(from, at), state, inFlight && at === items.length), state));
+    plan.push(...workingStretch(items, from, at, 'turn:' + message.id, state, inFlight));
   }
   return plan;
 }
