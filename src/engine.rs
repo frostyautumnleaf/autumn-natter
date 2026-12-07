@@ -15687,10 +15687,19 @@ fn ensure_linked(
     waiting.get_or_insert_with(|| LoadingMark::new(state, chat));
     stop_run(state, &mut held);
     let served = link::serve(base, token, &model.id())?;
+    // The host's user may have changed the settings since this computer last read them: read them again now that
+    // the model was loaded with the ones the host has.
+    let fresh = link::models(base, token).ok();
     let started = Server::linked(bridge.to_string(), model.id(), served.ctx_total, served.video, served.splits_tools, served.notes.clone());
     *held = Some(started);
     drop(held);
     if let Ok(mut guard) = state.lock() {
+        if let Some((models, cards)) = fresh {
+            if guard.link.is_some() {
+                guard.link_models = models;
+                guard.link_gpus = cards;
+            }
+        }
         guard.model_loaded = true;
         guard.splits_tools = served.splits_tools;
         guard.video_input = served.video;
@@ -21225,7 +21234,7 @@ class Handler(BaseHTTPRequestHandler):
         everything = json.dumps(messages)
         summary = last.startswith('Write a handoff summary')
         with open(LOG, 'a') as log:
-            log.write(json.dumps({'summary': summary,
+            log.write(json.dumps({'summary': summary, 'argv': sys.argv[1:],
                 'compacted': '[The session was compacted' in everything}) + '\n')
         full = 'FILL' in everything and '[The session was compacted' not in everything
         words = 'what was done' if summary else 'an answer'
@@ -21406,6 +21415,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         std::thread::sleep(Engine::MODEL_SCAN_EVERY * 3 + Duration::from_millis(300));
         let names: Vec<String> = client.snapshot().models.iter().map(|one| one.name.clone()).collect();
         assert_eq!(names, ["hosted"], "the local folder was read into the host's list");
+        // The host's user changes the settings after the link was made, before the model is loaded.
+        let mut changed = ModelSettings::default();
+        changed.temperature = 0.33;
+        changed.ctx_size = 3000;
+        changed.top_k = 17;
+        host.save_model_settings(hosted_id.clone(), changed);
         client.set_code(true);
         client.prompt(String::from("hello from the client"), Vec::new());
         let until = Instant::now() + Duration::from_secs(60);
@@ -21417,9 +21432,17 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             assert!(Instant::now() < until, "no answer: {} / {:?}", snap.status, snap.messages.iter().map(|m| (m.role.clone(), m.body.clone())).collect::<Vec<_>>());
             std::thread::sleep(Duration::from_millis(100));
         }
+        // After the answer, the client has read the host's settings again, with the change made while it was linked.
+        assert_eq!(client.model_settings(&hosted_id).0.top_k, 17, "the changed settings of the host were not read again");
         // The host's server was the one asked, and the chat is the client's.
         let asked = std::fs::read_to_string(room.join("asked.jsonl")).unwrap_or_default();
         assert!(!asked.trim().is_empty(), "the host's server was never asked");
+        // The host loaded the model with ITS settings of it: the context size and the sampling it has for that model.
+        let line: Value = serde_json::from_str(asked.lines().next().unwrap()).unwrap();
+        let argv: Vec<String> = line["argv"].as_array().unwrap().iter().map(|one| one.as_str().unwrap_or("").to_string()).collect();
+        let after = |flag: &str| argv.iter().position(|one| one == flag).and_then(|at| argv.get(at + 1)).cloned();
+        assert_eq!(after("-c").or_else(|| after("--ctx-size")).as_deref(), Some("3000"), "{argv:?}");
+        assert_eq!(after("--temp").as_deref(), Some("0.33"), "{argv:?}");
         assert!(client.snapshot().messages.iter().any(|one| one.role == "You" && one.body.contains("hello from the client")));
         client.link_disconnect();
         assert!(client.snapshot().link_host.is_none());
