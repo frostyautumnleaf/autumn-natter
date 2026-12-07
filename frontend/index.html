@@ -4858,6 +4858,7 @@ function draw(s) {
   cur = s;
   if (window.autumnLinkDraw) { window.autumnLinkDraw(s); }
   if (typeof linkConnectState === 'function') { linkConnectState(s); }
+  if (typeof modelLockSync === 'function') { modelLockSync(); }
   // The messages that were queued while the model was writing are kept by the program, and go
   // out when the answer each waited for is over.
   syncQueue(s);
@@ -16457,6 +16458,42 @@ function loadProgram() {
 }
 
 // Model tab: read the settings of the open model, or say there is no model.
+// The host this computer takes its models from, or nothing.
+function linkedHost() { return (cur && cur.link && cur.link.host) || ''; }
+
+// While the models are a host's, their settings are the host's too: the fields are shown, and cannot be changed
+// here, with a line that says whose they are. The lock is taken off when the link ends.
+var modelLockedFor = null;
+function modelLockSync() {
+  var host = linkedHost();
+  if (host === modelLockedFor) { return; }
+  modelLockedFor = host;
+  if (mdl) { modelLinkLock(); }
+}
+function modelLinkLock() {
+  var host = linkedHost();
+  modelLockedFor = host;
+  var form = byId('mForm');
+  var note = byId('mLinkNote');
+  if (!form) { return; }
+  if (!host) {
+    if (note) { note.parentNode.removeChild(note); }
+    Array.prototype.forEach.call(form.querySelectorAll('input, select, textarea, button'), function (one) {
+      if (one.dataset.linkLocked) { one.disabled = false; delete one.dataset.linkLocked; }
+    });
+    return;
+  }
+  if (!note) {
+    note = make('div', 'remote-connect-note');
+    note.id = 'mLinkNote';
+    form.insertBefore(note, form.firstChild);
+  }
+  note.textContent = 'These are the settings of ' + host + '. The model runs there, so they are changed on that computer.';
+  Array.prototype.forEach.call(form.querySelectorAll('input, select, textarea, button'), function (one) {
+    if (!one.disabled) { one.disabled = true; one.dataset.linkLocked = '1'; }
+  });
+}
+
 function loadModel() {
   var id = cur && cur.model && cur.model.id;
   if (!id) {
@@ -16471,6 +16508,7 @@ function loadModel() {
     invoke('get_model_settings', { id: id }).then(function (m) {
     mdl = m; mdlId = id;
     fillModelForm(m.settings || {});
+    modelLinkLock();
     // The presets come with the settings of the model, so the menu of the presets is filled
     // again whenever this tab reads the model. The box of text and the name of a preset belong
     // to the model that was here before, and are emptied with it.
@@ -17076,7 +17114,7 @@ function saveSheet() {
     // The Model tab may hold the settings of one model that were never written. This write
     // covers all of the settings, so those settings ride along inside it instead of being put
     // back as they were.
-    if (mdlId && mdlDirty) {
+    if (mdlId && mdlDirty && !linkedHost()) {
       cfg.model_settings = cfg.model_settings || {};
       cfg.model_settings[mdlId] = readModel();
     }
@@ -17086,7 +17124,7 @@ function saveSheet() {
       var kept = readProgram();
       steps.push(function () { return invoke('save_config', { config: kept }); });
     }
-    if (mdl) {
+    if (mdl && !linkedHost()) {
       var mine = readModel();
       var mineId = mdlId;
       steps.push(function () { return invoke('save_model_settings', { id: mineId, settings: mine }); });

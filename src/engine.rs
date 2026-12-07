@@ -8312,6 +8312,12 @@ impl Engine {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        // The settings of a model of a host are the host's: they are changed on that computer, and nothing of them
+        // is written here.
+        if state.link.is_some() {
+            state.set_status("These model settings belong to the host and are changed on that computer");
+            return;
+        }
         let before = state.server_stamp();
         state.cfg.model_settings.insert(id.clone(), settings);
         let moved = before != state.server_stamp();
