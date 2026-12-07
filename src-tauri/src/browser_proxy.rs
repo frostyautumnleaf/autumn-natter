@@ -63,6 +63,10 @@ fn serve(mut client: TcpStream) {
             respond(&mut client, "403 Forbidden");
             return;
         };
+        if autumn_natter_core::search::is_ad_host(&host) {
+            respond(&mut client, "403 Forbidden");
+            return;
+        }
         let Ok(mut upstream) = connect_public(&host, port) else {
             respond(&mut client, "403 Forbidden");
             return;
@@ -97,6 +101,10 @@ fn serve(mut client: TcpStream) {
         respond(&mut client, "400 Bad Request");
         return;
     };
+    if autumn_natter_core::search::is_ad_host(host) {
+        respond(&mut client, "403 Forbidden");
+        return;
+    }
     let Some(port) = url.port_or_known_default() else {
         respond(&mut client, "400 Bad Request");
         return;

@@ -1125,6 +1125,45 @@ pub fn validate_public_browser_url(address: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+// The hosts that only serve advertisements. A page loads them in frames, and the engine reports a frame that goes there as
+// a navigation, so the tab was shown as on "tpc.googlesyndication.com" and the page was read from there. They are never a
+// place to go to, and the browser proxy does not take a request to them. Nothing that a page needs to work is on the list:
+// not the captcha, the fonts, the tag manager or the analytics.
+const AD_HOSTS: &[&str] = &[
+    "googlesyndication.com",
+    "doubleclick.net",
+    "googleadservices.com",
+    "adservice.google.com",
+    "2mdn.net",
+    "adsystem.com",
+    "amazon-adsystem.com",
+    "adnxs.com",
+    "adsrvr.org",
+    "criteo.com",
+    "criteo.net",
+    "taboola.com",
+    "outbrain.com",
+    "pubmatic.com",
+    "rubiconproject.com",
+    "openx.net",
+    "casalemedia.com",
+    "moatads.com",
+    "smartadserver.com",
+    "adform.net",
+    "teads.tv",
+    "media.net",
+];
+
+/// Whether the host only serves advertisements, itself or as a subdomain of a host that does.
+pub fn is_ad_host(host: &str) -> bool {
+    let low = host.trim_end_matches('.').to_ascii_lowercase();
+    let google_ads = low.starts_with("adservice.google.");
+    google_ads
+        || AD_HOSTS
+            .iter()
+            .any(|ad| low == *ad || low.strip_suffix(ad).is_some_and(|front| front.ends_with('.')))
+}
+
 /// Parse a browser navigation without resolving DNS on the GUI thread. Actual requests still go
 /// through the checked browser proxy, which resolves the host and rejects private destinations.
 pub fn parse_public_browser_url(address: &str) -> Result<Url, String> {
@@ -1146,6 +1185,9 @@ pub fn parse_public_browser_url(address: &str) -> Result<Url, String> {
         || low.ends_with(".internal")
     {
         return Err(String::from("local network addresses are not available to web tools"));
+    }
+    if is_ad_host(&low) {
+        return Err(String::from("an advertisement address is not a page to open"));
     }
     if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {
         validate_public_url(&url)?;
@@ -1720,6 +1762,17 @@ fn clean(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_of_advertisements_is_never_a_page_of_the_browser() {
+        for ad in ["https://tpc.googlesyndication.com/safeframe/1/", "https://googleads.g.doubleclick.net/x", "https://adservice.google.de/"] {
+            assert!(parse_public_browser_url(ad).is_err(), "{ad}");
+        }
+        for page in ["https://example.org/", "https://www.google.com/recaptcha/api2/anchor", "https://www.gstatic.com/x", "https://notdoubleclick.net/"] {
+            assert!(parse_public_browser_url(page).is_ok(), "{page}");
+        }
+        assert!(is_ad_host("PAGEAD.GOOGLESYNDICATION.COM.") && !is_ad_host("googlesyndication.com.evil.org"));
+    }
 
     #[test]
     fn browser_navigation_only_accepts_public_http_addresses() {
