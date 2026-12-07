@@ -204,6 +204,18 @@ body.dark { --grid: rgba(255, 198, 148, .055); --grid-mark: rgba(255, 198, 148, 
 body.silver { --grid: rgba(255, 255, 255, .05); --grid-mark: rgba(255, 255, 255, .13); }
 body.corporate { --grid: rgba(255, 255, 255, .045); --grid-mark: rgba(255, 255, 255, .12); }
 body.neon { --grid: rgba(34, 200, 255, .055); --grid-mark: rgba(34, 200, 255, .16); }
+/*
+ * The soft gradient behind the chat, "Maple Dusk": the colour of the theme at the top, deepening
+ * towards the bottom edge where the composer is. It starts at exactly the background of the theme, so
+ * the top bar and the fade at the top of the chat meet it without a seam. The grid is drawn over it.
+ * Each theme has its own three steps: the warm themes go to peach and to a burnt brown, and the
+ * grey and the blue ones deepen in their own hue. */
+:root { --area-bg: linear-gradient(180deg, #faf2e6 0%, #f9e5d0 52%, #f2c9ad 100%); }
+body.dark { --area-bg: linear-gradient(180deg, #0a0400 0%, #170904 55%, #2d1305 100%); }
+body.silver { --area-bg: linear-gradient(180deg, #1f1f1f 0%, #262626 55%, #323232 100%); }
+body.corporate { --area-bg: linear-gradient(180deg, #080808 0%, #101010 55%, #1c1c1c 100%); }
+body.neon { --area-bg: linear-gradient(180deg, #05060f 0%, #081327 55%, #0e2540 100%); }
+body:not(.plainbg):not(.pixel) .area { background: var(--area-bg); }
 
 
 * { box-sizing: border-box; }
@@ -4128,7 +4140,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">While the cursor rests in the chat, a soft round aura about it uncovers a field of random digits in the background: rows and columns of numbers in the colour of the leaf mark, coming in and going out with no edge to them. The aura breathes in and out while the cursor stands still. This is off until you turn it on. A system that asks for little movement gets none of this.</span>
           <div class="ctl"><input id="fCursorDigits" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Grid background</span>
-          <span class="sub">The background of the chat is a faint grid of hairlines in the colour of the theme, instead of a solid colour. Now and then one line of the grid swings slowly into a wave and comes back to straight again, at a place and a time drawn at random, so no two times at a chat show the same movement. Turn this off to have the plain solid colour back. The pixel-art form of a theme has a background of its own and keeps it.</span>
+          <span class="sub">The background of the chat is a faint grid of hairlines in the colour of the theme, instead of a solid colour. Now and then one line of the grid swings slowly into a wave and comes back to straight again, at a place and a time drawn at random, so no two times at a chat show the same movement. The background also deepens softly in colour towards the bottom of the chat. Turn this off to have the plain solid colour back. The pixel-art form of a theme has a background of its own and keeps it.</span>
           <div class="ctl"><input id="fChatGrid" type="checkbox"></div></div>
 
 
@@ -7078,6 +7090,8 @@ function gridFrame(now) {
 // settings panel is followed without the page being opened afresh.
 function gridSetting(on) {
   var asked = !!on;
+  // The soft gradient of the background goes with the grid: with the setting off the chat is the plain solid colour.
+  document.body.classList.toggle('plainbg', !asked);
   if (asked !== grid.want) {
     grid.want = asked;
     if (!asked) { gridStop(true); return; }
