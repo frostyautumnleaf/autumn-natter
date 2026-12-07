@@ -491,7 +491,26 @@ pub struct Report {
     pub ok: bool,
     // The text the model reads.
     pub output: String,
+    // The pictures the tool sent back, as data URLs with their types, for the model to be shown
+    // with the result. The most of them that are kept is `GREATEST_PICTURES`.
+    pub pictures: Vec<Picture>,
 }
+
+// One picture a tool sent back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub mime: String,
+    pub data: String,
+}
+
+// The note in the text of a result for each picture that came back. The engine changes it to the other
+// when the model cannot be shown pictures.
+pub const PICTURE_SHOWN: &str = "[a picture came back and is attached to this result]";
+pub const PICTURE_HIDDEN: &str = "[a picture came back, but this model cannot see pictures, so it is not shown]";
+
+// The most pictures of one result that go to the model, and the most characters of one of them.
+pub const GREATEST_PICTURES: usize = 4;
+const GREATEST_PICTURE: usize = 12 * 1024 * 1024;
 
 // ------------------------------------------------------------------ the client
 
@@ -959,6 +978,7 @@ pub fn run(server: &Server, tool: &str, arguments: &str) -> Report {
                 "The server {} could not be reached: {}",
                 server.name, problem
             )),
+            pictures: Vec::new(),
         },
     }
 }
@@ -970,6 +990,7 @@ fn run_of(server: &Server, tool: &str, arguments: &str) -> Result<Report, String
             output: String::from(
                 "This server has nothing written in the place that starts it, so nothing ran",
             ),
+            pictures: Vec::new(),
         });
     }
     let parts = match serde_json::from_str::<Value>(arguments) {
@@ -1006,6 +1027,7 @@ pub fn report_of(result: &Value) -> Report {
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let mut text = String::new();
+    let mut pictures: Vec<Picture> = Vec::new();
     if let Some(blocks) = result.get("content").and_then(|v| v.as_array()) {
         for block in blocks {
             let kind = block
@@ -1023,10 +1045,29 @@ pub fn report_of(result: &Value) -> Report {
                     }
                 }
                 "image" | "audio" => {
-                    let note = format!(
-                        "[a {} came back and is not shown here]",
-                        if kind == "image" { "picture" } else { "sound" }
-                    );
+                    let mut note = format!("[a sound came back and is not shown here]");
+                    if kind == "image" {
+                        // A picture is kept when it is there, is not too large, and is not past the
+                        // number that go to the model; the text says so either way.
+                        let data = block.get("data").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let mime = block
+                            .get("mimeType")
+                            .or_else(|| block.get("mime_type"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("image/png")
+                            .trim();
+                        let body = data.split(";base64,").last().unwrap_or(data);
+                        if body.is_empty() || !mime.starts_with("image/") {
+                            note = String::from("[a picture came back with nothing in it]");
+                        } else if body.len() > GREATEST_PICTURE {
+                            note = String::from("[a picture came back, but it is too large to be shown]");
+                        } else if pictures.len() >= GREATEST_PICTURES {
+                            note = String::from("[another picture came back, but only the first few are shown]");
+                        } else {
+                            pictures.push(Picture { mime: mime.to_string(), data: format!("data:{mime};base64,{body}") });
+                            note = String::from(PICTURE_SHOWN);
+                        }
+                    }
                     if !text.is_empty() {
                         text.push('\n');
                     }
@@ -1077,6 +1118,7 @@ pub fn report_of(result: &Value) -> Report {
     Report {
         ok: !failed,
         output: cut(&text),
+        pictures,
     }
 }
 
@@ -1853,8 +1895,8 @@ mod tests {
         }));
         assert!(!failed.ok);
         assert!(failed.output.contains("Solaris"));
-        // An image is named and not carried: the size of the context is paid for by every word,
-        // and no image was proposed to the model.
+        // An image is kept for the model to be shown with the result, and is named in the words, which
+        // never carry its bytes.
         let picture = report_of(&json!({
             "content": [
                 {"type":"text","text":"Here is the swatch"},
@@ -1863,7 +1905,16 @@ mod tests {
         }));
         assert!(picture.ok);
         assert!(picture.output.contains("picture came back"));
+        assert!(picture.output.contains(PICTURE_SHOWN));
         assert!(!picture.output.contains("AAAA"));
+        assert_eq!(picture.pictures.len(), 1);
+        assert_eq!(picture.pictures[0].data, "data:image/png;base64,AAAA");
+        // Too many, nothing in it, or a sound: named, and not kept.
+        let many = report_of(&json!({ "content": (0..6).map(|_| json!({"type":"image","data":"AAAA","mimeType":"image/png"})).collect::<Vec<_>>() }));
+        assert_eq!(many.pictures.len(), GREATEST_PICTURES);
+        assert!(many.output.contains("only the first few"));
+        let empty = report_of(&json!({ "content": [{"type":"image","data":"","mimeType":"image/png"}] }));
+        assert!(empty.pictures.is_empty() && empty.output.contains("nothing in it"));
         // A tool that answers with a form of its own and no text is answered with that form.
         let shaped = report_of(&json!({ "structuredContent": {"title":"Dune"} }));
         assert!(shaped.output.contains("Dune"));

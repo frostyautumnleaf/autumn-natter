@@ -14780,6 +14780,7 @@ fn run_program_tool(
                 match crate::util::within(&watch, move || mcp::run(&server, &tool, &words)) {
                     Some(report) => report,
                     None => mcp::Report {
+                        pictures: Vec::new(),
                         ok: false,
                         output: String::from(if watch.stopped() {
                             "The call was stopped: you requested it to end. The server may still be at work, and what it does after this is not known."
@@ -14790,6 +14791,7 @@ fn run_program_tool(
                 }
             }
             None => mcp::Report {
+                pictures: Vec::new(),
                 ok: false,
                 output: String::from(
                     "No server of this program has that name, so nothing ran",
@@ -14797,7 +14799,30 @@ fn run_program_tool(
             },
         };
         let Ok(mut guard) = state.lock() else { return };
-        guard.finish_tool_in(chat, &message_id, &report.output, report.ok);
+        // The pictures a tool sent back ride on the result as attachments, as those of the tools of the
+        // program do, and go to the model with its text. A model that cannot be shown pictures is told so
+        // in the text, and none is kept.
+        let vision = guard.pictures_can_go_in(chat);
+        if report.pictures.is_empty() {
+            guard.finish_tool_in(chat, &message_id, &report.output, report.ok);
+        } else if !vision {
+            let output = report.output.replace(mcp::PICTURE_SHOWN, mcp::PICTURE_HIDDEN);
+            guard.finish_tool_in(chat, &message_id, &output, report.ok);
+        } else {
+            let pictures: Vec<attach::Incoming> = report
+                .pictures
+                .iter()
+                .enumerate()
+                .map(|(n, one)| attach::Incoming {
+                    name: format!("tool-picture-{}.{}", n + 1, one.mime.rsplit('/').next().unwrap_or("png").replace("jpeg", "jpg").replace("svg+xml", "svg")),
+                    mime: one.mime.clone(),
+                    data: one.data.clone(),
+                    text: String::new(),
+                })
+                .collect();
+            let made = tools::Report { ok: report.ok, output: report.output.clone() };
+            guard.finish_screenshots_tool_in(chat, &message_id, made, pictures);
+        }
         return;
     }
     // An image is read here and kept out of the text the user sees. The result of the run is
