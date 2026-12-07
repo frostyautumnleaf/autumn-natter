@@ -537,6 +537,9 @@ pub struct Config {
     // block of the command. See `crate::reason`.
     #[serde(default = "on_by_default")]
     pub chat_reason_summary: bool,
+    // The blocker of advertisements and trackers of the browser, with the filter lists of uBlock Origin. See `crate::adblock`.
+    #[serde(default = "on_by_default")]
+    pub browser_adblock: bool,
     // How a long result of a tool is truncated: `characters`, to a limit of characters that
     // shows its start, middle and end, or `tokenizer`, only when the model's tokenizer counts
     // that it does not fit.
@@ -1067,6 +1070,7 @@ impl Default for Config {
             chat_tools_in_thinking: true,
             chat_collapse_tools: true,
             chat_reason_summary: true,
+            browser_adblock: true,
             chat_truncation: truncate_by_characters(),
             chat_truncation_chars: truncation_chars(),
             chat_date_new_chat: true,
@@ -1685,6 +1689,7 @@ mod tests {
         assert!(cfg.chat_tools_in_thinking);
         assert!(cfg.chat_collapse_tools);
         assert!(cfg.chat_reason_summary);
+        assert!(cfg.browser_adblock);
         assert!(cfg.chat_date_new_chat);
         assert!(cfg.chat_highlight);
         assert!(cfg.chat_colour_text);

@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use crate::adblock;
 use crate::askuser;
 use crate::attach;
 use crate::store::Attachment;
@@ -5524,6 +5525,7 @@ impl Engine {
         // in the log even when it came to nothing. The window and the browser page both come
         // through here, so both pages are logged.
         proglog::start();
+        adblock::begin(config::paths().data, cfg.browser_adblock);
         let store = store::Store::new(config::repositories_dir(&cfg));
         // The badge is on only when the sandbox has been tried and kept what it promises, so a
         // computer with bubblewrap installed and user namespaces switched off records it
@@ -8213,6 +8215,14 @@ impl Engine {
         // was written over.
         let before = state.server_stamp();
         let mut cfg = cfg;
+        if cfg.browser_adblock != adblock::enabled() {
+            if cfg.browser_adblock {
+                let data = config::paths().data;
+                std::thread::spawn(move || adblock::begin(data, true));
+            } else {
+                adblock::set_enabled(false);
+            }
+        }
         // The chat composer turns a long paste of text into a file, and the number it does this
         // at is kept inside the two bounds here.
         cfg.pasted_text_char_limit = config::sanitize_pasted_text_limit(cfg.pasted_text_char_limit);

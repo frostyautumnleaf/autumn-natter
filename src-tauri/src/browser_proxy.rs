@@ -63,7 +63,7 @@ fn serve(mut client: TcpStream) {
             respond(&mut client, "403 Forbidden");
             return;
         };
-        if autumn_natter_core::search::is_ad_host(&host) {
+        if autumn_natter_core::adblock::blocks_host(&host) {
             respond(&mut client, "403 Forbidden");
             return;
         }
@@ -101,7 +101,7 @@ fn serve(mut client: TcpStream) {
         respond(&mut client, "400 Bad Request");
         return;
     };
-    if autumn_natter_core::search::is_ad_host(host) {
+    if autumn_natter_core::adblock::blocks_host(host) {
         respond(&mut client, "403 Forbidden");
         return;
     }

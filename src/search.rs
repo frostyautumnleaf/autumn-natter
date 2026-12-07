@@ -1186,7 +1186,7 @@ pub fn parse_public_browser_url(address: &str) -> Result<Url, String> {
     {
         return Err(String::from("local network addresses are not available to web tools"));
     }
-    if is_ad_host(&low) {
+    if is_ad_host(&low) || crate::adblock::blocks_host(&low) {
         return Err(String::from("an advertisement address is not a page to open"));
     }
     if matches!(url.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_))) {

@@ -1540,6 +1540,19 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             };
             crate::page_proxy::relay(&page, &value)
         }
+        // The blocker of advertisements: what it has done, and a fetch of its lists now.
+        "/api/adblock_status" | "adblock_status" => {
+            let mut said = crate::adblock::status();
+            said["ok"] = json!(true);
+            said
+        }
+        "/api/adblock_update" | "adblock_update" => {
+            let data = crate::config::paths().data;
+            std::thread::spawn(move || {
+                crate::adblock::update(&data, true);
+            });
+            done()
+        }
         "/api/browser_cookie" | "browser_cookie" => {
             if let Some(page) = engine.browser_page_address() {
                 crate::page_proxy::set_from_page(&page, &text_field(&value, "cookie"));

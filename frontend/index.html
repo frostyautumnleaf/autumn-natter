@@ -3992,6 +3992,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld wide"><span class="lbl">Sandbox</span>
           <span class="sub" id="fSandbox"></span></div>
 
+        <div class="sec">Browser</div>
+        <div class="fld"><span class="lbl">Block advertisements and trackers</span>
+          <span class="sub">The browser refuses requests to the hosts that the filter lists of uBlock Origin (uBlock filters, badware, EasyList and EasyPrivacy) name, and hides the page elements they name. Requests of one path of a host, and the rules that need an extension, are not covered. The lists are fetched from the uBlock Origin project when the program starts if they are missing or a week old.</span>
+          <div class="ctl"><input id="fAdblock" type="checkbox"></div></div>
+        <div class="fld"><span class="lbl">Filter lists</span>
+          <span class="sub" id="fAdblockNote">Not read yet.</span>
+          <div class="ctl"><button class="btn" id="adblockUpdate" type="button">Update now</button></div></div>
+
         <div class="sec">Network</div>
         <div class="fld"><span class="lbl">Port</span>
           <span class="sub">The port the browser page listens on.</span>
@@ -4031,7 +4039,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">A tool block shows only its header while its command runs. Clicking the header of a block opens or closes that block.</span>
           <div class="ctl"><input id="fFoldTools" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Summarise each command</span>
-          <span class="sub">The model must say in one short line what each terminal command does, and that line is the heading of the command’s block, in Corporate mode too. Its verbs follow the command: “Running” while it runs, “Ran” once it has, and “Run” if it failed. A command sent without the line is not run, and the model is asked to send it again.</span>
+          <span class="sub">The model must say in one short line what each terminal command does, and that line is the heading of the command’s block, in Corporate mode too. Its verbs follow the command: “Running” while it runs, “Ran” once it has, and “Run” if it failed. A command sent without a tag at the start of the line still runs, and the model is reminded how the line is to start.</span>
           <div class="ctl"><input id="fReasonSummary" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Colour code blocks</span>
           <span class="sub">Text in a code block is coloured by token type: comment, keyword, string, number. Turn this off to show a block in one colour.</span>
@@ -16423,6 +16431,8 @@ function loadProgram() {
     byId('fFoldThink').checked = cfg.chat_collapse_thinking !== false;
     byId('fFoldTools').checked = cfg.chat_collapse_tools !== false;
     byId('fReasonSummary').checked = cfg.chat_reason_summary !== false;
+    byId('fAdblock').checked = cfg.browser_adblock !== false;
+    showAdblock();
     byId('fTruncation').value = cfg.chat_truncation || 'characters';
     byId('fTruncationChars').value = cfg.chat_truncation_chars || 64000;
     truncationRows();
@@ -17085,6 +17095,7 @@ function readProgram() {
   cfg.chat_collapse_thinking = byId('fFoldThink').checked;
   cfg.chat_collapse_tools = byId('fFoldTools').checked;
   cfg.chat_reason_summary = byId('fReasonSummary').checked;
+  cfg.browser_adblock = byId('fAdblock').checked;
   cfg.chat_truncation = byId('fTruncation').value;
   cfg.chat_truncation_chars = Math.max(0, parseInt(byId('fTruncationChars').value, 10) || 0);
   cfg.chat_grow_thinking = byId('fGrowThink').checked;
@@ -17639,6 +17650,24 @@ byId('overlay').addEventListener('click', function (e) {
 byId('sumClose').addEventListener('click', closeSummary);
 byId('sumOverlay').addEventListener('click', function (e) {
   if (e.target === byId('sumOverlay')) { closeSummary(); }
+});
+// What the blocker of the browser has done, and a fetch of its lists on request.
+var adblockWatch = 0;
+function showAdblock() {
+  post('/api/adblock_status', {}, function (answer) {
+    if (!answer || answer.ok === false) { return; }
+    var note = String(answer.note || '');
+    if (answer.blocked) { note += ' Requests refused since the start: ' + answer.blocked + '.'; }
+    byId('fAdblockNote').textContent = note || 'No filter list is here yet.';
+    byId('adblockUpdate').disabled = !!answer.busy;
+    clearTimeout(adblockWatch);
+    if (answer.busy) { adblockWatch = setTimeout(showAdblock, 1500); }
+  });
+}
+byId('adblockUpdate').addEventListener('click', function () {
+  byId('adblockUpdate').disabled = true;
+  byId('fAdblockNote').textContent = 'Fetching the lists…';
+  post('/api/adblock_update', {}, function () { setTimeout(showAdblock, 800); });
 });
 byId('createRepo').addEventListener('click', function () {
   var name = byId('fNewRepo').value.trim();

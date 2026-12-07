@@ -171,6 +171,10 @@ Two servers come with the program as **built in** rows, added with the port thei
 Both can point at an application on **another computer** by an address. Those links have no password and are not
 encrypted, so use a trusted network or an SSH tunnel.
 
+## Ad blocking in the browser
+
+The browser reads the filter lists of [uBlock Origin](https://github.com/gorhill/uBlock) (uBlock filters, badware, EasyList and EasyPrivacy, fetched from the uBlock Origin project's mirror at start when they are missing or a week old, and kept in `adblock/` in the data folder). Its proxy refuses requests to the hosts that the lists name, and a style that hides the elements they name goes into every page. A webview cannot run the extension itself, so rules that need a path, a regular expression, a type of request, `:has-text()` or a scriptlet are left out, and none of uBlock Origin's code is in the program. It is switched off, and the lists are updated, under Browser in the Program settings.
+
 ## Remote mode
 
 `./autumn-natter --remote` runs the same engine with no window and serves one page to your network: the chats, the

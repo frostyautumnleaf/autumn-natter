@@ -294,7 +294,8 @@ pub async fn browser_window_sync(
         .map_err(|problem| format!("Could not configure the safe browser proxy: {problem}"))?;
     let download_app = app.clone();
     let download_label = label.clone();
-    let builder = WebviewBuilder::new(&label, WebviewUrl::External(target))
+    let hiding = autumn_natter_core::adblock::page_script();
+    let mut builder = WebviewBuilder::new(&label, WebviewUrl::External(target))
         .focused(false)
         .proxy_url(proxy_url)
         .on_navigation(move |target| {
@@ -384,6 +385,10 @@ pub async fn browser_window_sync(
             tauri::webview::NewWindowResponse::Deny
         })
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny);
+    // What the lists of the blocker hide goes into every page, in every frame, before it is drawn.
+    if !hiding.is_empty() {
+        builder = builder.initialization_script_for_all_frames(hiding);
+    }
     let window = app
         .get_window("main")
         .ok_or_else(|| String::from("The main application window is unavailable."))?;
