@@ -867,7 +867,8 @@ body.home .gridbg, body.home .fall { display: none; }
   text-align: left; transition: opacity 140ms, visibility 140ms;
 }
 .unode:hover .card, .unode:focus-visible .card { opacity: 1; visibility: visible; }
-.unode .cname { font-size: 12px; font-weight: 650; color: var(--ink); }
+.unode .cname { font-size: 12px; font-weight: 650; color: var(--ink);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .unode .uwhen { font-size: 11px; color: var(--faint); margin-top: 3px; }
 .unode .ufiles { font-size: 11px; color: var(--faint); margin-top: 5px; }
 .unode .cprev {
@@ -1363,7 +1364,9 @@ body.dark .work-turn { --work-text: #ffffff; }
   white-space: nowrap; padding-left: 9px; border-left: 1px solid var(--line-strong);
   color: var(--dim); font-weight: 500; line-height: 16px; }
 .work-turn-latest:empty { display: none; }
-.work-turn-body { min-width: 0; margin-left: 6px; padding: 2px 0 2px 14px;
+/* The line of the body stands under the middle of the arrow of the head: the head has 8px of room and the arrow is 13px
+   wide, so its middle is 14.5px from the edge, and the line (1px) is put there. */
+.work-turn-body { min-width: 0; margin-left: 14px; padding: 2px 0 2px 12px;
   border-left: 1px solid var(--line); }
 .work-turn-body > .turn:first-child { border-top: 0; margin-top: 0; padding-top: 0; }
 .work-turn + .turn { border-top: 0; margin-top: 0; padding-top: 0; }
@@ -1372,7 +1375,8 @@ body.dark .work-turn { --work-text: #ffffff; }
 .work-turn-body > .corp-work-run + .turn { margin-top: 12px; }
 .work > .whead { display: flex; align-items: center; gap: 7px; padding: 9px 12px;
   cursor: pointer; color: var(--work-text); font-weight: 600; }
-.work > .whead .wfold { color: var(--work-text); font-size: 10px; flex: 0 0 auto; }
+.work > .whead .wfold { color: var(--work-text); font-size: 10px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center; width: 13px; }
 .work > .whead .wmainmark { width: 13px; height: 13px; stroke: var(--dim); flex: 0 0 auto; }
 .work > .whead .wmainmark.bulb { stroke: var(--ink); }
 .brain-paper .brain { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round;
@@ -1388,7 +1392,8 @@ body.dark .work-turn { --work-text: #ffffff; }
 .work.shut > .wbody { display: none; }
 .work.shut > .whead .wfold { transform: rotate(-90deg); }
 .work .wline, .work .wbhead, .work .wfile, .work .wout { color: var(--work-text); }
-.wbody { padding: 4px 12px 4px 19px; }
+/* The line of a block stands under the middle of the arrow: 12px of room and a 13px arrow put the middle at 18.5px. */
+.wbody { padding: 4px 12px 4px 18px; }
 .wblock { border: 0; border-left: 1px solid var(--line); }
 .wblock > .wbhead { display: flex; align-items: center; gap: 8px; padding: 7px 12px;
   cursor: pointer; }
@@ -4611,10 +4616,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="markdown.js?v=2"></script>
 <script src="corporate.js?v=22"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=10"></script>
-<script src="files-panel.js?v=1"></script>
+<script src="agentic-browser.js?v=11"></script>
+<script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=1"></script>
-<script src="subchat-panel.js?v=4"></script>
+<script src="subchat-panel.js?v=6"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
 
@@ -6175,7 +6180,23 @@ var SEARCH_MARK = 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M
 var AGENTIC_MARK = 'M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1';
 var SUBCHATS_MARK = 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6';
 
-// What of that section is switched on for a state, by name: the badge of the tools says how many.
+// How many tools are switched on for a state: the lines of the program while the badge is on, and the
+// web, the subchats, and the two agents, which stand apart from that badge. The badge of the tools counts them all.
+function toolsOnCount(s) {
+  var held = (s && s.tool_switches) || {};
+  var n = 0;
+  if (s && s.code) {
+    var lines = shownToolLines(s);
+    for (var i = 0; i < lines.length; i++) { if (held[lines[i][0]] !== false) { n += 1; } }
+  }
+  if (s && s.search) { n += 1; }
+  if (held.subchats) { n += 1; }
+  if (held.browser_use) { n += 1; }
+  if (held.computer_use) { n += 1; }
+  return n;
+}
+
+// What of that section is switched on for a state, by name.
 function reachOn(s) {
   var held = (s && s.tool_switches) || {};
   var on = [];
@@ -6203,6 +6224,9 @@ var TOOL_LINES = [
    'compaction'],
   ['tasks', 'Track tasks',
    'The model may keep a list of tasks for the working directory of the chat: create a task, view every task, view one task with its content, change the name, summary or content of a task, add to its content, complete a task, and cancel or delete a task only when you request it. Each task has a UUID index, and every tool of the suite names the task by that index. The list belongs to the working directory and not to the chat, so two chats of one repository share it, and it is kept in the tasks database of the program: nothing is written into the working directory. While this line is on, the model is set to view the tasks before it ends an answer, so that no task is left open without a word about it.',
+   '', 'offer'],
+  ['title', 'Name the chat',
+   'The model gives the chat a short, one-line name that sums up what it is about. In a new chat it does this as the very first thing it does, so the side bar shows a real name instead of the first words of your message; after that it renames the chat only when the subject has clearly changed. The name is written to the chat at once and you can still rename the chat yourself at any time.',
    '', 'offer'],
   ['hand_out', 'Offer files',
    'The model may propose a file of the chat to you in a block with a button. The block only names the file: nothing is fetched, and only the working directory of the chat is opened, so a file outside it is not handed out at all. A click on the block opens the window that reads a file whole.',
@@ -6272,9 +6296,18 @@ function toolLine(part, word, tip, on) {
 // badge of the tools is not a line in its own menu, for it is the entry point to all of them
 // and answers from where it is in the row rather than from within the list of what it lets
 // through.
+// What the menu of the tools shows, as one line: the menu is made again only when this changed. A menu made again under
+// every look at the state - and the state is looked at several times a second while an answer arrives - takes the node
+// a click began on away before the click ends, and the click is not one.
+function toolMenuKey(s) {
+  return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.computer_use_available, s.computer_workspace_available,
+    s.computer_target, s.computer_cursor_shared, compactionOn(s)]);
+}
+
 function fillToolMenu(s) {
   var menu = el.codemenu;
   if (!menu) { return; }
+  menu.dataset.key = toolMenuKey(s);
   menu.innerHTML = '';
   menu.classList.add('cols');
   var held = s.tool_switches || {};
@@ -6402,10 +6435,12 @@ function drawTools(s) {
   // is proposed at all, whatever the entry point was last informed. The engine shuts the entry
   // point along with the last line, so the two remain together from here on; a chat written
   // before that is read as it is.
-  var shown = !!s.code && anyToolOn(s);
+  // The badge is on while any tool is: one of the program, or the web, the subchats or an agent.
+  var count = toolsOnCount(s);
+  var shown = count > 0;
   el.code.classList.toggle('on', shown);
   var reach = reachOn(s);
-  if (el.codetext) { el.codetext.textContent = reach.length ? 'Tools ' + reach.length : 'Tools'; }
+  if (el.codetext) { el.codetext.textContent = count ? 'Tools ' + count : 'Tools'; }
   el.code.title = (shown
       ? 'The model may reach the tools of the program in this chat.'
       : 'No tool of the program is proposed to the model in this chat.')
@@ -6414,7 +6449,7 @@ function drawTools(s) {
     + (off === lines.length
       ? ' With none of them switched on, the badge opens that menu instead.' : '')
     + (reach.length ? ' Switched on in the menu besides: ' + reach.join(', ') + '.' : '');
-  if (el.codemenu && !el.codemenu.classList.contains('hidden')) { fillToolMenu(s); }
+  if (el.codemenu && !el.codemenu.classList.contains('hidden') && el.codemenu.dataset.key !== toolMenuKey(s)) { fillToolMenu(s); }
 }
 
 function drawBadges(s) {
@@ -7829,6 +7864,13 @@ var TOOL_SHAPES = {
   // The steps of the work, shown one at a time. The block of the run reports how
   // many steps the call wrote; the block of the list itself is above the
   // other blocks an answer ends with, and only once the answer has stopped.
+  // The naming of the chat. The block names the chat by the name it was given.
+  name_chat: {
+    mark: 'M3 3.4h10M3 7h6.4M3 10.6h4M10.6 13l.4-2 3.2-3.2 1.6 1.6L12.6 12.6z',
+    head: 'Naming the chat: ', done: 'Named the chat: ', pluralDone: 'Named the chat: ',
+    word: 'parts', end: 'result',
+    empty: 'the chat', begun: 'the name being written'
+  },
   show_steps: {
     mark: 'M2.6 3.6h7.4M2.6 8h7.4M2.6 12.4h4.6M11.4 11.5l1.5 1.5 3-3.4',
     head: 'Writing the steps: ', done: 'Wrote the steps: ', pluralDone: 'Wrote the steps: ',
@@ -12247,6 +12289,37 @@ function fileWords(files) {
 }
 
 // The line in the left gutter, rebuilt when a message of the user arrived or was removed.
+// What the model answered each message of the user with, by the id of the message: the last words it wrote before
+// the next message of the user. The answer that is still arriving belongs to the last message.
+function answersTo(s) {
+  var out = {}, list = (s && s.messages) || [], at = '';
+  for (var n = 0; n < list.length; n++) {
+    var m = list[n];
+    if (m.role === 'You') { at = m.id; out[at] = ''; }
+    else if (at && m.role === 'Assistant' && String(m.body || '').trim()) { out[at] = m.body; }
+  }
+  if (at && !out[at] && s && s.live) { out[at] = s.live; }
+  return out;
+}
+
+// The words on the card of a dash: the message of the user as its title, cut to one line of the card, and under it,
+// where the message used to be written out, what the model answered, cut the same way a long message always was.
+// They are written into the cards that stand, so a card the pointer is over is not made again under it.
+function fillUserCards(track, list, s) {
+  var answers = answersTo(s);
+  var cards = track.children;
+  for (var n = 0; n < list.length && n < cards.length; n++) {
+    var node = cards[n];
+    if (!node._cname) { continue; }
+    var one = list[n];
+    var said = briefWords(one.body) || fileWords(one.attachments || []) || 'No words were written there.';
+    if (node._cname.textContent !== said) { node._cname.textContent = said; }
+    var answer = briefWords(answers[one.id]).slice(0, 400);
+    if (node._cprev.textContent !== answer) { node._cprev.textContent = answer; }
+    node._cprev.style.display = answer ? '' : 'none';
+  }
+}
+
 function drawUserLine(s) {
   var box = el.userline;
   if (!box) { return; }
@@ -12257,6 +12330,7 @@ function drawUserLine(s) {
   // The window the dashes have changes with the window of the program, so it is checked again
   // at every draw, and not only when a message arrived.
   if (userLineSignature(list) === userLineMark) {
+    fillUserCards(track, list, s);
     railFit(box, stage, USER_NODE + USER_GAP, USER_NODE);
     return;
   }
@@ -12270,16 +12344,14 @@ function drawUserLine(s) {
     node.setAttribute('aria-label', 'Your message ' + (n + 1) + ' of ' + list.length);
     var card = make('div', 'card');
     var name = make('div', 'cname');
-    name.textContent = 'Your message ' + (n + 1);
     card.appendChild(name);
     var when = make('div', 'uwhen');
     when.textContent = one.when ? 'Sent ' + one.when : 'The time is not known';
     card.appendChild(when);
     var words = make('div', 'cprev');
-    var brief = briefWords(one.body);
-    words.textContent = brief || 'No words were written there.';
-    if (!brief) { words.classList.add('none'); }
     card.appendChild(words);
+    node._cname = name;
+    node._cprev = words;
     var hung = fileWords(one.attachments || []);
     if (hung) {
       var files = make('div', 'ufiles');
@@ -12292,6 +12364,7 @@ function drawUserLine(s) {
     }(one.id));
     track.appendChild(node);
   }
+  fillUserCards(track, list, s);
   railFit(box, stage, USER_NODE + USER_GAP, USER_NODE);
   railFollow(box);
 }

@@ -457,6 +457,12 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             steps::partial_words(raw),
         ),
+        // The naming of the chat is named by the name itself.
+        crate::chat_title::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(crate::chat_title::partial_words(raw), "the chat"),
+        ),
         // A look about the web is named by the text to search for, or by the address that is
         // being read.
         search::NAME => (
@@ -3962,6 +3968,9 @@ impl State {
             crate::reason::require_in(&mut list);
         }
         let mut list = list.as_array().cloned().unwrap_or_default();
+        // A subchat has no name of its own to give: the chat that made it is named by the user's
+        // work, and the name of a subchat is its task.
+        list.retain(|one| held.is_none_or(|c| c.meta.subchat.is_none()) || crate::toolnotes::name_of(one) != crate::chat_title::NAME);
         // A subchat does not hand tasks on, and has the two tools of its own: the head it shares
         // with the main chat lists the first two, and these are added to it as a late tool is.
         if held.is_some_and(|c| c.meta.subchat.is_some()) {
@@ -4078,6 +4087,7 @@ impl State {
             let base = toolnotes::Base {
                 tools: current.to_vec(),
                 tasks: chat.meta.tools.tasks,
+                title: chat.meta.tools.title && chat.meta.subchat.is_none(),
                 media: chat.meta.tools.media,
                 subchats: chat.meta.tools.subchats,
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
@@ -4095,6 +4105,9 @@ impl State {
                 let mut texts = Vec::new();
                 if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
                     texts.push(tasks::system_prompt().to_string());
+                }
+                if !base.title && new.iter().any(|name| name == crate::chat_title::NAME) {
+                    texts.push(crate::chat_title::late_prompt().to_string());
                 }
                 if !base.media && new.iter().any(|name| media::is_tool(name)) {
                     texts.push(media::system_prompt().to_string());
@@ -4160,6 +4173,9 @@ impl State {
         let base = chat.meta.tool_base.as_ref();
         if base.map_or(chat.meta.tools.tasks, |base| base.tasks) {
             header.push(tasks::system_prompt().to_string());
+        }
+        if base.map_or(chat.meta.tools.title && chat.meta.subchat.is_none(), |base| base.title) {
+            header.push(crate::chat_title::system_prompt().to_string());
         }
         if base.map_or(chat.meta.tools.media, |base| base.media) {
             header.push(media::system_prompt().to_string());
@@ -13829,6 +13845,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         name if crate::subchat::is_tool(name) => Some("subchats"),
         name if media::is_tool(name) => Some("media"),
         name if tasks::is_tool(name) => Some("tasks"),
+        crate::chat_title::NAME => Some("title"),
         _ => None,
     }
 }
@@ -13948,6 +13965,7 @@ fn tool_group_word(part: &str) -> String {
         "suggest" => String::from("Suggest next steps"),
         "media" => String::from("Media management"),
         "tasks" => String::from("Track tasks"),
+        "title" => String::from("Name the chat"),
         // The name of the line of the menu of the tools, which is what the sentence about a tool that
         // was not let through names.
         "summarise" => String::from("Manually summarise"),
@@ -14121,6 +14139,10 @@ fn offered(
         // tasks with no way of reading it is a list nobody works through.
         if switches.tasks {
             list.extend(tasks::definitions());
+        }
+        // The naming of the chat sits beside the tasks, behind the badge and a line of its own.
+        if switches.title {
+            list.push(crate::chat_title::definition());
         }
         // The handoff summary the model may request is behind the badge like every other tool
         // of the program, and behind the line of its own. It is at all only while the settings
@@ -14434,6 +14456,7 @@ fn run_program_tool(
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
         steps::NAME => "Writing the steps of the work",
+        crate::chat_title::NAME => "Naming the chat",
         planning::INIT_NAME => "Writing the plan",
         planning::EDIT_NAME => "Changing the plan",
         planning::READ_NAME => "Reading the plan",
@@ -14934,6 +14957,18 @@ fn run_program_tool(
     // The steps of the work, shown one at a time in a block of their own. Nothing is waited
     // for: the list rides on the message of the run, and the page puts the block at the end of
     // the answer once the model has stopped writing.
+    // The name of the chat. Nothing is waited for: the name is written to the chat at once, and
+    // the side bar and the window show it. A subchat is never renamed.
+    if call.name == crate::chat_title::NAME {
+        let made = crate::chat_title::run(&call.arguments);
+        let Ok(mut guard) = state.lock() else { return };
+        let ok = made.report.ok && !guard.is_subchat(chat);
+        if let (true, Some(title)) = (ok, made.title) {
+            guard.edit_chat(chat, |one| one.meta.title = title);
+        }
+        guard.finish_tool_in(chat, &message_id, &made.report.output, made.report.ok);
+        return;
+    }
     if call.name == steps::NAME {
         let made = steps::show(&call.arguments);
         let Ok(mut guard) = state.lock() else { return };
@@ -17057,7 +17092,7 @@ mod tests {
         state.start_chat();
     }
 
-    // A fresh install has only track tasks, offer files and the step-by-step list on. What the
+    // A fresh install has only track tasks, name the chat, offer files and the step-by-step list on. What the
     // user then moves in the badges of a new chat is kept in a file, so the next chat of the
     // same run and the first chat of the next run open as the last chat was left, while each
     // chat keeps its own copy.
@@ -17071,7 +17106,7 @@ mod tests {
             engine.snapshot().tool_switches.words().into_iter().filter(|(_, on)| *on).map(|(part, _)| part).collect()
         };
         let first = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&first), ["tasks", "hand_out", "steps"], "a fresh install");
+        assert_eq!(on(&first), ["tasks", "title", "hand_out", "steps"], "a fresh install");
         assert!(first.snapshot().code_enabled, "the badge of the tools is on over them");
         assert!(!first.snapshot().search_enabled);
         first.set_tool_switch("commands", true);
@@ -17083,7 +17118,7 @@ mod tests {
         let mine = first.snapshot().tool_switches;
         assert!(mine.commands && !mine.steps && mine.browser_use);
         let second = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&second), ["commands", "tasks", "hand_out"], "the next run");
+        assert_eq!(on(&second), ["commands", "tasks", "title", "hand_out"], "the next run");
         assert!(second.snapshot().tool_switches.browser_use);
         assert!(second.snapshot().search_enabled);
         open_a_chat(&second);
@@ -17105,7 +17140,7 @@ mod tests {
         // With no file the program starts as just installed.
         let _ = std::fs::remove_file(&file);
         let fresh = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&fresh), ["tasks", "hand_out", "steps"]);
+        assert_eq!(on(&fresh), ["tasks", "title", "hand_out", "steps"]);
         let _ = std::fs::remove_file(&file);
     }
 
@@ -18039,6 +18074,54 @@ mod tests {
             "the line takes the tool out of the request"
         );
         let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // The tool that names the chat gives the chat the one line the model wrote, cleaned, and
+    // is not proposed to a subchat; a call without words leaves the name as it was.
+    #[test]
+    fn the_model_may_name_the_chat() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let workdir = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let room = state.workdir_for(state.chat().expect("a blank chat stands open"));
+            std::fs::create_dir_all(&room).unwrap();
+            room
+        };
+        let chat = engine.state.lock().unwrap().open_id();
+        let run = |id: &str, arguments: &str| {
+            run_program_tool(
+                &ToolCall {
+                    id: String::from(id),
+                    name: String::from(crate::chat_title::NAME),
+                    arguments: String::from(arguments),
+                },
+                "",
+                0,
+                &engine.state,
+                &workdir,
+                &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                &chat,
+            );
+        };
+        let title = || engine.state.lock().unwrap().chat_of(&chat).unwrap().meta.title.clone();
+        run("one", "{\"title\":\"  \\\"Plan a trip to Lisbon.\\\"  \"}");
+        assert_eq!(title(), "Plan a trip to Lisbon");
+        run("two", "{\"title\":\"   \"}");
+        assert_eq!(title(), "Plan a trip to Lisbon", "no words, no change");
+        assert_eq!(group_of(crate::chat_title::NAME), Some("title"));
+        let state = engine.state.lock().unwrap();
+        let names = |list: Vec<Value>| -> Vec<String> {
+            list.iter().filter_map(|one| one["function"]["name"].as_str().map(String::from)).collect()
+        };
+        assert!(
+            names(state.offered_now_in(&chat)).contains(&crate::chat_title::NAME.to_string()),
+            "on in a new chat"
+        );
+        assert!(state.system_head(state.chat_of(&chat).unwrap()).contains("name_chat"));
+        assert!(store::ToolSwitches::fresh().title && store::ToolSwitches::default().title);
     }
 
     // The list of the steps of the work hangs on the run that made it, and the state carries it
@@ -24355,8 +24438,10 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(own.iter().any(|name| name == crate::subchat::ASK_NAME));
         assert!(own.iter().any(|name| name == crate::subchat::COMPLETE_NAME));
         assert!(!own.iter().any(|name| crate::subchat::is_main_tool(name)));
+        assert!(main.iter().any(|name| name == crate::chat_title::NAME) || !state.chat_of(&parent).unwrap().meta.tools.title);
+        assert!(!own.iter().any(|name| name == crate::chat_title::NAME), "a subchat does not name itself");
         // The other tools are the chat's, so a subchat can search and read as the chat can.
-        for name in main.iter().filter(|name| !crate::subchat::is_tool(name)) {
+        for name in main.iter().filter(|name| !crate::subchat::is_tool(name) && *name != crate::chat_title::NAME) {
             assert!(own.contains(name), "{name} is in both lists");
         }
         // The two tools of the subchat reach the model as late tools, in a notice before its first

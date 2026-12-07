@@ -143,6 +143,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         download::NAME => ["Offering files", "Offered files", "Offering files", "Offered files"],
         suggest::NAME => ["Offering a next step", "Offered a next step", "Offering next steps", "Offered next steps"],
         steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
+        crate::chat_title::NAME => ["Naming the chat", "Named the chat", "Naming the chat", "Named the chat"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
         goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
@@ -465,7 +466,7 @@ pub fn streaming_block(
     let what = match name {
         tools::TOOL_NAME => command,
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
-        | suggest::NAME | steps::NAME | download::NAME | viewimage::NAME
+        | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
         | viewimage::ONE_NAME | askuser::NAME => target,
         _ => "",
     }

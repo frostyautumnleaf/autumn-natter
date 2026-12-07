@@ -27,6 +27,9 @@ pub struct Base {
     // Which texts about tools are in the first message of the system.
     #[serde(default)]
     pub tasks: bool,
+    // Whether the first message of the system tells the model to name the chat.
+    #[serde(default)]
+    pub title: bool,
     #[serde(default)]
     pub media: bool,
     // Whether the first message of the system says what subchats are for.

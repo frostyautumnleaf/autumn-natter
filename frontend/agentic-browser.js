@@ -39,6 +39,7 @@
     .general-sidebar-tab-close { flex: 0 0 auto; width: 20px; height: 20px; padding: 0; border: 0;
       border-radius: 5px; background: transparent; color: var(--dim); cursor: pointer; }
     .general-sidebar-tab-close:hover { background: var(--hover); color: var(--ink); }
+    .general-sidebar-tab-close[hidden] { display: none; }
     .general-sidebar-spacer { flex: 1 0 8px; }
     .gs-icon { flex: 0 0 auto; display: grid; place-items: center; width: 30px; height: 30px; border: 0;
       border-radius: 999px; background: none; color: var(--text-2); cursor: pointer; }
@@ -230,6 +231,13 @@
     closeButton.className = 'general-sidebar-tab-close';
     closeButton.textContent = '×';
     closeButton.addEventListener('click', function (event) { event.stopPropagation(); closeTab(record.id); });
+    // A tab that is not the user's to close - the New tab page, the tab of a subchat - has no button to close it. The
+    // code that replaces it, or ends it, closes it as ever.
+    if (record.closable === false) {
+      closeButton.hidden = true;
+      closeButton.tabIndex = -1;
+      wrap.classList.add('fixed');
+    }
     wrap.appendChild(button);
     wrap.appendChild(closeButton);
     if (!record.pane) {

@@ -335,6 +335,11 @@ pub struct ToolSwitches {
     // on in a fresh install (see `fresh`). See `crate::tasks`.
     #[serde(default)]
     pub tasks: bool,
+    // The model may name the chat with a short summary: first thing in a new chat, and later
+    // only when the subject has moved. The line sits beside "Track tasks" and is on everywhere,
+    // a fresh install and a chat written before the line existed alike. See `crate::chat_title`.
+    #[serde(default = "switch_on")]
+    pub title: bool,
 }
 
 // The switch of a tool that nothing has touched yet.
@@ -361,13 +366,14 @@ impl Default for ToolSwitches {
             media: false,
             summarise: true,
             tasks: false,
+            title: true,
         }
     }
 }
 
 impl ToolSwitches {
-    // The switches of a program that was just installed: only the three lines of the last
-    // section of the drop-down - track tasks, offer files and offer a step-by-step list - are on.
+    // The switches of a program that was just installed: only the lines of the last
+    // section of the drop-down - track tasks, name the chat, offer files and offer a step-by-step list - are on.
     // `Default` is something else on purpose: it is what a chat written before the switches
     // existed reads as, and that chat proposed every tool it knew.
     pub fn fresh() -> Self {
@@ -388,6 +394,7 @@ impl ToolSwitches {
             media: false,
             summarise: false,
             tasks: true,
+            title: true,
         }
     }
 
@@ -409,6 +416,7 @@ impl ToolSwitches {
             "steps" => self.steps = on,
             "media" => self.media = on,
             "tasks" => self.tasks = on,
+            "title" => self.title = on,
             "summarise" => self.summarise = on,
             _ => return false,
         }
@@ -428,6 +436,7 @@ impl ToolSwitches {
             ("summarise", self.summarise),
             // The last section of the drop-down.
             ("tasks", self.tasks),
+            ("title", self.title),
             ("hand_out", self.hand_out),
             ("steps", self.steps),
         ]
@@ -478,6 +487,7 @@ impl ToolSwitches {
             "media" => self.media,
             "summarise" => self.summarise,
             "tasks" => self.tasks,
+            "title" => self.title,
             _ => true,
         }
     }

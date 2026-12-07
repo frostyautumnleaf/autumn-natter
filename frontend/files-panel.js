@@ -184,7 +184,7 @@
     tasks.textContent = 'Background tasks';
     tasks.style.padding = '0 14px';
     page.append(box, results, said, tasks);
-    var record = sidebar.add({ label: 'New tab', icon: 'plus', fresh: true, input: input });
+    var record = sidebar.add({ label: 'New tab', icon: 'plus', fresh: true, closable: false, input: input });
     record.pane.appendChild(page);
     var at = 0;
     var turn = 0;
