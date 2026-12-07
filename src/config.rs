@@ -424,6 +424,11 @@ pub struct Config {
     // Install a newer llama.cpp when the program starts and one is out.
     #[serde(default = "on_by_default")]
     pub llama_auto_update: bool,
+    // The context size a model is given when it has no settings of its own yet: the one the user
+    // chose on the welcome screen. 0 is the size of the program (`ModelSettings::default`), and so
+    // is anything under the least a model can be given.
+    #[serde(default)]
+    pub default_ctx_size: u32,
     // Where Strata keeps what it prepares from a model. Empty means its own folder.
     #[serde(default)]
     pub strata_data_dir: String,
@@ -1028,6 +1033,7 @@ impl Default for Config {
             llama_source: String::new(),
             llama_backend: String::new(),
             llama_auto_update: true,
+            default_ctx_size: 0,
             strata_data_dir: String::new(),
             models_dir: paths().models.display().to_string(),
             embedding_model: default_embedding_model(),
@@ -1106,7 +1112,13 @@ impl Default for Config {
 impl Config {
     // Settings for one model. A missing entry gives the default settings.
     pub fn model(&self, id: &str) -> ModelSettings {
-        self.model_settings.get(id).cloned().unwrap_or_default()
+        self.model_settings.get(id).cloned().unwrap_or_else(|| {
+            let mut fresh = ModelSettings::default();
+            if self.default_ctx_size >= 256 {
+                fresh.ctx_size = self.default_ctx_size;
+            }
+            fresh
+        })
     }
 }
 
@@ -2175,5 +2187,21 @@ mod tests {
         assert!(Config::default().chat_rain_splash);
         assert!(!Config::default().chat_cursor_digits);
         assert!(Config::default().chat_grid);
+    }
+
+    // A model that was never set up gets the context size chosen at the first start; a model that
+    // has settings keeps them whatever that choice was.
+    #[test]
+    fn a_new_model_gets_the_context_size_chosen_at_the_first_start() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.model("a").ctx_size, ModelSettings::default().ctx_size);
+        cfg.default_ctx_size = 32768;
+        assert_eq!(cfg.model("a").ctx_size, 32768);
+        let mut own = ModelSettings::default();
+        own.ctx_size = 4096;
+        cfg.model_settings.insert(String::from("b"), own);
+        assert_eq!(cfg.model("b").ctx_size, 4096, "settings of its own win");
+        cfg.default_ctx_size = 100;
+        assert_eq!(cfg.model("a").ctx_size, ModelSettings::default().ctx_size, "too little is ignored");
     }
 }

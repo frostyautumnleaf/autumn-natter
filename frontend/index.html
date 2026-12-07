@@ -218,7 +218,9 @@ body.dark { --area-bg: linear-gradient(180deg, #0a0400 0%, #170904 55%, #2d1305 
 body.silver { --area-bg: linear-gradient(180deg, #1f1f1f 0%, #262626 55%, #323232 100%); }
 body.corporate { --area-bg: linear-gradient(180deg, #080808 0%, #101010 55%, #1c1c1c 100%); }
 body.neon { --area-bg: linear-gradient(180deg, #05060f 0%, #081327 55%, #0e2540 100%); }
-body:not(.plainbg):not(.pixel) .area { background: var(--area-bg); }
+/* On the window that holds the bars and the chat, not on the chat: the canvases of the grid, the leaves and
+ * the rain are under the chat and over this, and a gradient on the chat would cover them. */
+body:not(.plainbg):not(.pixel) .main { background: var(--area-bg); }
 
 
 * { box-sizing: border-box; }
@@ -4597,6 +4599,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=6"></script>
 <script src="engines-panel.js?v=4"></script>
+<script src="welcome.js?v=1"></script>
 <script>'use strict';
 
 // The window sends requests to the engine through Tauri, and not over the network. The names of
@@ -5219,8 +5222,9 @@ function fallSize() {
 }
 
 // How many leaves the place they fall over is worth.
-function fallWanted() {
-  var room = Math.round((fall.w * fall.h) / 58000);
+function fallWanted(st) {
+  st = st || fall;
+  var room = Math.round((st.w * st.h) / 58000);
   return Math.max(LEAF_LEAST, Math.min(LEAF_MOST, room));
 }
 
@@ -5229,28 +5233,33 @@ function fallWanted() {
 // an answer. The pace, the way it turns, how much it swings and which way it faces are given
 // from its size, so a leaf that means a nearer one falls faster, as it does out of entry
 // points.
-function fallSeed(above) {
+function fallSeed(above, st) {
+  st = st || fall;
   // The size of a leaf and the shade of it go together, so that the leaves which mean the
   // nearer ones are further off the background in shade as well as in breadth. The depth of a
   // screen of them is informed by the shade, and not by a leaf drawn thin.
   var off = Math.floor(Math.random() * LEAF_SIZES.length);
   var size = LEAF_SIZES[off];
   return {
-    x: Math.random() * (fall.w + 140) - 70,
-    y: above ? -40 - Math.random() * 110 : Math.random() * fall.h,
+    x: Math.random() * (st.w + 140) - 70,
+    y: above ? -40 - Math.random() * 110 : Math.random() * st.h,
     size: size,
     tone: off,
     // The same leaf of the marker, the other way up, is a leaf turned over: enough difference
     // that a screen of them is never read as one form repeated.
     turned: Math.random() < 0.5,
     lean: 0.86 + Math.random() * 0.3,
-    angle: Math.random() * Math.PI * 2,
-    spin: (Math.random() - 0.5) * 1.5,
-    down: 16 + size * 0.9 + Math.random() * 14,
+    // A leaf falls as it does on the welcome screen: straight down at its own pace, swinging from
+    // side to side about 20 pixels each way, and tilting with the swing - a quarter of a turn
+    // either side of the way it was first facing - never spinning round.
+    base: (Math.random() - 0.5) * 1.75,
+    tilt: 0.4 + Math.random() * 0.18,
+    angle: 0,
     swing: Math.random() * 6.28,
-    rate: 0.3 + Math.random() * 0.8,
-    wide: 10 + Math.random() * 24,
-    drift: 5 + Math.random() * 12,
+    rate: 0.7 + Math.random() * 0.25,
+    wide: 18 + Math.random() * 8,
+    down: 44 + Math.random() * 36,
+    drift: 0,
     seen: above ? 0 : 1
   };
 }
@@ -5267,10 +5276,10 @@ function fallAsked() {
 // One leaf: the body of the marker, its midrib and veins, and the stalk. The square of 128 the
 // marker is drawn in is put where the leaf is and turned, so the leaf comes out the form of the
 // marker at any size and at any angle, and its edges are as the canvas draws any line.
-function fallDraw(one, tone) {
+function fallDraw(one, tone, st) {
   var paths = fallPaths();
   var at = one.size / LEAF_MARK;
-  var ctx = fall.ctx;
+  var ctx = (st || fall).ctx;
   ctx.save();
   // A leaf is drawn solid. What is between a leaf and the background it is the colour of is the
   // shade of its tone, and nothing else: a leaf drawn thin is not a faint leaf, it is a leaf
@@ -5295,6 +5304,40 @@ function fallDraw(one, tone) {
   ctx.restore();
 }
 
+// One frame of the leaves of a place: fill it back up to the number it is worth while `asked`,
+// move the leaves, and draw them. The leaves of the chat and those of the welcome screen are this
+// one function, each over a place of its own. True while there is more to draw.
+function fallFrame(st, asked, dt) {
+  if (asked) {
+    var want = fallWanted(st);
+    while (st.leaves.length < want) { st.leaves.push(fallSeed(st.grown > 2, st)); }
+    st.grown += 1;
+  } else {
+    st.grown = 0;
+  }
+  st.ctx.clearRect(0, 0, st.w, st.h);
+  var kept = [];
+  for (var i = 0; i < st.leaves.length; i++) {
+    var one = st.leaves[i];
+    // A leaf arrives over a third of a second and is sent in half one, so an answer that
+    // stopped is not answered with leaves vanishing out of mid-air.
+    one.seen = asked ? Math.min(1, one.seen + dt / 0.35)
+      : Math.max(0, one.seen - dt / 0.45);
+    // A leaf that has not arrive yet is kept while an answer is being written, so it is never
+    // deleted before it was ever seen.
+    if (!asked && one.seen <= 0) { continue; }
+    one.swing += dt * one.rate;
+    one.angle = one.base + Math.sin(one.swing) * one.tilt;
+    one.x += one.drift * dt;
+    one.y += one.down * dt;
+    if (one.y > st.h + 60) { continue; }
+    fallDraw(one, fall.tones[one.tone], st);
+    kept.push(one);
+  }
+  st.leaves = kept;
+  return asked || kept.length > 0;
+}
+
 // Draw one frame. The leaves that remain are moved and drawn again; while an answer is being
 // written the screen is filled back up to the number of leaves it is worth, and when it is not,
 // nothing takes the place of a leaf that went.
@@ -5313,34 +5356,8 @@ function fallStep(now) {
   // theme move has none of them yet, so they are read here, before a leaf is drawn, and the
   // first frame of an answer is coloured as its own theme.
   if (!fall.tones) { fallTones(); }
-  if (asked) {
-    var want = fallWanted();
-    while (fall.leaves.length < want) { fall.leaves.push(fallSeed(fall.grown > 2)); }
-    fall.grown += 1;
-  } else {
-    fall.grown = 0;
-  }
-  fall.ctx.clearRect(0, 0, fall.w, fall.h);
-  var kept = [];
-  for (var i = 0; i < fall.leaves.length; i++) {
-    var one = fall.leaves[i];
-    // A leaf arrives over a third of a second and is sent in half one, so an answer that
-    // stopped is not answered with leaves vanishing out of mid-air.
-    one.seen = asked ? Math.min(1, one.seen + dt / 0.35)
-      : Math.max(0, one.seen - dt / 0.45);
-    // A leaf that has not arrive yet is kept while an answer is being written, so it is never
-    // deleted before it was ever seen.
-    if (!asked && one.seen <= 0) { continue; }
-    one.swing += dt * one.rate;
-    one.angle += dt * one.spin;
-    one.x += one.drift * dt;
-    one.y += one.down * dt;
-    if (one.y > fall.h + 60) { continue; }
-    fallDraw(one, fall.tones[one.tone]);
-    kept.push(one);
-  }
-  fall.leaves = kept;
-  if (asked || kept.length) {
+  var going = fallFrame(fall, asked, dt);
+  if (going) {
     fall.raf = requestAnimationFrame(fallStep);
   } else {
     // The last leaf has fallen past the bottom: the going stops itself, and the place the
@@ -9408,209 +9425,10 @@ function hasSavedWorkCard(items) {
 var corporateLocks = ['fFoldThink', 'fGrowThink', 'fToolsInThink', 'fFoldTools', 'fSeamless'];
 
 
-// The first-run screen. It remains when the program is started for the very first time, and it
-// asks the user how the chat is to look: the way the work is shown, the three markers over the
-// panels, the summaries, and the theme. The mockups are drawn here, so a user
-// sees what they are choosing rather than a name for it. The choice is written into the
-// settings whole when the user reports they are ready, and the screen never returns.
-var welcomeChosen = null;
-
-function welcomeMock(kind) {
-  var box = document.createElement('div');
-  if (kind === 'plain') {
-    box.innerHTML = '<svg class="wmock" viewBox="0 0 220 112" xmlns="http://www.w3.org/2000/svg">'
-      + '<rect x="10" y="10" width="150" height="16" rx="4" fill="currentColor" opacity=".22"/>'
-      + '<rect x="10" y="34" width="200" height="24" rx="5" fill="currentColor" opacity=".12"/>'
-      + '<rect x="16" y="40" width="90" height="5" rx="2" fill="currentColor" opacity=".3"/>'
-      + '<rect x="16" y="50" width="150" height="4" rx="2" fill="currentColor" opacity=".18"/>'
-      + '<rect x="10" y="64" width="200" height="18" rx="5" fill="currentColor" opacity=".12"/>'
-      + '<rect x="16" y="70" width="120" height="5" rx="2" fill="currentColor" opacity=".3"/>'
-      + '<rect x="10" y="90" width="170" height="12" rx="4" fill="currentColor" opacity=".22"/></svg>';
-    return box;
-  }
-  if (kind === 'corporate') {
-    box.innerHTML = '<svg class="wmock" viewBox="0 0 220 112" xmlns="http://www.w3.org/2000/svg">'
-      + '<rect x="94" y="10" width="116" height="14" rx="4" fill="currentColor" opacity=".22"/>'
-      + '<path d="m12 39 3 3-3 3m0 27 3 3-3 3" fill="none" stroke="currentColor" opacity=".55"/>'
-      + '<rect x="23" y="40" width="78" height="4" rx="2" fill="currentColor" opacity=".45"/>'
-      + '<rect x="10" y="55" width="154" height="4" rx="2" fill="currentColor" opacity=".3"/>'
-      + '<rect x="23" y="73" width="93" height="4" rx="2" fill="currentColor" opacity=".45"/>'
-      + '<rect x="10" y="90" width="172" height="4" rx="2" fill="currentColor" opacity=".3"/>'
-      + '<rect x="10" y="99" width="118" height="4" rx="2" fill="currentColor" opacity=".3"/></svg>';
-    return box;
-  }
-  // The five themes: the background of the page and the text upon it.
-  var grounds = { light: '#f2f0ec', dark: '#1a1a1c', silver: '#1f1f1f', corporate: '#0d0d0d', neon: '#0a0c1c' };
-  var inks = { light: '#232323', dark: '#e8e8e8', silver: '#dcdcdc', corporate: '#e6e6e6', neon: '#cfe4ff' };
-  var box2 = document.createElement('div');
-  box2.innerHTML = '<span class="wswatch" style="background:' + grounds[kind] + '">'
-    + '<svg viewBox="0 0 62 40" width="62" height="40" xmlns="http://www.w3.org/2000/svg">'
-    + '<rect x="7" y="8" width="34" height="5" rx="2" fill="' + inks[kind] + '" opacity=".8"/>'
-    + '<rect x="7" y="18" width="48" height="4" rx="2" fill="' + inks[kind] + '" opacity=".5"/>'
-    + '<rect x="7" y="26" width="26" height="4" rx="2" fill="' + inks[kind] + '" opacity=".5"/></svg></span>';
-  return box2;
-}
-
-function welcomePart(title, hint) {
-  var part = make('div', 'wpart');
-  var cap = make('div', 'wcap');
-  cap.textContent = title;
-  part.appendChild(cap);
-  if (hint) {
-    var said = make('div', 'whint');
-    said.textContent = hint;
-    part.appendChild(said);
-  }
-  return part;
-}
-
-function welcomeCard(where, words, mock, name, said) {
-  var card = make('div', 'wcard');
-  if (mock) { card.appendChild(welcomeMock(mock)); }
-  var label = make('span', 'wname');
-  label.textContent = name;
-  card.appendChild(label);
-  if (said) {
-    var told = make('span', 'wsaid');
-    told.textContent = said;
-    card.appendChild(told);
-  }
-  card.addEventListener('click', function () {
-    welcomeChosen[where] = words;
-    if (where === 'theme') { chooseTheme(words); }
-    drawWelcome();
-  });
-  return card;
-}
-
-function welcomeTick(where, name, said) {
-  var row = make('label', 'wopt');
-  var mark = document.createElement('input');
-  mark.type = 'checkbox';
-  mark.checked = !!welcomeChosen[where];
-  mark.addEventListener('change', function () {
-    welcomeChosen[where] = mark.checked;
-    if (where === 'theme_pixel') { showPixelArt(mark.checked); }
-  });
-  var word = make('span');
-  word.textContent = name + ' -- ' + said;
-  row.appendChild(mark);
-  row.appendChild(word);
-  return row;
-}
-
-function drawWelcome() {
-  var screen = byId('welcome');
-  if (!screen) { return; }
-  screen.innerHTML = '';
-  var title = make('div', 'wtitle');
-  title.textContent = 'Welcome to Autumn Natter';
-  screen.appendChild(title);
-  var word = make('div', 'wword');
-  word.textContent = 'Three choices and the chat is yours. They can all be changed later in the settings, and nothing here is written until you say you are ready.';
-  screen.appendChild(word);
-
-  var modes = welcomePart('How the work is shown',
-    'The plain way shows the model thoughts and each command, search and edit in its own block. The corporate way shows messages directly in the chat, with activity cards that fold away thinking and tool work.');
-  var modeCards = make('div', 'wcards');
-  modeCards.appendChild(welcomeCard('display', 'plain', 'plain', 'Plain', 'The thoughts and the calls, all of them, in the open.'));
-  modeCards.appendChild(welcomeCard('display', 'corporate', 'corporate', 'Corporate', 'Activity cards between the model’s chat messages.'));
-  modes.appendChild(modeCards);
-  screen.appendChild(modes);
-
-  var panels = welcomePart('The panels', 'How the thinking and the tools of the model are laid out.');
-  var panelOpts = make('div', 'wopts');
-  panelOpts.appendChild(welcomeTick('seamless', 'Seamless chat', 'no ground or line about the panels.'));
-  panelOpts.appendChild(welcomeTick('grow_thinking', 'Thinking panels grow', 'the chat moves to read a long thought.'));
-  panelOpts.appendChild(welcomeTick('tools_in_thinking', 'Tools inside the thinking panel', 'a thought and its tool read as one part.'));
-  panels.appendChild(panelOpts);
-  screen.appendChild(panels);
-
-  var long = welcomePart('A chat that runs long', 'Both of these can be changed later, and both cost the model a little of its room.');
-  var longOpts = make('div', 'wopts');
-  longOpts.appendChild(welcomeTick('summary', 'Summaries', 'the chat is summed up when its room is nearly gone.'));
-  long.appendChild(longOpts);
-  screen.appendChild(long);
-
-  var themePart = welcomePart('The theme of the pages', 'Pale, dark, the grey and white of the silver theme, the near black of the corporate one, or the lit blue-black of the neon one.');
-  var themeCards = make('div', 'wcards');
-  themeCards.appendChild(welcomeCard('theme', 'light', 'light', 'Light', ''));
-  themeCards.appendChild(welcomeCard('theme', 'dark', 'dark', 'Dark', ''));
-  themeCards.appendChild(welcomeCard('theme', 'silver', 'silver', 'Silver', ''));
-  themeCards.appendChild(welcomeCard('theme', 'corporate', 'corporate', 'Corporate', ''));
-  themeCards.appendChild(welcomeCard('theme', 'neon', 'neon', 'Neon', ''));
-  themePart.appendChild(themeCards);
-  var artOpts = make('div', 'wopts');
-  artOpts.appendChild(welcomeTick('theme_pixel', 'Pixel-art look',
-    'the theme you chose, drawn with square pixels instead of smooth edges.'));
-  themePart.appendChild(artOpts);
-  screen.appendChild(themePart);
-
-  var go = make('button', 'wgo');
-  go.textContent = 'Start using the chat';
-  go.addEventListener('click', finishWelcome);
-  screen.appendChild(go);
-}
-
-function showWelcome() {
-  var screen = byId('welcome');
-  if (screen) { return; }
-  if (!welcomeChosen) {
-    welcomeChosen = {
-      display: 'plain', seamless: false, grow_thinking: true,
-      tools_in_thinking: true, summary: true, theme: themeWord || 'light',
-      theme_pixel: false
-    };
-  }
-  var made = make('div', 'welcome');
-  made.id = 'welcome';
-  (document.body || document.documentElement).appendChild(made);
-  drawWelcome();
-}
-
-function hideWelcome() {
-  var screen = byId('welcome');
-  if (screen && screen.parentNode) { screen.parentNode.removeChild(screen); }
-}
-
-// What is chosen here is written into the settings whole, and the marker that shows the screen
-// has been removed through goes with it, so it never remains again.
-function finishWelcome() {
-  // All of the settings is written, so the choices here are put into the settings the program
-  // has now rather than remaining in place of them.
-  getConfig().then(function (was) { return postWelcome(was || {}); });
-}
-
-function postWelcome(cfg) {
-  cfg.chat_display = welcomeChosen.display;
-  cfg.chat_seamless = !!welcomeChosen.seamless;
-  cfg.chat_grow_thinking = !!welcomeChosen.grow_thinking;
-  cfg.chat_tools_in_thinking = !!welcomeChosen.tools_in_thinking;
-  cfg.chat_compaction = welcomeChosen.summary ? 'handoff' : 'off';
-  cfg.theme = welcomeChosen.theme;
-  cfg.theme_pixel = !!welcomeChosen.theme_pixel;
-  cfg.welcomed = true;
-  ask('config', { config: cfg }).then(function () {
-    hideWelcome();
-    poll();
-  });
-}
-
-function finishWelcomeUnused() {
-  var cfg = {
-    chat_display: welcomeChosen.display,
-    chat_seamless: !!welcomeChosen.seamless,
-    chat_grow_thinking: !!welcomeChosen.grow_thinking,
-    chat_tools_in_thinking: !!welcomeChosen.tools_in_thinking,
-    chat_compaction: welcomeChosen.summary ? 'handoff' : 'off',
-    theme: welcomeChosen.theme,
-    welcomed: true
-  };
-  ask('config', { config: cfg }).then(function () {
-    hideWelcome();
-    poll();
-  });
-}
+// The first-run screen is in welcome.js: nine pages, with the leaves of the chat falling behind them.
+// These two are what the rest of this page calls.
+function showWelcome() { window.autumnWelcome.show(); }
+function hideWelcome() { window.autumnWelcome.hide(); }
 
 function corporateGreyed(on) {
   for (var n = 0; n < corporateLocks.length; n++) {

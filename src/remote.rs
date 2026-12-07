@@ -306,6 +306,11 @@ fn handle(engine: &Engine, mut request: Request) {
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
+        ("GET", "/welcome.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/welcome.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/subchat-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/subchat-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
