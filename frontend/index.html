@@ -4348,6 +4348,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="mcpnote" id="mcpNote">No server stands here yet. Add one below.</div>
         <div id="mcpList"></div>
 
+        <div class="sec" id="mcpBuiltinHead">Built in</div>
+        <div class="mcpnote" id="mcpBuiltinNote">Servers of applications on this computer. Add one with the port its application listens on; it then stands in the list above, in the menu of the tools, like any other server.</div>
+        <div id="mcpBuiltin"></div>
+
         <div class="sec" id="mcpEditHead">Add a server</div>
         <div class="fld"><span class="lbl">Name</span>
           <span class="sub">The name shown in the Tools menu and in the tool blocks of the chat for this server.</span>
@@ -15676,7 +15680,82 @@ function loadMcp() {
     var list = byId('mcpList');
     list.innerHTML = '';
     for (var i = 0; i < mcpAll.length; i++) { list.appendChild(mcpRow(mcpAll[i])); }
+    mcpBuiltinRows();
   }, function () {});
+}
+
+// The servers that come with the program, which are told by the application they work with. What
+// each needs is said in the row, for the application has to be set up on its own side too, and
+// the warning is the one the user must accept before the server is added at all.
+var MCP_BUILTINS = [
+  { name: 'blender', title: 'Blender', port: 9876, path: true,
+    help: 'Needs Blender 5.1 or newer with the Blender Lab MCP add-on installed and its bridge started, and Blender kept open. The first time its tools are read, the program downloads the Blender MCP server once - a pinned copy whose checksum is checked - and makes a private Python environment for it with the mcp package; later starts use that and download nothing. Needs Python 3.10 or newer.',
+    warn: 'The Blender tools can run Python, write files and start Blender in the background on this computer, outside the sandbox of a command. The bridge of the add-on has no password, so keep it on this computer. The model providers you use receive what the tools return.' },
+  { name: 'godot', title: 'Godot 4', port: 9080, path: false,
+    help: 'Needs the Godot MCP Native plugin (AssetLib): enable it, then press Start Server in its MCP tab. It listens on every network interface, so turn on its auth token on a shared network.',
+    warn: 'The Godot tools work on the open project through the plugin: they can change scenes and scripts and run the project on this computer, outside the sandbox of a command. The model providers you use receive what the tools return.' }
+];
+
+// The rows of the servers not added yet. The head of the section goes when every one of them is added.
+function mcpBuiltinRows() {
+  var host = byId('mcpBuiltin');
+  if (!host) { return; }
+  host.innerHTML = '';
+  var left = 0;
+  MCP_BUILTINS.forEach(function (one) {
+    if (mcpAll.some(function (made) { return made.id === one.name; })) { return; }
+    left += 1;
+    var row = make('div', 'mcprow');
+    var ico = make('span', 'ico');
+    ico.appendChild(mark(MCP_ICONS[one.name === 'blender' ? 2 : 1]));
+    row.appendChild(ico);
+    var body = make('div', 'mcpbody');
+    var name = make('div', 'name');
+    name.textContent = one.title;
+    body.appendChild(name);
+    var help = make('div', 'kind');
+    help.textContent = one.help;
+    body.appendChild(help);
+    var path = null;
+    if (one.path) {
+      path = make('input', 'txt');
+      path.type = 'text';
+      path.placeholder = 'Blender program, empty for the one on the path';
+      path.spellcheck = false;
+      path.style.marginTop = '8px';
+      body.appendChild(path);
+    }
+    row.appendChild(body);
+    var acts = make('div', 'mcpacts');
+    var port = make('input', 'txt');
+    port.type = 'text';
+    port.value = String(one.port);
+    port.title = 'The port of ' + one.title;
+    port.style.width = '84px';
+    acts.appendChild(port);
+    acts.appendChild(mcpButton('Add ' + one.title + ' to the servers', 'Add', true, function () {
+      var number = parseInt(port.value, 10);
+      if (!(number >= 1 && number <= 65535)) { port.focus(); return; }
+      sideAskYes('Add ' + one.title + '?', one.warn, 'Add ' + one.title, function () {
+        post('/api/mcp', { op: 'builtin', name: one.name, port: number, path: path ? path.value : '' });
+        setTimeout(loadMcp, 400);
+      });
+    }));
+    row.appendChild(acts);
+    host.appendChild(row);
+  });
+  byId('mcpBuiltinHead').style.display = left ? '' : 'none';
+  byId('mcpBuiltinNote').style.display = left ? '' : 'none';
+}
+
+// The port of a built-in server that stands in the list, changed in a window of the program.
+function mcpBuiltinPort(one) {
+  sideAskText('Port of ' + one.name, 'The port its application listens on.', String(one.port || ''), function (text) {
+    var number = parseInt(text, 10);
+    if (!(number >= 1 && number <= 65535)) { return; }
+    post('/api/mcp', { op: 'builtin', name: one.id, port: number, path: one.path || '' });
+    setTimeout(loadMcp, 400);
+  }, 'Change port');
 }
 
 // One row of the list: the marker, the name, what the server is, what it proposed the last time
@@ -15691,12 +15770,18 @@ function mcpRow(one) {
   name.textContent = one.name || '';
   body.appendChild(name);
   var kind = make('div', 'kind');
-  kind.textContent = mcpKindWords(one.kind) + (one.slug ? '  (' + one.slug + ')' : '');
+  kind.textContent = one.builtin
+    ? 'Built in: ' + one.name + ', port ' + one.port + (one.path ? ', ' + one.path : '')
+    : mcpKindWords(one.kind) + (one.slug ? '  (' + one.slug + ')' : '');
   body.appendChild(kind);
-  var tools = one.tools || [];
+  // What the server proposed the last time it was checked is in the state of the page, and not in the
+  // list of the settings, which holds no tools.
+  var live = ((cur && cur.mcp && cur.mcp.servers) || []).filter(function (x) { return x.id === one.id; })[0] || {};
+  var tools = live.tools || one.tools || [];
+  var fault = live.fault || one.fault || '';
   var said = make('div', 'kind');
-  said.textContent = one.fault
-    ? 'Did not answer: ' + one.fault
+  said.textContent = fault
+    ? 'Did not answer: ' + fault
     : (tools.length ? tools.length + ' tools: ' + tools.slice(0, 8).join(', ') : 'Nothing to offer yet.');
   body.appendChild(said);
   row.appendChild(body);
@@ -15711,10 +15796,11 @@ function mcpRow(one) {
     }));
   acts.appendChild(mcpButton('Ask the server again which tools it has to offer', 'Check', false,
     function () {
-      post('/api/mcp', { op: 'test', id: one.id });
+      post('/api/mcp', { op: 'look', id: one.id });
       setTimeout(loadMcp, 1200);
     }));
   acts.appendChild(mcpButton('Change this server below', 'Edit', false, function () {
+    if (one.builtin) { mcpBuiltinPort(one); return; }
     showMcpEditor(one);
   }));
   acts.appendChild(mcpButton('Take this server away', 'Remove', false, function () {

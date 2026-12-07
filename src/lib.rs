@@ -20,6 +20,7 @@
 
 pub mod agentic;
 pub mod askuser;
+pub mod blender_mcp;
 pub mod chat_title;
 pub mod attach;
 pub mod command_words;

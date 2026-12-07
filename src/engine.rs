@@ -6820,6 +6820,29 @@ impl Engine {
         Ok(String::from("kept"))
     }
 
+    // Add or change one of the servers that come with the program, Blender or Godot, with the port
+    // its application listens on. The server has the name of the application for an id and for
+    // the part of the name of its tools, as the first of its kind, and it is in the menu at once.
+    // The files Blender needs are fetched the first time its tools are read.
+    pub fn mcp_builtin(&self, name: &str, port: u32, path: &str) -> Result<String, String> {
+        if !crate::blender_mcp::is_builtin(name) {
+            return Err(String::from("That is not a server that comes with the program"));
+        }
+        let kept = self.mcp_servers().into_iter().find(|server| server.id == name);
+        self.mcp_save(mcp::Server {
+            id: name.to_string(),
+            name: crate::blender_mcp::display_name(name).to_string(),
+            slug: name.to_string(),
+            builtin: name.to_string(),
+            // The marks of the list the page draws: a cube for Blender, a hexagon for Godot.
+            icon: if name == crate::blender_mcp::BLENDER { 2 } else { 1 },
+            port,
+            path: path.to_string(),
+            shown: kept.map_or(true, |old| old.shown),
+            ..Default::default()
+        })
+    }
+
     // Take a server away: out of the settings, out of every chat that has it switched on, and
     // off the computer if it was a server of the program itself.
     pub fn mcp_remove(&self, id: &str) -> Result<String, String> {
@@ -9060,7 +9083,25 @@ fn worker(
                     replace_run = true;
                 }
             }
-            Job::McpLook(id) => look_at_mcp(&state, id),
+            // The first look at the Blender server downloads its files and makes its environment, which
+            // takes minutes: it is done on a thread of its own, or the worker would not answer a
+            // message for as long.
+            Job::McpLook(id) => {
+                let cold = state.lock().is_ok_and(|guard| {
+                    guard.cfg.mcp_servers.iter().any(|one| {
+                        one.id == id && one.builtin == crate::blender_mcp::BLENDER
+                    })
+                }) && !crate::blender_mcp::ready();
+                if cold {
+                    if let Ok(mut guard) = state.lock() {
+                        guard.set_status("Setting up Blender: its server is downloaded once");
+                    }
+                    let held = state.clone();
+                    std::thread::spawn(move || look_at_mcp(&held, id));
+                } else {
+                    look_at_mcp(&state, id);
+                }
+            }
             Job::Done(chat) => {
                 busy.remove(chat.as_str());
                 if let Ok(mut guard) = state.lock() {
@@ -18053,6 +18094,28 @@ mod tests {
             "the line takes the tool out of the request"
         );
         let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // The servers that come with the program are kept under the name of their application, with
+    // the port given, in the menu at once, and kept again with a new port without a second copy.
+    // Only Godot is added here: the first look at Blender downloads its files.
+    #[test]
+    fn a_builtin_server_is_added_by_its_application_name() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        assert!(engine.mcp_builtin("unity", 1, "").is_err(), "only Blender and Godot come with the program");
+        engine.mcp_builtin("godot", 9099, "").expect("godot is added");
+        engine.mcp_builtin("godot", 9100, "").expect("godot is kept again");
+        let held: Vec<mcp::Server> = engine.mcp_servers().into_iter().filter(|one| one.builtin == "godot").collect();
+        assert_eq!(held.len(), 1, "one copy");
+        assert_eq!(held[0].id, "godot");
+        assert_eq!(held[0].slug, "godot");
+        assert_eq!(held[0].url, "http://127.0.0.1:9100/mcp");
+        assert!(held[0].shown);
+        assert_eq!(mcp::tool_name("godot", "scene_tree"), "mcp__godot__scene_tree");
+        engine.mcp_remove("godot").expect("godot goes");
+        assert!(engine.mcp_servers().iter().all(|one| one.builtin != "godot"));
     }
 
     // The tool that names the chat gives the chat the one line the model wrote, cleaned, and

@@ -127,6 +127,13 @@ pub struct Server {
     // server is added, and never moved again: renaming a server must not move the names of its
     // tools, for a chat that is already written holds those names in its conversation.
     pub slug: String,
+    // `blender` or `godot` for a server that comes with the program and is added from the
+    // built-in rows of the MCP tab; empty for every other server. See `crate::blender_mcp`.
+    pub builtin: String,
+    // The port of the application of a built-in server. Nothing is stored here for the others.
+    pub port: u32,
+    // The program of Blender, when it is not the one on the path. Only the Blender server reads it.
+    pub path: String,
 }
 
 impl Server {
@@ -141,6 +148,12 @@ impl Server {
     // What this server is: one of the three types. A word that is none of them gives the stdio
     // server, which is what a new server of this program is.
     pub fn kind(&self) -> String {
+        // A built-in server is of the type its application is spoken to with.
+        match self.builtin.as_str() {
+            crate::blender_mcp::GODOT => return String::from(KIND_HTTP),
+            crate::blender_mcp::BLENDER => return String::from(KIND_STDIO),
+            _ => {}
+        }
         match self.kind.as_str() {
             KIND_HTTP => String::from(KIND_HTTP),
             KIND_INTERNAL => String::from(KIND_INTERNAL),
@@ -151,6 +164,9 @@ impl Server {
     // The one item this type of server needs to be started at all: the line of a program, the
     // address of a server, or the text of one. Empty reports that the server is not ready yet.
     pub fn need(&self) -> &str {
+        if crate::blender_mcp::is_builtin(&self.builtin) {
+            return "built in";
+        }
         match self.kind().as_str() {
             KIND_HTTP => self.url.trim(),
             KIND_INTERNAL => self.code.trim(),
@@ -173,6 +189,19 @@ impl Server {
         let command: String = self.command.trim().chars().take(4000).collect();
         let url: String = self.url.trim().chars().take(2000).collect();
         let code: String = self.code.chars().take(GREATEST_CODE).collect();
+        let builtin = if crate::blender_mcp::is_builtin(&self.builtin) { self.builtin.clone() } else { String::new() };
+        let mut port = 0;
+        let mut path = String::new();
+        let mut url = url;
+        let mut command = command;
+        if !builtin.is_empty() {
+            // The port is one a computer has; the address of Godot is made from it, and Blender is
+            // started by the program, so there is no line of its own to keep.
+            port = if (1..=65535).contains(&self.port) { self.port } else { crate::blender_mcp::default_port(&builtin) };
+            path = self.path.trim().chars().take(500).collect();
+            command = String::new();
+            url = if builtin == crate::blender_mcp::GODOT { crate::blender_mcp::godot_address(port) } else { String::new() };
+        }
         Server {
             id: self.id.trim().chars().take(40).collect(),
             name,
@@ -183,6 +212,9 @@ impl Server {
             icon: self.icon % ICON_COUNT,
             shown: self.shown,
             slug: self.slug.trim().chars().take(GREATEST_SLUG + 8).collect(),
+            builtin,
+            port,
+            path,
         }
     }
 
@@ -193,7 +225,9 @@ impl Server {
         if self.name.trim().is_empty() {
             return Err(String::from("A server needs a name"));
         }
-        if self.kind() == KIND_HTTP {
+        if self.kind() == KIND_HTTP && !self.builtin.is_empty() {
+            address_of(&crate::blender_mcp::godot_address(self.port))?;
+        } else if self.kind() == KIND_HTTP {
             address_of(&self.url)?;
         }
         if !self.ready() {
@@ -211,6 +245,9 @@ impl Server {
     // The text the settings panel and the menu put beside the name of a tool of this server, so
     // the user knows where a tool came from.
     pub fn where_from(&self) -> String {
+        if crate::blender_mcp::is_builtin(&self.builtin) {
+            return format!("{} (built in)", self.name);
+        }
         match self.kind().as_str() {
             KIND_HTTP => format!("{} over HTTP", self.name),
             KIND_INTERNAL => format!("{} of this program", self.name),
@@ -504,6 +541,11 @@ impl Session {
                 // The runner of a server of the program itself prints as it reads; without this
                 // its lines wait in a buffer of Python and arrive too late or never.
                 command.env("PYTHONUNBUFFERED", "1");
+                if server.builtin == crate::blender_mcp::BLENDER {
+                    for (key, value) in crate::blender_mcp::blender_env(server.port, &server.path) {
+                        command.env(key, value);
+                    }
+                }
                 let mut child = command.spawn().map_err(|problem| {
                     format!(
                         "The server could not be started ({}): {}",
@@ -1169,6 +1211,12 @@ pub fn brings_its_own_server(code: &str) -> bool {
 // The line that starts a server: the program, its arguments, and the folder to start it in. A
 // server of the program itself is written first, so the text of the user is what runs.
 fn start_line(server: &Server, kind: &str) -> Result<(String, Vec<String>, Option<PathBuf>), String> {
+    // The Blender server is made on the first start, and read from the cache on every other one.
+    if server.builtin == crate::blender_mcp::BLENDER {
+        crate::blender_mcp::ensure()?;
+        let (program, args) = crate::blender_mcp::launch_line();
+        return Ok((program, args, None));
+    }
     if kind != KIND_INTERNAL {
         let mut parts = util::split_args(server.command.trim());
         if parts.is_empty() {
@@ -2174,5 +2222,82 @@ def twice(word: str) -> str:
         // and not of the program.
         let missing = run(&server, "no_such_tool", "{}");
         assert!(!missing.ok, "a tool that is not there was taken for a run");
+    }
+
+    // The Godot server that comes with the program is an HTTP server at `/mcp` of the port it was
+    // given: its tools are read from a server of that address, and nothing is written for it by
+    // hand. The server here answers the three calls of a look and nothing else.
+    #[test]
+    fn a_godot_server_is_reached_at_its_port() {
+        let listener = tiny_http::Server::http("127.0.0.1:0").expect("a port is free");
+        let port = listener.server_addr().to_ip().expect("an address").port() as u32;
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for mut request in listener.incoming_requests().take(3) {
+                let mut body = String::new();
+                let _ = std::io::Read::read_to_string(request.as_reader(), &mut body);
+                kept.lock().unwrap().push(format!("{} {}", request.url(), body.len()));
+                let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let id = asked.get("id").cloned();
+                let reply = match (id, asked.get("method").and_then(|one| one.as_str())) {
+                    (Some(id), Some("initialize")) => json!({ "jsonrpc": "2.0", "id": id, "result": {
+                        "protocolVersion": "2025-06-18", "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "godot", "version": "1" } } }),
+                    (Some(id), Some("tools/list")) => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": [
+                        { "name": "scene_tree", "description": "The tree of the open scene.",
+                          "inputSchema": { "type": "object", "properties": {} } } ] } }),
+                    _ => Value::Null,
+                };
+                let response = if reply.is_null() {
+                    tiny_http::Response::from_string("").with_status_code(202)
+                } else {
+                    tiny_http::Response::from_string(reply.to_string())
+                        .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..]).unwrap())
+                };
+                let _ = request.respond(response);
+            }
+        });
+        let server = Server {
+            id: String::from("godot"),
+            name: String::from("Godot"),
+            builtin: String::from("godot"),
+            port,
+            ..Server::default()
+        }
+        .clean();
+        assert_eq!(server.kind(), KIND_HTTP);
+        assert_eq!(server.url, format!("http://127.0.0.1:{port}/mcp"));
+        assert!(server.check().is_ok() && server.ready());
+        let tools = list(&server).expect("the tools are read");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "scene_tree");
+        assert!(seen.lock().unwrap().iter().all(|line| line.starts_with("/mcp ")), "{:?}", seen.lock().unwrap());
+    }
+
+    // A built-in server keeps only what belongs to it: a port a computer has, the address or
+    // the line made from it, and the name of the application. A name that is none of the two is
+    // dropped, and Blender has no line of its own.
+    #[test]
+    fn a_builtin_server_is_cleaned_to_its_own_shape() {
+        let blender = Server {
+            name: String::from("Blender"),
+            builtin: String::from("blender"),
+            port: 0,
+            command: String::from("rm -rf /"),
+            url: String::from("http://elsewhere/"),
+            path: String::from("  /opt/blender/blender  "),
+            ..Server::default()
+        }
+        .clean();
+        assert_eq!(blender.kind(), KIND_STDIO);
+        assert_eq!(blender.port, 9876);
+        assert!(blender.command.is_empty() && blender.url.is_empty());
+        assert_eq!(blender.path, "/opt/blender/blender");
+        assert!(blender.check().is_ok());
+        let godot = Server { name: String::from("G"), builtin: String::from("godot"), port: 70000, ..Server::default() }.clean();
+        assert_eq!(godot.port, 9080, "a port no computer has is the usual one");
+        let other = Server { name: String::from("Mine"), builtin: String::from("unity"), command: String::from("x"), ..Server::default() }.clean();
+        assert!(other.builtin.is_empty() && other.port == 0);
     }
 }
