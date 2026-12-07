@@ -3,69 +3,180 @@
 
 # Autumn Natter
 
-A chat program for models that run on your own machine. Rust and Tauri on the
-outside, llama.cpp underneath.
+**A chat program for models that run on your own computer.**
+It gives a local model a terminal, files, the web, a browser, a task list and more,
+and keeps every conversation in your own folders.
 
-The program starts `llama-server` for each answer and sends requests to it over the
-OpenAI compatible HTTP interface. The model runs on your own cards, the chats
-are kept in your own folders, and nothing of the conversation leaves the
-machine.
+[Features](#features) &middot; [Get started](#get-started) &middot; [Slash commands](#slash-commands) &middot; [Tools](#the-tools-menu) &middot; [Long chats](#long-conversations) &middot; [Engines](#engines) &middot; [MCP](#mcp-servers) &middot; [Remote mode](#remote-mode) &middot; [Build](#build)
 </div>
+
+Autumn Natter is a Rust program with a Tauri window. It starts a local inference server for the model you
+choose (llama.cpp's `llama-server`, or [Strata](#engines)) and talks to it over the OpenAI compatible HTTP
+interface. The model runs on your own cards, the chats are kept in your own data folder, and nothing of a
+conversation leaves the machine unless you give the model a tool that reaches the web.
 
 ## Features
 
-- <img src="assets/readme/chat.svg" width="20" height="20" alt="" /> **Chats kept per repository.** Every repository keeps its own list of chats on disk. Two chats can be open side by side, and the full list of a repository opens above the input box with the Alt key.
-- <img src="assets/readme/plus.svg" width="20" height="20" alt="" /> **A new chat and a context meter.** A new chat starts in the working folder of the repository with one click. A meter above the chat states what the conversation costs of the context window the model has, and changes colour before the window is full.
-- <img src="assets/readme/send.svg" width="20" height="20" alt="" /> **Pictures and files in a message.** Attachments can be dropped in, pasted, or chosen from the disk. A vision model receives a picture as part of the message rather than as encoded text. Text pasted above a set length is attached as a file instead of filling the input box. A picture that the model opens for itself is shown in the block of that run, under an indicator that shows it is visible to the model
-- <img src="assets/readme/think.svg" width="20" height="20" alt="" /> **Reasoning shown as it arrives.** Reasoning is shown in its own block. It can be folded while it is being written, opened with a click, held at a fixed height, or allowed to grow with its text. A tool the model calls while reasoning can be placed inside the reasoning block that led to it, so the reasoning and its tool call appear as one block.
-- <img src="assets/readme/terminal.svg" width="20" height="20" alt="" /> **A terminal the model can use.** One shell command per call, run in the working folder of the chat, with its output written back into the block. The block can be folded while the command runs, and a command that is stopped keeps the output it had already produced.
-- <img src="assets/readme/code.svg" width="20" height="20" alt="" /> **File tools that either apply or refuse.** A file in the working folder of the chat can be changed or created. Every change in a call is matched against the file as it was before the call, and the batch is written together or not at all.
-- <img src="assets/readme/shield.svg" width="20" height="20" alt="" /> **A sandbox for the commands.** With bubblewrap a command sees only the working folder of the chat. Other files of the machine, the home folder included, are not visible, there is no network access, and a file written by one command is not seen by the next. The file tools reach the same files whether the sandbox is on or off.
-- <img src="assets/readme/tooltip.svg" width="20" height="20" alt="" /> **Web search and page reading.** One tool searches the web and returns the text of a page as plain text , stripped of markup and truncated, so the model can answer from material it can reach.
-- <img src="assets/readme/snowflake.svg" width="20" height="20" alt="" /> **Context reclaimed without losing the conversation.** When the context window of the model runs short, the program asks the model for a handoff summary. The text before the summary is left out of what is sent back, and the summary takes its place. Everything the model wrote stays in the chat, and a line at the right holds one node for every summarisation.
-- <img src="assets/readme/chevron-down.svg" width="20" height="20" alt="" /> **Chapters, folding, and colour.** The model can mark where a new part of a long chat begins. The marks sit on a line at the left of the chat, and a click moves the reading position there. Code blocks are coloured by kind, and both the colouring and the marks can be switched off.
-- <img src="assets/readme/model.svg" width="20" height="20" alt="" /> **The settings of the model, on a page.** Context size, sampling, speculative decoding with a draft model, context checkpoints, the chat template, and extra arguments. The command line that the next answer will run is written out as the fields are changed. A switch under the extra arguments turns off the arguments the program sends of its own, so that a llama.cpp of another build, which knows none of them, is started with only the model, the address and the port, and a command line of your own.
-- <img src="assets/readme/gpu.svg" width="20" height="20" alt="" /> **Every graphics card accounted for.** The cards are read from the machine and each can be turned on or off. A budget of their video memory can be set, and the model can be split across the enabled cards.
-- <img src="assets/readme/settings.svg" width="20" height="20" alt="" /> **The same settings in the browser.** The remote mode serves the page to the local network with no window at all: the chats, the tools, and both pages of the settings. UPnP can open it beyond this machine, on a port you choose.
-- <img src="assets/readme/warning.svg" width="20" height="20" alt="" /> **Faults stated plainly.** Where a summarisation failed, where the sandbox is missing, or where the context ran out while a command was being written, the block states what happened, and the detail view states what to do next.
+- <img src="assets/readme/chat.svg" width="20" height="20" alt="" /> **Chats kept per repository.** Each repository has its own list of chats and its own working folder. A side bar lists repositories and chats, with pinning, renaming and an archive.
+- <img src="assets/readme/terminal.svg" width="20" height="20" alt="" /> **Tools a model can really use.** Terminal commands, file edits, web search, a browser, subchats, a task list, goals, a planning mode, MCP servers, and a suite for editing video and making infographics. [All of them are listed below](#the-tools-menu), and each one is a switch.
+- <img src="assets/readme/shield.svg" width="20" height="20" alt="" /> **A sandbox for commands.** With bubblewrap a command sees only the working folder of the chat: no home folder, no network. File edits are made by the program itself and reach the same files whether the sandbox is on or off.
+- <img src="assets/readme/think.svg" width="20" height="20" alt="" /> **Reasoning shown as it arrives.** In its own block, foldable, growing with its words, with the tools it led to inside it if you like. Or pick the **corporate** display, where the work folds into one activity card between the model's messages.
+- <img src="assets/readme/plus.svg" width="20" height="20" alt="" /> **Pictures, videos, documents and files in a message.** Drop, paste or choose them. Pictures and videos go to a model that can see them; text files of any kind are sent in full; PDF and RTF documents have their text read out.
+- <img src="assets/readme/snowflake.svg" width="20" height="20" alt="" /> **Long chats that do not run out.** When the context window fills, the model writes a handoff summary and the chat goes on from it. Nothing is removed from what you see.
+- <img src="assets/readme/model.svg" width="20" height="20" alt="" /> **The settings of every model, on a page.** Context size, sampling, speculative decoding, checkpoints, chat template, extra arguments, and the exact command line the next answer will run.
+- <img src="assets/readme/gpu.svg" width="20" height="20" alt="" /> **Every graphics card accounted for.** Cards are read from the machine and each can be turned on or off, with a video memory budget and a split across the enabled ones.
+- <img src="assets/readme/settings.svg" width="20" height="20" alt="" /> **A look of your own.** Five themes (light, dark, silver, corporate, neon), a pixel-art form of any of them, a soft gradient and grid behind the chat, and autumn leaves that fall while the model writes. A short welcome flow sets the common choices on first start.
+- <img src="assets/readme/code.svg" width="20" height="20" alt="" /> **The same program in a browser.** `--remote` serves the whole interface, settings included, to your network with no window at all.
+- <img src="assets/readme/warning.svg" width="20" height="20" alt="" /> **Faults stated plainly.** A failed summary, a missing sandbox, a context that ran out mid-command: the block says what happened and what to do next.
 
-## Long conversations
+## Get started
 
-A chat can continue indefinitely once space in the context window is reclaimed
-as it fills. The Compaction section of the settings decides how.
+You need Rust 1.88 or newer (the build script installs it inside the checkout if it is missing), the web view of
+your system, and a model file. Then:
 
-- `Nothing` leaves the chat alone until the context window is full.
-- `Handoff summary`, the default, asks the model between two answers for a
-  summary of the conversation. It is triggered either at a share of the context
-  window, 85 per cent by default, or when the space left falls below a number
-  of tokens, 10240 by default.
-- The first message you sent is never dropped, so the server keeps the cached prompt for that message and for the files attached to it.
-- The request for a summary is limited on purpose. It is given only the space
-  left in the window, between 512 and 4096 tokens. Images are converted to text and dropped, and no tool is offered, because a model that answers a
-  conversation full of tool calls with a tool call of its own makes the server
-  fail where the summary should have been written.
-- A summary that never arrived leaves its marker empty, and the detail view of that marker offers `Write the summary again`. Nothing of the conversation is thrown
-  away, and no message is sent over a conversation that no longer fits.
-- The limit is watched while the model is writing, and not only between two
-  answers. A model with a tool call larger than the space it has does not stop
-  by itself, so the stream is cut at the point where the conversation reached
-  the limit. What was written stays in the chat, the call is recorded after the
-  summarisation with a `cancelled` mark, and its text is sent back as the text of a turn rather than as a tool call. Three cut-offs in one answer means the text no longer fits any context window, and the user is informed.
+    git clone https://github.com/frostyautumnleaf/autumn-natter
+    cd autumn-natter
+    ./run.sh --with-llama
 
-The rule lives in `compaction_wanted` in `src/config.rs`, the work in
-`run_handoff`, `maybe_compact`, and `make_room` in `src/engine.rs`, and the
-nodes and the marks in the desktop page and the browser page.
-
-## Running the program
+`--with-llama` also builds llama.cpp in the checkout so you can chat at once. Without it the program can
+install a ready-made llama.cpp build for your computer from its settings (see [Engines](#engines)). Put your
+model files (GGUF) in the models folder, pick one in the top bar, and write a message. On the first start the
+welcome flow asks where things live, how much context to give models, what the model may do, how the work is
+shown, how long chats are summed up, the theme, and whether to share the chat on your network. Every answer
+is a setting you can change later.
 
 | Command | What it does |
 | :-- | :-- |
 | `./autumn-natter` | the window on this machine |
-| `./autumn-natter --remote` | no window, a page for the local network, settings included |
+| `./autumn-natter --remote` | no window, a page for your network, settings included |
+| `./autumn-natter --remote --port 9000` | the same on another port (8723 by default) |
+| `./autumn-natter --data-dir <folder>` | keep chats and settings in another folder |
+| `./autumn-natter --version`, `--help` | the version, and every argument |
 | `cargo test -p autumn-natter-core` | the rules of the chats, with no display needed |
 
-Run `--help` for the arguments of the program, and `./run.sh --help` for the
-flags of the build.
+## Slash commands
+
+Written at the start of a message in the chat composer.
+
+| Command | What it does |
+| :-- | :-- |
+| `/plan` | Planning mode. The chat becomes a drawing board: the model writes a plan of the whole piece of work into the plan of the chat, asks you questions through a questionnaire, and changes the plan as you answer. When you release it, the plan becomes the first message of a fresh chat. |
+| `/goal <text>` | A goal that belongs to the chat. The model sets acceptance criteria first, keeps working, and ends only by verifying completion or pausing. |
+| `/summarise` | Write a handoff summary now, and go on from it. |
+| `/evaluation <seed>` | Make the chat a deterministic evaluation chat: the model is loaded for it alone with temperature 0 and that seed, one answer at a time and no reuse of earlier work, so the same messages are answered the same way. `/evaluation off` turns it off. |
+
+## The Tools menu
+
+The **Tools** badge under the chat composer opens a menu with one switch per tool, in three sections. The
+choices you make there are what the next new chat starts with.
+
+| Tool | What the model can do |
+| :-- | :-- |
+| **Terminal commands** | Run one shell command per call in the working folder, with the output written back into the block. A stopped command keeps the output it had produced. |
+| **File management** | Change or create files. Every change in a call is matched against the file as it was before, and the batch is written together or not at all. |
+| **View images** | Look at an image in the working folder or on the web. |
+| **Ask questions** | Stop and ask you a question, with up to five answers to choose from. |
+| **Suggest next steps** | End an answer with up to three buttons, each one a next step. |
+| **Media management** | Probe, cut, join and caption video; layer text, tables, charts and shapes into infographics and animations; render MP4, WebM, MOV, GIF or PNG. Needs `ffmpeg` for some jobs. |
+| **Manually summarise** | Put the conversation into a handoff summary on its own word. |
+| **Track tasks** | Keep a task list per working folder that outlives the chat, and check it before ending an answer. |
+| **Name the chat** | Give the chat a short one-line name, first thing in a new chat. |
+| **Offer files** | Offer files it made as download blocks under the answer. |
+| **Offer step-by-step list** | Show the steps of the work in a block, one at a time. |
+| **Search** | Search the web and read a page as plain text. |
+| **Subchats** | Hand a long reading job, such as a web search, to a helper chat that opens in the side bar, so what it reads stays out of this chat's context. |
+| **Agentic: Browser use** | Open public pages, read text and links, click, type and scroll, and manage tabs, shown in a browser panel in the side bar. |
+| **Agentic: Computer use** | With a vision model, see screenshots and control the mouse and keyboard. See below. |
+| **MCP servers** | The servers of [MCP](#mcp-servers) you added, each with its own switch. |
+
+A fresh install starts with Track tasks, Name the chat, Offer files and Offer step-by-step list on, and every
+tool that touches your computer off.
+
+### Computer use
+
+Enable it in the Agentic section with a vision-enabled model. On Linux you also choose a target for the chat:
+
+- **Real desktop** controls your open apps. X11 uses a separate Agent pointer. On Wayland, approve the desktop portal and share the monitors you want to use. Pointer actions move the system cursor.
+- **Private workspace** starts a separate Wayland display with an orange Agent pointer. Ask the model to launch a native Wayland app by executable name. Single-instance apps may need a separate profile. Switch targets to return to your desktop, or turn off Computer use to close the private workspace.
+
+`build.sh` installs the two packages Private workspace needs, `sway` and `grim`, on Debian/Ubuntu, Fedora and Arch
+when run in a Wayland session (it may use `sudo`). For builds from X11, a headless shell, offline builds or a
+plain `cargo build`, install them yourself if you want that target.
+
+## Long conversations
+
+A chat can continue indefinitely once space in the context window is reclaimed as it fills. The **Compaction**
+setting decides how.
+
+- `Off` leaves the chat alone until the context window is full.
+- `Handoff summary`, the default, asks the model between two answers for a summary of the conversation. It starts either at a share of the context window (85 per cent by default) or when the space left falls below a number of tokens (10240 by default). Both are in the settings, and the welcome flow asks which you prefer.
+- The first message you sent is never dropped, so the server keeps the cached prompt for it and for its files.
+- The request for a summary is limited on purpose. It is given only the space left in the window, between 512 and 4096 tokens, images become text, and no tool is offered, because a model that answers a conversation full of tool calls with a tool call of its own makes the server fail where the summary should have been written.
+- A summary that never arrived leaves its marker empty, and the marker offers `Write the summary again`. Nothing of the conversation is thrown away.
+- The limit is watched while the model is writing, not only between answers. A model with a tool call larger than the space it has is cut at the point where the conversation reached the limit. What was written stays in the chat, the call is recorded after the summarisation with a `cancelled` mark, and its text is sent back as text. Three cut-offs in one answer means the text no longer fits any context window, and you are told.
+
+A line at the right of the chat holds one node for every summarisation, and a line at the left holds one for every
+message of yours, with a card that shows your message and the model's answer.
+
+The rule lives in `compaction_wanted` in `src/config.rs`, and the work in `run_handoff`, `maybe_compact` and
+`make_room` in `src/engine.rs`.
+
+## Engines
+
+Under **Program** in the settings, choose which llama.cpp is run:
+
+- **Newest, installed by Autumn Natter.** The newest build for this computer is downloaded from the llama.cpp releases, checked against its SHA-256, and kept under `engines` in the data folder. It can update itself when the program starts, and the build before it can be gone back to. A computer with no `llama-server` of its own starts with this.
+- **My own build.** A folder that holds `llama-server`, or a llama.cpp checkout that was built.
+
+The context size, sampling and everything else is kept **per model** in the Model tab. A model with no settings of
+its own yet gets the context size you chose on the welcome screen.
+
+[Strata-Laminated](https://github.com/frostyautumnleaf/Strata-Laminated) can be installed from the same place and
+chosen for a model under **Engine** in the Model tab. It is compiled on this computer in the background (Linux
+x86_64 with an NVIDIA or AMD card; git, a C++ compiler, Python 3.10 or newer and, for NVIDIA, the CUDA toolkit
+are needed). It runs only the model families it was made for, and it takes video as video, with temporal frames,
+as llama.cpp does.
+
+The settings of a model are told to Strata in its own words: `-c` becomes `--context`, the KV cache type `--kv`,
+the batch size `--set prefill=`, the checkpoints and cache ram `--set prompt-cache=` and
+`--set conversation-cache-mib=`, the video memory budget `--set vram-reserve-mib=`, and the sampling goes with
+every request. Settings with nothing like them on Strata's side are left out, and the Model tab underlines every
+extra argument and says what Strata is told for it. Arguments written for llama.cpp are translated, for example
+`-lzm on` to `--ple-io direct` and `-t` to `--pool-workers`; options of `strata launch` pass as they are.
+
+Qwen4-35B-A3B has a shape of its own, so the installation also compiles Strata's `q4_lite` engine for it (NVIDIA
+only, a further 10 to 20 minutes). The first start makes a small pack of the index and tokenizer under the Strata
+model data folder. With drafting set to MTP, the draft layer is made from the `mtp-….gguf` file beside the model,
+the file named in **Draft model file**, or `-mtp` in the extra arguments.
+
+Strata is installed without a model and without any benchmark or tuning, and a start of it that would fetch a
+file goes on without that file instead. The program never downloads a chat model for you: you point it at your
+own files.
+
+## MCP servers
+
+Under the **MCP** tab of the settings you add servers of the Model Context Protocol, and each one is a switch in the
+Tools menu. A server is a program on this computer (`stdio`), a server on the network (`http`), or a few
+functions of Python written in the settings, which the program runs for you with nothing but Python's own library.
+Their tools reach the model as `mcp__<server>__<tool>`.
+
+Two servers come with the program as **built in** rows, added with the port their application listens on:
+
+- **Godot 4** over HTTP, from the Godot MCP Native plugin.
+- **Blender**, from the official Blender Lab MCP server. The first time its tools are read, a pinned revision of its
+  source is downloaded once, its SHA-256 is checked before a byte of it is opened, and a private Python environment
+  with the `mcp` package is made under the data folder. After that nothing is downloaded. It needs Python 3.10 or
+  newer and the Blender add-on running.
+
+Both can point at an application on **another computer** by an address. Those links have no password and are not
+encrypted, so use a trusted network or an SSH tunnel.
+
+## Remote mode
+
+`./autumn-natter --remote` runs the same engine with no window and serves one page to your network: the chats, the
+tools and every page of the settings. Nothing is pushed to the browser; the page polls. UPnP can open the port
+beyond your network, only if you switch it on in the settings, on a port you choose. The page has no password, so
+share it only on a network you trust.
 
 ## Build
 
@@ -75,59 +186,38 @@ The window needs the web view of the system.
     Fedora:         sudo dnf install webkit2gtk4.1-devel openssl-devel libappindicator-gtk3-devel librsvg2-devel pkgconf-pkg-config
     Arch:           sudo pacman -S webkit2gtk-4.1 base-devel openssl libappindicator-gtk3 librsvg
 
-Enable Computer use in the Agentic menu with a vision-enabled model. On Linux, the same menu lets you choose a target for that chat.
-
-- **Real desktop** controls your open apps. X11 uses a separate Agent pointer. On Wayland, approve the desktop portal and share the monitors you want to use. Pointer actions move the system cursor.
-- **Private workspace** starts a separate Wayland display with an orange Agent pointer. Ask the model to launch a native Wayland app by executable name. Single-instance apps may need a separate profile. Switch targets to return to your desktop, or turn off Computer use to close the private workspace.
-
-`build.sh` installs missing `sway` and `grim` on Debian/Ubuntu, Fedora, and Arch when run in a Wayland session. It may use `sudo`. For builds from X11 or a headless shell, offline builds, or plain `cargo build`, install the two packages separately if you want to use Private workspace.
-
 To build and run in one command:
 
     ./run.sh                  # build, then open the window
     ./run.sh --remote         # build, then serve the page to the network
     ./run.sh --with-llama     # also build llama.cpp here, so you can chat
 
-The script calls `./build.sh`, which keeps the toolchain, the crates, and the
-build output under `./.local`, about 4 GB once built. `--fast` builds without
-LTO, `--debug` compiles fastest, `--check` only checks, and `--offline` builds
-from a vendored copy. To build manually instead:
+The script calls `./build.sh`, which keeps the toolchain, the crates and the build output under `./.local`, about
+4 GB once built. `--fast` builds without LTO, `--debug` compiles fastest, `--check` only checks, and `--offline`
+builds from a vendored copy. To build manually instead:
 
     cargo build --release     # the window lands in target/release
 
-## Engines
+Run `./run.sh --help` for every flag of the build.
 
-Under Program in the settings, choose which llama.cpp is run:
+## Where things are kept
 
-- **Newest, installed by Autumn Natter.** The newest build for this computer is downloaded from the llama.cpp releases, checked against its SHA-256, and kept under `engines` in the data folder. It can update itself when the program starts, and the build before it can be gone back to. A computer with no llama-server of its own starts with this.
-- **My own build.** A folder that holds `llama-server`, or a llama.cpp checkout that was built. Settings that already name such a folder stay on it.
-
-[Strata-Laminated](https://github.com/frostyautumnleaf/Strata-Laminated) can be installed from the same place and chosen for a model under Engine in the Model tab. It is compiled on this computer in the background (Linux x86_64 with an NVIDIA or AMD card; git, a C++ compiler, Python 3.10 or newer and, for NVIDIA, the CUDA toolkit are needed). It runs only the model families Strata was made for.
-
-The settings of a model are told to Strata in its own words: `-c` becomes `--context`, the KV cache type `--kv`, the batch size `--set prefill=` (left to Strata while it is at its first value of 512), the checkpoints and cache ram `--set prompt-cache=` and `--set conversation-cache-mib=`, the video memory budget `--set vram-reserve-mib=`, and the sampling goes with every request. Micro batch size, model load mode, a custom chat template, the reasoning budget message, and image token limits have nothing like them there. A draft model file is taken only for Qwen4-35B-A3B (below). With the default arguments off, Strata is given only the model, the address, the port and the extra arguments.
-
-**Offload n-gram/lookup table** in the Model tab keeps the table some models have on the disk: `-lzm` for llama.cpp (on, auto or off; on to begin with) and `--ple-io` for Strata (direct, mmap or ram; direct to begin with). A model keeps a value for each engine.
-
-Extra arguments written for llama.cpp are translated when the model runs on Strata, for example `-lzm on` to `--ple-io direct`, `--moe-cache-mib` to `--expert-cache` as a count of experts, `--moe-cache-cpu-share` to `--pcie-frac` and `-t` to `--pool-workers`. Options of `strata launch` pass as they are. The Model tab underlines each argument, and pointing at one says what Strata is told and which values it takes. Arguments with nothing like them are left out, with a note, instead of stopping the model.
-
-Qwen4-35B-A3B has a shape of its own, so the installation also compiles Strata's `q4_lite` engine for it (NVIDIA only, a further 10 to 20 minutes). Natter starts these models itself, as Strata's guide for the shape does: the first start makes a small pack of the index and tokenizer under the Strata model data folder, and the published files are read where they are. With drafting set to MTP, the draft layer is made from the `mtp-….gguf` file beside the model, or from the file named in Draft model file or by `-mtp` (also `-md`) in the extra arguments; nothing is downloaded for it. An installation from before this needs **Install again**.
-
-No model is ever downloaded by these. Strata is installed without one and without any benchmark or tuning, and a start of it that would fetch a file (a draft layer, a drafter or a picture reader) goes on without that file instead.
+Chats, settings, the context of each chat, logs, repositories and the MCP database are in the **data folder**
+(`autumn_natter` under your config folder, or the one you give with `--data-dir` or in the settings). Models are read
+from the models folder you choose. A chat's attachments sit in `.attachments` inside its working folder, and tasks
+are kept in a database in the data folder, not in your repositories.
 
 ## Layout
 
 The program is a workspace of two crates.
 
-- `.` is the core: the engine, the settings, the store, the llama.cpp loader,
-  the tools, the device list, UPnP, and the page of the remote mode. It has no
-  window, so it builds and tests with no web view.
-- `src-tauri` is the desktop window. Rust on the back, and an HTML page under
-  `frontend/` drawn by the web view of the system.
+- `.` is the core: the engine, the settings, the store, the llama.cpp loader, every tool, the device list, UPnP and the page of the remote mode. It has no window, so it builds and tests with no web view.
+- `src-tauri` is the desktop window: Rust on the back, and an HTML page under `frontend/` drawn by the web view of the system.
 
-The page served to a browser is `web/page.html`. The two pages are kept in step,
-so a fault in the layout is found in a headless browser with
-`tools/page-shot.js` before it is seen by a user. The pictures in this README are
-made by `tools/readme_icons.py` from the icons of the program.
+The page served to a browser is `web/page.html`, and it shares its scripts with the window (`frontend/*.js`, among them
+the welcome flow in `welcome.js`). The two pages are kept in step, so a fault in the layout is found in a headless
+browser with `tools/page-shot.js` before a user sees it. The pictures in this README are made by
+`tools/readme_icons.py` from the icons of the program.
 
 ## Licence
 

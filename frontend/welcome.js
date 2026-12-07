@@ -338,7 +338,7 @@
       var l = list();
       l.appendChild(row('Port', 'Used only when sharing is on.', numberWithUnit('port', 1, 65535, '')));
       body.appendChild(l);
-      body.appendChild(note('<b>Sharing has no password.</b> Anyone on your network could use the chat, so turn it on only on a network you trust. A connect link is made in Settings.'));
+      body.appendChild(note('<b>Sharing has no password.</b> Anyone on your network could use the chat, so turn it on only on a network you trust.'));
     },
     function ready(body) {
       body.appendChild(title('You are ready', 'Here is what will be set. You can change all of it later in Settings.'));
