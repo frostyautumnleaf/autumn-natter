@@ -73,14 +73,20 @@ const VIDEO_ENDINGS: [&str; 10] = [
 
 // Endings that mean a text file. The model reads these as they are, so they go out among the
 // text of the message.
-const TEXT_ENDINGS: [&str; 80] = [
-    "txt", "md", "markdown", "mdx", "rst", "adoc", "asciidoc", "org", "tex", "bib", "rs",
-    "py", "pyi", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "jsonl", "toml", "yaml",
+const TEXT_ENDINGS: &[&str] = &[
+    "txt", "text", "md", "markdown", "mdx", "rst", "adoc", "asciidoc", "org", "tex", "sty", "cls", "bib", "rs",
+    "py", "pyi", "js", "mjs", "cjs", "ts", "tsx", "jsx", "json", "jsonl", "ipynb", "toml", "yaml",
     "yml", "ini", "cfg", "conf", "properties", "env", "sh", "bash", "zsh", "fish", "bat",
     "ps1", "make", "mk", "cmake", "gradle", "csv", "tsv", "log", "sql", "html", "htm", "css",
     "scss", "less", "xml", "xsl", "svg", "c", "h", "cpp", "hpp", "cc", "hh", "go", "java",
     "kt", "kts", "scala", "swift", "rb", "php", "pl", "pm", "lua", "r", "dart", "vue",
     "svelte", "proto", "graphql", "diff", "patch", "po", "pot", "srt", "vtt",
+    // Templates, the files of the tools of a project, and the other languages.
+    "jinja", "jinja2", "j2", "tmpl", "tpl", "hbs", "mustache", "ejs", "erb", "njk", "twig",
+    "liquid", "lock", "gitignore", "gitattributes", "editorconfig", "dockerfile", "cs", "fs",
+    "vb", "m", "mm", "hs", "ml", "ex", "exs", "erl", "clj", "cljs", "groovy", "jl", "zig",
+    "nim", "v", "sv", "vhdl", "asm", "tf", "hcl", "nix", "service", "desktop", "cu", "cuh",
+    "glsl", "vert", "frag", "wgsl", "gd", "tcl", "awk", "mod", "sum", "lst",
 ];
 
 // One attachment as the page sends it: the whole file name with its ending, the type of the
@@ -246,6 +252,22 @@ pub fn is_text(mime: &str, name: &str) -> bool {
                 | "application/x-yaml"
                 | "application/toml"
         )
+}
+
+// Whether the bytes of a file are text that can be read as it is: valid UTF-8, with no zero byte and
+// hardly a control character that is no part of ordinary writing. A file whose ending this program does not
+// know - a template, a file of a tool, a file with no ending at all - is told by its content, so what a
+// model can read plainly is never sent as a name alone.
+pub fn looks_like_text(bytes: &[u8]) -> bool {
+    if bytes.is_empty() || bytes.contains(&0) {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let odd = text
+        .chars()
+        .filter(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\u{0c}' | '\u{1b}'))
+        .count();
+    odd * 100 <= text.chars().count()
 }
 
 // Which of the three types a file is, stated in the word the page and the window both use for a
@@ -580,7 +602,11 @@ pub fn content_with(
         } else if is_text(&one.mime, &one.name) {
             String::from("a text file, given in full below")
         } else if carries[number] {
-            String::from("a document, given in full below")
+            if documents::is_document(&one.name, &one.mime) {
+                String::from("a document, given in full below")
+            } else {
+                String::from("a text file, given in full below")
+            }
         } else if let Some(said) = told[number] {
             String::from(said)
         } else {
@@ -761,6 +787,33 @@ mod tests {
         assert!(!is_image("image/svg+xml", "drawing.svg"));
         assert!(!is_image("text/plain", "notes.txt"));
         assert!(!is_image("application/json", "data.json"));
+    }
+
+    // A template, a file of a tool and a file with no ending are text files all the same: the ending
+    // is known for the common ones, and the content tells the rest, so the model is given the words
+    // and not the name alone.
+    #[test]
+    fn a_file_of_unknown_ending_is_text_when_its_content_is_text() {
+        assert!(is_text("", "chat_template.jinja"));
+        assert!(is_text("application/octet-stream", "layout.j2"));
+        assert!(looks_like_text("{%- if messages -%}\n  hello ünïcode\n{%- endif -%}\n".as_bytes()));
+        assert!(looks_like_text("Makefile\ttabs and\r\nlines".as_bytes()));
+        assert!(!looks_like_text(&[]));
+        assert!(!looks_like_text(&[0x25, 0x50, 0x44, 0x46, 0x00, 0x01]));
+        assert!(!looks_like_text(&[0xff, 0xfe, 0x41, 0x42]));
+        assert!(!looks_like_text(&[1, 2, 3, 4, 5, 6, 7, 8, 65, 66]));
+        // What the page or the window read as text goes to the model in full, whatever the ending.
+        let place = test_shelf();
+        let made = save_at(
+            &place,
+            &[incoming("notes.weird", "application/octet-stream", "", "line one\nline two")],
+        );
+        let value = content_at(&place, "look", &made, false);
+        let all = value.to_string();
+        assert!(all.contains("a text file, given in full below"), "{all}");
+        assert!(all.contains("line one"), "{all}");
+        assert!(all.contains("The text of attachment 1, named notes.weird"), "{all}");
+        let _ = fs::remove_dir_all(&place);
     }
 
     // A text file is known from its type, or from its ending when the type reports nothing.

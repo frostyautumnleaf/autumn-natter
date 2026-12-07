@@ -1170,6 +1170,16 @@ fn take_one(place: &str) -> Option<Value> {
     let mut kind = attach::kind_of(&name, &mime);
     let mut data = String::new();
     let mut words = String::new();
+    // A file whose ending is not known is opened once, and is a text file when what is in it is
+    // text: a template, a file of a tool, a file with no ending. A document that has a reader of its own is
+    // not.
+    if kind == "file" && !autumn_natter_core::documents::is_document(&name, &mime) {
+        if let Some(bytes) = read_small(Path::new(place)) {
+            if attach::looks_like_text(&bytes) {
+                kind = "text";
+            }
+        }
+    }
     // Only an image and a text file are worth opening. The rest goes to the model by its name,
     // for nothing else of it would mean anything.
     if kind == "video" {

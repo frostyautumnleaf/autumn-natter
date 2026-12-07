@@ -12501,7 +12501,27 @@ var TEXT_ENDINGS = 'txt md markdown mdx rst adoc asciidoc org tex bib rs py pyi 
   + 'ts tsx jsx json jsonl toml yaml yml ini cfg conf properties env sh bash zsh fish bat ps1 '
   + 'make mk cmake gradle csv tsv log sql html htm css scss less xml xsl svg c h cpp hpp cc hh '
   + 'go java kt kts scala swift rb php pl pm lua r dart vue svelte proto graphql diff patch '
-  + 'po pot srt vtt';
+  + 'po pot srt vtt text sty cls ipynb jinja jinja2 j2 tmpl tpl hbs mustache ejs erb njk twig liquid lock '
+  + 'gitignore gitattributes editorconfig dockerfile cs fs vb m mm hs ml ex exs erl clj cljs groovy jl zig nim '
+  + 'v sv vhdl asm tf hcl nix service desktop cu cuh glsl vert frag wgsl gd tcl awk mod sum lst';
+// The greatest file the page opens to find out whether it is text, when its ending says nothing. The Rust side
+// keeps the same number.
+var GREATEST_SNIFF = 12 * 1024 * 1024;
+// Whether the bytes of a file are text that can be read as it is: valid UTF-8, no zero byte, and hardly any control
+// character that is no part of ordinary writing. The same rule is on the Rust side.
+function textOfBytes(buffer) {
+  var bytes = new Uint8Array(buffer);
+  if (!bytes.length) { return null; }
+  for (var i = 0; i < bytes.length; i++) { if (bytes[i] === 0) { return null; } }
+  var text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch (e) { return null; }
+  var odd = 0;
+  for (var k = 0; k < text.length; k++) {
+    var c = text.charCodeAt(k);
+    if ((c < 32 && c !== 9 && c !== 10 && c !== 13 && c !== 12 && c !== 27) || c === 127) { odd++; }
+  }
+  return odd * 100 <= text.length ? text : null;
+}
 // The two forms of document the program reads the text out of. The bytes of these go out with
 // the message and the program reads them; the page never does. The greatest document is what
 // the program takes, counted in the bytes of the file itself, which is a little less than the
@@ -12589,6 +12609,18 @@ function holdFile(file) {
     var words = new FileReader();
     words.onload = function () { held.text = String(words.result); };
     words.readAsText(file);
+  } else if (!isDocumentName(name, file.type) && file.size > 0 && file.size <= GREATEST_SNIFF) {
+    // Nothing of its ending or its type says what the file is, so it is opened: a file that is text - a template, a
+    // file of a tool, a file with no ending - goes out as text, and not as a name alone.
+    var sniff = new FileReader();
+    sniff.onload = function () {
+      var words = textOfBytes(sniff.result);
+      if (words === null) { return; }
+      held.kind = 'text';
+      held.text = words;
+      drawParts();
+    };
+    sniff.readAsArrayBuffer(file);
   } else if (isDocumentName(name, file.type) && file.size <= GREATEST_DOCUMENT) {
     // The bytes of a document go out with the message, for the text of a PDF or of an RTF file
     // are not to be had without reading the form of it, and the reading of them is the work of
