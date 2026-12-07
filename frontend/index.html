@@ -15579,9 +15579,12 @@ if (byId('srcOverlay')) {
   // Taking all out of the index is a thing a user must mean: the files stay in the folder, and it
   // is the index that is emptied.
   byId('srcClear').addEventListener('click', function () {
-    if (!window.confirm('Take every source of this working directory out of the index? The files themselves stay in the folder.')) { return; }
-    post('/api/sources_remove', {});
-    srcRead();
+    sideAskYes('Take every source out of the index?',
+      'Every source of this working directory leaves the index. The files themselves stay in the folder.',
+      'Take them out', function () {
+        post('/api/sources_remove', {});
+        srcRead();
+      });
   });
   byId('srcCancel').addEventListener('click', function () {
     srcQueue = [];
@@ -15719,7 +15722,7 @@ function mcpRow(one) {
       post('/api/mcp', { op: 'shown', id: one.id, on: !one.shown });
       setTimeout(loadMcp, 260);
     }));
-  acts.appendChild(mcpButton('Ask the server again what it has to offer', 'Look', false,
+  acts.appendChild(mcpButton('Ask the server again which tools it has to offer', 'Check', false,
     function () {
       post('/api/mcp', { op: 'test', id: one.id });
       setTimeout(loadMcp, 1200);
@@ -15728,10 +15731,13 @@ function mcpRow(one) {
     showMcpEditor(one);
   }));
   acts.appendChild(mcpButton('Take this server away', 'Remove', false, function () {
-    if (!window.confirm('Take ' + (one.name || 'this server') + ' away?')) { return; }
-    post('/api/mcp', { op: 'remove', id: one.id });
-    if (mcpEdit === one.id) { showMcpEditor(null); }
-    setTimeout(loadMcp, 260);
+    sideAskYes('Remove this server?',
+      '“' + (one.name || 'This server') + '” is taken out of the program, and its tools are no longer proposed to the model in any chat. You can add it again later.',
+      'Remove server', function () {
+        post('/api/mcp', { op: 'remove', id: one.id });
+        if (mcpEdit === one.id) { showMcpEditor(null); }
+        setTimeout(loadMcp, 260);
+      });
   }));
   row.appendChild(acts);
   return row;
