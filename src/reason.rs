@@ -168,6 +168,7 @@ const VERBS: &[[&str; 3]] = &[
     ["read", "reading", "read"],
     ["rebase", "rebasing", "rebased"],
     ["rebuild", "rebuilding", "rebuilt"],
+    ["record", "recording", "recorded"],
     ["refactor", "refactoring", "refactored"],
     ["release", "releasing", "released"],
     ["reload", "reloading", "reloaded"],
@@ -527,7 +528,7 @@ mod tests {
         assert_eq!(render("|checkout| main", Tense::Done), "Checked out main");
         for word in ["run", "check", "make", "read", "add", "build", "sync", "list", "open",
             "capture", "finish", "find", "fetch", "compare", "edit", "test", "start", "end",
-            "study", "commit", "push", "render", "launch", "review", "parse", "replace", "export",
+            "study", "commit", "push", "render", "record", "launch", "review", "parse", "replace", "export",
             "sort", "update", "style", "rerun", "wait", "load", "wire", "trim", "rebuild", "repeat",
             "benchmark", "switch", "fix", "write", "print", "seed", "revert", "dump",
             "create", "delete", "mark", "filter", "copy", "probe",
