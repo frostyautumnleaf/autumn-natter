@@ -61,7 +61,7 @@ pub fn definition() -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(String::from(
-                "Offer up to three useful next-step buttons when the user has a real choice after your work. Each has a short label and an optional prompt written as the user's message. Call once at the end of your answer; a later call replaces it. Use `ask_user` for questions. Omit suggestions when the work is complete or there is no meaningful choice.",
+                "Offer up to three useful next-step buttons when the user has a real choice after your work. Each has a short label and an optional prompt written as the user's message. Call once, right before you write your final response; a later call replaces it. Use `ask_user` for questions. Omit suggestions when the work is complete or there is no meaningful choice.",
             )),
             "parameters": {
                 "type": "object",
@@ -148,7 +148,7 @@ pub fn offer(arguments: &str) -> Made {
             report: crate::tools::Report {
                 ok: false,
                 output: String::from(
-                    "No button was named, so nothing is proposed to the user at the end of the answer",
+                    "No button was named, so nothing is proposed to the user below your final response",
                 ),
             },
             asks: Vec::new(),
@@ -156,7 +156,7 @@ pub fn offer(arguments: &str) -> Made {
     }
     let named: Vec<String> = asks.iter().map(|one| one.label.clone()).collect();
     let mut output = format!(
-        "{} {} offered for the end of your answer: {}. The buttons appear when the answer has stopped, and the user may press one or write their own.",
+        "{} {} offered below your final response: {}. The buttons appear when the answer has stopped, and the user may press one or write their own. Now write your final response.",
         asks.len(),
         if asks.len() == 1 { "next step is" } else { "next steps are" },
         named.join("; ")

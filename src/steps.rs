@@ -63,7 +63,7 @@ pub fn definition() -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(String::from(
-                "Show a titled, ordered list when the user needs several steps to follow. Give each step a short label and useful instructions. Call once at the end of your answer, after the work is complete; a later call replaces it. Omit for one or two steps and avoid repeating your answer.",
+                "Show a titled, ordered list when the user needs several steps to follow. Give each step a short label and useful instructions. Call once when the work is complete, right before you write your final response; a later call replaces it. Omit for one or two steps and avoid repeating your answer.",
             )),
             "parameters": {
                 "type": "object",
@@ -171,7 +171,7 @@ pub fn show(arguments: &str) -> Made {
         report: crate::tools::Report {
             ok: true,
             output: format!(
-                "{} {} shown at the end of your answer: {}. The block appears when the answer has stopped, and the user moves between the steps with its buttons.",
+                "{} {} shown below your final response: {}. The block appears when the answer has stopped, and the user moves between the steps with its buttons. Now write your final response.",
                 made.steps.len(),
                 if made.steps.len() == 1 { "step is" } else { "steps are" },
                 named.join("; ")

@@ -13605,7 +13605,6 @@ fn run_turn(
         // The model wants a command. The thinking of a turn with no text of its own is with the
         // first block the user is shown.
         let mut thoughts = turn_thinking.to_string();
-        let mut offered = false;
         // True when this subchat asked its question or finished in this step.
         let mut settled = false;
         // True when the model let the plan go in this step of the answer.
@@ -13745,31 +13744,11 @@ fn run_turn(
             } else {
                 run_program_tool(call, &thinking, thought_ms, state, &workdir, cancel, chat);
             }
-            if call.name == download::NAME {
-                offered = true;
-            }
             // The plan is let go, and nothing is asked of the model behind it: this
             // conversation ends here, and the plan is sent as the first message of the work.
             if call.name == planning::END_NAME {
                 letting = true;
             }
-        }
-        // The proposal of a file is the bottom of an answer. The blocks remain below the text
-        // of the answer, and the work the model was given is done once they are put out, so
-        // nothing is left to go on with. The model is not asked again after such a run: the
-        // conversation ends on the result of the proposal, and the next ask reads to the model
-        // as a fresh request for the same, which it then does over - it writes the file again,
-        // or proposes it a second time. The tool reports the suggestion is the last item of an
-        // answer, so the answer ends with it.
-        if offered {
-            let Ok(mut guard) = state.lock() else {
-                return Ended::Halted;
-            };
-            guard.finish_answer(chat);
-            guard.clear_stopped_marks_in(chat, );
-            guard.set_status("Ready");
-            guard.persist_in(chat);
-            break Ended::Done;
         }
         // A subchat that asked its question or finished is at its end for now: the main chat
         // is the one to go on, and nothing is asked of the model behind the call.

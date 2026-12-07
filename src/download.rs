@@ -48,7 +48,7 @@ pub fn definition() -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(String::from(
-                "Offer files from this chat's working directory to the user as download blocks, up to eight per call. ALWAYS call this when your work leaves the user a new or changed file they could want: a file you wrote, generated or edited (code, documents, images, data, archives, reports). Do it on your own at the end of the work, without being asked and without asking first; the user must never have to request the files. Skip it only when the turn produced no new or changed file. Write your closing message first and call this last, because nothing runs after it; name every such file in one call. Blocks appear below the final answer, and a click on one opens the file in a viewer or downloads it. Missing files and files over 64 MiB are skipped and reported.",
+                "Offer files from this chat's working directory to the user as download blocks, up to eight per call. ALWAYS call this when your work leaves the user a new or changed file they could want: a file you wrote, generated or edited (code, documents, images, data, archives, reports). Do it on your own once the work is done, right before you write your final response, without being asked and without asking first; the user must never have to request the files. Skip it only when the turn produced no new or changed file. Call it once, naming every such file, then write your final response; the blocks appear below that response, and a click on one opens the file in a viewer or downloads it. Missing files and files over 64 MiB are skipped and reported.",
             )),
             "parameters": {
                 "type": "object",
@@ -171,12 +171,12 @@ pub fn offer(workdir: &Path, arguments: &str) -> Made {
     let shown: Vec<String> = gifts.iter().map(full_name).collect();
     let mut output = if gifts.len() == 1 {
         format!(
-            "The file {} is proposed to the user in a download block.",
+            "The file {} is proposed to the user in a download block. Now write your final response, and do not offer it again.",
             shown[0]
         )
     } else {
         format!(
-            "{} files are offered to the user in download blocks: {}.",
+            "{} files are offered to the user in download blocks: {}. Now write your final response, and do not offer them again.",
             gifts.len(),
             shown.join(", ")
         )
