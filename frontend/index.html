@@ -14190,10 +14190,32 @@ function wireMenuBadge(badge, menu, open, onMain, switchedOn) {
 // arrow, or a right click anywhere over the badge - opens the drop-down where they are chosen
 // one by one. With none of them chosen there is nothing for the badge to switch, so the badge
 // opens the drop-down instead.
-wireMenuBadge(el.code, el.codemenu, openToolMenu, function () {
+// What the press of the badge took away, to be given back by the next press: the badge counts the web, the subchats,
+// the two agents and the MCP servers as well as the tools of the program, so pressing it switches all of them off.
+var badgeMemory = null;
+function toolsBadgePressed() {
   closeToolMenu();
-  if (cur) { post('/api/code', { on: !cur.code }); }
-}, function () { return anyToolOn(cur); });
+  if (!cur) { return; }
+  var held = cur.tool_switches || {};
+  var parts = ['subchats', 'browser_use', 'computer_use'];
+  if (toolsOnCount(cur) > 0) {
+    var servers = ((cur.mcp && cur.mcp.servers) || []).filter(function (one) { return one.on; }).map(function (one) { return one.id; });
+    badgeMemory = { search: !!cur.search, parts: parts.filter(function (part) { return held[part] === true; }), servers: servers };
+    if (cur.code) { post('/api/code', { on: false }); }
+    if (cur.search) { post('/api/search', { on: false }); }
+    badgeMemory.parts.forEach(function (part) { post('/api/tool_switch', { part: part, on: false }); });
+    servers.forEach(function (id) { post('/api/mcp_on', { id: id, on: false }); });
+    return;
+  }
+  post('/api/code', { on: true });
+  if (badgeMemory) {
+    if (badgeMemory.search) { post('/api/search', { on: true }); }
+    badgeMemory.parts.forEach(function (part) { post('/api/tool_switch', { part: part, on: true }); });
+    badgeMemory.servers.forEach(function (id) { post('/api/mcp_on', { id: id, on: true }); });
+    badgeMemory = null;
+  }
+}
+wireMenuBadge(el.code, el.codemenu, openToolMenu, toolsBadgePressed, function () { return anyToolOn(cur) || toolsOnCount(cur) > 0; });
 // The badge of the sandbox is the sandbox: it is put on or off from the badge whatever the
 // three settings say, for a command is either in the sandbox or out of it. What a command may
 // reach beyond the sandbox is opened from the right of the badge, and never switched from the
