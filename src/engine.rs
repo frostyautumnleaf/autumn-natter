@@ -3670,22 +3670,23 @@ impl State {
         self.touch();
     }
 
-    fn finish_screenshot_tool_in(
+    fn finish_screenshots_tool_in(
         &mut self,
         chat: &str,
         id: &str,
         report: tools::Report,
-        screenshot: Option<attach::Incoming>,
+        screenshots: Vec<attach::Incoming>,
     ) {
-        let Some(image) = screenshot else {
+        if screenshots.is_empty() {
             self.finish_tool_in(chat, id, &report.output, report.ok);
             return;
-        };
+        }
+        let wanted = screenshots.len();
         let pictures = self
             .attach_place_for_chat(chat)
-            .map(|place| attach::save_at(&place, &[image]))
+            .map(|place| attach::save_at(&place, &screenshots))
             .unwrap_or_default();
-        if pictures.is_empty() {
+        if pictures.len() != wanted {
             self.finish_tool_in(
                 chat,
                 id,
@@ -13848,7 +13849,7 @@ fn is_writing(call: &ToolCall) -> bool {
 fn group_of(name: &str) -> Option<&'static str> {
     match name {
         name if crate::agentic::is_browser(name) => Some("browser_use"),
-        crate::agentic::COMPUTER_NAME => Some("computer_use"),
+        crate::agentic::COMPUTER_NAME | crate::agentic::COMPUTER_ASSIST_NAME => Some("computer_use"),
         crate::goal::CRITERIA_NAME
         | crate::goal::COMPLETE_NAME
         | crate::goal::PAUSE_NAME
@@ -14115,6 +14116,7 @@ fn offered(
     }
     if switches.computer_use {
         list.push(crate::agentic::computer_definition(switches.computer_target));
+        list.push(crate::agentic::computer_assist_definition());
     }
     // The main chat is given the two tools that hand a task over; a subchat has the other two,
     // which `offered_now_in` swaps in.
@@ -14468,6 +14470,7 @@ fn run_program_tool(
     let doing = match call.name.as_str() {
         name if crate::agentic::is_browser(name) => "Using the browser",
         crate::agentic::COMPUTER_NAME => "Using the computer",
+        crate::agentic::COMPUTER_ASSIST_NAME => "Looking at the screen with the helper view",
         name if mcp::is_tool(name) => "A tool of a server",
         editfile::EDIT_NAME => "Editing a file",
         editfile::CREATE_NAME => "Creating a file",
@@ -14545,10 +14548,11 @@ fn run_program_tool(
         };
         let picture = crate::agentic::take_browser_screenshot(chat);
         let Ok(mut guard) = state.lock() else { return };
-        guard.finish_screenshot_tool_in(chat, &message_id, made, picture);
+        guard.finish_screenshots_tool_in(chat, &message_id, made, picture.into_iter().collect());
         return;
     }
-    if call.name == crate::agentic::COMPUTER_NAME {
+    if call.name == crate::agentic::COMPUTER_NAME || call.name == crate::agentic::COMPUTER_ASSIST_NAME {
+        let helper = call.name == crate::agentic::COMPUTER_ASSIST_NAME;
         let (switches, available, vision) = state
             .lock()
             .map(|guard| (
@@ -14567,6 +14571,7 @@ fn run_program_tool(
                     output: String::from("Computer use is available only in the desktop app."),
                 },
                 image: None,
+                extra: Vec::new(),
             }
         } else if !switches.computer_use {
             crate::agentic::ComputerResult {
@@ -14575,10 +14580,12 @@ fn run_program_tool(
                     output: String::from("Computer use was turned off before this action began."),
                 },
                 image: None,
+                extra: Vec::new(),
             }
         } else {
             match crate::util::within(&watch, move || {
-                crate::agentic::computer_run(
+                let run = if helper { crate::agentic::computer_assist_run } else { crate::agentic::computer_run };
+                run(
                     &words,
                     &chat_id,
                     switches.computer_target,
@@ -14595,11 +14602,13 @@ fn run_program_tool(
                         output: String::from("The computer action was stopped or timed out."),
                     },
                     image: None,
+                    extra: Vec::new(),
                 },
             }
         };
         let Ok(mut guard) = state.lock() else { return };
-        guard.finish_screenshot_tool_in(chat, &message_id, made.report, made.image);
+        let pictures: Vec<attach::Incoming> = made.image.into_iter().chain(made.extra).collect();
+        guard.finish_screenshots_tool_in(chat, &message_id, made.report, pictures);
         return;
     }
     if call.name == crate::goal::CRITERIA_NAME {
@@ -18409,19 +18418,19 @@ mod tests {
                     arguments: json!({"action": action}).to_string(),
                 };
                 let id = state.begin_tool_in(&chat, &call, action, "", 0);
-                state.finish_screenshot_tool_in(
+                state.finish_screenshots_tool_in(
                     &chat,
                     &id,
                     tools::Report {
                         ok: true,
                         output: String::from("Captured screenshot."),
                     },
-                    Some(attach::Incoming {
+                    vec![attach::Incoming {
                         name: name.to_string(),
                         mime: String::from("image/png"),
                         data: data.to_string(),
                         text: String::new(),
-                    }),
+                    }],
                 );
                 let history = state.build_history_in(&chat);
                 let image = &history.as_array().unwrap().last().unwrap()["content"][1];

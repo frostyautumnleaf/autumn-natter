@@ -302,6 +302,8 @@ pub struct Outcome {
     pub image: Option<RgbaImage>,
     /// True for a picture made by `zoom`, which the page names differently.
     pub zoomed: bool,
+    /// The nine crops of the helper view, in reading order. Empty for every other call.
+    pub crops: Vec<RgbaImage>,
     pub ok: bool,
 }
 
@@ -315,6 +317,8 @@ pub struct Run<'a> {
     checked_at: Option<usize>,
     zoomed: Option<RgbaImage>,
     wants_shot: bool,
+    /// The call is the helper view: rulers on the screenshot, and nine crops of it.
+    assist: bool,
     shown: Option<Shot>,
     before: Option<Frame>,
     /// The user's own pointer when the call began, to tell a move into a corner from a rest there.
@@ -344,6 +348,7 @@ impl<'a> Run<'a> {
             checked_at: None,
             zoomed: None,
             wants_shot: false,
+            assist: false,
             shown: None,
             before,
             user_start,
@@ -520,7 +525,7 @@ impl<'a> Run<'a> {
     fn act(&mut self, index: usize) -> Result<(), Fail> {
         let action = self.actions[index].clone();
         match &action {
-            Action::Screenshot { display } => {
+            Action::Screenshot { display } | Action::Assist { display } => {
                 if let Some(wanted) = display {
                     if !self.displays.iter().any(|d| d.index == *wanted) {
                         return Err(Fail::plain(format!("there is no display {wanted}.")));
@@ -530,6 +535,7 @@ impl<'a> Run<'a> {
                     self.before = None;
                 }
                 self.wants_shot = true;
+                self.assist = matches!(action, Action::Assist { .. });
             }
             Action::Zoom { region, display } => {
                 if let Some(wanted) = display {
@@ -676,29 +682,78 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn screen_note(&self, frame: &Frame) -> String {
+    /// Which display the picture shows, and whether it was scaled.
+    fn display_line(&self, frame: &Frame) -> String {
         let (real_w, real_h) = (frame.display.width.round() as i64, frame.display.height.round() as i64);
         let scaling = if (i64::from(frame.width), i64::from(frame.height)) == (real_w, real_h) {
             "the picture is at full size, not scaled"
         } else {
             "scaled down to the picture"
         };
-        let shown = format!(
+        format!(
             "It shows display {} of the desktop, which is really {real_w}x{real_h} pixels; {scaling}.",
             frame.display.index
-        );
+        )
+    }
+
+    fn screen_note(&self, frame: &Frame) -> String {
+        let shown = self.display_line(frame);
         if self.session.grid {
             return format!(
-                "Screenshot attached, {w}x{h} pixels, with rulers on its top and left edges and a dotted line every 100 units. {shown} x and y are NOT pixels: both run from 0 to 1000 across the whole picture, so y=500 is halfway down. Read x and y off the ruler numbers, or compute x = pixel_x / {w} * 1000 and y = pixel_y / {h} * 1000.",
+                "Screenshot attached, {w}x{h} pixels, with nothing drawn on it. {shown} x and y are NOT pixels: both run from 0 to 1000 across the whole picture, so y=500 is halfway down. Compute x = pixel_x / {w} * 1000 and y = pixel_y / {h} * 1000. Only if you really cannot work out where something is, call computer_assist, sparingly: it sends ten pictures and costs a lot of context.",
                 w = frame.width,
                 h = frame.height
             );
         }
         format!(
-            "Screenshot attached: {w}x{h} pixels, with rulers on its top and left edges and a dotted line every 100 pixels, all counting those pixels. {shown} x and y are pixels in the picture ({w} wide, {h} tall), not on the monitor: read them off the rulers.",
+            "Screenshot attached: {w}x{h} pixels, with nothing drawn on it. {shown} x and y are pixels in the picture ({w} wide, {h} tall), not on the monitor. Only if you really cannot work out where something is, call computer_assist, sparingly: it sends ten pictures and costs a lot of context.",
             w = frame.width,
             h = frame.height
         )
+    }
+
+    /// The helper view: the words that say what the pictures are, and nine equal crops of the screenshot, three
+    /// rows of three in reading order. The ranges are in the units the model answers in.
+    fn assist_view(&self, shot: &Shot) -> (String, Vec<RgbaImage>) {
+        const NAMES: [&str; 9] = [
+            "top left", "top middle", "top right", "middle left", "centre", "middle right", "bottom left", "bottom middle", "bottom right",
+        ];
+        let (w, h) = (shot.frame.width, shot.frame.height);
+        // Equal parts that reach every edge: each a third rounded up, the outer ones set against the edges, so
+        // neighbours overlap by a pixel or two when the size is not a multiple of three.
+        let (tw, th) = (w.div_ceil(3), h.div_ceil(3));
+        let grid = self.session.grid;
+        let unit = |v: u32, total: u32| -> i64 {
+            if grid { (f64::from(v) / f64::from(total) * screen::GRID).round_ties_even() as i64 } else { i64::from(v) }
+        };
+        let mut parts: Vec<RgbaImage> = Vec::new();
+        let mut covers: Vec<String> = Vec::new();
+        for row in 0..3u32 {
+            for col in 0..3u32 {
+                let (x0, y0) = ((col * (w - tw) + 1) / 2, (row * (h - th) + 1) / 2);
+                let (x1, y1) = (x0 + tw, y0 + th);
+                let n = (row * 3 + col) as usize;
+                let region = (f64::from(x0), f64::from(y0), f64::from(x1), f64::from(y1));
+                let range = format!("x from {} to {}, y from {} to {}", unit(x0, w), unit(x1, w), unit(y0, h), unit(y1, h));
+                let pixels = if grid { format!(" (picture pixels x {x0} to {x1}, y {y0} to {y1})") } else { String::new() };
+                match screen::zoom(shot, region, self.session.budget.as_deref()) {
+                    Ok(crop) => {
+                        parts.push(crop);
+                        covers.push(format!("image {}: {} part, {range}{pixels}", parts.len() + 1, NAMES[n]));
+                    }
+                    Err(problem) => covers.push(format!("{} part, {range}: not sent ({problem})", NAMES[n])),
+                }
+            }
+        }
+        let unit_name = if grid { "units" } else { "pixels" };
+        let words = format!(
+            "Helper view attached. {shown} Image 1 is the full screenshot, {w}x{h} pixels, with rulers on its top and left edges and a dotted line every 100 {unit_name}; the rulers are on this picture only and are not on the next screenshot. The other {count} images are the same screenshot cut into nine equal parts, three rows of three in reading order (left to right, top to bottom), without rulers and enlarged for detail. What each covers:\n{covers}\nx and y for an action are still the units of the full screenshot ({how}). A spot in a part, u of the way across and v of the way down it, is at x = X0 + u * (X1 - X0) and y = Y0 + v * (Y1 - Y0), with X0, X1, Y0 and Y1 from the part's range above.",
+            shown = self.display_line(&shot.frame),
+            count = parts.len(),
+            covers = covers.join("\n"),
+            how = if grid { "0 to 1000 across the whole picture" } else { "pixels of the picture" },
+        );
+        (words, parts)
     }
 
     pub fn result(&mut self) -> Outcome {
@@ -749,6 +804,7 @@ impl<'a> Run<'a> {
         }
 
         let mut image: Option<RgbaImage> = None;
+        let mut crops: Vec<RgbaImage> = Vec::new();
         let mut zoomed = false;
         let mut shot_error: Option<String> = None;
         if let Some(shot) = self.shown.take() {
@@ -773,7 +829,12 @@ impl<'a> Run<'a> {
             match made {
                 Ok(shot) => {
                     self.adopt(&shot);
-                    if !self.wants_shot
+                    if self.assist {
+                        let (words, parts) = self.assist_view(&shot);
+                        lines.push(words);
+                        crops = parts;
+                        image = Some(screen::with_rulers(&shot.image, self.session.grid));
+                    } else if !self.wants_shot
                         && self.before.as_ref().is_some_and(|before| screen::unchanged(before, &shot.frame))
                     {
                         lines.push(String::from("Nothing changed on the screen."));
@@ -803,7 +864,7 @@ impl<'a> Run<'a> {
         if let Some(front) = self.front_line() {
             lines.push(front);
         }
-        Outcome { text: lines.join("\n"), image, zoomed, ok: failed.is_none() }
+        Outcome { text: lines.join("\n"), image, zoomed, crops, ok: failed.is_none() }
     }
 
     fn pointer_line(&self) -> String {
@@ -853,7 +914,7 @@ pub fn run(
     let mut made = match Run::new(backend, session, actions, watch) {
         Ok(made) => made,
         Err(problem) => {
-            return Outcome { text: format!("Error: {problem}"), image: None, zoomed: false, ok: false }
+            return Outcome { text: format!("Error: {problem}"), image: None, zoomed: false, crops: Vec::new(), ok: false }
         }
     };
     let outcome = made.result();
@@ -864,7 +925,7 @@ pub fn run(
 /// The tool's definition, in the words Unsloth gives its own.
 pub fn definition(name: &str, backend_os: &str, modifier: &str, grid: bool) -> Value {
     let point_rule = if grid {
-        "x and y are not pixels: both run from 0 to 1000 across the latest screenshot, x from its left edge to its right and y from its top to its bottom, whatever shape the picture has (a wide picture is still 1000 tall, so y=500 is halfway down). The rulers on the picture's top and left edges give the numbers; read x and y off them."
+        "x and y are not pixels: both run from 0 to 1000 across the latest screenshot, x from its left edge to its right and y from its top to its bottom, whatever shape the picture has (a wide picture is still 1000 tall, so y=500 is halfway down). Nothing is drawn on the screenshot. Only when you really cannot tell where something is, call computer_assist, sparingly: it costs ten pictures of context."
     } else {
         "x and y are pixels in the latest screenshot, counted from its top-left corner."
     };
@@ -1124,16 +1185,43 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_screenshot_carries_rulers_and_says_y_is_not_pixels() {
+    fn the_grid_screenshot_has_nothing_drawn_on_it_and_says_y_is_not_pixels() {
         let mut desk = Fake::new();
         let made = call("g1", &mut desk, json!({"action": "screenshot"}), true);
         assert!(made.text.contains("NOT pixels"), "{}", made.text);
         assert!(made.text.contains("560x280"), "{}", made.text);
+        assert!(made.text.contains("computer_assist"), "{}", made.text);
         let picture = made.image.expect("a picture");
-        // The paint is flat grey, so a ruler tick on the top edge is the only yellow there.
-        assert!(picture.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "no ruler tick drawn");
+        // The paint is flat grey, so nothing yellow may be there: no ruler and no dotted line.
+        assert!(!picture.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "a ruler was drawn");
         let plain = call("g2", &mut desk, json!({"action": "screenshot"}), false).image.expect("a picture");
-        assert!(plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode has rulers too");
+        assert!(!plain.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "pixel mode drew a ruler");
+        assert!(made.crops.is_empty());
+    }
+
+    #[test]
+    fn the_helper_view_is_a_ruled_screenshot_and_nine_equal_crops_with_their_ranges() {
+        let mut desk = Fake::new();
+        for grid in [true, false] {
+            let made = call("h1", &mut desk, json!({"action": "assist"}), grid);
+            assert!(made.ok, "{}", made.text);
+            let ruled = made.image.expect("the screenshot with rulers");
+            assert!(ruled.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50), "no ruler tick drawn");
+            assert_eq!(made.crops.len(), 9, "nine crops");
+            let size = (made.crops[0].width(), made.crops[0].height());
+            assert!(made.crops.iter().all(|c| (c.width(), c.height()) == size), "the crops are of one size");
+            assert!(made.crops.iter().all(|c| !c.pixels().any(|p| p[0] > 200 && p[1] > 200 && p[2] < 50)), "a crop has a ruler on it");
+            assert!(made.text.contains("top left part") && made.text.contains("bottom right part"), "{}", made.text);
+            if grid {
+                // 560x280: thirds are 186 and 93 wide in the picture, which are 332 and 333 of 1000.
+                assert!(made.text.contains("x from 0 to 334, y from 0 to 336"), "{}", made.text);
+                assert!(made.text.contains("picture pixels x 0 to 187, y 0 to 94"), "{}", made.text);
+                assert!(made.text.contains("x from 666 to 1000, y from 664 to 1000"), "{}", made.text);
+            } else {
+                assert!(made.text.contains("x from 0 to 187, y from 0 to 94"), "{}", made.text);
+                assert!(made.text.contains("x from 373 to 560, y from 186 to 280"), "{}", made.text);
+            }
+        }
     }
 
     #[test]

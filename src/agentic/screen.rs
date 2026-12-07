@@ -103,7 +103,7 @@ fn luma(image: &RgbaImage) -> Vec<u8> {
         .collect()
 }
 
-pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool, full_size: bool) -> Result<Shot, String> {
+pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, _grid: bool, full_size: bool) -> Result<Shot, String> {
     // Listed before the capture: a window opening in between counts as a change, not a miss.
     let windows = backend.window_stack();
     let full = backend.capture(display)?;
@@ -133,7 +133,7 @@ pub fn take(backend: &dyn Backend, display: &Display, budget: Budget, grid: bool
             draw_pointer(&mut image, x, y);
         }
     }
-    draw_rulers(&mut image, grid);
+    // No rulers here: they cover parts of the screen. The helper view draws them on a copy.
     Ok(Shot { frame, image, full })
 }
 
@@ -188,6 +188,13 @@ fn draw_number(image: &mut RgbaImage, x: i64, y: i64, number: u32) -> i64 {
         }
     }
     width
+}
+
+/// A copy of a picture with the rulers on it, for the helper view that asks for them.
+pub fn with_rulers(image: &RgbaImage, grid: bool) -> RgbaImage {
+    let mut copy = image.clone();
+    draw_rulers(&mut copy, grid);
+    copy
 }
 
 /// Rulers along the top and left edges that count in the units the model has to answer in: 0 to

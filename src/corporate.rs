@@ -194,6 +194,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         "browser_read_file" => ["Reading a workspace file", "Read a workspace file", "Reading workspace files", "Read workspace files"],
         "browser_edit_file" => ["Editing a workspace file", "Edited a workspace file", "Editing workspace files", "Edited workspace files"],
         crate::agentic::COMPUTER_NAME => ["Using the computer", "Used the computer", "Using the computer", "Used the computer"],
+        crate::agentic::COMPUTER_ASSIST_NAME => ["Studying the screen", "Studied the screen", "Studying the screen", "Studied the screen"],
         NAME => ["Writing the short", "Wrote the short", "Writing the short", "Wrote the short"],
         FINISH_NAME => ["Finishing the answer", "Finished the answer", "Finishing the answer", "Finished the answer"],
         _ => return None,

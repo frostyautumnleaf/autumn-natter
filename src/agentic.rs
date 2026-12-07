@@ -22,6 +22,8 @@ mod screen;
 use crate::tools;
 
 pub const COMPUTER_NAME: &str = "computer_use";
+// The helper for a model that cannot work out where things are: the screenshot with rulers, and nine crops.
+pub const COMPUTER_ASSIST_NAME: &str = "computer_assist";
 const MAX_BROWSER_PAGE_CHARS: usize = 100_000;
 
 #[derive(Default)]
@@ -92,7 +94,7 @@ pub fn close_browser_tab(chat: &str, tab: u64) -> tools::Report {
 }
 
 pub fn is_tool(name: &str) -> bool {
-    is_browser(name) || name == COMPUTER_NAME
+    is_browser(name) || name == COMPUTER_NAME || name == COMPUTER_ASSIST_NAME
 }
 
 /// What an action on the computer is doing, and what it did. Nothing for arguments that name no
@@ -103,6 +105,7 @@ pub fn computer_words(arguments: &Value) -> Option<(String, String)> {
     let one = |doing: &str, done: &str| (String::from(doing), String::from(done));
     let (mut doing, mut done) = match made.first()? {
         Action::Screenshot { .. } => one("Looking at the screen", "Looked at the screen"),
+        Action::Assist { .. } => one("Looking at the screen with the helper view", "Looked at the screen with the helper view"),
         Action::Cursor => one("Checking the pointer", "Checked the pointer"),
         Action::Zoom { .. } => one("Looking closer at the screen", "Looked closer at the screen"),
         Action::Click { count: 2, .. } => one("Double-clicking", "Double-clicked"),
@@ -137,7 +140,9 @@ pub fn live_words(name: &str, raw: &str) -> String {
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| tools::partial_text(raw.trim_start(), "action"));
-    let label = if name == COMPUTER_NAME {
+    let label = if name == COMPUTER_ASSIST_NAME {
+        "Looking at the screen with the helper view"
+    } else if name == COMPUTER_NAME {
         match action.as_str() {
             "screenshot" => "Taking a desktop screenshot",
             "zoom" => "Zooming into the desktop",
@@ -440,6 +445,8 @@ pub fn computer_definition(target: crate::store::ComputerTarget) -> Value {
 pub struct ComputerResult {
     pub report: tools::Report,
     pub image: Option<crate::attach::Incoming>,
+    // The crops of the helper view, after the image, in reading order.
+    pub extra: Vec<crate::attach::Incoming>,
 }
 
 // The model the chat is talking to, which decides whether it answers in pixels or on a grid.
@@ -515,10 +522,64 @@ pub fn computer_run(
     vision: bool,
     watch: &crate::util::Watch,
 ) -> ComputerResult {
-    let actions = match computer::parse(raw) {
-        Ok(actions) => actions,
-        Err(problem) => return computer_fail(&format!("Error: {problem}")),
-    };
+    match computer::parse(raw) {
+        Ok(actions) => computer_exec(actions, chat, target, dangerous_shortcuts, full_resolution, vision, watch),
+        Err(problem) => computer_fail(&format!("Error: {problem}")),
+    }
+}
+
+// The helper view: the screen once more with rulers, and nine crops of it with the range each covers. It takes
+// no action on the screen; only the screenshot it sends has the rulers.
+pub fn computer_assist_run(
+    raw: &str,
+    chat: &str,
+    target: crate::store::ComputerTarget,
+    dangerous_shortcuts: bool,
+    full_resolution: bool,
+    vision: bool,
+    watch: &crate::util::Watch,
+) -> ComputerResult {
+    let asked: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
+    let mut body = json!({ "action": "assist" });
+    if let Some(display) = asked.get("display").and_then(Value::as_u64) {
+        body["display"] = json!(display);
+    }
+    match computer::parse(&body.to_string()) {
+        Ok(actions) => computer_exec(actions, chat, target, dangerous_shortcuts, full_resolution, vision, watch),
+        Err(problem) => computer_fail(&format!("Error: {problem}")),
+    }
+}
+
+pub fn computer_assist_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": COMPUTER_ASSIST_NAME,
+            "description": crate::tools::with_rule(String::from(
+                "Use sparingly, and only after a computer_use screenshot has left you unable to tell where something is or what to click: it sends ten pictures and costs a great deal of context, so never call it as a habit, never twice in a row for the same screen, and not when the screenshot is clear enough to act on. It takes no action. It returns the screen once more with rulers and a dotted line every 100 units drawn on it, and the same screen cut into nine equal parts with the coordinate range each part covers. The rulers are on that one picture only. Then go on with computer_use.",
+            )),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "display": {
+                        "type": "integer",
+                        "description": "Which display to show. Leave it out for the one computer_use last showed."
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn computer_exec(
+    actions: Vec<actions::Action>,
+    chat: &str,
+    target: crate::store::ComputerTarget,
+    dangerous_shortcuts: bool,
+    full_resolution: bool,
+    vision: bool,
+    watch: &crate::util::Watch,
+) -> ComputerResult {
     if watch.expired() {
         return computer_fail("The computer action was stopped before it began.");
     }
@@ -543,13 +604,27 @@ pub fn computer_run(
     let pointer = computer::session_of(chat).pointer;
     let mut desk = desk::Desk::new(chat, workspace, watch, pointer);
     let outcome = computer::run(chat, &mut desk, actions, coordinate_grid(), workspace, dangerous_shortcuts, full_resolution, image_budget(), watch);
+    let assisted = !outcome.crops.is_empty();
     let image = outcome.image.as_ref().and_then(|picture| {
-        let name = if outcome.zoomed { "desktop-zoom.jpg" } else { "desktop-screenshot.jpg" };
+        let name = if outcome.zoomed {
+            "desktop-zoom.jpg"
+        } else if assisted {
+            "desktop-assist-overlay.jpg"
+        } else {
+            "desktop-screenshot.jpg"
+        };
         jpeg_incoming(picture, name).ok()
     });
+    let extra = outcome
+        .crops
+        .iter()
+        .enumerate()
+        .filter_map(|(n, crop)| jpeg_incoming(crop, &format!("desktop-assist-part-{}.jpg", n + 1)).ok())
+        .collect();
     ComputerResult {
         report: tools::Report { ok: outcome.ok, output: outcome.text },
         image,
+        extra,
     }
 }
 
@@ -651,6 +726,7 @@ fn computer_fail(message: &str) -> ComputerResult {
     ComputerResult {
         report: fail(message),
         image: None,
+        extra: Vec::new(),
     }
 }
 

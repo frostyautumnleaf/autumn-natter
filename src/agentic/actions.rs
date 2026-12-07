@@ -30,6 +30,8 @@ pub const ACTIONS: [&str; 12] = [
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Screenshot { display: Option<u32> },
+    /// The helper view: the screenshot with rulers, and nine crops of it. Only the `computer_assist` tool makes it.
+    Assist { display: Option<u32> },
     Cursor,
     Zoom { region: [f64; 4], display: Option<u32> },
     Click { x: f64, y: f64, button: &'static str, count: u8, mods: Vec<&'static str> },
@@ -408,12 +410,12 @@ fn one(raw: &Value) -> Result<Action, String> {
     let lowered = shown.trim().to_lowercase().replace('-', "_").replace(' ', "_");
     let op = op_alias(&lowered).to_string();
     match op.as_str() {
-        "screenshot" => {
+        "screenshot" | "assist" => {
             let display = match present(raw, "display") {
                 Some(value) if value.as_str() != Some("") => Some(whole(Some(value), "display", 1, 16, 1)? as u32),
                 _ => None,
             };
-            Ok(Action::Screenshot { display })
+            Ok(if op == "assist" { Action::Assist { display } } else { Action::Screenshot { display } })
         }
         "cursor" => Ok(Action::Cursor),
         "zoom" => zoom(raw),
@@ -585,6 +587,7 @@ pub fn describe(action: &Action) -> String {
         Action::Zoom { .. } => String::from("Zoom in on the screen"),
         Action::Cursor => String::from("Read the pointer position"),
         Action::Screenshot { .. } => String::from("Take a screenshot"),
+        Action::Assist { .. } => String::from("Look at the screen with the helper view"),
     }
 }
 
