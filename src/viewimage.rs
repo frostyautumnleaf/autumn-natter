@@ -339,7 +339,7 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
     let mut output = String::new();
     if pictures.len() == 1 && not_shown.is_empty() && left_out == 0 {
         output.push_str(&format!(
-            "Opened an image: {}. The image itself is sent to the model with this text, so you may be asked what it shows.",
+            "Opened an image: {}.",
             said[0]
         ));
     } else {
@@ -350,7 +350,6 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
         for (place, one) in said.iter().enumerate() {
             output.push_str(&format!("\n{}. {}", place + 1, one));
         }
-        output.push_str("\nThe images themselves are sent to the model with this text, in the same order, so you may be asked what each of them shows.");
         if !not_shown.is_empty() {
             output.push_str(&format!("\nNot shown: {}", not_shown.join(" ")));
         }
