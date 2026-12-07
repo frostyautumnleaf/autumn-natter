@@ -292,6 +292,11 @@ pub fn installed() -> bool {
         && reader().is_file()
 }
 
+/// Whether the run is asked for repeatable answers, which is what an evaluation chat does.
+pub fn repeatable(ask: &StrataAsk) -> bool {
+    ask.settings.options.iter().chain(&ask.settings.extra).any(|word| word == "--deterministic")
+}
+
 /// The command that starts Strata for a model of this shape, with everything it needs made
 /// ready first.
 pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart, String> {
@@ -319,6 +324,9 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
         prepare(command, "Writing the table of experts", &log, cancel)?;
     }
     let mut notes = ask.settings.notes.clone();
+    if repeatable(ask) {
+        notes.push("Strata starts for an evaluation chat, with repeatable answers".into());
+    }
     let mut mtp = None;
     if let Some(ahead) = draft_of(&ask.settings) {
         let named = ask.settings.draft_file.as_ref().map(PathBuf::from);
@@ -358,7 +366,13 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
         }
     }
     let files = Files { model: ask.model, pack, profile, mtp, vision };
-    let cfg = config(&run, &files, ask.port, lib_dirs(), &work.join("engine.log"));
+    let mut cfg = config(&run, &files, ask.port, lib_dirs(), &work.join("engine.log"));
+    // This engine takes the switch for repeatable answers from the environment: it is set for the run of an evaluation
+    // chat and only for that one.
+    let repeatable = repeatable(ask);
+    if repeatable {
+        cfg["env"]["STRATA_DETERMINISTIC"] = json!("1");
+    }
     let run_file = work.join("run.json");
     let text = serde_json::to_string_pretty(&cfg).map_err(|problem| problem.to_string())?;
     engines::write_atomic(&run_file, &text)?;
@@ -371,6 +385,11 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     command.arg("--port").arg(ask.port.to_string());
     engines::strata_environment(&mut command);
     command.envs(engines::strata_offline());
+    if repeatable {
+        command.env("STRATA_DETERMINISTIC", "1");
+    } else {
+        command.env_remove("STRATA_DETERMINISTIC");
+    }
     command.env("STRATA_NO_ACQUIRE", "1");
     command.env("PYTHONUNBUFFERED", "1");
     Ok(StrataStart { command, notes })
@@ -410,6 +429,18 @@ mod tests {
             shape: Some(SHAPE),
             settings: crate::strata_args::translate(settings, "qwen4exp", &[], true, &|| Some(2 << 20)),
         }
+    }
+
+    #[test]
+    fn only_an_evaluation_chat_asks_this_engine_for_repeatable_answers() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let mut settings = ModelSettings::default();
+        assert!(!repeatable(&ask(&settings, model)));
+        crate::evaluation::apply(&mut settings, 5);
+        let asked = ask(&settings, model);
+        assert!(repeatable(&asked));
+        // The engine is never given the switch as a word of its own: it reads it from the environment.
+        assert!(!run_of(&asked).list().iter().any(|word| word.contains("deterministic")));
     }
 
     #[test]

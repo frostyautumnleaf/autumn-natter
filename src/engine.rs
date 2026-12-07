@@ -25547,6 +25547,70 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(!ServerWants::covers(&run(Some(9)), &run(Some(10))), "each seed has a run of its own");
     }
 
+    // A Strata run that was started for an evaluation chat is stopped when an ordinary chat needs the model, and an
+    // evaluation chat of the same seed goes on with it. The run here is a stand-in that answers the health call.
+    #[cfg(unix)]
+    #[test]
+    fn an_ordinary_chat_does_not_take_over_the_strata_run_of_an_evaluation_chat() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-strata-reuse");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(&room).unwrap();
+        let binary = room.join("server.py");
+        std::fs::write(&binary, FAKE_SERVER).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let port = crate::util::free_port().unwrap();
+        let mut child = std::process::Command::new(&binary).args(["--port", &port.to_string()]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        let until = Instant::now() + Duration::from_secs(10);
+        while ureq::get(&format!("{url}/health")).call().is_err() {
+            assert!(Instant::now() < until, "the stand-in never answered");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let engine = Engine::start(Config::default());
+        let model = ModelInfo { path: PathBuf::from("/models/q.gguf"), name: String::from("q"), kind: "GGUF" };
+        let (ordinary, eval) = {
+            let mut state = engine.state.lock().unwrap();
+            state.models = vec![model.clone()];
+            state.cfg.model_id = model.id();
+            let mut settings = ModelSettings::default();
+            settings.engine = engines::STRATA.to_string();
+            state.cfg.model_settings.insert(model.id(), settings);
+            state.start_chat();
+            let ordinary = state.open_id();
+            state.start_chat();
+            let eval = state.open_id();
+            state.chat_of_mut(&eval).unwrap().meta.evaluation = Some(9);
+            (ordinary, eval)
+        };
+        let slot = empty_server();
+        let put = |slot: &ServerSlot| {
+            let mut run = Server::linked(url.clone(), model.id(), 4096, false, false, Vec::new());
+            run.strata = true;
+            run.evaluation = Some(9);
+            *slot.lock().unwrap() = Some(run);
+        };
+        let ask = |chat: &str| {
+            let settings = engine.state.lock().unwrap().settings_for_chat(chat, &model);
+            ensure_server(&engine.state, &slot, &model, &settings, &Arc::new(AtomicBool::new(false)), chat)
+        };
+        // The same evaluation chat goes on with the run.
+        put(&slot);
+        assert_eq!(ask(&eval), Ok(4096), "the evaluation chat should reuse its own run");
+        assert!(slot.lock().unwrap().is_some());
+        // An ordinary chat does not: the run is stopped and Strata is started over. Strata is not here, so that start fails,
+        // and what stays is that the old run is gone.
+        put(&slot);
+        assert!(ask(&ordinary).is_err(), "the ordinary chat was answered by the evaluation run");
+        assert!(slot.lock().unwrap().is_none(), "the run of the evaluation chat was left standing");
+        let _ = child.kill();
+    }
+
     #[test]
     fn the_worker_keeps_an_evaluation_run_apart_from_an_ordinary_one() {
         let _guard = config::test_turn();

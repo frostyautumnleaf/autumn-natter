@@ -1084,6 +1084,8 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
         command.args(&line).arg("--yes");
         strata_environment(&mut command);
         command.envs(strata_offline());
+        // The switch is the chat's to set (`--deterministic` is in the line of an evaluation chat), never the environment's.
+        command.env_remove("STRATA_DETERMINISTIC");
         let mut notes = ask.settings.notes.clone();
         if ask.settings.pictures.is_some() && !choice.sees {
             notes.push(
