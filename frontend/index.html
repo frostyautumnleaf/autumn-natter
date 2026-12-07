@@ -2307,15 +2307,17 @@ body:not(.touch) #send:not(.stop) { display: none; }
  * pixels. They are the next part of the chat and not a tail on the answer, and with less space
  * they read as text the answer had not finished. */
 .answer-end {
-  margin-top: 20px; display: flex; flex-direction: column; gap: 10px;
+  margin-top: 20px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
   animation: rise 240ms ease-out;
 }
 /*
- * A file of the proposal spreads over the width of the chat, which is what a row of a list does. The
+ * The blocks keep a width of their own, as wide as what is in them, but never narrower than a least width
+ * and never wider than the most that reads well, and not the width of the whole chat. The
  * button for the whole offer and the display button are at the left edge, and not in the middle. In a
  * chat as narrow as the window can be made a button is cut by the space it has, as a path is, and never
  * runs over the edge. */
-.answer-end .gifts { align-items: stretch; gap: 7px; animation: none; }
+.answer-end .gifts { align-items: stretch; gap: 7px; animation: none;
+  width: fit-content; min-width: min(300px, 100%); max-width: min(100%, 520px); }
 .answer-end .gift { max-width: none; }
 .answer-end .gifts .all { align-self: flex-start; max-width: 100%; min-width: 0; }
 .answer-end .shown-again { justify-content: flex-start; flex-wrap: wrap; animation: none; }
@@ -2323,8 +2325,9 @@ body:not(.touch) #send:not(.stop) { display: none; }
 .answer-end .shown-again button span, .answer-end .gifts .all span {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.answer-end .steps { animation: none; }
-.answer-end .suggests { animation: none; }
+.answer-end .steps { animation: none; width: 100%; max-width: 620px; min-width: min(340px, 100%); }
+.answer-end .suggests { animation: none; justify-content: flex-start; width: 100%; }
+.answer-end .suggest { flex: 0 1 auto; min-width: min(140px, 100%); }
 /*
  * The text of an answer being written again are in a box where the answer was. The box keeps
  * the measure of the chat's text, so the answer does not change form under the pointer putting
