@@ -507,6 +507,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_word_between_bars_that_is_no_tag_is_shown_without_them_at_the_start_too() {
+        assert_eq!(render("|sniff| the files", Tense::Doing), "Sniff the files");
+        assert_eq!(render("|Sniff| the files", Tense::Done), "Sniff the files");
+        assert_eq!(render("|sniff| the files and |read| one", Tense::Done), "Sniff the files and read one");
+    }
+
+    #[test]
     fn a_tag_follows_what_became_of_the_call() {
         let line = "|run| the tests and |compare| results";
         assert_eq!(render(line, Tense::Doing), "Running the tests and comparing results");
