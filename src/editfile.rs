@@ -141,16 +141,16 @@ pub fn edit_definition(sandbox: bool) -> Value {
 // the state of the sandbox.
 pub fn create_definition(sandbox: bool) -> Value {
     let path_said = if sandbox {
-        "New file path, relative to this chat's working directory. While the sandbox is on, only a file of that directory may be created. Existing files are never overwritten; use edit_file to change one."
+        "New file path, relative to this chat's working directory. While the sandbox is on, only a file of that directory may be created. An existing file is overwritten only with overwrite_existing set to true; otherwise use edit_file to change it."
     } else {
-        "New file path, relative to this chat's working directory or by full path. Existing files are never overwritten; use edit_file to change one."
+        "New file path, relative to this chat's working directory or by full path. An existing file is overwritten only with overwrite_existing set to true; otherwise use edit_file to change it."
     };
     json!({
         "type": "function",
         "function": {
             "name": CREATE_NAME,
             "description": with_rule(format!(
-                "Create a new file with the complete content. Existing files are never overwritten; use edit_file to change one. Parent folders are created. For incremental content, create the file first, then use edit_file. {}",
+                "Create a new file with the complete content. An existing file is not overwritten unless overwrite_existing is true; to change part of a file use edit_file, and set overwrite_existing only to replace the whole file. Parent folders are created. For incremental content, create the file first, then use edit_file. {}",
                 reach_words(sandbox, true)
             )),
             "parameters": {
@@ -163,6 +163,10 @@ pub fn create_definition(sandbox: bool) -> Value {
                     "text": {
                         "type": "string",
                         "description": "Complete content of the new file. Empty text creates an empty file."
+                    },
+                    "overwrite_existing": {
+                        "type": "boolean",
+                        "description": "Optional. Set to true to replace a file that already exists with this text. Defaults to false, which refuses to touch an existing file."
                     }
                 },
                 "required": ["path", "text"]
@@ -1395,7 +1399,7 @@ pub fn read_room(workdir: &Path, raw: &str, in_room: bool) -> tools::Report {
 }
 
 // Make a new file in the working directory of the chat. A file that already holds text is left
-// alone. The one exception is an empty file, because no change can match nothing, and such
+// alone unless the call says overwrite_existing. The other exception is an empty file, because no change can match nothing, and such
 // a file would otherwise never be written.
 pub fn create(workdir: &Path, raw: &str) -> tools::Report {
     create_room(workdir, raw, true)
@@ -1462,23 +1466,31 @@ pub fn create_room(workdir: &Path, raw: &str, in_room: bool) -> tools::Report {
     } else {
         words.matches('\n').count() + if words.ends_with('\n') { 0 } else { 1 }
     };
+    let overwrite = call.get("overwrite_existing").is_some_and(|v| {
+        v.as_bool().unwrap_or_else(|| v.as_str().is_some_and(|text| text.eq_ignore_ascii_case("true")))
+    });
     let stood = std::fs::symlink_metadata(&place).ok();
     if let Some(meta) = stood {
-        if meta.len() > 0 {
+        if place.is_dir() {
+            return failed(format!("'{}' is a folder, so no file can be written there.", name));
+        }
+        if meta.len() > 0 && !overwrite {
             return failed(format!(
-                "'{}' already exists with {} bytes in it. create_file makes a new file and never overwrites one; to change this file, use edit_file.",
+                "'{}' already exists with {} bytes in it. create_file does not overwrite a file unless overwrite_existing is true; to change part of this file, use edit_file.",
                 name,
                 meta.len()
             ));
         }
-        // The file is empty, so it is filled instead of rebuilt.
+        // The file is empty, or its replacement was asked for, so it is filled instead of rebuilt.
+        let replaced = meta.len() > 0;
         if let Err(problem) = std::fs::write(&place, words.as_bytes()) {
             return failed(format!("'{}' could not be written: {}", name, problem));
         }
         return tools::Report {
             ok: true,
             output: format!(
-                "Created '{}'. {}, {} bytes.",
+                "{} '{}'. {}, {} bytes.",
+                if replaced { "Overwrote" } else { "Created" },
                 name,
                 line_words(lines),
                 words.len()
@@ -1534,6 +1546,24 @@ mod tests {
         place
     }
 
+    #[test]
+    fn a_file_is_overwritten_only_when_the_call_says_so() {
+        let room = room_of("overwrite");
+        std::fs::write(room.join("a.txt"), "old text").unwrap();
+        let refused = create(&room, r#"{"path":"a.txt","text":"new"}"#);
+        assert!(!refused.ok && refused.output.contains("overwrite_existing"), "{}", refused.output);
+        assert_eq!(std::fs::read_to_string(room.join("a.txt")).unwrap(), "old text");
+        let no = create(&room, r#"{"path":"a.txt","text":"new","overwrite_existing":false}"#);
+        assert!(!no.ok);
+        let done = create(&room, r#"{"path":"a.txt","text":"new\n","overwrite_existing":true}"#);
+        assert!(done.ok && done.output.starts_with("Overwrote 'a.txt'"), "{}", done.output);
+        assert_eq!(std::fs::read_to_string(room.join("a.txt")).unwrap(), "new\n");
+        std::fs::create_dir(room.join("d")).unwrap();
+        assert!(!create(&room, r#"{"path":"d","text":"x","overwrite_existing":true}"#).ok);
+        let fresh = create(&room, r#"{"path":"b.txt","text":"x","overwrite_existing":true}"#);
+        assert!(fresh.ok && fresh.output.starts_with("Created"), "{}", fresh.output);
+    }
+
     // The form of both calls. No part of either of them means other text: there is no place
     // holder, no marker of a file put behind the answer, and nothing to fill in with a name
     // that is not a name.
@@ -1583,7 +1613,7 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        assert_eq!(keys, vec![String::from("path"), String::from("text")]);
+        assert_eq!(keys, vec![String::from("overwrite_existing"), String::from("path"), String::from("text")]);
 
         // Nothing of a place holder is in the text handed to the model.
         for made in [
