@@ -8,7 +8,7 @@
 // Only a computer of the local network may open the page. A stranger on the internet is
 // refused, even when the router maps the port.
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
 use serde_json::json;
@@ -371,21 +371,7 @@ fn handle(engine: &Engine, mut request: Request) {
 
 // True when the caller sits on this computer or inside the local network.
 fn allowed(request: &Request) -> bool {
-    match request.remote_addr() {
-        Some(SocketAddr::V4(address)) => {
-            let ip = address.ip();
-            ip.is_loopback() || ip.is_private() || ip.is_link_local()
-        }
-        Some(SocketAddr::V6(address)) => {
-            let ip = address.ip();
-            // fc00::/7 is the private range, fe80::/10 the link-local range.
-            ip.is_loopback()
-                || (ip.octets()[0] == 0xfe && (ip.octets()[1] & 0xc0) == 0x80)
-                || (ip.octets()[0] & 0xfe) == 0xfc
-        }
-        // The caller is unknown, so it is not trusted.
-        None => false,
-    }
+    link::lan_only(request.remote_addr().copied())
 }
 
 // Split "a/b?x=1" into the path and the query.

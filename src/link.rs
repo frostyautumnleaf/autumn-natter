@@ -90,6 +90,25 @@ pub trait Hooks: Send + Sync {
     fn upstream(&self) -> Option<String>;
 }
 
+// True when a caller is on this computer or inside the local network, and nowhere else: loopback, the private ranges
+// and the link-local ones, for IPv4 and IPv6, and an IPv6 address that only carries one of those. A caller whose address is
+// not known is not trusted. The page of the remote mode and the link both use this one rule.
+pub fn lan_only(caller: Option<std::net::SocketAddr>) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    fn v4(ip: Ipv4Addr) -> bool {
+        ip.is_loopback() || ip.is_private() || ip.is_link_local()
+    }
+    match caller.map(|one| one.ip()) {
+        Some(IpAddr::V4(ip)) => v4(ip),
+        Some(IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
+            Some(inner) => v4(inner),
+            // fc00::/7 is the private range, fe80::/10 the link-local range.
+            None => ip.is_loopback() || (ip.octets()[0] == 0xfe && (ip.octets()[1] & 0xc0) == 0x80) || (ip.octets()[0] & 0xfe) == 0xfc,
+        },
+        None => false,
+    }
+}
+
 // True for a path that belongs to the link.
 pub fn is_link(path: &str) -> bool {
     path == "/link" || path.starts_with("/link/")
@@ -133,6 +152,11 @@ pub fn handle(hooks: &dyn Hooks, mut request: Request) {
     let url = request.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let method = request.method().clone();
+    // Only a computer of the local network is answered, whatever the caller of this function checked.
+    if !lan_only(request.remote_addr().copied()) {
+        let _ = request.respond(refused(403, "Only a computer on the local network may use the models of this one"));
+        return;
+    }
     // The request to be let in is the one thing answered with no token.
     if method == Method::Post && path == "/link/pair" {
         let mut body = String::new();
@@ -445,6 +469,18 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn only_the_local_network_is_let_in() {
+        let at = |text: &str| Some(format!("{text}:1").parse::<std::net::SocketAddr>().unwrap());
+        for good in ["127.0.0.1", "10.1.2.3", "172.16.5.5", "172.31.255.1", "192.168.1.20", "169.254.3.4", "[::1]", "[fd00::5]", "[fe80::1]", "[::ffff:192.168.1.9]", "[::ffff:127.0.0.1]"] {
+            assert!(lan_only(at(good)), "{good} is on the network");
+        }
+        for bad in ["8.8.8.8", "1.1.1.1", "172.32.0.1", "172.15.0.1", "100.64.0.1", "193.168.1.1", "[2001:db8::1]", "[2606:4700::1111]", "[::ffff:8.8.8.8]", "0.0.0.0"] {
+            assert!(!lan_only(at(bad)), "{bad} is not");
+        }
+        assert!(!lan_only(None));
     }
 
     #[test]

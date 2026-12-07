@@ -189,6 +189,8 @@ After that:
 - **everything else stays on your own computer**: the chats, the repositories, every tool, every file the model reads or writes, and every system prompt with its file paths. The host only runs the model;
 - the requests and the answers go through a small bridge on your computer to the host, and the host loads the model you pick with its own settings of it.
 
+Only computers on the local network can ask: a request from any other address is refused before anything is read, even when the router maps the port.
+
 The link is not encrypted and the permission lasts until the host program is started again, so use it on a network you
 trust or through an SSH tunnel. Pressing the button again disconnects. A chat's saved context is not kept while linked.
 
