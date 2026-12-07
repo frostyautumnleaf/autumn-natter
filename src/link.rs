@@ -84,6 +84,8 @@ pub trait Hooks: Send + Sync {
     fn token_ok(&self, token: &str) -> bool;
     fn revoke(&self, token: &str);
     fn models(&self) -> Vec<LinkModel>;
+    // The cards of the host, which the settings of its models speak of.
+    fn gpus(&self) -> Vec<crate::gpu::Gpu>;
     // Have the model loaded, and wait until it is. It may take minutes.
     fn serve(&self, model_id: &str) -> Result<Served, String>;
     // The address of the server the host has up now.
@@ -185,7 +187,7 @@ pub fn handle(hooks: &dyn Hooks, mut request: Request) {
         return;
     }
     if method == Method::Get && path == "/link/models" {
-        let _ = request.respond(json_answer(200, &json!({ "ok": true, "models": hooks.models() })));
+        let _ = request.respond(json_answer(200, &json!({ "ok": true, "models": hooks.models(), "gpus": hooks.gpus() })));
         return;
     }
     if method == Method::Post && path == "/link/serve" {
@@ -319,10 +321,12 @@ pub fn pair(base: &str, name: &str, stop: &AtomicBool) -> Result<String, String>
     }
 }
 
-pub fn models(base: &str, token: &str) -> Result<Vec<LinkModel>, String> {
+pub fn models(base: &str, token: &str) -> Result<(Vec<LinkModel>, Vec<crate::gpu::Gpu>), String> {
     let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
     let answer = read_json(quick.get(&format!("{base}/link/models")).set("authorization", &format!("Bearer {token}")).call())?;
-    serde_json::from_value(answer.get("models").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The model list of the host could not be read: {problem}"))
+    let list = serde_json::from_value(answer.get("models").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The model list of the host could not be read: {problem}"))?;
+    let cards = serde_json::from_value(answer.get("gpus").cloned().unwrap_or(json!([]))).unwrap_or_default();
+    Ok((list, cards))
 }
 
 // Have the host load a model. Waits as long as the load takes.
@@ -433,6 +437,9 @@ mod tests {
                 settings: ModelSettings::default(),
             }]
         }
+        fn gpus(&self) -> Vec<crate::gpu::Gpu> {
+            vec![crate::gpu::Gpu { device: String::from("CUDA0"), name: String::from("Host card"), memory_mb: 16000, enabled: true, is_offload: false }]
+        }
         fn serve(&self, model_id: &str) -> Result<Served, String> {
             self.served.lock().unwrap().push(model_id.to_string());
             Ok(Served { ctx_total: 4096, video: false, splits_tools: true, notes: Vec::new() })
@@ -535,7 +542,9 @@ mod tests {
     fn the_models_are_read_and_a_model_is_served_with_the_token() {
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
         let base = host(fake.clone());
-        let list = models(&base, "good-token").expect("models");
+        let (list, cards) = models(&base, "good-token").expect("models");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].name, "Host card");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "/host/models/a.gguf");
         assert!(list[0].vision);

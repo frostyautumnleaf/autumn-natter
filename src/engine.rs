@@ -1760,6 +1760,8 @@ pub struct State {
     // what this computer had before, to be put back when the link ends.
     pub link: Option<LinkClient>,
     pub link_models: Vec<link::LinkModel>,
+    // The cards of the host, which its settings of a model speak of: the Model tab shows these and not the ones here.
+    pub link_gpus: Vec<Gpu>,
     pub link_note: String,
     pub link_connecting: bool,
     pub link_saved: Option<(Vec<ModelInfo>, String)>,
@@ -3916,7 +3918,8 @@ impl State {
     // one: its video would be dropped without a word and the model would answer as if it had seen
     // it.
     fn videos_can_go_in(&self, chat: &str) -> bool {
-        self.pictures_can_go_in(chat) && self.video_input && ffmpeg_found()
+        // The host's server reads the video, so it is the host's ffmpeg that counts, and the server said it takes video.
+        self.pictures_can_go_in(chat) && self.video_input && (self.link.is_some() || ffmpeg_found())
     }
 
     // Why the model of the chat is not given a video as a video, in words for the user: said
@@ -4724,9 +4727,14 @@ impl State {
         crate::gguf::read_string(&model.path, "tokenizer.chat_template")
     }
 
+    // The devices the settings of a model are about: the host's while its models are in use, and this computer's otherwise.
+    pub fn devices(&self) -> &Vec<Gpu> {
+        if self.link.is_some() { &self.link_gpus } else { &self.gpus }
+    }
+
     fn settings_for(&self, model: &ModelInfo) -> ModelSettings {
         let mut settings = self.model_settings_of(&model.id());
-        settings.resize_gpus(self.gpus.len());
+        settings.resize_gpus(self.devices().len());
         settings.vram_budget = config::sanitize_vram_budget(settings.vram_budget);
         settings
     }
@@ -5556,6 +5564,7 @@ impl Engine {
             server_slot: None,
             link: None,
             link_models: Vec::new(),
+            link_gpus: Vec::new(),
             link_note: String::new(),
             link_connecting: false,
             link_saved: None,
@@ -5640,6 +5649,8 @@ impl Engine {
             std::thread::sleep(Self::MODEL_SCAN_EVERY);
             let Some(state) = weak.upgrade() else { return };
             let dir = match state.lock() {
+                // While the models are a host's, the folder of this computer is not looked at: the list is the host's.
+                Ok(held) if held.link.is_some() => continue,
                 Ok(held) => held.cfg.models_dir.clone(),
                 Err(_) => return,
             };
@@ -5650,6 +5661,9 @@ impl Engine {
                 continue;
             }
             let Ok(mut held) = state.lock() else { return };
+            if held.link.is_some() {
+                continue;
+            }
             if held.cfg.models_dir != now.0 {
                 // The folder was changed in the settings meanwhile; the next look reads it.
                 continue;
@@ -8294,9 +8308,9 @@ impl Engine {
         match self.state.lock() {
             Ok(state) => {
                 let mut settings = state.model_settings_of(id);
-                settings.resize_gpus(state.gpus.len());
+                settings.resize_gpus(state.devices().len());
                 settings.vram_budget = config::sanitize_vram_budget(settings.vram_budget);
-                (settings, state.gpus.clone())
+                (settings, state.devices().clone())
             }
             Err(_) => (ModelSettings::default(), Vec::new()),
         }
@@ -8505,7 +8519,8 @@ impl Engine {
             let Ok(mut state) = shared.lock() else { return };
             state.link_connecting = false;
             match made {
-                Ok((token, models, bridge)) => {
+                Ok((token, models, cards, bridge)) => {
+                    state.link_gpus = cards;
                     let saved = (state.models.clone(), state.cfg.model_id.clone());
                     state.models = models
                         .iter()
@@ -8547,6 +8562,7 @@ impl Engine {
             state.link_note = String::new();
             let Some(one) = state.link.take() else { return };
             state.link_models.clear();
+            state.link_gpus.clear();
             if let Some((models, model_id)) = state.link_saved.take() {
                 state.models = models;
                 state.cfg.model_id = model_id;
@@ -15586,6 +15602,10 @@ impl link::Hooks for LinkHost {
             .collect()
     }
 
+    fn gpus(&self) -> Vec<Gpu> {
+        self.state.lock().map(|state| state.gpus.clone()).unwrap_or_default()
+    }
+
     fn serve(&self, model_id: &str) -> Result<link::Served, String> {
         let (reply, answer) = channel();
         self.jobs.send(Job::LinkServe(model_id.to_string(), reply)).map_err(|_| String::from("The host is shutting down"))?;
@@ -15599,7 +15619,7 @@ impl link::Hooks for LinkHost {
 }
 
 // Ask a host to let this computer in, and when it does take its models and open the bridge to it.
-fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, link::Bridge), String> {
+fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, Vec<Gpu>, link::Bridge), String> {
     let name = std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|text| text.trim().to_string())
@@ -15608,13 +15628,13 @@ fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, link::Bridge),
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| String::from("a computer"));
     let token = link::pair(base, &name, &AtomicBool::new(false))?;
-    let models = link::models(base, &token)?;
+    let (models, cards) = link::models(base, &token)?;
     if models.is_empty() {
         link::bye(base, &token);
         return Err(String::from("The host has no models in its models folder"));
     }
     let bridge = link::Bridge::start(base, &token)?;
-    Ok((token, models, bridge))
+    Ok((token, models, cards, bridge))
 }
 
 // The host loads the model a computer of the link asked for. Another model than the one that is up is not loaded
@@ -21334,6 +21354,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             models_dir: room.join("models").display().to_string(),
             ..Config::default()
         });
+        // The host has its own settings for the model.
+        let hosted_id = room.join("models/hosted.gguf").display().to_string();
+        let mut hosted = ModelSettings::default();
+        hosted.temperature = 0.33;
+        hosted.ctx_size = 3000;
+        host.save_model_settings(hosted_id.clone(), hosted);
         // The host's web server, as `--remote` runs it, on a socket of its own.
         let listener = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = listener.server_addr().to_ip().unwrap().port();
@@ -21369,6 +21395,17 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
         let names: Vec<String> = client.snapshot().models.iter().map(|one| one.name.clone()).collect();
         assert_eq!(names, ["hosted"], "the host's models took the place of the local ones");
+        // The settings are the host's, and nothing of them was written into the settings kept here.
+        let (settings, _) = client.model_settings(&hosted_id);
+        assert_eq!(settings.ctx_size, 3000);
+        assert!((settings.temperature - 0.33).abs() < 1e-6, "{}", settings.temperature);
+        assert!(!client.config().model_settings.contains_key(&hosted_id));
+        // A model put in the local folder while linked does not join the list: it is the host's alone.
+        std::fs::create_dir_all(room.join("nothing-here")).unwrap();
+        std::fs::write(room.join("nothing-here/local.gguf"), b"GGUF").unwrap();
+        std::thread::sleep(Engine::MODEL_SCAN_EVERY * 3 + Duration::from_millis(300));
+        let names: Vec<String> = client.snapshot().models.iter().map(|one| one.name.clone()).collect();
+        assert_eq!(names, ["hosted"], "the local folder was read into the host's list");
         client.set_code(true);
         client.prompt(String::from("hello from the client"), Vec::new());
         let until = Instant::now() + Duration::from_secs(60);
@@ -21386,7 +21423,9 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(client.snapshot().messages.iter().any(|one| one.role == "You" && one.body.contains("hello from the client")));
         client.link_disconnect();
         assert!(client.snapshot().link_host.is_none());
-        assert!(client.snapshot().models.is_empty(), "the local list is back");
+        std::thread::sleep(Engine::MODEL_SCAN_EVERY * 3 + Duration::from_millis(300));
+        let names: Vec<String> = client.snapshot().models.iter().map(|one| one.name.clone()).collect();
+        assert_eq!(names, ["local"], "the local list is back");
         client.shutdown();
         host.shutdown();
     }

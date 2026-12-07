@@ -14,7 +14,7 @@ use crate::util;
 // One device. The device field is the short name llama.cpp expects in --device. The name field
 // is what the user reads. A CPU row is not an accelerator, so it never appears in a device
 // list.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Gpu {
     pub device: String,
     pub name: String,
