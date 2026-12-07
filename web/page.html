@@ -699,6 +699,9 @@ body.home .stage { display: none; }
 .fall {
   position: absolute; left: 0; z-index: 0; width: 100%;
   pointer-events: none;
+  /* The leaves are a little out of focus, as things behind the text are. The welcome screen draws
+     its own, sharp. */
+  filter: blur(1.1px);
 }
 /*
  * Where the rain breaks on the chat composer box and on the blocks of the chat. The splash is
@@ -5066,6 +5069,10 @@ function fallTones() {
   // The paths are kept for as long as the theme remains, and are rebuilt when the theme
   // changes.
   fall.paths = null;
+  // The warm themes get the leaf as the program icon is, in autumn colours; the grey ones and the cool one
+  // keep the leaf in the shades of their own theme.
+  fall.warm = !grey && !lit;
+  fall.sprites = null;
 }
 
 // The paths of the marker, made once, in the square of 128 the marker is drawn in.
@@ -5163,34 +5170,71 @@ function fallAsked() {
   return fallSize();
 }
 
-// One leaf: the body of the marker, its midrib and veins, and the stalk. The square of 128 the
-// marker is drawn in is put where the leaf is and turned, so the leaf comes out the form of the
-// marker at any size and at any angle, and its edges are as the canvas draws any line.
-function fallDraw(one, tone, st) {
+// The leaf drawn once, whole and solid, to be put on the canvas as often as it is wanted. In the warm
+// themes it is the leaf of the program icon: the gradient from orange to brown, the veins in the deeper
+// red, the stalk in brown. In the others it is the leaf in the shade of the theme. Each of the three
+// depths of a leaf has its own: the same leaf in the warm themes, three shades in the others.
+function fallSprites() {
+  if (fall.sprites) { return fall.sprites; }
+  if (!fall.tones) { fallTones(); }
   var paths = fallPaths();
+  var made = [];
+  for (var i = 0; i < fall.tones.length; i++) {
+    var tone = fall.tones[i];
+    var sheet = document.createElement('canvas');
+    sheet.width = 256;
+    sheet.height = 256;
+    var g = sheet.getContext('2d');
+    g.scale(2, 2);
+    g.lineCap = 'round';
+    // The stalk first, so the body is over the top of it, as in the icon.
+    g.strokeStyle = fall.warm ? '#AC4422' : tone.stalk;
+    g.lineWidth = LEAF_STALK.wide;
+    g.stroke(paths.stalk);
+    if (fall.warm) {
+      var grad = g.createLinearGradient(18, 14, 104, 98);
+      grad.addColorStop(0, '#ED7401');
+      grad.addColorStop(0.4, '#DF6101');
+      grad.addColorStop(0.74, '#C53C01');
+      grad.addColorStop(1, '#AC4422');
+      g.fillStyle = grad;
+    } else {
+      g.fillStyle = tone.body;
+    }
+    g.fill(paths.body);
+    g.strokeStyle = fall.warm ? '#AF2600' : tone.vein;
+    g.globalAlpha = fall.warm ? 0.55 : 1;
+    for (var k = 0; k < paths.veins.length; k++) {
+      g.lineWidth = paths.veins[k].wide;
+      g.stroke(paths.veins[k].path);
+    }
+    made.push(sheet);
+  }
+  fall.sprites = made;
+  return made;
+}
+
+// How solid a leaf is, by depth: the nearer a leaf, the more of it is seen. The leaves of the warm themes
+// are drawn as the welcome screen draws them, between a third and a half; the others are solid, for
+// their shade is the whole of what sets them off the background.
+var LEAF_SEEN = [0.34, 0.44, 0.54];
+
+// One leaf: the picture of it, put where the leaf is and turned. The square of 128 the picture was drawn
+// in is put where the leaf is and turned, so the leaf comes out the form of the marker at any size and
+// at any angle.
+function fallDraw(one, tone, st) {
+  var sheets = fallSprites();
   var at = one.size / LEAF_MARK;
   var ctx = (st || fall).ctx;
   ctx.save();
-  // A leaf is drawn solid. What is between a leaf and the background it is the colour of is the
-  // shade of its tone, and nothing else: a leaf drawn thin is not a faint leaf, it is a leaf
-  // seen through. Only the arriving of a leaf and its going out are answered with a share of
-  // the background, over a part of a second.
-  ctx.globalAlpha = one.seen;
+  // Only the arriving of a leaf and its going out are answered with a share of the background, over a
+  // part of a second.
+  ctx.globalAlpha = one.seen * (fall.warm ? LEAF_SEEN[one.tone] : 1);
   ctx.translate(one.x + Math.sin(one.swing) * one.wide, one.y);
   ctx.rotate(one.angle);
   ctx.scale(at * (one.turned ? -1 : 1), at * one.lean);
   ctx.translate(-64, -64);
-  ctx.fillStyle = tone.body;
-  ctx.fill(paths.body);
-  ctx.strokeStyle = tone.vein;
-  ctx.lineCap = 'round';
-  for (var i = 0; i < paths.veins.length; i++) {
-    ctx.lineWidth = paths.veins[i].wide;
-    ctx.stroke(paths.veins[i].path);
-  }
-  ctx.strokeStyle = tone.stalk;
-  ctx.lineWidth = LEAF_STALK.wide;
-  ctx.stroke(paths.stalk);
+  ctx.drawImage(sheets[one.tone], 0, 0, 128, 128);
   ctx.restore();
 }
 
