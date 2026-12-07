@@ -15453,10 +15453,10 @@ function loadMcp() {
 // the warning is the one the user must accept before the server is added at all.
 var MCP_BUILTINS = [
   { name: 'blender', title: 'Blender', port: 9876, path: true,
-    help: 'Needs Blender 5.1 or newer with the Blender Lab MCP add-on installed and its bridge started, and Blender kept open. The first time its tools are read, the program downloads the Blender MCP server once - a pinned copy whose checksum is checked - and makes a private Python environment for it with the mcp package; later starts use that and download nothing. Needs Python 3.10 or newer.',
+    help: 'Needs Blender 5.1 or newer with the Blender Lab MCP add-on installed and its bridge started, and Blender kept open. The first time its tools are read, the program downloads the Blender MCP server once - a pinned copy whose checksum is checked - and makes a private Python environment for it with the mcp package; later starts use that and download nothing. Needs Python 3.10 or newer. To use Blender on another computer, write its address below: the add-on there must accept connections from this computer.',
     warn: 'The Blender tools can run Python, write files and start Blender in the background on this computer, outside the sandbox of a command. The bridge of the add-on has no password, so keep it on this computer. The model providers you use receive what the tools return.' },
   { name: 'godot', title: 'Godot 4', port: 9080, path: false,
-    help: 'Needs the Godot MCP Native plugin (AssetLib): enable it, then press Start Server in its MCP tab. It listens on every network interface, so turn on its auth token on a shared network.',
+    help: 'Needs the Godot MCP Native plugin (AssetLib): enable it, then press Start Server in its MCP tab. It listens on every network interface, so turn on its auth token on a shared network. To use Godot on another computer, write its address below.',
     warn: 'The Godot tools work on the open project through the plugin: they can change scenes and scripts and run the project on this computer, outside the sandbox of a command. The model providers you use receive what the tools return.' }
 ];
 
@@ -15480,11 +15480,18 @@ function mcpBuiltinRows() {
     var help = make('div', 'kind');
     help.textContent = one.help;
     body.appendChild(help);
+    // The computer the application runs on: this one, unless an address is written here.
+    var addr = make('input', 'txt');
+    addr.type = 'text';
+    addr.placeholder = 'Address of the computer it runs on, empty for this computer';
+    addr.spellcheck = false;
+    addr.style.marginTop = '8px';
+    body.appendChild(addr);
     var path = null;
     if (one.path) {
       path = make('input', 'txt');
       path.type = 'text';
-      path.placeholder = 'Blender program, empty for the one on the path';
+      path.placeholder = 'Blender program on this computer, empty for the one on the path';
       path.spellcheck = false;
       path.style.marginTop = '8px';
       body.appendChild(path);
@@ -15500,8 +15507,10 @@ function mcpBuiltinRows() {
     acts.appendChild(mcpButton('Add ' + one.title + ' to the servers', 'Add', true, function () {
       var number = parseInt(port.value, 10);
       if (!(number >= 1 && number <= 65535)) { port.focus(); return; }
-      sideAskYes('Add ' + one.title + '?', one.warn, 'Add ' + one.title, function () {
-        post('/api/mcp', { op: 'builtin', name: one.name, port: number, path: path ? path.value : '' });
+      var where = addr.value.trim();
+      if (where && !mcpValidHost(where)) { addr.focus(); addr.select(); return; }
+      sideAskYes('Add ' + one.title + '?', one.warn + (mcpLocalHost(where) ? '' : MCP_REMOTE_WARN), 'Add ' + one.title, function () {
+        post('/api/mcp', { op: 'builtin', name: one.name, port: number, path: path ? path.value : '', host: where });
         setTimeout(loadMcp, 400);
       });
     }));
@@ -15512,14 +15521,42 @@ function mcpBuiltinRows() {
   byId('mcpBuiltinNote').style.display = left ? '' : 'none';
 }
 
-// The port of a built-in server that stands in the list, changed in a window of the program.
+// What is added to the warning when the application is on another computer.
+var MCP_REMOTE_WARN = ' It is on another computer: what travels to it is not encrypted and has no password, so anyone who can reach that port can control the application there and run code on that computer. Use a trusted private network, or an SSH tunnel.';
+
+// Whether text is an address of this computer, or nothing at all, which is the same.
+function mcpLocalHost(text) {
+  var host = String(text || '').trim().replace(/^\[|\]$/g, '').toLowerCase();
+  return !host || host === 'localhost' || host === '::1' || host.indexOf('127.') === 0;
+}
+
+// Whether text is an IP address or the name of a computer: no link, no port, no space.
+function mcpValidHost(text) {
+  var host = String(text || '').trim().replace(/^\[|\]$/g, '');
+  if (!host || host.length > 253) { return false; }
+  if (host.indexOf(':') >= 0) { return /^[0-9a-fA-F:.]+$/.test(host); }
+  return host.split('.').every(function (part) {
+    return /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(part);
+  });
+}
+
+// The port and the address of a built-in server that stands in the list, changed in windows of the program.
 function mcpBuiltinPort(one) {
   sideAskText('Port of ' + one.name, 'The port its application listens on.', String(one.port || ''), function (text) {
     var number = parseInt(text, 10);
     if (!(number >= 1 && number <= 65535)) { return; }
-    post('/api/mcp', { op: 'builtin', name: one.id, port: number, path: one.path || '' });
-    setTimeout(loadMcp, 400);
-  }, 'Change port');
+    sideAskText('Address of ' + one.name, 'The computer its application runs on: an IP address or a name. Leave it as it is for this computer.',
+      one.host || '127.0.0.1', function (where) {
+        where = where.trim();
+        if (!mcpValidHost(where)) { return; }
+        var save = function () {
+          post('/api/mcp', { op: 'builtin', name: one.id, port: number, path: one.path || '', host: mcpLocalHost(where) ? '' : where });
+          setTimeout(loadMcp, 400);
+        };
+        if (mcpLocalHost(where) || mcpLocalHost(one.host) === false && where === one.host) { save(); return; }
+        sideAskYes('Use ' + one.name + ' on another computer?', MCP_REMOTE_WARN.trim(), 'Use ' + where, save);
+      }, 'Change address');
+  }, 'Next');
 }
 
 // One row of the list: the marker, the name, what the server is, what it proposed the last time
@@ -15535,7 +15572,7 @@ function mcpRow(one) {
   body.appendChild(name);
   var kind = make('div', 'kind');
   kind.textContent = one.builtin
-    ? 'Built in: ' + one.name + ', port ' + one.port + (one.path ? ', ' + one.path : '')
+    ? 'Built in: ' + one.name + ', ' + (one.host ? one.host : 'this computer') + ' port ' + one.port + (one.path ? ', ' + one.path : '')
     : mcpKindWords(one.kind) + (one.slug ? '  (' + one.slug + ')' : '');
   body.appendChild(kind);
   // What the server proposed the last time it was checked is in the state of the page, and not in the

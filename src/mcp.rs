@@ -134,6 +134,9 @@ pub struct Server {
     pub port: u32,
     // The program of Blender, when it is not the one on the path. Only the Blender server reads it.
     pub path: String,
+    // The address of the computer Blender runs on, for a Blender server that reaches one on
+    // another computer. Empty is this computer.
+    pub host: String,
 }
 
 impl Server {
@@ -192,6 +195,7 @@ impl Server {
         let builtin = if crate::blender_mcp::is_builtin(&self.builtin) { self.builtin.clone() } else { String::new() };
         let mut port = 0;
         let mut path = String::new();
+        let mut host = String::new();
         let mut url = url;
         let mut command = command;
         if !builtin.is_empty() {
@@ -199,8 +203,9 @@ impl Server {
             // started by the program, so there is no line of its own to keep.
             port = if (1..=65535).contains(&self.port) { self.port } else { crate::blender_mcp::default_port(&builtin) };
             path = self.path.trim().chars().take(500).collect();
+            host = self.host.trim().chars().take(253).collect();
             command = String::new();
-            url = if builtin == crate::blender_mcp::GODOT { crate::blender_mcp::godot_address(port) } else { String::new() };
+            url = if builtin == crate::blender_mcp::GODOT { crate::blender_mcp::godot_address(&host, port) } else { String::new() };
         }
         Server {
             id: self.id.trim().chars().take(40).collect(),
@@ -215,6 +220,7 @@ impl Server {
             builtin,
             port,
             path,
+            host,
         }
     }
 
@@ -225,8 +231,14 @@ impl Server {
         if self.name.trim().is_empty() {
             return Err(String::from("A server needs a name"));
         }
+        if crate::blender_mcp::is_builtin(&self.builtin)
+            && !self.host.trim().is_empty()
+            && !crate::blender_mcp::valid_host(&self.host)
+        {
+            return Err(String::from("That is not an address: write an IP address or the name of a computer, with no port"));
+        }
         if self.kind() == KIND_HTTP && !self.builtin.is_empty() {
-            address_of(&crate::blender_mcp::godot_address(self.port))?;
+            address_of(&crate::blender_mcp::godot_address(&self.host, self.port))?;
         } else if self.kind() == KIND_HTTP {
             address_of(&self.url)?;
         }
@@ -542,7 +554,7 @@ impl Session {
                 // its lines wait in a buffer of Python and arrive too late or never.
                 command.env("PYTHONUNBUFFERED", "1");
                 if server.builtin == crate::blender_mcp::BLENDER {
-                    for (key, value) in crate::blender_mcp::blender_env(server.port, &server.path) {
+                    for (key, value) in crate::blender_mcp::blender_env(&server.host, server.port, &server.path) {
                         command.env(key, value);
                     }
                 }
@@ -2297,7 +2309,22 @@ def twice(word: str) -> str:
         assert!(blender.check().is_ok());
         let godot = Server { name: String::from("G"), builtin: String::from("godot"), port: 70000, ..Server::default() }.clean();
         assert_eq!(godot.port, 9080, "a port no computer has is the usual one");
+        // The computer an application runs on may be another one: the address is kept for both, made
+        // into the address of Godot, and refused when it is no address.
+        let far = Server { name: String::from("G"), builtin: String::from("godot"), host: String::from(" 192.168.1.20 "), port: 9081, ..Server::default() }.clean();
+        assert_eq!(far.host, "192.168.1.20");
+        assert_eq!(far.url, "http://192.168.1.20:9081/mcp");
+        assert!(far.check().is_ok());
+        let v6 = Server { name: String::from("G"), builtin: String::from("godot"), host: String::from("fd00::5"), ..Server::default() }.clean();
+        assert_eq!(v6.url, "http://[fd00::5]:9080/mcp");
+        let blender = Server { name: String::from("B"), builtin: String::from("blender"), host: String::from("studio-pc.lan"), ..Server::default() }.clean();
+        assert_eq!(blender.host, "studio-pc.lan");
+        assert!(blender.check().is_ok());
+        for bad in ["http://10.0.0.5", "10.0.0.5:9876", "two words"] {
+            let made = Server { name: String::from("B"), builtin: String::from("blender"), host: String::from(bad), ..Server::default() }.clean();
+            assert!(made.check().is_err(), "{bad}");
+        }
         let other = Server { name: String::from("Mine"), builtin: String::from("unity"), command: String::from("x"), ..Server::default() }.clean();
-        assert!(other.builtin.is_empty() && other.port == 0);
+        assert!(other.builtin.is_empty() && other.port == 0 && other.host.is_empty());
     }
 }

@@ -78,9 +78,16 @@ pub fn default_port(name: &str) -> u32 {
     if name == BLENDER { BLENDER_PORT } else { GODOT_PORT }
 }
 
-// Where Godot is reached.
-pub fn godot_address(port: u32) -> String {
-    format!("http://127.0.0.1:{}/mcp", port)
+// Where Godot is reached: the computer it runs on, which is this one unless an address was given, and
+// its port. An IPv6 address goes in brackets, as an address of the web wants.
+pub fn godot_address(host: &str, port: u32) -> String {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    let host = if host.is_empty() { LOCAL_HOST } else { host };
+    if host.contains(':') {
+        format!("http://[{}]:{}/mcp", host, port)
+    } else {
+        format!("http://{}:{}/mcp", host, port)
+    }
 }
 
 // ------------------------------------------------------------------ the cache
@@ -136,9 +143,41 @@ pub fn launch_line() -> (String, Vec<String>) {
     )
 }
 
-pub fn blender_env(port: u32, path: &str) -> Vec<(String, String)> {
+// The address the bridge of the add-on is reached at when none was given: this computer.
+pub const LOCAL_HOST: &str = "127.0.0.1";
+
+// Whether an address is a computer's own, which the add-on bridge may be trusted on.
+pub fn is_local(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    host.is_empty() || host == "localhost" || host == "::1" || host.starts_with("127.")
+}
+
+// Whether text is an address a bridge can be reached at: an IP address, or a name of a computer.
+// A link, a path, a port written into it and anything with a space are refused.
+pub fn valid_host(host: &str) -> bool {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if host.is_empty() || host.len() > 253 {
+        return false;
+    }
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return true;
+    }
+    host.split('.').all(|part| {
+        !part.is_empty()
+            && part.len() <= 63
+            && !part.starts_with('-')
+            && !part.ends_with('-')
+            && part.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    })
+}
+
+// What the Blender server is told in its environment: where the bridge is, which port, and the
+// program of Blender for the tools that start one on this computer. An address that was not given
+// is this computer's.
+pub fn blender_env(host: &str, port: u32, path: &str) -> Vec<(String, String)> {
+    let host = host.trim().trim_start_matches('[').trim_end_matches(']');
     vec![
-        (String::from("BLENDER_MCP_HOST"), String::from("127.0.0.1")),
+        (String::from("BLENDER_MCP_HOST"), if host.is_empty() { String::from(LOCAL_HOST) } else { host.to_string() }),
         (String::from("BLENDER_MCP_PORT"), port.to_string()),
         (
             String::from("BLENDER_PATH"),
@@ -548,10 +587,30 @@ mod tests {
 
     #[test]
     fn the_environment_names_the_bridge() {
-        let env = blender_env(9999, "  ");
+        let env = blender_env("", 9999, "  ");
+        assert!(env.contains(&(String::from("BLENDER_MCP_HOST"), String::from("127.0.0.1"))));
         assert!(env.contains(&(String::from("BLENDER_MCP_PORT"), String::from("9999"))));
         assert!(env.contains(&(String::from("BLENDER_PATH"), String::from("blender"))));
-        assert_eq!(godot_address(9080), "http://127.0.0.1:9080/mcp");
+        assert_eq!(godot_address("", 9080), "http://127.0.0.1:9080/mcp");
+        assert_eq!(godot_address("192.168.1.20", 9080), "http://192.168.1.20:9080/mcp");
+        assert_eq!(godot_address(" [fd00::5] ", 9080), "http://[fd00::5]:9080/mcp");
+        let far = blender_env(" [fd00::5] ", 9876, "");
+        assert!(far.contains(&(String::from("BLENDER_MCP_HOST"), String::from("fd00::5"))));
+    }
+
+    // Which text is an address a bridge can be at, and which of them are this computer.
+    #[test]
+    fn an_address_is_an_ip_or_a_name_and_nothing_else() {
+        for good in ["192.168.1.20", "10.0.0.5", "fd00::5", "[fe80::1]", "studio-pc", "render.lan", "localhost"] {
+            assert!(valid_host(good), "{good}");
+        }
+        for bad in ["", "  ", "http://10.0.0.5", "10.0.0.5:9876", "a b", "pc/path", "-bad.lan", "a..b", "x;rm"] {
+            assert!(!valid_host(bad), "{bad}");
+        }
+        for near in ["", "127.0.0.1", "localhost", "::1", "[::1]", "127.1.2.3"] {
+            assert!(is_local(near), "{near}");
+        }
+        assert!(!is_local("192.168.1.20") && !is_local("studio-pc"));
     }
 
     // The real thing, with the network: download the pinned archive, check it, make the

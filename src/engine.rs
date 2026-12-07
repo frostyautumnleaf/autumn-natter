@@ -6824,7 +6824,7 @@ impl Engine {
     // its application listens on. The server has the name of the application for an id and for
     // the part of the name of its tools, as the first of its kind, and it is in the menu at once.
     // The files Blender needs are fetched the first time its tools are read.
-    pub fn mcp_builtin(&self, name: &str, port: u32, path: &str) -> Result<String, String> {
+    pub fn mcp_builtin(&self, name: &str, port: u32, path: &str, host: &str) -> Result<String, String> {
         if !crate::blender_mcp::is_builtin(name) {
             return Err(String::from("That is not a server that comes with the program"));
         }
@@ -6838,6 +6838,7 @@ impl Engine {
             icon: if name == crate::blender_mcp::BLENDER { 2 } else { 1 },
             port,
             path: path.to_string(),
+            host: host.to_string(),
             shown: kept.map_or(true, |old| old.shown),
             ..Default::default()
         })
@@ -18104,9 +18105,9 @@ mod tests {
         let _guard = config::test_turn();
         setup();
         let engine = Engine::start(Config::default());
-        assert!(engine.mcp_builtin("unity", 1, "").is_err(), "only Blender and Godot come with the program");
-        engine.mcp_builtin("godot", 9099, "").expect("godot is added");
-        engine.mcp_builtin("godot", 9100, "").expect("godot is kept again");
+        assert!(engine.mcp_builtin("unity", 1, "", "").is_err(), "only Blender and Godot come with the program");
+        engine.mcp_builtin("godot", 9099, "", "").expect("godot is added");
+        engine.mcp_builtin("godot", 9100, "", "").expect("godot is kept again");
         let held: Vec<mcp::Server> = engine.mcp_servers().into_iter().filter(|one| one.builtin == "godot").collect();
         assert_eq!(held.len(), 1, "one copy");
         assert_eq!(held[0].id, "godot");

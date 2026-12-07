@@ -1212,6 +1212,7 @@ pub fn mcp_value(engine: &crate::engine::Engine) -> Value {
                 "builtin": server.builtin,
                 "port": server.port,
                 "path": server.path,
+                "host": server.host,
             })
         })
         .collect();
@@ -1647,7 +1648,7 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
                 // application listens on.
                 "builtin" => {
                     let port = value.get("port").and_then(|one| one.as_u64()).unwrap_or(0) as u32;
-                    match engine.mcp_builtin(&text_field(&value, "name"), port, &text_field(&value, "path")) {
+                    match engine.mcp_builtin(&text_field(&value, "name"), port, &text_field(&value, "path"), &text_field(&value, "host")) {
                         Ok(_) => done(),
                         Err(problem) => refused(&problem),
                     }
