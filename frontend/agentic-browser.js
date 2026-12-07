@@ -228,7 +228,10 @@
     button.addEventListener('dblclick', function () { record.pin(); });
     // A middle click closes the tab, as the button does; a tab that is not the user's to close ignores it. The press is
     // stopped from starting the scroll of the page that a middle button begins.
+    // Where the middle button pastes the selection (Linux), the paste is made when the button is let go, into the box that
+    // has the focus: the release is stopped as well, or the composer receives the clipboard of a tab that was closed.
     button.addEventListener('mousedown', function (event) { if (event.button === 1) { event.preventDefault(); } });
+    button.addEventListener('mouseup', function (event) { if (event.button === 1) { event.preventDefault(); } });
     button.addEventListener('auxclick', function (event) {
       if (event.button !== 1) { return; }
       event.preventDefault();
