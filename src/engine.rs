@@ -25512,6 +25512,41 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!(state.settings_for_chat(&eval, &one).temperature, 0.8);
     }
 
+    // Strata is asked for `--deterministic` only for an evaluation chat. The run of an evaluation chat is never taken for an
+    // ordinary chat's, and an ordinary run never for an evaluation chat's, so going from one to the other starts Strata over
+    // with the flag put on or taken off, and an ordinary chat's start never carries it.
+    #[test]
+    fn strata_is_started_over_without_the_deterministic_flag_when_a_chat_is_not_an_evaluation() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        let model = ModelInfo { path: PathBuf::from("/models/one.gguf"), name: String::from("one"), kind: "GGUF" };
+        state.models = vec![model.clone()];
+        state.cfg.model_id = model.id();
+        state.start_chat();
+        let ordinary = state.open_id();
+        state.start_chat();
+        let eval = state.open_id();
+        state.chat_of_mut(&eval).unwrap().meta.evaluation = Some(9);
+        let card = Gpu { device: String::from("CUDA0"), name: String::from("c"), memory_mb: 16000, enabled: true, is_offload: true };
+        let flag = |chat: &str| {
+            let settings = state.settings_for_chat(chat, &model);
+            crate::strata_args::translate(&settings, "qwen4exp", &[card.clone()], false, &|| None)
+                .options
+                .contains(&"--deterministic".to_string())
+        };
+        assert!(flag(&eval), "an evaluation chat starts Strata deterministic");
+        assert!(!flag(&ordinary), "an ordinary chat does not");
+        // The run Strata is in after an evaluation chat is not the run an ordinary chat needs, and the other way round.
+        let run = |evaluation: Option<i64>| ServerWants { model_id: model.id(), engine: String::from("strata"), evaluation };
+        assert!(!ServerWants::covers(&run(Some(9)), &run(None)), "an ordinary chat would be answered by the deterministic run");
+        assert!(!ServerWants::covers(&run(None), &run(Some(9))));
+        assert!(ServerWants::covers(&run(None), &run(None)));
+        assert!(ServerWants::covers(&run(Some(9)), &run(Some(9))));
+        assert!(!ServerWants::covers(&run(Some(9)), &run(Some(10))), "each seed has a run of its own");
+    }
+
     #[test]
     fn the_worker_keeps_an_evaluation_run_apart_from_an_ordinary_one() {
         let _guard = config::test_turn();
