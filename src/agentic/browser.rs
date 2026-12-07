@@ -491,8 +491,15 @@ fn at_point_scale(image: image::RgbaImage, css: (f64, f64)) -> (image::RgbaImage
 /// picture, as out of the text, and the picture is the size its points map back from.
 fn screenshot(chat: &str, watch: &crate::util::Watch) -> Result<Seen, String> {
     let url = current_url(chat);
-    let masked = agent(chat, json!({"op": "mask", "on": true}), watch)
-        .map_err(|_| String::from("the page could not be prepared for a screenshot; use browser_snapshot."))?;
+    // A page that is busy (a pop-up such as a captcha is still drawing) may fail the first time: it is asked again before it is given up.
+    let masked = match agent(chat, json!({"op": "mask", "on": true}), watch) {
+        Ok(done) => done,
+        Err(_) => {
+            std::thread::sleep(Duration::from_millis(400));
+            agent(chat, json!({"op": "mask", "on": true}), watch)
+                .map_err(|why| format!("the page could not be prepared for a screenshot ({why}); use browser_snapshot."))?
+        }
+    };
     std::thread::sleep(Duration::from_millis(100));
     let taken = live_action(chat, json!({"action": "screenshot"}), watch);
     let _ = agent(chat, json!({"op": "mask", "on": false}), watch);

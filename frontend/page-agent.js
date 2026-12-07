@@ -239,32 +239,49 @@
       if (style === null) el.removeAttribute("style");
     }
     masked.clear();
-    cursor.mask(on);
+    try {
+      cursor.mask(on);
+    } catch  {}
     if (!on) return {
       ok: true
     };
     const fields = [];
     const visit = (root)=>{
-      fields.push(...Array.from(root.querySelectorAll("input, textarea, [contenteditable]")));
-      for (const host of Array.from(root.querySelectorAll("*")))if (host.shadowRoot) visit(host.shadowRoot);
+      try {
+        fields.push(...Array.from(root.querySelectorAll("input, textarea, [contenteditable]")));
+        for (const host of Array.from(root.querySelectorAll("*")))if (host.shadowRoot) visit(host.shadowRoot);
+      } catch  {}
     };
     visit(document);
     // A frame's fields (card and code widgets often live in one) can't be read from here: hide it.
     for (const frame of Array.from(document.querySelectorAll("iframe, frame"))){
-      masked.set(frame, frame.getAttribute("style"));
-      frame.style.setProperty("visibility", "hidden", "important");
+      try {
+        masked.set(frame, frame.getAttribute("style"));
+        frame.style.setProperty("visibility", "hidden", "important");
+      } catch  {}
     }
     for (const el of fields){
-      const secret = el.isContentEditable ? Boolean(el.innerText.trim()) && (SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el))) : Boolean(el.value) && isSecret(el, roleOf(el));
+      // A field that cannot be read (a captcha or a widget of a site that is built strangely) is hidden as if it held a secret:
+      // a picture without it is better than no picture, and better than a picture that shows what it may hold.
+      let secret;
+      try {
+        secret = el.isContentEditable ? Boolean(el.innerText.trim()) && (SECRET.test(el.getAttribute("autocomplete") ?? "") || SECRET_NAME.test(nameOf(el))) : Boolean(el.value) && isSecret(el, roleOf(el));
+      } catch  {
+        secret = true;
+      }
       if (!secret) continue;
       masked.set(el, el.getAttribute("style"));
       el.style.setProperty("color", "transparent", "important");
       el.style.setProperty("-webkit-text-fill-color", "transparent", "important");
       el.style.setProperty("text-shadow", "none", "important");
     }
+    let seen = {};
+    try {
+      seen = view();
+    } catch  {}
     return {
       ok: true,
-      ...view()
+      ...seen
     };
   };
   const stateOf = (el, role)=>{
