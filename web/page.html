@@ -80,6 +80,9 @@ body.dark {
    * one hue, with the steps of lightness the grey ladder had. A surface of no colour at all
    * would remain apart from a background this warm. */
   --bg: #0a0400; --fade-top: rgba(10,4,0,1); --fade-out: rgba(10,4,0,0);
+  /* The side bar and the top bar: "Espresso", a brown that is barely lighter than the chat, so the bars sit
+     back and the conversation is what stands out. Their hairline and their hover are a step off it. */
+  --side-bg: #130b06; --side-line: #2b1e14; --side-hover: #20150d;
   --surface: #231a13; --surface-2: #2c221a; --surface-3: #362a20;
   --line: #3a2e24; --line-soft: #30261e; --line-strong: #503d2d;
   --text: #f2ebe2; --text-2: #d9cfc3; --dim: #a4998c; --faint: #857c71;
@@ -533,7 +536,7 @@ textarea, input { font: inherit; color: inherit; }
   flex: 0 0 auto; display: flex; align-items: center; gap: 8px;
   height: var(--bar-h); padding: 0 12px;
   /* The top bar and the side bar are one piece, and of one colour. */
-  background: var(--side-bg, var(--surface)); border-bottom: 1px solid var(--line);
+  background: var(--side-bg, var(--surface)); border-bottom: 1px solid var(--side-line, var(--line));
   position: relative; z-index: 20;
 }
 
@@ -2993,13 +2996,13 @@ body.sideresize .main { transition: none; }
  * side bar. The pixel-art forms set the radius to nothing, and the corner comes back square. */
 .side::after {
   content: ''; position: absolute; left: 100%; bottom: 0;
-  top: calc(var(--bar-h) + var(--r-m) - 1px); width: 1px; background: var(--line);
+  top: calc(var(--bar-h) + var(--r-m) - 1px); width: 1px; background: var(--side-line, var(--line));
 }
 .side::before {
   content: ''; position: absolute; left: 100%; top: calc(var(--bar-h) - 1px);
   width: var(--r-m); height: var(--r-m); pointer-events: none;
   background: radial-gradient(circle at 100% 100%,
-    transparent calc(var(--r-m) - 1px), var(--line) calc(var(--r-m) - 1px) var(--r-m),
+    transparent calc(var(--r-m) - 1px), var(--side-line, var(--line)) calc(var(--r-m) - 1px) var(--r-m),
     var(--side-background) calc(var(--r-m) + 1px));
 }
 body.match-bars-background header.bar { background: var(--bg); }
@@ -3041,7 +3044,7 @@ body.sideopen .side { transform: none; }
   border: 0; background: none; color: var(--text);
   transition: background var(--t-move), color var(--t-move), transform 80ms ease;
 }
-.side-new:hover, .side-arch:hover { background: var(--hover); color: var(--ink); }
+.side-new:hover, .side-arch:hover { background: var(--side-hover, var(--hover)); color: var(--ink); }
 .side-new:active, .side-arch:active { transform: translateY(1px); }
 .side-new svg, .side-arch svg { width: 15px; height: 15px; flex: 0 0 auto;
   fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; }
@@ -3061,7 +3064,7 @@ body.archmode .side-arch { color: var(--ink); }
 /*
  * The whole header opens or shuts the group, so it is under the pointer as one control. */
 .shead { cursor: pointer; }
-.shead:hover { background: var(--hover); }
+.shead:hover { background: var(--side-hover, var(--hover)); }
 .shead button {
   border: 0; background: none; padding: 0; margin: 0; color: inherit; font: inherit;
   cursor: pointer; display: flex; align-items: center;
@@ -3093,7 +3096,7 @@ body.archmode .side-arch { color: var(--ink); }
   padding: 6px 7px; margin: 1px 0; border-radius: var(--r-s);
   cursor: pointer; border: 1px solid transparent; min-width: 0;
 }
-.srow:hover { background: var(--hover); }
+.srow:hover { background: var(--side-hover, var(--hover)); }
 .srow.on { background: var(--accent-soft); border-color: var(--accent-line); }
 .srow .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); flex: 0 0 auto; display: none; }
 .srow.on .dot { display: block; }
