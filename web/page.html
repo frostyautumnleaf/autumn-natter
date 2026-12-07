@@ -2281,71 +2281,32 @@ body:not(.touch) #send:not(.stop) { display: none; }
 /*
  * The blocks an answer ends with: the steps of its work, the button that opens the window over
  * the files it showed, the files it proposed, and the paths it suggested for what comes next.
- * They are in the one block under the answer, in the order the chat reads them. The way back to
- * what the user asked to see remains first, for it belongs to the text above it; the work the
- * user may take or go on by is after them.
+ * They stand one under the other in the order the chat reads them, each as the block it is: there
+ * is no card round them and no header over them. The way back to what the user asked to see
+ * remains first, for it belongs to the text above it; the work the user may take or go on by is
+ * after them.
  *
- * The block is one card: the background of the surface, a hairline, and the corners the plates
- * of the chat wear. Each type is in a part of the card, cut from the next by a hairline, so the
- * types read as one item the answer left and not as four blocks that arrived last. The card
- * takes the surface the tool panels take, which remains a step above the background of the
- * chat: the user sees an item set down in the conversation, and not a hole cut into it.
- *
- * The space above it is the space between a message and the line between two messages, twenty
- * pixels. It is the next part of the chat and not a tail on the answer, and with less space it
- * reads as text the answer had not finished. */
+ * The space above them is the space between a message and the line between two messages, twenty
+ * pixels. They are the next part of the chat and not a tail on the answer, and with less space
+ * they read as text the answer had not finished. */
 .answer-end {
-  margin-top: 20px; border: 1px solid var(--line); border-radius: var(--r-l);
-  background: var(--surface); box-shadow: var(--shadow-1); overflow: hidden;
+  margin-top: 20px; display: flex; flex-direction: column; gap: 10px;
   animation: rise 240ms ease-out;
 }
 /*
- * The header of the block. It names what is under it, and it takes the deeper surface, so the
- * header and the parts are distinguished without a second line. */
-.ae-head {
-  display: flex; align-items: center; gap: 7px; padding: 9px 13px;
-  background: var(--surface-2); border-bottom: 1px solid var(--line);
-  font-size: 10.5px; font-weight: 700; letter-spacing: .08em;
-  text-transform: uppercase; color: var(--dim);
-}
-.ae-head .svg { width: 13px; height: 13px; stroke: var(--dim); }
-/*
- * One part of the block: the directory of the card inside it, and the hairline that cuts it
- * from the part above. */
-.answer-end > .shown-again, .answer-end > .gifts, .answer-end > .suggests {
-  padding: 12px 13px;
-}
-.answer-end > * + * { border-top: 1px solid var(--line); }
-/*
- * Inside the card no type has a background or a shadow of its own, for the card is the
- * background. The steps lose the box they had and keep their own header; the hair line of their
- * own parts takes the colour of the card. A file of the proposal spreads over the width of the
- * card, which is what a row of a list does. The button for the whole offer and the display
- * button are at the left edge under the header of the card, and not in the middle, for the card
- * is read from that edge. */
-/*
- * The display button and the button for the whole offer are at the left edge under the
- * header of the card, and not in the middle, for the card is read from that edge. In a chat as
- * narrow as the window can be made a button is cut by the space it has, as a path is, and never
- * runs over the edge of the card. */
-.answer-end .steps { border: 0; border-radius: 0; background: none; animation: none; }
-.answer-end .steps .stitle, .answer-end .steps .srow { border-color: var(--line); }
-.answer-end .steps .sbtn, .answer-end .steps .sarrow { border-color: var(--line); }
-/*
- * The parts of the steps take the directory of the card, so their left edges line up with the
- * header of the card and with the rows of the other parts. */
-.answer-end .steps .stext { padding-left: 13px; padding-right: 13px; }
-.answer-end .steps .srow { padding: 9px 13px; }
-.answer-end .steps .sprev { left: 13px; }
-.answer-end .steps .snext { right: 13px; }
+ * A file of the proposal spreads over the width of the chat, which is what a row of a list does. The
+ * button for the whole offer and the display button are at the left edge, and not in the middle. In a
+ * chat as narrow as the window can be made a button is cut by the space it has, as a path is, and never
+ * runs over the edge. */
 .answer-end .gifts { align-items: stretch; gap: 7px; animation: none; }
-.answer-end .gift { max-width: none; box-shadow: none; }
+.answer-end .gift { max-width: none; }
 .answer-end .gifts .all { align-self: flex-start; max-width: 100%; min-width: 0; }
 .answer-end .shown-again { justify-content: flex-start; flex-wrap: wrap; animation: none; }
 .answer-end .shown-again button { max-width: 100%; min-width: 0; }
 .answer-end .shown-again button span, .answer-end .gifts .all span {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.answer-end .steps { animation: none; }
 .answer-end .suggests { animation: none; }
 /*
  * The text of an answer being written again are in a box where the answer was. The box keeps
@@ -11739,15 +11700,6 @@ function placeEnd(turn, one) {
   if (one.gifts && one.gifts.length) { box.appendChild(giftRow(one.gifts)); }
   if (one.asks && one.asks.length) { box.appendChild(suggestRow(one.asks)); }
   if (!box.children.length) { return; }
-  // The header names the card once, over the parts, so the parts read as one item the answer
-  // left behind and not as four blocks that arrived last. It is created after them, for a card
-  // with nothing in it has no header either.
-  var head = make('div', 'ae-head');
-  head.appendChild(mark(END_MARK));
-  var said = make('span');
-  said.textContent = 'From this answer';
-  head.appendChild(said);
-  box.insertBefore(head, box.firstChild);
   turn.appendChild(box);
 }
 
