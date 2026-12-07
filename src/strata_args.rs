@@ -120,6 +120,12 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
         options.extend(["--context".into(), settings.ctx_size.to_string()]);
     }
     options.extend(["--parallel".into(), settings.parallel.max(1).to_string()]);
+    // An evaluation chat has to be repeatable. Strata's answers follow timing by default - which experts run on the card,
+    // and the size of each window of drafted words - so two runs of one prompt can part ways; `--deterministic` fixes both
+    // (docs/DETERMINISTIC.md of Strata).
+    if settings.evaluation.is_some() {
+        options.push("--deterministic".into());
+    }
     let kv = llama::KV_TYPES[settings.kv_index.min(llama::KV_TYPES.len() - 1)];
     memory_format(options, kv, arch);
     // The n-gram or lookup table of a model that has one.
@@ -337,6 +343,16 @@ mod tests {
             assert!(!made.request.contains_key(unset), "{unset}");
         }
         assert!(made.notes.is_empty(), "{:?}", made.notes);
+    }
+
+    #[test]
+    fn an_evaluation_chat_asks_strata_for_repeatable_answers_and_the_others_do_not() {
+        let mut settings = ModelSettings::default();
+        let plain = translate(&settings, "qwen4exp", &[card("CUDA0", 16000, true)], false);
+        assert!(!plain.options.contains(&"--deterministic".to_string()), "{:?}", plain.options);
+        crate::evaluation::apply(&mut settings, 5);
+        let made = translate(&settings, "qwen4exp", &[card("CUDA0", 16000, true)], false);
+        assert!(made.options.contains(&"--deterministic".to_string()), "{:?}", made.options);
     }
 
     #[test]
