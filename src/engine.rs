@@ -21453,6 +21453,33 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         host.shutdown();
     }
 
+    // Two evaluation chats made the same way, with different seeds and in different working folders, send the same
+    // conversation and offer the same tools: nothing of the chat, the clock or the seed is in what the model reads.
+    #[test]
+    fn two_evaluation_chats_send_the_same_asks() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        let mut made = Vec::new();
+        for seed in [50i64, 52] {
+            state.start_chat();
+            state.chat_mut().unwrap().meta.evaluation = Some(seed);
+            state.chat_mut().unwrap().meta.code_enabled = true;
+            add_message(&mut state, "You", "the same words");
+            let chat = state.open_id();
+            let history = state.build_history_in(&chat).to_string();
+            let tools = state.offered_now_in(&chat);
+            made.push((history, serde_json::to_string(&tools).unwrap()));
+        }
+        let diff = |a: &str, b: &str| -> String {
+            let at = a.chars().zip(b.chars()).position(|(x, y)| x != y).unwrap_or(a.len().min(b.len()));
+            format!("at {at}: {:?} / {:?}", &a[at.saturating_sub(60)..(at + 80).min(a.len())], &b[at.saturating_sub(60)..(at + 80).min(b.len())])
+        };
+        assert_eq!(made[0].0, made[1].0, "history {}", diff(&made[0].0, &made[1].0));
+        assert_eq!(made[0].1, made[1].1, "tools {}", diff(&made[0].1, &made[1].1));
+    }
+
     // A tool without words of its own is headed by its bare name, as "view tasks" was. Every
     // tool the program can offer is headed here, while it runs and once it returned.
     #[test]
