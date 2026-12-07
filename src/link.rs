@@ -1,0 +1,542 @@
+// The link: one computer runs the models, and another computer does all the work.
+//
+// A computer that runs `--remote` is the HOST. It holds the models and nothing of the user's
+// work. A desktop program that is connected to it is the CLIENT. Everything of the user's work
+// stays on the client: the chats, the repositories, every tool, every file path, every system
+// prompt. The only thing that crosses the link is the thinking itself - the requests to the model
+// and its answers - and the model list with the settings of each model, which the host owns.
+//
+// The steps:
+//
+// 1. The client asks the host to be let in (`POST /link/pair`). The host shows a window on its page
+//    that names the computer and asks the user there to allow it or refuse it. Nothing else is
+//    answered until it was allowed. The answer is a token that is good until the host program ends.
+// 2. The client reads the models of the host with their settings (`GET /link/models`) and takes
+//    them in place of its own list for as long as the link stands.
+// 3. When a chat of the client needs a model, the client asks the host to have it loaded
+//    (`POST /link/serve`), and the host loads it with its own settings of that model.
+// 4. The client opens a bridge on its own computer: a small server at an address of the local
+//    machine that hands every request on to the server of the host, with the token on it, and gives
+//    the answers back as they come. To the rest of the program it is just a llama-server that is
+//    running here, so nothing of the rest has to know that the model is somewhere else.
+//
+// The link has no encryption of its own, as the page of the remote mode has none: it is for a network
+// the user trusts, or for a tunnel such as the one `ssh -L` makes.
+
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tiny_http::{Header, Method, Request, Response, StatusCode};
+
+use crate::config::ModelSettings;
+
+// The port the remote mode listens on when the address names none.
+pub const DEFAULT_PORT: u16 = 8723;
+
+// How long the host waits for its user to answer, and how long the client waits for the host.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(180);
+
+// One model of the host, as the client is told of it. The client has no files of it: everything it has to
+// know to talk to the model is here, read by the host from its own disk.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LinkModel {
+    // The id the host knows the model by.
+    pub id: String,
+    pub name: String,
+    // GGUF or Safetensors.
+    pub kind: String,
+    // Whether the model can be shown pictures: a projector stands beside it on the host.
+    pub vision: bool,
+    // The chat template the model writes with, from the model or from its settings.
+    pub template: String,
+    // The settings of the model on the host. They are the ones the model is loaded with there, and the ones the
+    // client reads for everything it does that depends on them.
+    pub settings: ModelSettings,
+}
+
+// What the host says of a model it has loaded for the client.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Served {
+    pub ctx_total: u64,
+    pub video: bool,
+    pub splits_tools: bool,
+    pub notes: Vec<String>,
+}
+
+// Where a request to be let in stands.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PairState {
+    Waiting,
+    Allowed(String),
+    Refused,
+}
+
+// What the host has to answer with. The host program fills it in out of its engine, and the tests
+// out of a few lines.
+pub trait Hooks: Send + Sync {
+    // A computer asks to be let in. The id of the request goes back.
+    fn pair(&self, name: &str, address: &str) -> String;
+    fn pair_state(&self, id: &str) -> Option<PairState>;
+    fn token_ok(&self, token: &str) -> bool;
+    fn revoke(&self, token: &str);
+    fn models(&self) -> Vec<LinkModel>;
+    // Have the model loaded, and wait until it is. It may take minutes.
+    fn serve(&self, model_id: &str) -> Result<Served, String>;
+    // The address of the server the host has up now.
+    fn upstream(&self) -> Option<String>;
+}
+
+// True for a path that belongs to the link.
+pub fn is_link(path: &str) -> bool {
+    path == "/link" || path.starts_with("/link/")
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes())
+        .unwrap_or_else(|_| Header::from_bytes("content-type", "text/plain").unwrap())
+}
+
+type Boxed = Response<Box<dyn Read + Send>>;
+
+fn json_answer(code: u16, value: &Value) -> Boxed {
+    let bytes = value.to_string().into_bytes();
+    let length = bytes.len();
+    Response::new(
+        StatusCode(code),
+        vec![header("content-type", "application/json; charset=utf-8"), header("cache-control", "no-store")],
+        Box::new(std::io::Cursor::new(bytes)) as Box<dyn Read + Send>,
+        Some(length),
+        None,
+    )
+}
+
+fn refused(code: u16, words: &str) -> Boxed {
+    json_answer(code, &json!({ "ok": false, "status": words }))
+}
+
+fn bearer(request: &Request) -> String {
+    request
+        .headers()
+        .iter()
+        .find(|one| one.field.as_str().as_str().eq_ignore_ascii_case("authorization"))
+        .map(|one| one.value.as_str().trim_start_matches("Bearer ").trim().to_string())
+        .unwrap_or_default()
+}
+
+// Answer one request of the link, on the host. The call blocks for as long as the answer takes, so
+// the caller gives each request a thread of its own.
+pub fn handle(hooks: &dyn Hooks, mut request: Request) {
+    let url = request.url().to_string();
+    let path = url.split('?').next().unwrap_or("").to_string();
+    let method = request.method().clone();
+    // The request to be let in is the one thing answered with no token.
+    if method == Method::Post && path == "/link/pair" {
+        let mut body = String::new();
+        let _ = request.as_reader().read_to_string(&mut body);
+        let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let name = asked.get("name").and_then(Value::as_str).unwrap_or("another computer");
+        let from = request.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        let id = hooks.pair(name, &from);
+        let _ = request.respond(json_answer(200, &json!({ "ok": true, "id": id })));
+        return;
+    }
+    if method == Method::Get && path.starts_with("/link/pair/") {
+        let id = path.trim_start_matches("/link/pair/");
+        let answer = match hooks.pair_state(id) {
+            Some(PairState::Waiting) => json!({ "ok": true, "state": "waiting" }),
+            Some(PairState::Allowed(token)) => json!({ "ok": true, "state": "allowed", "token": token }),
+            Some(PairState::Refused) => json!({ "ok": true, "state": "refused" }),
+            None => json!({ "ok": false, "status": "That request is not known" }),
+        };
+        let _ = request.respond(json_answer(200, &answer));
+        return;
+    }
+    let token = bearer(&request);
+    if token.is_empty() || !hooks.token_ok(&token) {
+        let _ = request.respond(refused(401, "This computer was not let in, or the host was started again"));
+        return;
+    }
+    if method == Method::Get && path == "/link/models" {
+        let _ = request.respond(json_answer(200, &json!({ "ok": true, "models": hooks.models() })));
+        return;
+    }
+    if method == Method::Post && path == "/link/serve" {
+        let mut body = String::new();
+        let _ = request.as_reader().read_to_string(&mut body);
+        let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+        let id = asked.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let answer = match hooks.serve(&id) {
+            Ok(served) => json!({ "ok": true, "served": served }),
+            Err(problem) => json!({ "ok": false, "status": problem }),
+        };
+        let _ = request.respond(json_answer(200, &answer));
+        return;
+    }
+    if method == Method::Post && path == "/link/bye" {
+        hooks.revoke(&token);
+        let _ = request.respond(json_answer(200, &json!({ "ok": true })));
+        return;
+    }
+    if let Some(rest) = url.strip_prefix("/link/llama") {
+        match hooks.upstream() {
+            Some(base) => pipe(request, &format!("{}{}", base.trim_end_matches('/'), rest), None),
+            None => {
+                let _ = request.respond(refused(503, "No model is loaded on the host"));
+            }
+        }
+        return;
+    }
+    let _ = request.respond(refused(404, "There is nothing at that address of the link"));
+}
+
+// The one agent every hand-over uses: a long wait for the first word, for a model reads a long prompt in before
+// it says one, and no wait at all for the rest.
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(3600))
+        .timeout_write(Duration::from_secs(600))
+        .build()
+}
+
+// Hand a request on to `target` and give the answer back as it arrives, so a streamed answer is a streamed
+// answer on both sides. `token` goes on the request as the bearer when there is one.
+fn pipe(mut request: Request, target: &str, token: Option<&str>) {
+    let method = request.method().as_str().to_string();
+    let mut body = Vec::new();
+    let _ = request.as_reader().read_to_end(&mut body);
+    let mut call = agent().request(&method, target);
+    for one in request.headers() {
+        let name = one.field.as_str().as_str().to_ascii_lowercase();
+        if matches!(name.as_str(), "content-type" | "accept") {
+            call = call.set(&name, one.value.as_str());
+        }
+    }
+    if let Some(token) = token {
+        call = call.set("authorization", &format!("Bearer {token}"));
+    }
+    let sent = if body.is_empty() && method == "GET" { call.call() } else { call.send_bytes(&body) };
+    let reply = match sent {
+        Ok(reply) => reply,
+        Err(ureq::Error::Status(_, reply)) => reply,
+        Err(problem) => {
+            let _ = request.respond(refused(502, &format!("The server could not be reached: {problem}")));
+            return;
+        }
+    };
+    let code = reply.status();
+    let mut headers = Vec::new();
+    for name in ["content-type", "cache-control"] {
+        if let Some(value) = reply.header(name) {
+            headers.push(header(name, value));
+        }
+    }
+    let streamed = Response::new(StatusCode(code), headers, reply.into_reader(), None, None);
+    let _ = request.respond(streamed);
+}
+
+// ------------------------------------------------------------------ the client
+
+// Make an address of what the user typed: a host and maybe a port, with or without the scheme.
+pub fn base_of(address: &str) -> Result<String, String> {
+    let text = address.trim().trim_end_matches('/');
+    if text.is_empty() {
+        return Err(String::from("Write the address of the computer that runs the models"));
+    }
+    let bare = text.strip_prefix("http://").or_else(|| text.strip_prefix("https://")).unwrap_or(text);
+    if bare.contains('/') || bare.contains(' ') || bare.contains('@') {
+        return Err(String::from("Write only the address and the port, such as 192.168.1.20:8723"));
+    }
+    let with_port = if bare.rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok()) || bare.starts_with('[') && bare.contains("]:") {
+        bare.to_string()
+    } else {
+        format!("{}:{}", bare, DEFAULT_PORT)
+    };
+    Ok(format!("http://{with_port}"))
+}
+
+fn read_json(reply: Result<ureq::Response, ureq::Error>) -> Result<Value, String> {
+    match reply {
+        Ok(reply) => reply.into_json::<Value>().map_err(|problem| format!("The host answered badly: {problem}")),
+        Err(ureq::Error::Status(code, reply)) => {
+            let words = reply.into_json::<Value>().ok().and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_string));
+            Err(words.unwrap_or_else(|| format!("The host answered with {code}")))
+        }
+        Err(problem) => Err(format!("The host could not be reached: {problem}")),
+    }
+}
+
+// Ask to be let in, and wait for the user of the host to answer. `name` is what the host's window calls this computer.
+pub fn pair(base: &str, name: &str, stop: &AtomicBool) -> Result<String, String> {
+    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
+    let made = read_json(quick.post(&format!("{base}/link/pair")).send_json(json!({ "name": name })))?;
+    let id = made.get("id").and_then(Value::as_str).ok_or_else(|| String::from("That address did not answer as an Autumn Natter host"))?.to_string();
+    let until = Instant::now() + ANSWER_WAIT;
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(String::from("The connection was cancelled"));
+        }
+        let state = read_json(quick.get(&format!("{base}/link/pair/{id}")).call())?;
+        match state.get("state").and_then(Value::as_str) {
+            Some("allowed") => {
+                return state.get("token").and_then(Value::as_str).map(str::to_string).ok_or_else(|| String::from("The host let this computer in without a token"));
+            }
+            Some("refused") => return Err(String::from("The user of the host refused the connection")),
+            _ => {}
+        }
+        if Instant::now() > until {
+            return Err(String::from("Nobody answered on the host in three minutes. Open its page and try again"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+pub fn models(base: &str, token: &str) -> Result<Vec<LinkModel>, String> {
+    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
+    let answer = read_json(quick.get(&format!("{base}/link/models")).set("authorization", &format!("Bearer {token}")).call())?;
+    serde_json::from_value(answer.get("models").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The model list of the host could not be read: {problem}"))
+}
+
+// Have the host load a model. Waits as long as the load takes.
+pub fn serve(base: &str, token: &str, model_id: &str) -> Result<Served, String> {
+    let patient = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(3600)).build();
+    let answer = read_json(patient.post(&format!("{base}/link/serve")).set("authorization", &format!("Bearer {token}")).send_json(json!({ "id": model_id })))?;
+    if answer.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(answer.get("status").and_then(Value::as_str).unwrap_or("The host could not load the model").to_string());
+    }
+    serde_json::from_value(answer.get("served").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The answer of the host could not be read: {problem}"))
+}
+
+pub fn bye(base: &str, token: &str) {
+    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
+    let _ = quick.post(&format!("{base}/link/bye")).set("authorization", &format!("Bearer {token}")).send_bytes(&[]);
+}
+
+// The address of the bridge now standing, so the parts that talk to a server can tell it from a server of their
+// own: a conversation written out of the host's server is not a file of this computer.
+static BRIDGE: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn bridge_slot() -> &'static Mutex<String> {
+    BRIDGE.get_or_init(|| Mutex::new(String::new()))
+}
+
+pub fn is_bridge(url: &str) -> bool {
+    let held = bridge_slot().lock().map(|g| g.clone()).unwrap_or_default();
+    !held.is_empty() && url.starts_with(&held)
+}
+
+// The bridge: a server of this computer that hands every request to the host, with the token. It runs until the
+// flag is set.
+pub struct Bridge {
+    pub url: String,
+    stop: std::sync::Arc<AtomicBool>,
+}
+
+impl Bridge {
+    pub fn start(base: &str, token: &str) -> Result<Bridge, String> {
+        let server = tiny_http::Server::http("127.0.0.1:0").map_err(|problem| format!("The bridge could not be opened: {problem}"))?;
+        let port = server.server_addr().to_ip().map(|a| a.port()).ok_or_else(|| String::from("The bridge has no port"))?;
+        let url = format!("http://127.0.0.1:{port}");
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (flag, base, token) = (stop.clone(), format!("{base}/link/llama"), token.to_string());
+        std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match server.recv_timeout(Duration::from_millis(200)) {
+                    Ok(Some(request)) => {
+                        let (base, token) = (base.clone(), token.clone());
+                        std::thread::spawn(move || {
+                            let target = format!("{}{}", base, request.url());
+                            pipe(request, &target, Some(&token));
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(_) => break,
+                }
+            }
+        });
+        if let Ok(mut held) = bridge_slot().lock() {
+            *held = url.clone();
+        }
+        Ok(Bridge { url, stop })
+    }
+
+    pub fn close(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut held) = bridge_slot().lock() {
+            if *held == self.url {
+                held.clear();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    struct Fake {
+        state: Mutex<Vec<(String, PairState)>>,
+        upstream: Mutex<Option<String>>,
+        served: Mutex<Vec<String>>,
+    }
+
+    impl Hooks for Fake {
+        fn pair(&self, name: &str, _address: &str) -> String {
+            let id = format!("p{}", self.state.lock().unwrap().len());
+            self.state.lock().unwrap().push((id.clone(), PairState::Waiting));
+            let _ = name;
+            id
+        }
+        fn pair_state(&self, id: &str) -> Option<PairState> {
+            self.state.lock().unwrap().iter().find(|(one, _)| one == id).map(|(_, s)| s.clone())
+        }
+        fn token_ok(&self, token: &str) -> bool {
+            token == "good-token"
+        }
+        fn revoke(&self, _token: &str) {}
+        fn models(&self) -> Vec<LinkModel> {
+            vec![LinkModel {
+                id: String::from("/host/models/a.gguf"),
+                name: String::from("a"),
+                kind: String::from("GGUF"),
+                vision: true,
+                template: String::from("{{ messages }}"),
+                settings: ModelSettings::default(),
+            }]
+        }
+        fn serve(&self, model_id: &str) -> Result<Served, String> {
+            self.served.lock().unwrap().push(model_id.to_string());
+            Ok(Served { ctx_total: 4096, video: false, splits_tools: true, notes: Vec::new() })
+        }
+        fn upstream(&self) -> Option<String> {
+            self.upstream.lock().unwrap().clone()
+        }
+    }
+
+    // A host over a socket of its own: every request on a thread, as the program does.
+    fn host(fake: Arc<Fake>) -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for request in server.incoming_requests() {
+                let fake = fake.clone();
+                std::thread::spawn(move || handle(&*fake, request));
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    // A server that stands for llama-server: it echoes what it was sent, and streams a few lines.
+    fn upstream() -> String {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut body = String::new();
+                let _ = request.as_reader().read_to_string(&mut body);
+                let said = format!("{} {} {}", request.method(), request.url(), body);
+                let reply = format!("data: one\n\ndata: {said}\n\ndata: [DONE]\n\n");
+                let _ = request.respond(Response::from_string(reply).with_header(header("content-type", "text/event-stream")));
+            }
+        });
+        format!("http://127.0.0.1:{port}")
+    }
+
+    #[test]
+    fn an_address_is_made_of_what_the_user_typed() {
+        assert_eq!(base_of("192.168.1.20").unwrap(), "http://192.168.1.20:8723");
+        assert_eq!(base_of(" http://pc.lan:9000/ ").unwrap(), "http://pc.lan:9000");
+        assert_eq!(base_of("pc.lan:8723").unwrap(), "http://pc.lan:8723");
+        assert!(base_of("").is_err());
+        assert!(base_of("http://a/b").is_err());
+        assert!(base_of("user@pc").is_err());
+    }
+
+    #[test]
+    fn nothing_but_the_request_to_be_let_in_is_answered_without_a_token() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
+        let base = host(fake.clone());
+        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
+        for path in ["/link/models", "/link/llama/health"] {
+            match quick.get(&format!("{base}{path}")).call() {
+                Err(ureq::Error::Status(401, _)) => {}
+                other => panic!("{path} was answered: {other:?}"),
+            }
+        }
+        assert!(matches!(quick.get(&format!("{base}/link/models")).set("authorization", "Bearer wrong").call(), Err(ureq::Error::Status(401, _))));
+        // A request to be let in waits until the user answers.
+        let stop = AtomicBool::new(false);
+        let flag = Arc::new(AtomicBool::new(false));
+        let answer = {
+            let (fake, flag) = (fake.clone(), flag.clone());
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(700));
+                fake.state.lock().unwrap()[0].1 = PairState::Allowed(String::from("good-token"));
+                flag.store(true, Ordering::Relaxed);
+            })
+        };
+        let token = pair(&base, "a laptop", &stop).expect("let in");
+        answer.join().unwrap();
+        assert_eq!(token, "good-token");
+        assert!(flag.load(Ordering::Relaxed));
+        // A refused one says so.
+        let fake2 = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
+        let base2 = host(fake2.clone());
+        let refuser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            fake2.state.lock().unwrap()[0].1 = PairState::Refused;
+        });
+        assert!(pair(&base2, "x", &AtomicBool::new(false)).unwrap_err().contains("refused"));
+        refuser.join().unwrap();
+    }
+
+    #[test]
+    fn the_models_are_read_and_a_model_is_served_with_the_token() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
+        let base = host(fake.clone());
+        let list = models(&base, "good-token").expect("models");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "/host/models/a.gguf");
+        assert!(list[0].vision);
+        let served = serve(&base, "good-token", "/host/models/a.gguf").expect("served");
+        assert_eq!(served.ctx_total, 4096);
+        assert_eq!(fake.served.lock().unwrap().as_slice(), ["/host/models/a.gguf"]);
+        assert!(serve(&base, "bad", "x").is_err());
+    }
+
+    #[test]
+    fn the_bridge_carries_requests_to_the_server_of_the_host_and_streams_the_answer_back() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(Some(upstream())), served: Mutex::new(Vec::new()) });
+        let base = host(fake.clone());
+        let bridge = Bridge::start(&base, "good-token").expect("bridge");
+        assert!(is_bridge(&format!("{}/v1/chat/completions", bridge.url)));
+        assert!(!is_bridge("http://127.0.0.1:1/v1"));
+        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
+        let reply = quick.post(&format!("{}/v1/chat/completions?x=1", bridge.url)).send_string("{\"hello\":1}").expect("through the bridge");
+        assert_eq!(reply.header("content-type"), Some("text/event-stream"));
+        let text = reply.into_string().unwrap();
+        assert!(text.contains("data: one"), "{text}");
+        assert!(text.contains("POST /v1/chat/completions?x=1 {\"hello\":1}"), "{text}");
+        assert!(text.contains("[DONE]"));
+        // A wrong token gets nothing through.
+        let wrong = Bridge::start(&base, "wrong").expect("bridge");
+        assert!(matches!(quick.get(&format!("{}/health", wrong.url)).call(), Err(ureq::Error::Status(401, _))));
+        wrong.close();
+        bridge.close();
+        assert!(!is_bridge(&format!("{}/x", bridge.url)));
+    }
+
+    #[test]
+    fn with_no_model_up_the_host_says_so() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
+        let base = host(fake);
+        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
+        let made = quick.get(&format!("{base}/link/llama/health")).set("authorization", "Bearer good-token").call();
+        assert!(matches!(made, Err(ureq::Error::Status(503, _))), "{made:?}");
+    }
+}

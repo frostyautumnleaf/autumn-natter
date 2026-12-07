@@ -396,7 +396,9 @@ fn strata_takes_video(health: &Value) -> bool {
 
 // The running llama-server process.
 pub struct Server {
-    child: Child,
+    // The process. None for a server that is on another computer and reached through the link, which
+    // this program never started and never stops.
+    child: Option<Child>,
     // Address of the health and chat endpoints of this run.
     pub url: String,
     // Tokens the current chat can hold.
@@ -423,25 +425,44 @@ impl Server {
             self.stop_strata();
             return;
         }
-        util::kill_pid(self.child.id());
-        let _ = self.child.wait();
+        if let Some(child) = self.child.as_mut() {
+            util::kill_pid(child.id());
+            let _ = child.wait();
+        }
+    }
+
+    // A server of another computer, reached through the local bridge of the link. Nothing here
+    // starts it or stops it: the other computer holds the model.
+    pub fn linked(url: String, model_id: String, ctx_total: u64, video: bool, splits_tools: bool, notes: Vec<String>) -> Server {
+        Server {
+            child: None,
+            url,
+            ctx_total,
+            model_id,
+            notes,
+            strata: false,
+            splits_tools,
+            evaluation: None,
+            video,
+        }
     }
 
     // Strata is asked to end, so it can stop the server it started, and given a minute for it.
     fn stop_strata(&mut self) {
+        let Some(child) = self.child.as_mut() else { return };
         #[cfg(unix)]
-        if matches!(self.child.try_wait(), Ok(None)) {
+        if matches!(child.try_wait(), Ok(None)) {
             // SAFETY: the child has not been waited for, so the number is still its own.
             unsafe {
-                libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM);
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
             }
             let until = Instant::now() + Duration::from_secs(60);
-            while Instant::now() < until && matches!(self.child.try_wait(), Ok(None)) {
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _ = child.kill();
+        let _ = child.wait();
         keep_strata_fields(None);
         STRATA_RUNNING.store(false, Ordering::SeqCst);
     }
@@ -468,7 +489,7 @@ impl Server {
         let child = command.spawn().map_err(|problem| format!("Cannot start Strata: {problem}"))?;
         STRATA_RUNNING.store(true, Ordering::SeqCst);
         let mut server = Server {
-            child,
+            child: Some(child),
             url: format!("http://127.0.0.1:{}", ask.port),
             ctx_total: context as u64,
             model_id: model.id(),
@@ -511,7 +532,11 @@ impl Server {
 
     // True while the process is still running.
     pub fn alive(&mut self) -> bool {
-        match self.child.try_wait() {
+        let Some(child) = self.child.as_mut() else {
+            // A server of another computer is alive while it answers the health call.
+            return get_json(&format!("{}/health", self.url)).is_ok();
+        };
+        match child.try_wait() {
             Ok(None) => true,
             Ok(Some(_)) => false,
             // The handle is removed, so treat the server as dead.
@@ -641,7 +666,7 @@ impl Server {
                 Err(e) => return Err(format!("Cannot start {}: {}", binary.display(), e)),
             };
             let mut server = Server {
-                child,
+                child: Some(child),
                 url: format!("http://127.0.0.1:{}", port),
                 ctx_total: settings.ctx_size as u64,
                 model_id: model.id(),
@@ -722,8 +747,10 @@ impl Server {
     }
 
     fn stop_now(&mut self) {
-        util::kill_pid(self.child.id());
-        let _ = self.child.wait();
+        if let Some(child) = self.child.as_mut() {
+            util::kill_pid(child.id());
+            let _ = child.wait();
+        }
     }
 
     // Wait for the health endpoint. The load of a big model can take minutes. The log of this
@@ -750,7 +777,7 @@ impl Server {
                 });
             }
             // A child that left early never becomes ready.
-            if let Ok(Some(_)) = self.child.try_wait() {
+            if let Some(Ok(Some(_))) = self.child.as_mut().map(|child| child.try_wait()) {
                 return Err(Fail {
                     text: "llama-server stopped before it was ready".to_string(),
                     output: read_tail(log_place, 1200),

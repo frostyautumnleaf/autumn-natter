@@ -33,6 +33,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/welcome.js"),
+            include_str!("../frontend/link-panel.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
@@ -590,6 +591,9 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "busy": snap.busy,
         "code": snap.code_enabled,
         "computer_use_available": snap.computer_use_available,
+        // The link to a computer that runs the models, and a computer asking this one to let it use theirs.
+        "link": { "host": snap.link_host, "connecting": snap.link_connecting, "note": snap.link_note },
+        "link_request": snap.link_request.as_ref().map(|(id, name, address)| json!({ "id": id, "name": name, "address": address })),
         "computer_workspace_available": snap.computer_use_available && cfg!(target_os = "linux"),
         "computer_target": snap.tool_switches.computer_target,
         "computer_cursor_shared": snap.computer_use_available && computer_cursor_shared(),
@@ -1626,6 +1630,20 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         }
         // One server of the user's own, switched on or off for this chat. The menu of the badge
         // sends the id of the server it drew.
+        // Take the models of a computer that runs them, and leave them again; and the answer of the user of
+        // the host to a computer that asked to be let in.
+        "/api/link_connect" | "link_connect" => {
+            engine.link_connect(&text_field(&value, "address"));
+            done()
+        }
+        "/api/link_disconnect" | "link_disconnect" => {
+            engine.link_disconnect();
+            done()
+        }
+        "/api/link_answer" | "link_answer" => {
+            engine.link_answer(&text_field(&value, "id"), flag(&value, "allow"));
+            done()
+        }
         "/api/mcp_on" | "mcp_on" => {
             engine.set_mcp(&text_field(&value, "id"), flag(&value, "on"));
             done()

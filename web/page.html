@@ -4540,6 +4540,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=6"></script>
 <script src="welcome.js?v=1"></script>
+<script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
 
@@ -4740,6 +4741,7 @@ function watchArea() {
 
 function draw(s) {
   cur = s;
+  if (window.autumnLinkDraw) { window.autumnLinkDraw(s); }
   // The messages that were queued while the model was writing are kept by the program, and go
   // out when the answer each waited for is over.
   syncQueue(s);

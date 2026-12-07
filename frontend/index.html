@@ -3594,7 +3594,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   <button class="mark-btn" id="themebtn" title="The colours the page is drawn in. Click for the next theme." aria-label="The colours the page is drawn in">
     <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path stroke-width="1.4" d="M8 1.33C4.33 1.33 1.33 4.33 1.33 8s2.99 6.67 6.67 6.67c.92 0 1.67-.75 1.67-1.67 0-.41-.15-.8-.43-1.11-.05-.07-.09-.14-.09-.22 0-.19.15-.33.33-.33h1.19c2.02 0 3.67-1.65 3.67-3.67C14.33 4.01 11.34 1.33 8 1.33Z"/><circle cx="4.3" cy="8.1" r=".95" fill="currentColor"/><circle cx="6.2" cy="5.2" r=".95" fill="currentColor"/><circle cx="9.6" cy="4.9" r=".95" fill="currentColor"/><circle cx="11.8" cy="7.3" r=".95" fill="currentColor"/></svg>
   </button>
-  <button class="mark-btn" id="remoteConnectBtn" type="button" title="Connect to remote program" aria-label="Connect to remote program">
+  <button class="mark-btn" id="remoteConnectBtn" type="button" title="Use the models of a remote computer" aria-label="Use the models of a remote computer">
     <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.7" y="2.2" width="8.5" height="6.8" rx="1.1"/><path d="M4.4 12.1h3.1M5.95 9v3.1M10.8 5.2h1.4a2.1 2.1 0 0 1 2.1 2.1v1.1a2.1 2.1 0 0 1-2.1 2.1h-1.1M11.2 8.4l-1.7 2 1.7 2"/></svg>
   </button>
 </header>
@@ -4576,24 +4576,24 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <div class="sheet-head">
       <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="1.7" y="2.2" width="8.5" height="6.8" rx="1.1"/><path d="M4.4 12.1h3.1M5.95 9v3.1M10.8 5.2h1.4a2.1 2.1 0 0 1 2.1 2.1v1.1a2.1 2.1 0 0 1-2.1 2.1h-1.1M11.2 8.4l-1.7 2 1.7 2"/></svg>
       <div class="remote-connect-title">
-        <strong id="remoteConnectTitle">Connect to remote program</strong>
-        <span class="sub">Open an Autumn Natter running on your local network.</span>
+        <strong id="remoteConnectTitle">Use the models of another computer</strong>
+        <span class="sub">Your chats, files and tools stay on this computer. Only the models run on the other one.</span>
       </div>
       <button class="mark-btn x" id="remoteConnectClose" type="button" title="Close" aria-label="Close">
         <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/></svg>
       </button>
     </div>
     <div class="sheet-body">
-      <div class="sec">Remote address</div>
+      <div class="sec">The other computer</div>
       <div class="fld wide">
         <span class="lbl">Web address</span>
-        <span class="sub">Enter the same address you would open in a browser, such as http://192.168.1.25:8723.</span>
-        <div class="ctl"><input class="txt" id="remoteAddress" type="text" autocomplete="url" spellcheck="false" placeholder="http://192.168.1.25:8723"></div>
+        <span class="sub">The address of an Autumn Natter running there in web (--remote) mode, such as 192.168.1.25:8723. Its user is asked to allow this connection.</span>
+        <div class="ctl"><input class="txt" id="remoteAddress" type="text" autocomplete="url" spellcheck="false" placeholder="192.168.1.25:8723"></div>
       </div>
       <div class="remote-connect-note" id="remoteConnectNote" role="status" aria-live="polite"></div>
     </div>
     <div class="sheet-foot">
-      <span class="foot-note">The remote computer must be running in web (--remote) mode.</span>
+      <span class="foot-note">The models and their settings are the other computer&rsquo;s.</span>
       <button class="btn" id="remoteConnectCancel" type="button">Cancel</button>
       <button class="btn go" id="remoteConnectGo" type="button">Connect</button>
     </div>
@@ -4608,6 +4608,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="subchat-panel.js?v=6"></script>
 <script src="engines-panel.js?v=4"></script>
 <script src="welcome.js?v=1"></script>
+<script src="link-panel.js?v=1"></script>
 <script>'use strict';
 
 // The window sends requests to the engine through Tauri, and not over the network. The names of
@@ -4855,6 +4856,8 @@ function watchArea() {
 
 function draw(s) {
   cur = s;
+  if (window.autumnLinkDraw) { window.autumnLinkDraw(s); }
+  if (typeof linkConnectState === 'function') { linkConnectState(s); }
   // The messages that were queued while the model was writing are kept by the program, and go
   // out when the answer each waited for is over.
   syncQueue(s);
@@ -14506,41 +14509,63 @@ function connectRemoteProgram() {
   if (button.disabled) { return; }
   var address = byId('remoteAddress').value.trim();
   if (!address) {
-    byId('remoteConnectNote').textContent = 'Enter the address of the remote program.';
+    byId('remoteConnectNote').textContent = 'Enter the address of the other computer.';
     byId('remoteConnectNote').classList.add('bad');
     byId('remoteAddress').focus();
     return;
   }
-  var attempt = ++remoteConnectAttempt;
+  remoteConnectAttempt++;
   button.disabled = true;
-  button.textContent = 'Connecting…';
+  button.textContent = 'Waiting…';
   byId('remoteConnectClose').disabled = true;
   byId('remoteConnectCancel').disabled = true;
   byId('remoteConnectNote').classList.remove('bad');
-  byId('remoteConnectNote').textContent = 'Checking the address and opening a remote window…';
-  invoke('connect_remote', { address: address }).then(function () {
-    if (attempt !== remoteConnectAttempt) { return; }
-    byId('remoteConnectNote').textContent = 'The remote program opened in a separate window.';
+  byId('remoteConnectNote').textContent = 'Asking the other computer. Its user has to allow the connection.';
+  remoteConnectWaiting = true;
+  post('/api/link_connect', { address: address });
+}
+
+// The dialog follows what the program says of the link: it closes when the models of the other computer are
+// taken, and shows the reason when they were not.
+var remoteConnectWaiting = false;
+function linkConnectState(s) {
+  if (!remoteConnectWaiting) { return; }
+  var link = (s && s.link) || {};
+  var button = byId('remoteConnectGo');
+  if (link.host) {
+    remoteConnectWaiting = false;
     button.disabled = false;
     button.textContent = 'Connect';
     byId('remoteConnectClose').disabled = false;
     byId('remoteConnectCancel').disabled = false;
-    window.setTimeout(function () {
-      if (attempt === remoteConnectAttempt) { closeRemoteConnect(); }
-    }, 900);
-  }, function (problem) {
-    if (attempt !== remoteConnectAttempt) { return; }
-    button.disabled = false;
-    button.textContent = 'Connect';
-    byId('remoteConnectClose').disabled = false;
-    byId('remoteConnectCancel').disabled = false;
-    byId('remoteConnectNote').textContent = String(problem || 'The remote program could not be reached.');
-    byId('remoteConnectNote').classList.add('bad');
-  });
+    closeRemoteConnect();
+    return;
+  }
+  if (link.connecting) {
+    if (link.note) { byId('remoteConnectNote').textContent = link.note; }
+    return;
+  }
+  // Not linked and not connecting: it was refused, or could not be reached.
+  remoteConnectWaiting = false;
+  button.disabled = false;
+  button.textContent = 'Connect';
+  byId('remoteConnectClose').disabled = false;
+  byId('remoteConnectCancel').disabled = false;
+  byId('remoteConnectNote').textContent = link.note || 'The other computer could not be reached.';
+  byId('remoteConnectNote').classList.add('bad');
+}
+
+// The button of the link: with no link it opens the dialog, and with one it asks to end it.
+function remoteConnectPressed() {
+  var host = cur && cur.link && cur.link.host;
+  if (!host) { openRemoteConnect(); return; }
+  sideAskYes('Stop using the models of ' + host + '?',
+    'The models of this computer are used again. Chats and files were always on this computer, so nothing of them changes.',
+    'Disconnect', function () { post('/api/link_disconnect', {}); });
 }
 
 el.settingsbtn.addEventListener('click', function () { openSettings('program'); });
-el.remoteConnectBtn.addEventListener('click', openRemoteConnect);
+el.remoteConnectBtn.addEventListener('click', remoteConnectPressed);
 byId('remoteConnectGo').addEventListener('click', connectRemoteProgram);
 byId('remoteConnectClose').addEventListener('click', closeRemoteConnect);
 byId('remoteConnectCancel').addEventListener('click', closeRemoteConnect);

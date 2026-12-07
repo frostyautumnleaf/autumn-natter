@@ -16,6 +16,7 @@ use tiny_http::{Header, Request, Response, Server};
 
 use crate::config::Config;
 use crate::engine::Engine;
+use crate::link;
 use crate::upnp;
 use crate::util;
 use crate::web;
@@ -79,6 +80,16 @@ pub fn start(cfg: Config) -> Result<(), String> {
             break;
         }
         match server.recv_timeout(WAIT) {
+            // The link answers on threads of its own: loading a model takes minutes, and an answer is
+            // streamed for as long as the model writes it.
+            Ok(Some(request)) if link::is_link(request.url().split('?').next().unwrap_or("")) => {
+                if !allowed(&request) {
+                    let _ = request.respond(text_response("Only a computer on the local network may use the models of this one.", 403));
+                    continue;
+                }
+                let host = engine.link_host();
+                std::thread::spawn(move || link::handle(&host, request));
+            }
             Ok(Some(request)) => handle(&engine, request),
             Ok(None) => {}
             Err(problem) => eprintln!("autumn-natter: the web server had a problem: {}", problem),
@@ -303,6 +314,11 @@ fn handle(engine: &Engine, mut request: Request) {
         }
         ("GET", "/tasks-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/tasks-panel.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
+        ("GET", "/link-panel.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/link-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }

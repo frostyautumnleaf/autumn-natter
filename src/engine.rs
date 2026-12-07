@@ -23,6 +23,7 @@ use crate::display;
 use crate::download;
 use crate::editfile;
 use crate::embed;
+use crate::link;
 use crate::engines;
 use crate::gpu::{self, Gpu};
 use crate::media;
@@ -206,6 +207,8 @@ enum Job {
     // The user added, changed or asked to look again at one server of their own, so the tools
     // it has to propose are read again.
     McpLook(String),
+    // A computer that was let in asks this one, the host, to have a model loaded for it. The answer goes back on the channel.
+    LinkServe(String, Sender<Result<link::Served, String>>),
     // A turn of this chat finished: the chat is free again and a place at the model is left
     // open.
     Done(String),
@@ -220,6 +223,24 @@ enum Job {
     UnloadModel,
 }
 
+
+// A computer that asked the host to be let in, and the answer the user of the host has not yet given.
+#[derive(Clone, Debug)]
+pub struct LinkPending {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub state: link::PairState,
+    pub at: Instant,
+}
+
+// The host this computer takes its models from. The bridge is the server of this computer that hands requests to it.
+pub struct LinkClient {
+    pub base: String,
+    pub token: String,
+    pub name: String,
+    pub bridge: link::Bridge,
+}
 
 // What a server has to be for the current chat: the model it loaded, and nothing else. A
 // running server that means the same model answers the chat, however much of the chat has moved
@@ -1335,6 +1356,14 @@ pub struct Snap {
     pub working: Vec<String>,
     pub code_enabled: bool,
     pub computer_use_available: bool,
+    // The link to a host that runs the models, for the banner and the dialog: the name of the host when
+    // it is linked, and whether a connection is being made or what went wrong.
+    pub link_host: Option<String>,
+    pub link_connecting: bool,
+    pub link_note: String,
+    // A computer that asks this one to let it use its models, waiting for the answer of the user:
+    // the id, the name and the address.
+    pub link_request: Option<(String, String, String)>,
     // True when the open chat is working in planning mode: the model plans the work and writes
     // it to its plan file, and does none of the work itself.
     pub planning: bool,
@@ -1721,6 +1750,19 @@ pub struct State {
     pub sandbox_available: bool,
     // A remote page cannot control the computer of its viewer; computer use stays desktop-only.
     pub computer_use_available: bool,
+    // The link, as the HOST: who asked to be let in and has not been answered, and the tokens of the
+    // computers that were let in. Nothing of this is kept on disk: a started host asks again.
+    pub link_pending: Vec<LinkPending>,
+    pub link_tokens: Vec<String>,
+    // The server the host has up, for the link to hand requests to.
+    pub server_slot: Option<ServerSlot>,
+    // The link, as the CLIENT: the host this computer takes its models from, the models it told of, and
+    // what this computer had before, to be put back when the link ends.
+    pub link: Option<LinkClient>,
+    pub link_models: Vec<link::LinkModel>,
+    pub link_note: String,
+    pub link_connecting: bool,
+    pub link_saved: Option<(Vec<ModelInfo>, String)>,
     pub sandbox_note: String,
     // What the chat template of the current model can do with thinking.
     pub thinking: markdown::ThinkingOptions,
@@ -2444,7 +2486,7 @@ impl State {
     #[cfg(test)]
     fn server_wants(&self) -> ServerWants {
         let model_id = self.current_model_id();
-        let engine = self.cfg.model(&model_id).engine;
+        let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat().and_then(|one| one.meta.evaluation);
         ServerWants { model_id, engine, evaluation }
     }
@@ -2454,7 +2496,7 @@ impl State {
     // not answered on the model of the open chat.
     fn server_wants_of(&self, chat: &str) -> ServerWants {
         let model_id = self.current_model_id_of(chat);
-        let engine = self.cfg.model(&model_id).engine;
+        let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat_of(chat).and_then(|one| one.meta.evaluation);
         ServerWants { model_id, engine, evaluation }
     }
@@ -3858,7 +3900,12 @@ impl State {
     fn pictures_can_go_in(&self, chat: &str) -> bool {
         match self.model_of(chat) {
             Some(model) => {
-                self.cfg.model(&model.id()).vision && llama::find_mmproj(&model.path).is_some()
+                self.model_settings_of(&model.id()).vision
+                    && if self.link.is_some() {
+                        self.link_models.iter().any(|one| one.id == model.id() && one.vision)
+                    } else {
+                        llama::find_mmproj(&model.path).is_some()
+                    }
             }
             None => false,
         }
@@ -3984,9 +4031,9 @@ impl State {
     // The chat template of the model of a chat, where it can be read.
     fn template_of(&self, chat_id: &str) -> Option<String> {
         let model = self.model_of(chat_id)?;
-        let custom = self.cfg.model(&model.id()).chat_template;
+        let custom = self.model_settings_of(&model.id()).chat_template;
         if custom.trim().is_empty() {
-            crate::gguf::read_string(&model.path, "tokenizer.chat_template")
+            self.template_text_of(&model)
         } else {
             Some(custom)
         }
@@ -4530,7 +4577,10 @@ impl State {
 
     // Refresh the model list, the device list and the repositories.
     fn refresh_lists(&mut self) {
-        self.models = llama::list_models(Path::new(&self.cfg.models_dir));
+        // While the models are a host's, the list is the host's.
+        if self.link.is_none() {
+            self.models = llama::list_models(Path::new(&self.cfg.models_dir));
+        }
         self.gpus = match self.server_binary() {
             Some(binary) => gpu::detect(Some(binary.as_path())),
             None => gpu::detect(None),
@@ -4566,8 +4616,12 @@ impl State {
 
     // Why the engine of the model of a chat cannot be started, or nothing when it can.
     fn engine_missing(&self, chat: &str) -> Option<&'static str> {
+        // The engine runs on the host, so nothing of it is needed here.
+        if self.link.is_some() {
+            return None;
+        }
         let id = self.current_model_id_of(chat);
-        if self.cfg.model(&id).engine == engines::STRATA {
+        if self.model_settings_of(&id).engine == engines::STRATA {
             return engines::installed_strata()
                 .is_none()
                 .then_some("Strata is not installed. Install it under Program in the settings");
@@ -4630,7 +4684,7 @@ impl State {
             &engines::llama_dir(&self.cfg),
             &self.cfg.models_dir,
             &id,
-            self.cfg.model(&id),
+            self.model_settings_of(&id),
             self.cfg.chat_context_files,
         ))
         .unwrap_or_default()
@@ -4653,8 +4707,25 @@ impl State {
         Some(run_key(&model.id(), self.chat_of(chat).and_then(|one| one.meta.evaluation)))
     }
 
+    // The settings of a model: those of the host while the models are the host's, and the ones kept here
+    // otherwise.
+    pub fn model_settings_of(&self, id: &str) -> ModelSettings {
+        match self.link_models.iter().find(|one| one.id == id) {
+            Some(one) if self.link.is_some() => one.settings.clone(),
+            _ => self.cfg.model(id),
+        }
+    }
+
+    // The chat template of a model, read from its file here or, for a model of the host, told by the host.
+    fn template_text_of(&self, model: &ModelInfo) -> Option<String> {
+        if self.link.is_some() {
+            return self.link_models.iter().find(|one| one.id == model.id()).map(|one| one.template.clone()).filter(|t| !t.trim().is_empty());
+        }
+        crate::gguf::read_string(&model.path, "tokenizer.chat_template")
+    }
+
     fn settings_for(&self, model: &ModelInfo) -> ModelSettings {
-        let mut settings = self.cfg.model(&model.id());
+        let mut settings = self.model_settings_of(&model.id());
         settings.resize_gpus(self.gpus.len());
         settings.vram_budget = config::sanitize_vram_budget(settings.vram_budget);
         settings
@@ -4664,12 +4735,12 @@ impl State {
     // template from the settings wins over the one the model file carries.
     fn refresh_thinking(&mut self) {
         let model_id = self.current_model_id();
-        let custom = self.cfg.model(&model_id).chat_template;
+        let custom = self.model_settings_of(&model_id).chat_template;
         let template: Option<String> = if !custom.trim().is_empty() {
             Some(custom)
         } else {
             self.model()
-                .and_then(|m| crate::gguf::read_string(&m.path, "tokenizer.chat_template"))
+                .and_then(|m| self.template_text_of(&m))
         };
         self.thinking = match template {
             Some(text) => markdown::analyze_template(&text),
@@ -5011,7 +5082,7 @@ impl State {
         let context_total = if self.ctx_total > 0 {
             self.ctx_total
         } else if let Some(model) = &model {
-            self.cfg.model(&model.id()).ctx_size as u64
+            self.model_settings_of(&model.id()).ctx_size as u64
         } else {
             0
         };
@@ -5057,6 +5128,14 @@ impl State {
             model_loaded: self.model_loaded,
             code_enabled: chat.map(|c| c.meta.code_enabled).unwrap_or(self.new_code),
             computer_use_available: self.computer_use_available,
+            link_host: self.link.as_ref().map(|one| one.name.clone()),
+            link_connecting: self.link_connecting,
+            link_note: self.link_note.clone(),
+            link_request: self
+                .link_pending
+                .iter()
+                .find(|one| one.state == link::PairState::Waiting)
+                .map(|one| (one.id.clone(), one.name.clone(), one.address.clone())),
             tool_switches,
             search_enabled: chat
                 .map(|c| c.meta.search_enabled)
@@ -5472,6 +5551,14 @@ impl Engine {
             ctx_total: 0,
             sandbox_available,
             computer_use_available: true,
+            link_pending: Vec::new(),
+            link_tokens: Vec::new(),
+            server_slot: None,
+            link: None,
+            link_models: Vec::new(),
+            link_note: String::new(),
+            link_connecting: false,
+            link_saved: None,
             sandbox_note,
             thinking: markdown::ThinkingOptions::default(),
             rev: 0,
@@ -8206,7 +8293,7 @@ impl Engine {
     pub fn model_settings(&self, id: &str) -> (ModelSettings, Vec<Gpu>) {
         match self.state.lock() {
             Ok(state) => {
-                let mut settings = state.cfg.model(id);
+                let mut settings = state.model_settings_of(id);
                 settings.resize_gpus(state.gpus.len());
                 settings.vram_budget = config::sanitize_vram_budget(settings.vram_budget);
                 (settings, state.gpus.clone())
@@ -8354,6 +8441,121 @@ impl Engine {
         let _ = self.jobs.send(Job::Shutdown);
     }
 
+    // ------------------------------------------------------------------ the link
+
+    // What the host answers the link with. It holds the state and the way to the worker, and nothing else,
+    // so each request of the link may be answered on a thread of its own.
+    pub fn link_host(&self) -> LinkHost {
+        LinkHost { state: self.state.clone(), jobs: self.jobs.clone() }
+    }
+
+    // The user of the host answers a computer that asked to be let in.
+    pub fn link_answer(&self, id: &str, allow: bool) {
+        let Ok(mut state) = self.state.lock() else { return };
+        let token = store::new_id() + &store::new_id() + &store::new_id();
+        let mut let_in = false;
+        if let Some(one) = state.link_pending.iter_mut().find(|one| one.id == id && one.state == link::PairState::Waiting) {
+            if allow {
+                one.state = link::PairState::Allowed(token.clone());
+                let_in = true;
+            } else {
+                one.state = link::PairState::Refused;
+            }
+        }
+        if let_in {
+            state.link_tokens.push(token);
+            state.set_status("A computer was let in to use the models of this one");
+        }
+        state.touch();
+    }
+
+    // Take the models of a host in place of the models of this computer. The host's user is asked to allow it, which
+    // may take a while, so this answers at once and the rest goes on a thread of its own; the page reads how it went
+    // from the state.
+    pub fn link_connect(&self, address: &str) {
+        let base = match link::base_of(address) {
+            Ok(base) => base,
+            Err(problem) => {
+                if let Ok(mut state) = self.state.lock() {
+                    state.link_note = problem;
+                    state.touch();
+                }
+                return;
+            }
+        };
+        {
+            let Ok(mut state) = self.state.lock() else { return };
+            if state.link_connecting || state.link.is_some() {
+                return;
+            }
+            state.link_connecting = true;
+            state.link_note = format!("Waiting for the user of {} to allow this computer", base.trim_start_matches("http://"));
+            state.touch();
+        }
+        let shared = self.state.clone();
+        let jobs = self.jobs.clone();
+        std::thread::spawn(move || {
+            let made = link_open(&base);
+            let Ok(mut state) = shared.lock() else { return };
+            state.link_connecting = false;
+            match made {
+                Ok((token, models, bridge)) => {
+                    let saved = (state.models.clone(), state.cfg.model_id.clone());
+                    state.models = models
+                        .iter()
+                        .map(|one| ModelInfo {
+                            path: PathBuf::from(&one.id),
+                            name: one.name.clone(),
+                            kind: if one.kind == "Safetensors" { "Safetensors" } else { "GGUF" },
+                        })
+                        .collect();
+                    state.link_models = models;
+                    let keep = state.models.iter().any(|one| one.id() == saved.1);
+                    if !keep {
+                        if let Some(first) = state.models.first() {
+                            state.cfg.model_id = first.id();
+                        }
+                    }
+                    state.link_saved = Some(saved);
+                    state.link_note = String::new();
+                    state.set_status(&format!("Using the models of {}", base.trim_start_matches("http://")));
+                    state.link = Some(LinkClient { name: base.trim_start_matches("http://").to_string(), base, token, bridge });
+                    state.refresh_thinking();
+                    state.touch_structure();
+                    drop(state);
+                    // Whatever a model of this computer left loaded goes.
+                    let _ = jobs.send(Job::UnloadModel);
+                }
+                Err(problem) => {
+                    state.link_note = problem;
+                    state.touch();
+                }
+            }
+        });
+    }
+
+    // Go back to the models of this computer.
+    pub fn link_disconnect(&self) {
+        let taken = {
+            let Ok(mut state) = self.state.lock() else { return };
+            state.link_note = String::new();
+            let Some(one) = state.link.take() else { return };
+            state.link_models.clear();
+            if let Some((models, model_id)) = state.link_saved.take() {
+                state.models = models;
+                state.cfg.model_id = model_id;
+            }
+            state.model_loaded = false;
+            state.refresh_thinking();
+            state.set_status("Using the models of this computer again");
+            state.touch_structure();
+            one
+        };
+        link::bye(&taken.base, &taken.token);
+        taken.bridge.close();
+        let _ = self.jobs.send(Job::UnloadModel);
+    }
+
     // Remote pages run on another computer and cannot drive the desktop that hosts this
     // process. Keep the tool disabled there even when a chat was saved with it enabled.
     pub fn set_computer_use_available(&mut self, available: bool) {
@@ -8386,6 +8588,10 @@ impl Snap {
             model_loaded: false,
             code_enabled: false,
             computer_use_available: false,
+            link_host: None,
+            link_connecting: false,
+            link_note: String::new(),
+            link_request: None,
             tool_switches: store::ToolSwitches::default(),
             search_enabled: false,
             rag: RagSnap::default(),
@@ -9032,6 +9238,9 @@ fn worker(
     sender: Sender<Job>,
 ) {
     let server = empty_server();
+    if let Ok(mut guard) = state.lock() {
+        guard.server_slot = Some(server.clone());
+    }
     let mut busy: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut pending: Vec<(Job, String)> = Vec::new();
     let mut replace_run = false;
@@ -9088,6 +9297,10 @@ fn worker(
             // The first look at the Blender server downloads its files and makes its environment, which
             // takes minutes: it is done on a thread of its own, or the worker would not answer a
             // message for as long.
+            Job::LinkServe(id, reply) => {
+                let made = link_serve(&state, &server, &id);
+                let _ = reply.send(made);
+            }
             Job::McpLook(id) => {
                 let cold = state.lock().is_ok_and(|guard| {
                     guard.cfg.mcp_servers.iter().any(|one| {
@@ -9218,6 +9431,10 @@ fn fnv1a(words: &str) -> u64 {
 // `src/contexts.rs`. A conversation that could not be written, or that could not be compressed,
 // is a conversation read through again, as it always was.
 fn write_talk(base_url: &str, slot: usize, name: &str, shorten: bool, dir: &Path) {
+    // A conversation written out of the host's server would be a file of the host, not of this computer.
+    if link::is_bridge(base_url) {
+        return;
+    }
     if let Ok(stood) = llama::slot_state(base_url, "save", slot, name) {
         if stood > 0 && shorten {
             contexts::pack(dir, name);
@@ -9232,6 +9449,9 @@ fn write_talk(base_url: &str, slot: usize, name: &str, shorten: bool, dir: &Path
 // afterwards, which is how a directory of conversations left by an older run compresses itself
 // as the chats come round. The conversations are extracted from the folder `dir`.
 fn read_talk(base_url: &str, slot: usize, name: &str, shorten: bool, dir: &Path) {
+    if link::is_bridge(base_url) {
+        return;
+    }
     // The conversation is decompressed either way: a chat whose file is in the compressed form
     // is extracted from that form even when the switch is off now, and only a raw file that was
     // is compressed again, and then only when requested.
@@ -15177,6 +15397,14 @@ fn ensure_server(
     settings: &ModelSettings,
     cancel: &Arc<AtomicBool>,
     chat: &str) -> Result<u64, String> {
+    // The model is on a host: it is asked to load it, and nothing here is started.
+    let linked = state
+        .lock()
+        .ok()
+        .and_then(|guard| guard.link.as_ref().map(|one| (one.base.clone(), one.token.clone(), one.bridge.url.clone())));
+    if let Some((base, token, bridge)) = linked {
+        return ensure_linked(state, server, model, chat, &base, &token, &bridge);
+    }
     let (binary, gpus, wants, keeping) = {
         let Ok(state) = state.lock() else {
             return Err("The program state is removed".to_string());
@@ -15285,6 +15513,167 @@ fn ensure_server(
             Err(problem)
         }
     }
+}
+
+// What the host of a link answers with, made of the state and the way to the worker.
+#[derive(Clone)]
+pub struct LinkHost {
+    state: Arc<Mutex<State>>,
+    jobs: Sender<Job>,
+}
+
+impl link::Hooks for LinkHost {
+    fn pair(&self, name: &str, address: &str) -> String {
+        let id = store::new_id();
+        if let Ok(mut state) = self.state.lock() {
+            // A request nobody answered for ten minutes is forgotten.
+            state.link_pending.retain(|one| one.at.elapsed() < Duration::from_secs(600));
+            let name: String = name.chars().filter(|ch| !ch.is_control()).take(60).collect();
+            println!("autumn-natter: {name} ({address}) asks to use the models of this computer. Allow or refuse it on the page.");
+            state.link_pending.push(LinkPending { id: id.clone(), name, address: address.to_string(), state: link::PairState::Waiting, at: Instant::now() });
+            state.set_status("A computer asks to use the models of this one");
+            state.touch();
+        }
+        id
+    }
+
+    fn pair_state(&self, id: &str) -> Option<link::PairState> {
+        let mut state = self.state.lock().ok()?;
+        let one = state.link_pending.iter_mut().find(|one| one.id == id)?;
+        if one.state == link::PairState::Waiting && one.at.elapsed() > link::ANSWER_WAIT + Duration::from_secs(30) {
+            one.state = link::PairState::Refused;
+        }
+        Some(one.state.clone())
+    }
+
+    fn token_ok(&self, token: &str) -> bool {
+        self.state.lock().is_ok_and(|state| state.link_tokens.iter().any(|one| one == token))
+    }
+
+    fn revoke(&self, token: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.link_tokens.retain(|one| one != token);
+        }
+    }
+
+    fn models(&self) -> Vec<link::LinkModel> {
+        let Ok(state) = self.state.lock() else { return Vec::new() };
+        state
+            .models
+            .iter()
+            .map(|model| {
+                let settings = state.model_settings_of(&model.id());
+                let template = if settings.chat_template.trim().is_empty() {
+                    state.template_text_of(model).unwrap_or_default()
+                } else {
+                    settings.chat_template.clone()
+                };
+                link::LinkModel {
+                    id: model.id(),
+                    name: model.name.clone(),
+                    kind: model.kind.to_string(),
+                    vision: settings.vision && llama::find_mmproj(&model.path).is_some(),
+                    template: template.chars().take(200_000).collect(),
+                    settings,
+                }
+            })
+            .collect()
+    }
+
+    fn serve(&self, model_id: &str) -> Result<link::Served, String> {
+        let (reply, answer) = channel();
+        self.jobs.send(Job::LinkServe(model_id.to_string(), reply)).map_err(|_| String::from("The host is shutting down"))?;
+        answer.recv_timeout(Duration::from_secs(3600)).map_err(|_| String::from("The host did not finish loading the model"))?
+    }
+
+    fn upstream(&self) -> Option<String> {
+        let slot = self.state.lock().ok()?.server_slot.clone()?;
+        Some(server_url(&slot)).filter(|url| !url.is_empty())
+    }
+}
+
+// Ask a host to let this computer in, and when it does take its models and open the bridge to it.
+fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, link::Bridge), String> {
+    let name = std::fs::read_to_string("/etc/hostname")
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .or_else(|| std::env::var("COMPUTERNAME").ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_else(|| String::from("a computer"));
+    let token = link::pair(base, &name, &AtomicBool::new(false))?;
+    let models = link::models(base, &token)?;
+    if models.is_empty() {
+        link::bye(base, &token);
+        return Err(String::from("The host has no models in its models folder"));
+    }
+    let bridge = link::Bridge::start(base, &token)?;
+    Ok((token, models, bridge))
+}
+
+// The host loads the model a computer of the link asked for. Another model than the one that is up is not loaded
+// while a chat of the host is being answered on it.
+fn link_serve(state: &Arc<Mutex<State>>, server: &ServerSlot, id: &str) -> Result<link::Served, String> {
+    let (model, settings) = {
+        let mut guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
+        let model = guard.models.iter().find(|one| one.id() == id).cloned().ok_or_else(|| String::from("The host has no such model"))?;
+        let on_now = server_held(server).map(|(_, model_id)| model_id == id).unwrap_or(false);
+        if !on_now && guard.any_generating() {
+            return Err(String::from("The host is answering a chat on another model. Try again in a moment"));
+        }
+        guard.cfg.model_id = id.to_string();
+        guard.touch();
+        let settings = guard.settings_for(&model);
+        (model, settings)
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let total = ensure_server(state, server, &model, &settings, &cancel, "")?;
+    let guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
+    Ok(link::Served { ctx_total: total, video: guard.video_input, splits_tools: guard.splits_tools, notes: Vec::new() })
+}
+
+// The same as `ensure_server`, for a model that is on the host: the host is asked to have it loaded, and the server
+// the program then talks to is the bridge.
+fn ensure_linked(
+    state: &Arc<Mutex<State>>,
+    server: &ServerSlot,
+    model: &ModelInfo,
+    chat: &str,
+    base: &str,
+    token: &str,
+    bridge: &str,
+) -> Result<u64, String> {
+    let mut waiting = state.lock().is_ok_and(|guard| !guard.model_loaded).then(|| LoadingMark::new(state, chat));
+    let Ok(mut held) = server.lock() else {
+        return Err("The server is gone".to_string());
+    };
+    let reusable = held.as_mut().is_some_and(|one| one.alive() && one.model_id == model.id() && one.url == bridge);
+    if reusable {
+        let total = held.as_ref().map(|one| one.ctx_total).unwrap_or(0);
+        if let Ok(mut guard) = state.lock() {
+            if !guard.model_loaded {
+                guard.model_loaded = true;
+                guard.touch();
+            }
+        }
+        return Ok(total);
+    }
+    waiting.get_or_insert_with(|| LoadingMark::new(state, chat));
+    stop_run(state, &mut held);
+    let served = link::serve(base, token, &model.id())?;
+    let started = Server::linked(bridge.to_string(), model.id(), served.ctx_total, served.video, served.splits_tools, served.notes.clone());
+    *held = Some(started);
+    drop(held);
+    if let Ok(mut guard) = state.lock() {
+        guard.model_loaded = true;
+        guard.splits_tools = served.splits_tools;
+        guard.video_input = served.video;
+        guard.touch();
+        for note in served.notes {
+            guard.set_status(&note);
+        }
+    }
+    Ok(served.ctx_total)
 }
 
 // Marks a chat as waiting for its model for as long as this is held, and has the pages look
@@ -20915,6 +21304,87 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
     }
 
+    // A computer that takes the models of a host does all of its own work and sends the host only the asks: the
+    // host's user is asked to allow it, the host's models and their settings take the place of the local ones,
+    // and an answer is written by the host's server but lives in the chat of the client.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_asks_the_models_of_a_host_and_keeps_its_work() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-llama/link-host");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, FAKE_SERVER).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/hosted.gguf"), b"GGUF").unwrap();
+        let host = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        // The host's web server, as `--remote` runs it, on a socket of its own.
+        let listener = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = listener.server_addr().to_ip().unwrap().port();
+        let hooks = host.link_host();
+        std::thread::spawn(move || {
+            for request in listener.incoming_requests() {
+                let hooks = hooks.clone();
+                std::thread::spawn(move || link::handle(&hooks, request));
+            }
+        });
+        let client = Engine::start(Config {
+            models_dir: room.join("nothing-here").display().to_string(),
+            ..Config::default()
+        });
+        assert!(client.snapshot().link_host.is_none());
+        client.link_connect(&format!("127.0.0.1:{port}"));
+        // Nothing is let through until the user of the host answers.
+        let until = Instant::now() + Duration::from_secs(20);
+        let request = loop {
+            if let Some(one) = host.snapshot().link_request {
+                break one;
+            }
+            assert!(Instant::now() < until, "the host never showed the request");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        assert!(client.snapshot().link_host.is_none(), "linked before the answer");
+        assert!(client.snapshot().link_connecting);
+        host.link_answer(&request.0, true);
+        let until = Instant::now() + Duration::from_secs(20);
+        while client.snapshot().link_host.is_none() {
+            assert!(Instant::now() < until, "not linked: {}", client.snapshot().link_note);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let names: Vec<String> = client.snapshot().models.iter().map(|one| one.name.clone()).collect();
+        assert_eq!(names, ["hosted"], "the host's models took the place of the local ones");
+        client.set_code(true);
+        client.prompt(String::from("hello from the client"), Vec::new());
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let snap = client.snapshot();
+            if snap.messages.iter().any(|one| one.role == "Assistant" && !one.body.trim().is_empty()) && !snap.generating {
+                break;
+            }
+            assert!(Instant::now() < until, "no answer: {} / {:?}", snap.status, snap.messages.iter().map(|m| (m.role.clone(), m.body.clone())).collect::<Vec<_>>());
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // The host's server was the one asked, and the chat is the client's.
+        let asked = std::fs::read_to_string(room.join("asked.jsonl")).unwrap_or_default();
+        assert!(!asked.trim().is_empty(), "the host's server was never asked");
+        assert!(client.snapshot().messages.iter().any(|one| one.role == "You" && one.body.contains("hello from the client")));
+        client.link_disconnect();
+        assert!(client.snapshot().link_host.is_none());
+        assert!(client.snapshot().models.is_empty(), "the local list is back");
+        client.shutdown();
+        host.shutdown();
+    }
+
     // A tool without words of its own is headed by its bare name, as "view tasks" was. Every
     // tool the program can offer is headed here, while it runs and once it returned.
     #[test]
@@ -24213,7 +24683,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                 },
             ];
             // The model of the three first chats answers two of them at once.
-            let mut settings = state.cfg.model(&one_id);
+            let mut settings = state.model_settings_of(&one_id);
             settings.parallel = 2;
             state.cfg.model_settings.insert(one_id.clone(), settings);
             state.cfg.model_id = one_id.clone();

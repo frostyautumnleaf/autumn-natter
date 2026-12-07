@@ -178,6 +178,20 @@ tools and every page of the settings. Nothing is pushed to the browser; the page
 beyond your network, only if you switch it on in the settings, on a port you choose. The page has no password, so
 share it only on a network you trust.
 
+### Models on another computer
+
+A computer that runs `--remote` can also lend its **models** to another Autumn Natter. In the window of the other
+computer press the connect button at the top right and give the address of the host, such as `192.168.1.25:8723`.
+A window pops up on the host's page asking its user to allow the connection, and nothing is answered until they do.
+After that:
+
+- the host's models, with the settings the host has for each, take the place of the local models list for as long as you stay connected;
+- **everything else stays on your own computer**: the chats, the repositories, every tool, every file the model reads or writes, and every system prompt with its file paths. The host only runs the model;
+- the requests and the answers go through a small bridge on your computer to the host, and the host loads the model you pick with its own settings of it.
+
+The link is not encrypted and the permission lasts until the host program is started again, so use it on a network you
+trust or through an SSH tunnel. Pressing the button again disconnects. A chat's saved context is not kept while linked.
+
 ## Build
 
 The window needs the web view of the system.
