@@ -3028,7 +3028,8 @@ body.sideopen .side { transform: none; }
 .side-grip:hover::after, .side-grip.drag::after { background: var(--accent); }
 
 /* The two buttons at the header of the top bar. */
-.side-top { padding: 10px 6px 4px; display: grid; gap: 2px; flex: 0 0 auto; }
+.side-top { margin: 0 6px 4px; padding: 10px 0 8px; display: grid; gap: 2px; flex: 0 0 auto;
+  border-bottom: 1px solid var(--side-line, var(--line)); }
 /*
  * The two buttons are rows of the side bar, not blocks laid over it: they carry no filling and
  * no border of their own, and their mark and their word stand at the left, where the name of a
