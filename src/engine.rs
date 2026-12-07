@@ -14505,15 +14505,11 @@ fn run_command(
     } else {
         format!("{}\nreason: {}", command, purpose)
     };
-    let refused = reason_wanted(state)
+    // A line that starts with no tag is no reason to keep a harmless command from running and to cost the model a turn: the
+    // command runs, the line is shown as it was written, and the model is told how the line is to start the next time.
+    let untagged = reason_wanted(state)
         .then(|| crate::reason::refusal(&crate::reason::of_arguments(&call.arguments)))
         .flatten();
-    if let Some(note) = refused {
-        let Ok(mut guard) = state.lock() else { return };
-        let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
-        guard.finish_tool_in(chat, &id, &note, false);
-        return;
-    }
     // The clock of the call, from the Chatting settings.
     let watch = tool_watch(state);
     let message_id = {
@@ -14528,6 +14524,11 @@ fn run_command(
     // when the user requests it, and all it had printed by then returns with it.
     let outcome = tools::run_watched(&command, workdir, sandbox_on, access, &watch);
     let mut output = outcome.output;
+    if untagged.is_some() {
+        output = format!(
+            "{output}\n(Start the reason_summary of the next call with a tag, a verb between vertical bars such as |run|, |check| or |read|, and use only the tags the part lists)"
+        );
+    }
     // The chat requested the sandbox, so say when it was not used. The run itself already
     // reports why, and it did not run at all then.
     if sandbox_on && !outcome.sandboxed {
@@ -17372,7 +17373,7 @@ mod tests {
         assert!(engine.snapshot().home);
     }
 
-    // A terminal call with no summary does not run, and one with a summary is headed by it, in
+    // A terminal call with no summary runs and is told to write one, and one with a summary is headed by it, in
     // the plain display and in the corporate one.
     #[test]
     fn a_command_is_headed_by_its_summary() {
@@ -17409,8 +17410,10 @@ mod tests {
             .iter()
             .filter(|one| one["role"] == "Tool")
             .collect();
-        assert_eq!(rows[0]["failed"], true);
-        assert!(rows[0]["tool"].as_str().unwrap().contains("no reason_summary"));
+        // A call with no tag in its line still runs; the model is told how the line is to start the next time.
+        assert_eq!(rows[0]["failed"], false);
+        let said = rows[0]["tool"].as_str().unwrap();
+        assert!(said.contains("bare") && said.contains("Start the reason_summary"), "{said}");
         assert_eq!(rows[1]["summary"], "Listed the files");
         assert_eq!(rows[1]["activity"]["head"], "Listed the files");
         assert_eq!(rows[2]["summary"], "Compare two files");
