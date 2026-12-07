@@ -553,4 +553,36 @@ mod tests {
         assert!(env.contains(&(String::from("BLENDER_PATH"), String::from("blender"))));
         assert_eq!(godot_address(9080), "http://127.0.0.1:9080/mcp");
     }
+
+    // The real thing, with the network: download the pinned archive, check it, make the
+    // environment, and read the tools of the server with no Blender running. It is not run with
+    // the others (`cargo test -- --ignored live_blender`); it works in a folder of its own.
+    #[test]
+    #[ignore = "downloads the pinned Blender MCP archive and installs the mcp package"]
+    fn live_blender_runtime_is_made_and_answers() {
+        let held = place("live");
+        config::set_data_dir(held.clone());
+        let started = std::time::Instant::now();
+        ensure().expect("the cache is made");
+        println!("first ensure: {:?}", started.elapsed());
+        assert!(ready());
+        assert!(runtime_dir().join("blmcp").join("__init__.py").is_file());
+        assert!(!runtime_dir().join("blmcp").join("tools").join("search_api_docs.py").exists());
+        let again = std::time::Instant::now();
+        ensure().expect("the cache is read");
+        println!("second ensure: {:?}", again.elapsed());
+        assert!(again.elapsed() < Duration::from_secs(2), "nothing is downloaded the second time");
+        let server = crate::mcp::Server {
+            id: String::from("blender"),
+            name: String::from("Blender"),
+            builtin: String::from("blender"),
+            port: 59876,
+            ..Default::default()
+        }
+        .clean();
+        let tools = crate::mcp::list(&server).expect("the server answers with no Blender running");
+        println!("{} tools: {:?}", tools.len(), tools.iter().map(|one| one.name.clone()).collect::<Vec<_>>());
+        assert!(!tools.is_empty());
+        let _ = std::fs::remove_dir_all(&held);
+    }
 }
