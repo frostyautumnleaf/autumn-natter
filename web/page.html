@@ -3816,14 +3816,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
             <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 2.9h4.9l2.2 2.2v2.3M3.6 13.1h5.2M3.6 2.9v10.2"/><circle cx="10.5" cy="10.4" r="2.5"/><path d="M12.4 12.3 14.1 14"/></svg>
             <span id="ragtext">RAG</span>
           </button>
-          <div class="menuwrap" id="mcpwrap">
-            <button class="badge" id="mcp" title="The user's own servers, reached over MCP. Click to switch one on or off for this chat. A server runs in the program, not in the sandbox of a command.">
-              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14"/></svg>
-              <span id="mcptext">MCP</span>
-              <svg class="svg down" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
-            </button>
-            <div class="menu hidden" id="mcpmenu"></div>
-          </div>
         </div>
         <div class="b-mid" id="bmid">
           <div class="menuwrap" id="sandboxwrap">
@@ -4344,7 +4336,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         chooses which of the two is read. Nothing of a log comes with the state of the page: a server
         that was set to say everything writes far too much. -->
       <!--   The servers of the user's own, spoken to over MCP. A server is a program of this computer, a
-        server on the network, or text of Python the program runs. The menu of the MCP badge holds the
+        server on the network, or text of Python the program runs. The MCP section of the Tools menu holds the
         ones that are in it, and each of them is switched on or off for one chat there. -->
       <div class="pane hidden" id="paneMcp">
         <div class="sec">Servers</div>
@@ -4375,7 +4367,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">Write a function, and marker the ones the model may use with @tool. The names and types of its arguments become the parameters of the tool, and its doc string becomes its description, on one line. Nothing beyond the Python standard library is needed. A whole MCP server of your own is run as it is now. An empty field of this type is filled with an example of its own, and the rules a server of this type has to keep are at the header of it. Give those rules, with the example, to an AI, and it can write a server that works here.</span>
           <div class="ctl"><textarea class="mcpcode" id="mcCode" spellcheck="false" autocomplete="off"></textarea></div></div>
         <div class="fld"><span class="lbl">In the menu</span>
-          <span class="sub">Whether this server is in the drop-down of the MCP badge. A server hidden from the menu is stored here all the same.</span>
+          <span class="sub">Whether this server is in the MCP section of the Tools menu. A server hidden from the menu is stored here all the same.</span>
           <div class="ctl"><input id="mcShown" type="checkbox"></div></div>
         <div class="fld wide" style="border-bottom:0"><span class="lbl">Save this server</span>
           <span class="sub" id="mcpSaveNote">The server is saved, and its tools are read. Nothing else of the settings changes.</span>
@@ -4582,7 +4574,6 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
   'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'timeline', 'userline',
   'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
-  'mcp', 'mcptext', 'mcpwrap', 'mcpmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
   'rag', 'ragtext',
   'think', 'thinktext', 'thinkwrap',
@@ -4598,13 +4589,12 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'planhead', 'planlabel', 'planopen', 'evalhead', 'evallabel', 'evalnote', 'commands', 'cmdchip', 'prog', 'progmatch'];
 var el = {};
 for (var i = 0; i < ids.length; i++) { el[ids[i]] = document.getElementById(ids[i]); }
-// Retrieval and MCP are choices about the tools available to this chat, so they live below the
-// file choices in the plus menu rather than taking space beside the composer.
+// Retrieval is a choice about the tools available to this chat, so it lives below the
+// file choices in the plus menu rather than taking space beside the composer. The MCP servers are in the menu of the tools.
 if (el.plusmenu && el.rag) {
   var plusTools = make('div', 'sep');
   el.plusmenu.appendChild(plusTools);
   el.plusmenu.appendChild(el.rag);
-  if (el.mcpwrap) { el.plusmenu.appendChild(el.mcpwrap); }
 }
 
 // A phone or a tablet, where the finger is the pointer, leans on the round marker for send and
@@ -5969,26 +5959,9 @@ function mcpToolWords(name) {
   return at > 0 ? rest.slice(at + 2) : rest;
 }
 
-// The menu of the MCP badge: one line for every server that is in the menu, each with the
+// The MCP servers in the menu of the tools: one line for every server that is in the menu, each with the
 // marker of its own and a switch at the end of it. A server that is switched on has its tools
 // proposed to the model of this chat.
-function fillMcpMenu(s) {
-  var menu = el.mcpmenu;
-  if (!menu) { return; }
-  var held = mcpMenuServers(s);
-  menu.innerHTML = '';
-  if (!held.length) {
-    var none = make('div', 'word');
-    none.className = 'sub';
-    none.textContent = 'No server is in this menu. Add one in the MCP tab of the settings.';
-    menu.appendChild(none);
-    return;
-  }
-  for (var n = 0; n < held.length; n++) {
-    menu.appendChild(mcpLine(held[n]));
-  }
-}
-
 // The servers the menu shows: the ones the user put in the menu, and any one this chat has
 // switched on, so a choice is never out of reach.
 function mcpMenuServers(s) {
@@ -6026,35 +5999,6 @@ function mcpLine(one) {
   return line;
 }
 
-function openMcpMenu() {
-  if (!cur) { return; }
-  fillMcpMenu(cur);
-  el.mcpmenu.classList.remove('hidden');
-  menuFitOpen();
-}
-
-function closeMcpMenu() {
-  if (el.mcpmenu) { el.mcpmenu.classList.add('hidden'); }
-}
-
-// The badge itself: bright when a server is left open for this chat, with the number of them
-// beside its name.
-function drawMcp(s) {
-  if (!el.mcp) { return; }
-  var held = (s.mcp && s.mcp.servers) || [];
-  var on = 0;
-  for (var i = 0; i < held.length; i++) { if (held[i].on) { on += 1; } }
-  el.mcp.classList.toggle('on', on > 0);
-  el.mcptext.textContent = on ? 'MCP ' + on : 'MCP';
-  el.mcp.title = held.length
-    ? (on
-      ? on + ' of ' + held.length + ' servers are proposed to the model of this chat.'
-      : 'No server of the ' + held.length + ' you added is proposed to the model.')
-    : 'No MCP server has been added. Add one in the MCP tab of the settings.';
-  el.mcp.title += ' A server runs in the program, not in the sandbox of a command. Click to open the menu.';
-  if (el.mcpmenu && !el.mcpmenu.classList.contains('hidden')) { fillMcpMenu(s); }
-}
-
 // The lines of the drop-down of the badge of the tools. Each line is one switch over a type of
 // tool of the program, and the badge itself is the switch over all of them: a tool whose line
 // is off is not proposed even while the badge is on, and a badge that is off returns nothing
@@ -6080,6 +6024,15 @@ function toolsOnCount(s) {
   if (held.subchats) { n += 1; }
   if (held.browser_use) { n += 1; }
   if (held.computer_use) { n += 1; }
+  n += mcpOnCount(s);
+  return n;
+}
+
+// How many MCP servers are proposed to the model in a state.
+function mcpOnCount(s) {
+  var servers = (s && s.mcp && s.mcp.servers) || [];
+  var n = 0;
+  for (var i = 0; i < servers.length; i++) { if (servers[i].on) { n += 1; } }
   return n;
 }
 
@@ -6090,6 +6043,7 @@ function reachOn(s) {
   if (s && s.search) { on.push('Search'); }
   if (held.browser_use || held.computer_use) { on.push('Agentic'); }
   if (held.subchats) { on.push('Subchats'); }
+  if (mcpOnCount(s)) { on.push('MCP'); }
   return on;
 }
 
@@ -6188,7 +6142,9 @@ function toolLine(part, word, tip, on) {
 // a click began on away before the click ends, and the click is not one.
 function toolMenuKey(s) {
   return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.computer_use_available, s.computer_workspace_available,
-    s.computer_target, s.computer_cursor_shared, compactionOn(s)]);
+    s.computer_target, s.computer_cursor_shared, compactionOn(s), mcpMenuServers(s).map(function (one) {
+      return [one.id, one.name, !!one.on, one.fault || '', (one.tools || []).length];
+    })]);
 }
 
 function fillToolMenu(s) {
@@ -6234,6 +6190,18 @@ function fillToolMenu(s) {
   var group = make('div', 'menu-group');
   appendAgenticLines(group, s);
   right.appendChild(group);
+  // The servers of the user's own, reached over MCP, are a section of their own under the web and the agents.
+  right.appendChild(make('div', 'sep'));
+  var servers = make('div', 'menu-head');
+  servers.textContent = 'MCP servers';
+  right.appendChild(servers);
+  var standing = mcpMenuServers(s);
+  if (!standing.length) {
+    var none = make('div', 'sub');
+    none.textContent = 'No server is in this menu. Add one in the MCP tab of the settings.';
+    right.appendChild(none);
+  }
+  for (var m = 0; m < standing.length; m++) { right.appendChild(mcpLine(standing[m])); }
   menu.appendChild(left);
   menu.appendChild(right);
 }
@@ -6373,7 +6341,6 @@ function drawBadges(s) {
   // The menu of the sandbox is filled again while it is left open, so a switch the user has
   // just moved is seen to move, and a new chat does not leave the old lines remaining.
   if (el.sandboxmenu && !el.sandboxmenu.classList.contains('hidden')) { fillSandboxMenu(s); }
-  drawMcp(s);
   drawRag(s);
   // A longer word was written on a badge, and a longer word wants more breadth: 'Thinking:
   // Disabled' does not fit the row that 'Thinking: Low' fitted.
@@ -14002,7 +13969,7 @@ var badgesWatch = null;
 function badgeWords() {
   var one = function (node) { return node ? node.textContent : ''; };
   return one(el.codetext) + '|' + one(el.ragtext) + '|'
-    + one(el.mcptext) + '|' + one(el.sandboxtext) + '|' + one(el.thinktext);
+    + one(el.sandboxtext) + '|' + one(el.thinktext);
 }
 
 function fitBadges() {
@@ -14092,7 +14059,7 @@ function watchBadges() {
 // grows afterwards, when a longer name is written over one of its lines, is kept within the
 // window as well. Where the window is narrower than the least breadth of a box, the box is moved
 // back into the window whole.
-var MENUS = ['plusmenu', 'codemenu', 'mcpmenu', 'sandboxmenu', 'thinkmenu'];
+var MENUS = ['plusmenu', 'codemenu', 'sandboxmenu', 'thinkmenu'];
 var MENU_LEAST = 176;
 
 function menuFitOpen() {
@@ -14123,7 +14090,7 @@ function menuFitOpen() {
 // Bring one drop-down up and every other one down, for two menus over one row of badges read as
 // an error in the page.
 function showOnly(opener) {
-  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closePlusMenu();
+  closeThinkMenu(); closeSandboxMenu(); closeToolMenu(); closePlusMenu();
   if (opener) { opener(); }
 }
 
@@ -14137,7 +14104,7 @@ function wireRightClick(badge, opener) {
     event.stopPropagation();
     if (badge.disabled) { return; }
     if (el.plusmenu && el.plusmenu.contains(badge)) {
-      closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu();
+      closeThinkMenu(); closeSandboxMenu(); closeToolMenu();
       opener();
     } else { showOnly(opener); }
   });
@@ -14146,7 +14113,6 @@ function wireRightClick(badge, opener) {
 wireRightClick(el.code, openToolMenu);
 wireRightClick(el.sandbox, openSandboxMenu);
 wireRightClick(el.think, openThinkMenu);
-wireRightClick(el.mcp, openMcpMenu);
 // A badge that holds a drop-down of its own answers two places of itself. The right of the
 // badge, from its arrow to its edge, is the way into the menu; the rest of the badge is the
 // switch of the item the badge means. Where that item is a group of switches and none of them
@@ -14158,10 +14124,10 @@ function wireMenuBadge(badge, menu, open, onMain, switchedOn) {
   // the badge.
   var turn = function () {
     if (menu.classList.contains('hidden')) {
-      // RAG and MCP live inside the plus menu. Their own choices open beside them without
+      // RAG lives inside the plus menu. Their own choices open beside them without
       // putting away the menu that contains them.
       if (el.plusmenu && el.plusmenu.contains(badge)) {
-        closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu();
+        closeThinkMenu(); closeSandboxMenu(); closeToolMenu();
         open();
       } else { showOnly(open); }
     }
@@ -14202,17 +14168,14 @@ wireMenuBadge(el.sandbox, el.sandboxmenu, openSandboxMenu, function () {
 // The thinking badge is a drop-down, for a mode is chosen and not cycled through: the user must
 // be able to see what is on propose.
 wireMenuBadge(el.think, el.thinkmenu, openThinkMenu);
-// The badge of the servers of the user's own opens the list of them, for every server is
-// switched on its own and there is nothing to switch as a whole.
-wireMenuBadge(el.mcp, el.mcpmenu, openMcpMenu);
 // Choices inside the plus menu do not make it an outside click. The attachment and source
-// entries put it away explicitly when they are chosen; the RAG switch and MCP list leave it up.
+// entries put it away explicitly when they are chosen; the RAG switch leaves it up.
 if (el.plusmenu) {
   el.plusmenu.addEventListener('click', function (event) { event.stopPropagation(); });
 }
 // A click anywhere else in the page puts the menus away.
 document.addEventListener('click', function () {
-  closeThinkMenu(); closeSandboxMenu(); closeMcpMenu(); closeToolMenu(); closePlusMenu();
+  closeThinkMenu(); closeSandboxMenu(); closeToolMenu(); closePlusMenu();
 });
 
 // ------------------------------------------- icons under the pointer
@@ -15277,8 +15240,7 @@ function openPlusMenu() {
       var separator = make('div', 'sep');
       el.plusmenu.appendChild(separator);
       el.plusmenu.appendChild(el.rag);
-      if (el.mcpwrap) { el.plusmenu.appendChild(el.mcpwrap); }
-    }
+        }
     el.plusmenu.classList.remove('hidden');
     menuFitOpen();
   }
@@ -15501,7 +15463,7 @@ function mcpRow(one) {
   // the row, two above two, so none of them is stretched over the text of the row or cut by its
   // edge.
   var acts = make('div', 'acts');
-  acts.appendChild(mcpButton('Let this server stand in the drop-down of the MCP badge',
+  acts.appendChild(mcpButton('Let this server stand in the MCP section of the Tools menu',
     one.shown ? 'In menu' : 'Out', one.shown, function () {
       post('/api/mcp', { op: 'shown', id: one.id, on: !one.shown });
       setTimeout(loadMcp, 260);

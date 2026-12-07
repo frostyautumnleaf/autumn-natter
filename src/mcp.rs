@@ -119,7 +119,7 @@ pub struct Server {
     pub code: String,
     // Which of the ICON_COUNT icons the menu draws for this server.
     pub icon: usize,
-    // Whether this server is in the drop-down of the MCP badge. A server the user added but
+    // Whether this server is in the MCP section of the Tools menu. A server the user added but
     // does not want in the menu is kept here all the same, and returns into the menu when the
     // switch is moved again.
     pub shown: bool,

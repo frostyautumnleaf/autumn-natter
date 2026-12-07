@@ -616,7 +616,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "sandbox_note": snap.sandbox_note,
         // The three settings of the sandbox, for the menu of the badge. All three remain off,
         // and each is opened on its own line of the menu. The servers of the user's own, for
-        // the menu of the MCP badge and for the MCP tab of the settings. The text of the code
+        // the MCP section of the Tools menu and for the MCP tab of the settings. The text of the code
         // of a server of the program itself are kept out of here, for this is requested about
         // six times a second: the settings panel requests them by a call of its own.
         "mcp": {
