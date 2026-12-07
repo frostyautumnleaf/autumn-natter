@@ -226,6 +226,15 @@
     button.appendChild(text);
     button.addEventListener('click', function () { setSidebarTab(record.id, true); });
     button.addEventListener('dblclick', function () { record.pin(); });
+    // A middle click closes the tab, as the button does; a tab that is not the user's to close ignores it. The press is
+    // stopped from starting the scroll of the page that a middle button begins.
+    button.addEventListener('mousedown', function (event) { if (event.button === 1) { event.preventDefault(); } });
+    button.addEventListener('auxclick', function (event) {
+      if (event.button !== 1) { return; }
+      event.preventDefault();
+      event.stopPropagation();
+      if (record.closable !== false) { closeTab(record.id); }
+    });
     var closeButton = document.createElement('button');
     closeButton.type = 'button';
     closeButton.className = 'general-sidebar-tab-close';
