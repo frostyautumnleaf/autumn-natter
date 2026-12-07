@@ -25618,6 +25618,62 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(!eval.is_empty());
     }
 
+    // Two evaluation chats begun the same way, with the same words, send the server the very same request, byte for
+    // byte: the seed, the tools, the thinking and the head are all the same, so only the server could answer them
+    // differently.
+    #[cfg(unix)]
+    #[test]
+    fn two_evaluation_chats_send_the_server_the_same_request() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-evaluation-same");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        let code = FAKE_SERVER.replace(
+            "log.write(json.dumps({'summary': summary,",
+            "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies.jsonl'), 'a').write(json.dumps(asked, sort_keys=True) + '\\n')\n        with open(LOG, 'a') as log:\n            log.write(json.dumps({'summary': summary,",
+        );
+        std::fs::write(&binary, code).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        let bodies = || -> Vec<String> {
+            std::fs::read_to_string(room.join("bodies.jsonl")).unwrap_or_default().lines().map(str::to_string).collect()
+        };
+        let settle = |count: usize| {
+            let until = Instant::now() + Duration::from_secs(40);
+            while Instant::now() < until {
+                if bodies().len() >= count && !engine.snapshot().generating {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+        };
+        engine.set_code(true);
+        engine.new_chat();
+        engine.prompt(String::from("/evaluation 0 pick a random 100 digit number"), Vec::new());
+        settle(1);
+        engine.new_chat();
+        engine.prompt(String::from("/evaluation 0 pick a random 100 digit number"), Vec::new());
+        settle(2);
+        let seen = bodies();
+        engine.shutdown();
+        assert!(seen.len() >= 2, "{seen:?}");
+        let (a, b) = (&seen[0], &seen[1]);
+        let at = a.chars().zip(b.chars()).position(|(x, y)| x != y);
+        assert_eq!(a, b, "the two requests differ at {at:?}: {:?} / {:?}", at.map(|n| &a[n.saturating_sub(80)..(n + 120).min(a.len())]), at.map(|n| &b[n.saturating_sub(80)..(n + 120).min(b.len())]));
+    }
+
     // A video reaches a server that said it takes video as a part of the type `video_url`, with the
     // bytes of the file; a server that did not say so is sent the name alone, and the model is told
     // plainly that it did not watch. Both are asked of a real run of the engine against a stand-in
