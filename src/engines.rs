@@ -829,6 +829,25 @@ pub fn strata_offline() -> Vec<(&'static str, String)> {
     env
 }
 
+/// What a start of Strata is told of the expert tier that the PCIe share fills (`STRATA_ADAPT_FETCH`). It is 2 unless the user's own
+/// environment already says something, which is then left alone: Strata sets the same default only for some cards and only in a run of
+/// one card, and this program asks for it everywhere. An evaluation chat is told 0, because the tier follows timing and the chat has to
+/// be repeatable (`docs/DETERMINISTIC.md` of Strata).
+pub(crate) fn adapt_fetch_for(repeatable: bool) -> Option<&'static str> {
+    if repeatable {
+        Some("0")
+    } else if std::env::var_os("STRATA_ADAPT_FETCH").is_some() {
+        None
+    } else {
+        Some("2")
+    }
+}
+
+/// Whether the ask is the one of an evaluation chat.
+pub(crate) fn asks_repeatable(ask: &StrataAsk) -> bool {
+    ask.settings.options.iter().chain(&ask.settings.extra).any(|word| word == "--deterministic")
+}
+
 pub(crate) fn strata_environment(command: &mut Command) {
     for (name, path) in strata_homes() {
         command.env(name, path);
@@ -1086,6 +1105,9 @@ pub fn strata_start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<Stra
         command.envs(strata_offline());
         // The switch is the chat's to set (`--deterministic` is in the line of an evaluation chat), never the environment's.
         command.env_remove("STRATA_DETERMINISTIC");
+        if let Some(value) = adapt_fetch_for(asks_repeatable(ask)) {
+            command.env("STRATA_ADAPT_FETCH", value);
+        }
         let mut notes = ask.settings.notes.clone();
         if ask.settings.pictures.is_some() && !choice.sees {
             notes.push(

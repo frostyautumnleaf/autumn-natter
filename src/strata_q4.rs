@@ -294,7 +294,7 @@ pub fn installed() -> bool {
 
 /// Whether the run is asked for repeatable answers, which is what an evaluation chat does.
 pub fn repeatable(ask: &StrataAsk) -> bool {
-    ask.settings.options.iter().chain(&ask.settings.extra).any(|word| word == "--deterministic")
+    engines::asks_repeatable(ask)
 }
 
 /// The command that starts Strata for a model of this shape, with everything it needs made
@@ -373,6 +373,11 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     if repeatable {
         cfg["env"]["STRATA_DETERMINISTIC"] = json!("1");
     }
+    // The tier of experts the PCIe share fills is asked for here too, for the engine of this shape does not set it itself.
+    let fetch = engines::adapt_fetch_for(repeatable);
+    if let Some(value) = fetch {
+        cfg["env"]["STRATA_ADAPT_FETCH"] = json!(value);
+    }
     let run_file = work.join("run.json");
     let text = serde_json::to_string_pretty(&cfg).map_err(|problem| problem.to_string())?;
     engines::write_atomic(&run_file, &text)?;
@@ -389,6 +394,9 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
         command.env("STRATA_DETERMINISTIC", "1");
     } else {
         command.env_remove("STRATA_DETERMINISTIC");
+    }
+    if let Some(value) = fetch {
+        command.env("STRATA_ADAPT_FETCH", value);
     }
     command.env("STRATA_NO_ACQUIRE", "1");
     command.env("PYTHONUNBUFFERED", "1");
@@ -429,6 +437,15 @@ mod tests {
             shape: Some(SHAPE),
             settings: crate::strata_args::translate(settings, "qwen4exp", &[], true, &|| Some(2 << 20)),
         }
+    }
+
+    #[test]
+    fn the_tier_of_experts_is_asked_for_except_in_an_evaluation_chat() {
+        // The user's own environment decides when it says something; this test does not set it, so the answer follows the chat.
+        if std::env::var_os("STRATA_ADAPT_FETCH").is_none() {
+            assert_eq!(engines::adapt_fetch_for(false), Some("2"));
+        }
+        assert_eq!(engines::adapt_fetch_for(true), Some("0"));
     }
 
     #[test]
