@@ -99,6 +99,14 @@ fn main() {
     cfg.chat_compact_reserve = reserve;
     cfg.chat_compact_percent = if percent > 0 { percent } else { 85 };
     cfg.chat_compact_by = String::from(if percent > 0 { "percent" } else { "tokens" });
+    // The end of the chat that is kept through a summary: `--carry tokens-or-percent-number` turns it on.
+    let carry = number("--carry", 0);
+    if carry > 0 {
+        cfg.chat_compact_carry = true;
+        cfg.chat_compact_carry_tokens = carry as u32;
+        cfg.chat_compact_carry_percent = carry as u32;
+        cfg.chat_compact_carry_skip_results = arg("--carry-results", "skip") == "skip";
+    }
     cfg.chat_date_new_chat = false;
     cfg.chat_max_tool_steps = -1;
     cfg.chat_max_answer_steps = -1;
@@ -122,7 +130,12 @@ fn main() {
     settings.no_context_shift = true;
     // The llama-server of the box is a CUDA build and the card of the box is busy with the
     // server of the user, so the model is kept off the card.
-    settings.extra_args = String::from("--device none -ngl 0 --fit off");
+    // `--gpu on` puts the small model on the card instead.
+    let on_card = arg("--gpu", "off") == "on";
+    if !on_card {
+        settings.extra_args = String::from("--device none -ngl 0 --fit off");
+    }
+    engine.save_model_settings(model.id(), settings);
     engine.select_model(model.id());
     // The card of the box is busy with the server of the user, and its free memory reads as
     // zero, so a CUDA start of a second server dies of it. Every device of the engine is
@@ -132,7 +145,7 @@ fn main() {
         .lock()
         .map(|mut guard| {
             for card in guard.gpus.iter_mut() {
-                card.enabled = false;
+                card.enabled = on_card;
             }
         })
         .ok();
@@ -159,11 +172,10 @@ fn main() {
     let mut dead_line: Option<usize> = None;
 
     loop {
-        let (messages, marks) = read_chat(&data, &chat_id);
-        let answers = messages
-            .iter()
-            .filter(|m| m["role"].as_str() == Some("Assistant"))
-            .count();
+        // The chats are kept in a database now, so the run reads them from the engine and not from files.
+        let snapshot = engine.snapshot();
+        let answers = snapshot.messages.iter().filter(|m| m.role == "Assistant").count();
+        let marks = snapshot.handoffs.len();
         if marks > last_marks {
             last_marks = marks;
             stall_at = Instant::now();
@@ -171,7 +183,7 @@ fn main() {
                 "[{:6.1}s] summarisation #{} came. The conversation now takes {} of {}. Status {:?}",
                 began.elapsed().as_secs_f64(),
                 marks,
-                context_used(&data, &chat_id),
+                engine.snapshot().context_used,
                 ctx_size,
                 engine.snapshot().status
             ));
@@ -188,7 +200,7 @@ fn main() {
                     asked + 1,
                     turns,
                     first_line(&words),
-                    context_used(&data, &chat_id),
+                    engine.snapshot().context_used,
                     ctx_size,
                     marks
                 ));
@@ -279,6 +291,18 @@ fn main() {
                             .unwrap_or_default()
                     )
                 ));
+            }
+        }
+    }
+    // What the next request would hold: with the carrying on, the end of the work stands above the summary.
+    println!("--- the conversation the next request is made of");
+    if let Some(items) = engine.history_of_open_chat().as_array() {
+        for (at, item) in items.iter().enumerate() {
+            let text = item["content"].as_str().map(str::to_string).unwrap_or_else(|| item["content"].to_string());
+            let calls = if item.get("tool_calls").is_some() { " [tool_calls]" } else { "" };
+            say(&format!("  {:3} {:9}{} {:?}", at, item["role"].as_str().unwrap_or("?"), calls, short(&text)));
+            if text.starts_with("[The session was compacted") {
+                say(&format!("      the block, in full to 700 characters: {}", text.chars().take(700).collect::<String>().replace('\n', " / ")));
             }
         }
     }

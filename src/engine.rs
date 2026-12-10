@@ -5752,6 +5752,13 @@ impl Engine {
     }
 
     // Read the state without changing it.
+    /// The conversation the open chat would send to the model now, as the server is given it. For the live driver that checks
+    /// what goes through a summarisation.
+    #[doc(hidden)]
+    pub fn history_of_open_chat(&self) -> Value {
+        self.state.lock().map(|guard| guard.build_history()).unwrap_or(Value::Null)
+    }
+
     pub fn snapshot(&self) -> Snap {
         match self.state.lock() {
             Ok(state) => state.snap(),
