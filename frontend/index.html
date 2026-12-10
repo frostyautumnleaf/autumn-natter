@@ -4132,6 +4132,18 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld" id="fCompactReserveRow"><span class="lbl">Space to keep free</span>
           <span class="sub">The conversation is summarised when the space left is this small or smaller, so the next answer has space to be written.</span>
           <div class="ctl"><input id="fCompactReserve" type="number" min="1" max="1000000" step="1" placeholder="10240"><span class="unit">tokens</span></div></div>
+        <div class="fld" id="fCarryRow"><span class="lbl">Keep the end of the chat through a summary</span>
+          <span class="sub">When a summary is written, the last part of the conversation before it is kept as it was written and placed above the summary, so the model that goes on has the end of the work in front of it. Only with the handoff summary on.</span>
+          <div class="ctl"><input id="fCarry" type="checkbox"></div></div>
+        <div class="fld" id="fCarryPercentRow"><span class="lbl">Part to keep</span>
+          <span class="sub">The share of the context window that is kept, at most half of it.</span>
+          <div class="ctl"><input id="fCarryPercent" type="number" min="1" max="50" step="1" placeholder="5"><span class="unit">per cent</span></div></div>
+        <div class="fld" id="fCarryTokensRow"><span class="lbl">Part to keep</span>
+          <span class="sub">The number of tokens that is kept. A quarter of the window is the most that is ever kept.</span>
+          <div class="ctl"><input id="fCarryTokens" type="number" min="256" max="200000" step="1" placeholder="4096"><span class="unit">tokens</span></div></div>
+        <div class="fld" id="fCarrySkipRow"><span class="lbl">Leave out tool results</span>
+          <span class="sub">The kept part holds the calls of the tools and not what they returned, which is often the largest part of it. Turn this off to keep the results too.</span>
+          <div class="ctl"><input id="fCarrySkip" type="checkbox"></div></div>
         <div class="fld wide"><span class="lbl">Handoff prompt</span>
           <span class="sub">What the model is set to write when a summary is requested. Leave it empty to use the prompt of the program. At most 4096 characters.</span>
           <div class="ctl"><textarea id="fCompactPrompt" rows="6" maxlength="4096" spellcheck="false" placeholder="Write a very detailed but concise handoff summary"></textarea></div></div>
@@ -16356,6 +16368,13 @@ function compactByRows() {
   var by = byId('fCompactBy').value;
   byId('fCompactPercentRow').style.display = by === 'percent' ? '' : 'none';
   byId('fCompactReserveRow').style.display = by === 'tokens' ? '' : 'none';
+  // The kept part is for the handoff summary only, and its size follows the way the summarising is set going.
+  var summarising = byId('fCompaction').value === 'handoff';
+  var carrying = summarising && byId('fCarry').checked;
+  byId('fCarryRow').style.display = summarising ? '' : 'none';
+  byId('fCarryPercentRow').style.display = carrying && by === 'percent' ? '' : 'none';
+  byId('fCarryTokensRow').style.display = carrying && by === 'tokens' ? '' : 'none';
+  byId('fCarrySkipRow').style.display = carrying ? '' : 'none';
 }
 
 // Program tab: read the settings and every repository on disk. The pre-written prompts of the
@@ -16487,6 +16506,10 @@ function loadProgram() {
     byId('fCompactBy').value = cfg.chat_compact_by || 'percent';
     byId('fCompactPercent').value = cfg.chat_compact_percent || 85;
     byId('fCompactReserve').value = cfg.chat_compact_reserve || 10240;
+    byId('fCarry').checked = cfg.chat_compact_carry === true;
+    byId('fCarryPercent').value = cfg.chat_compact_carry_percent || 5;
+    byId('fCarryTokens').value = cfg.chat_compact_carry_tokens || 4096;
+    byId('fCarrySkip').checked = cfg.chat_compact_carry_skip_results !== false;
     compactByRows();
     byId('fCompactPrompt').value = cfg.chat_compact_prompt || '';
     byId('fCompactPromptShort').value = cfg.chat_compact_prompt_short || '';
@@ -17147,6 +17170,12 @@ function readProgram() {
   cfg.chat_compact_percent = isNaN(percent) ? (cfg.chat_compact_percent || 85) : percent;
   var reserve = parseInt(byId('fCompactReserve').value, 10);
   cfg.chat_compact_reserve = isNaN(reserve) ? (cfg.chat_compact_reserve || 10240) : reserve;
+  cfg.chat_compact_carry = byId('fCarry').checked;
+  var carryPercent = parseInt(byId('fCarryPercent').value, 10);
+  cfg.chat_compact_carry_percent = isNaN(carryPercent) ? (cfg.chat_compact_carry_percent || 5) : carryPercent;
+  var carryTokens = parseInt(byId('fCarryTokens').value, 10);
+  cfg.chat_compact_carry_tokens = isNaN(carryTokens) ? (cfg.chat_compact_carry_tokens || 4096) : carryTokens;
+  cfg.chat_compact_carry_skip_results = byId('fCarrySkip').checked;
   cfg.chat_compact_prompt = byId('fCompactPrompt').value;
   cfg.chat_compact_prompt_short = byId('fCompactPromptShort').value;
   cfg.chat_system_prompt = byId('fSystemPrompt').value;
@@ -17650,6 +17679,8 @@ byId('tabMcp').addEventListener('click', function () { showSetTab('mcp'); });
 byId('mcKind').addEventListener('change', mcpKindRows);
 // The way a summarisation is started moves which of its two numbers remains.
 byId('fCompactBy').addEventListener('change', compactByRows);
+byId('fCompaction').addEventListener('change', compactByRows);
+byId('fCarry').addEventListener('change', compactByRows);
 byId('fTruncation').addEventListener('change', truncationRows);
 // The pre-written prompts: the button of a line shows all of that prompt, and the window of
 // reading closes on its own button or on the glass behind it.

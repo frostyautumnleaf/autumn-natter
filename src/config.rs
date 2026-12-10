@@ -213,6 +213,16 @@ fn default_compact_reserve() -> u32 {
     10240
 }
 
+// The share of the context that goes through a summarisation unchanged, and the same in tokens: where the way of
+// summarising is a share, the first is used, and where it is a number of tokens, the second.
+fn default_carry_percent() -> u32 {
+    5
+}
+
+fn default_carry_tokens() -> u32 {
+    4096
+}
+
 // The handoff prompt of a new set of settings.
 fn default_handoff_prompt() -> String {
     String::from(DEFAULT_HANDOFF_PROMPT)
@@ -701,6 +711,20 @@ pub struct Config {
     // smaller, the summary is requested.
     #[serde(default = "default_compact_reserve")]
     pub chat_compact_reserve: u32,
+    // The last part of the conversation before the summary was asked for goes through the summarisation as it was
+    // written, above the summary, so the model that goes on has the end of the work in front of it. Only with the
+    // handoff summary on. Off in a new set of settings.
+    #[serde(default)]
+    pub chat_compact_carry: bool,
+    // How much of it: this share of the context when the summarisation is set going at a share, and ...
+    #[serde(default = "default_carry_percent")]
+    pub chat_compact_carry_percent: u32,
+    // ... this many tokens when it is set going at a number of tokens.
+    #[serde(default = "default_carry_tokens")]
+    pub chat_compact_carry_tokens: u32,
+    // The carried part holds the calls of the tools and leaves their results out. On in a new set of settings.
+    #[serde(default = "on_by_default")]
+    pub chat_compact_carry_skip_results: bool,
     // The prompt that is sent to the model when it is requested the handoff summary. No longer
     // than GREATEST_HANDOFF_PROMPT characters.
     #[serde(default = "default_handoff_prompt")]
@@ -811,6 +835,31 @@ pub fn sanitize_compact_percent(value: i64) -> u32 {
 // is a mistake rather than a setting.
 pub fn sanitize_compact_reserve(value: i64) -> u32 {
     value.clamp(1, 1_000_000) as u32
+}
+
+// The share of the context that is carried through a summarisation: a few per cent at the most.
+pub fn sanitize_carry_percent(value: i64) -> u32 {
+    value.clamp(1, 50) as u32
+}
+
+// The carried part in tokens: a number of tokens that means something, and not one that is the whole of a window.
+pub fn sanitize_carry_tokens(value: i64) -> u32 {
+    value.clamp(256, 200_000) as u32
+}
+
+// How many tokens of the end of the conversation go through a summarisation, for a window of `total` tokens. Nothing
+// when the carrying is off, the summarisation is off, or the size of the window is not known.
+pub fn carry_budget(cfg: &Config, total: u64) -> u64 {
+    if !cfg.chat_compact_carry || sanitize_compaction(&cfg.chat_compaction) != COMPACTION_HANDOFF || total == 0 {
+        return 0;
+    }
+    let wanted = if sanitize_compact_by(&cfg.chat_compact_by) == COMPACT_BY_TOKENS {
+        u64::from(sanitize_carry_tokens(i64::from(cfg.chat_compact_carry_tokens)))
+    } else {
+        total * u64::from(sanitize_carry_percent(i64::from(cfg.chat_compact_carry_percent))) / 100
+    };
+    // Never more than a quarter of the window, so a small window is not filled by what goes through the summary.
+    wanted.min(total / 4)
 }
 
 // The handoff prompt, kept inside the ceiling of its length. A field left empty gives the
@@ -1102,6 +1151,10 @@ impl Default for Config {
             chat_compact_by: default_compact_by(),
             chat_compact_percent: default_compact_percent(),
             chat_compact_reserve: default_compact_reserve(),
+            chat_compact_carry: false,
+            chat_compact_carry_percent: default_carry_percent(),
+            chat_compact_carry_tokens: default_carry_tokens(),
+            chat_compact_carry_skip_results: true,
             chat_compact_prompt: default_handoff_prompt(),
             chat_compact_prompt_short: default_handoff_prompt_short(),
             chat_system_prompt: String::new(),
@@ -2022,6 +2075,18 @@ mod tests {
         assert_eq!(sanitize_compact_by("tokens"), COMPACT_BY_TOKENS);
         assert_eq!(sanitize_compact_by("percent"), COMPACT_BY_PERCENT);
         assert_eq!(sanitize_compact_by(""), COMPACT_BY_PERCENT);
+        assert_eq!(sanitize_carry_percent(0), 1);
+        assert_eq!(sanitize_carry_percent(90), 50);
+        assert_eq!(sanitize_carry_tokens(5), 256);
+        let mut carry = Config::default();
+        assert_eq!(carry_budget(&carry, 100_000), 0, "off in a new set of settings");
+        assert!(carry.chat_compact_carry_skip_results);
+        carry.chat_compact_carry = true;
+        assert_eq!(carry_budget(&carry, 100_000), 5_000, "5 per cent of the window at a share");
+        carry.chat_compact_by = COMPACT_BY_TOKENS.to_string();
+        assert_eq!(carry_budget(&carry, 100_000), 4096, "tokens at a number of tokens");
+        carry.chat_compaction = COMPACTION_OFF.to_string();
+        assert_eq!(carry_budget(&carry, 100_000), 0, "nothing without the summarisation");
         assert_eq!(sanitize_compact_percent(0), 1);
         assert_eq!(sanitize_compact_percent(72), 72);
         assert_eq!(sanitize_compact_percent(400), 100);

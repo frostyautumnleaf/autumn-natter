@@ -121,6 +121,8 @@ message of yours, with a card that shows your message and the model's answer.
 The rule lives in `compaction_wanted` in `src/config.rs`, and the work in `run_handoff`, `maybe_compact` and
 `make_room` in `src/engine.rs`.
 
+When a summary is written, the program can also keep the last part of the conversation before it (a share of the window, or a number of tokens, following how the summary is set going) and place it above the summary, with the calls of the tools and without their results unless you ask for them. It is off by default and is set under Compaction in the Program settings.
+
 ## Engines
 
 Under **Program** in the settings, choose which llama.cpp is run:

@@ -861,6 +861,19 @@ pub fn clean_summary(text: &str) -> String {
 pub const HANDOFF_FIRST: &str = "[The session was compacted";
 
 pub fn handoff_block(summary: &str) -> String {
+    handoff_block_carrying(summary, false, false)
+}
+
+// The same, for a summary that has the end of the conversation above it: those messages were kept, so the block says which
+// were removed.
+pub fn handoff_block_carrying(summary: &str, carrying: bool, skipped: bool) -> String {
+    if carrying {
+        let results = if skipped { ", and any tool call among them is shown without its result" } else { "" };
+        return format!(
+            "{} The messages between the first user message and the last messages kept above this point were removed, so that the conversation could continue inside the context window of the model. The last messages before the summary stand above it exactly as they were written{}. The text below is a handoff summary written by an AI at that point, so that the session can continue. Read it as the state the session was in, and continue the work from it. Do not greet the user, do not repeat this summary, and do not start the work again.]\n\n{}",
+            HANDOFF_FIRST, results, summary
+        );
+    }
     format!(
         "{} The messages between the first user message and this point were removed, so that the conversation could continue inside the context window of the model. The text below is a handoff summary written by an AI at that point, so that the session can continue. Read it as the state the session was in, and continue the work from it. Do not greet the user, do not repeat this summary, and do not start the work again.]\n\n{}",
         HANDOFF_FIRST, summary
@@ -1105,6 +1118,43 @@ fn last_summary_place(chat: &Chat) -> Option<usize> {
     chat.messages.iter().rposition(|message| {
         message.role == "Summary" && !message.body.trim().is_empty()
     })
+}
+
+// Where the part of the conversation that goes through the summary at `cut` begins: the newest messages before the
+// summary that fit in `budget` tokens, counted the way the history is estimated (four characters to a token, a block of
+// tokens for each picture), stopping at the first message of the chat and at an earlier summary. With the results of the
+// tools left out of the part, their results cost nothing. `cut` itself is returned when nothing is carried.
+fn carry_start(chat: &Chat, cut: usize, budget: u64, skip_results: bool) -> usize {
+    let mut start = cut;
+    let mut used = 0u64;
+    let mut place = cut;
+    while place > 1 {
+        place -= 1;
+        let message = &chat.messages[place];
+        if message.role == "Summary" {
+            break;
+        }
+        let mut chars = match message.role.as_str() {
+            "You" | "Assistant" => message.body.chars().count() as u64,
+            "Tool" if message.cancelled => 600,
+            "Tool" if !message.call_id.is_empty() => {
+                (message.tool_name.chars().count() + message.tool_args.chars().count()) as u64
+                    + if skip_results { 0 } else { message.tool.chars().count() as u64 }
+            }
+            _ => 0,
+        };
+        chars += message.attachments.len() as u64 * 4000;
+        let cost = chars.div_ceil(4) + 4;
+        if message.role == "Chapter" || chars == 0 {
+            continue;
+        }
+        if used + cost > budget {
+            break;
+        }
+        used += cost;
+        start = place;
+    }
+    start
 }
 
 // The goal whose instruction goes in the system message: the active one, or the one completed
@@ -4297,13 +4347,19 @@ impl State {
         // which is why the summary rides after that first message rather than in the place of
         // it.
         let cut = last_summary_place(chat);
+        // The end of the conversation before the summary may go through it as it was written. Where it begins, and whether
+        // the results of the tools are left out of it.
+        let carried_from = cut.map_or(0, |at| {
+            carry_start(chat, at, config::carry_budget(&self.cfg, self.ctx_total), self.cfg.chat_compact_carry_skip_results)
+        });
         for (place, message) in chat.messages.iter().enumerate() {
-            // The first message of the user always goes; the text a summary implies does not.
+            // The first message of the user always goes; the text a summary implies does not, except the carried part.
             if let Some(where_it_stands) = cut {
-                if place != 0 && place < where_it_stands {
+                if place != 0 && place < carried_from.min(where_it_stands) {
                     continue;
                 }
             }
+            let in_carried = cut.is_some_and(|at| place >= carried_from && place < at && place != 0);
             match message.role.as_str() {
                 // The handoff summary of a compaction, sent as the text of the program beside
                 // the text of the user. The marker of a summary that was never written sends
@@ -4312,7 +4368,7 @@ impl State {
                     if message.body.trim().is_empty() {
                         continue;
                     }
-                    let mut said = handoff_block(&message.body);
+                    let mut said = handoff_block_carrying(&message.body, cut == Some(place) && carried_from < place, self.cfg.chat_compact_carry_skip_results);
                     if let Some(criteria) = criteria_behind(chat, place) {
                         said = format!("{said}\n\n{}", crate::goal::criteria_words(&criteria));
                     }
@@ -4386,6 +4442,16 @@ impl State {
                         continue;
                     }
                     if message.call_id.is_empty() {
+                        continue;
+                    }
+                    // In the carried part the call goes as the text of the turn, without its result, when the setting says so:
+                    // a call with no answer under it would be refused by the server, so it is no call here.
+                    if in_carried && self.cfg.chat_compact_carry_skip_results {
+                        let called = if message.tool_name.is_empty() { tools::TOOL_NAME } else { message.tool_name.as_str() };
+                        out.push(json!({
+                            "role": "assistant",
+                            "content": format!("[Tool call before the summary: {called} {}]", head_chars(&message.tool_args, 1500)),
+                        }));
                         continue;
                     }
                     let name = if message.tool_name.is_empty() {
@@ -8261,6 +8327,8 @@ impl Engine {
         cfg.chat_compact_by = config::sanitize_compact_by(&cfg.chat_compact_by);
         cfg.chat_compact_percent = config::sanitize_compact_percent(cfg.chat_compact_percent as i64);
         cfg.chat_compact_reserve = config::sanitize_compact_reserve(cfg.chat_compact_reserve as i64);
+        cfg.chat_compact_carry_percent = config::sanitize_carry_percent(cfg.chat_compact_carry_percent as i64);
+        cfg.chat_compact_carry_tokens = config::sanitize_carry_tokens(cfg.chat_compact_carry_tokens as i64);
         cfg.chat_truncation = config::sanitize_truncation(&cfg.chat_truncation);
         cfg.chat_truncation_chars = config::sanitize_truncation_chars(cfg.chat_truncation_chars as i64);
         cfg.chat_compact_prompt = config::sanitize_handoff_prompt(&cfg.chat_compact_prompt);
@@ -21148,6 +21216,58 @@ mod tests {
         let messages = undated(&history);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["content"], handoff_block("The parser was updated."));
+    }
+
+    // The end of the conversation before a summary goes through it, above the summary, within the budget; a tool call in it
+    // is shown without its result while the setting says so, and the older messages stay out.
+    #[test]
+    fn the_end_of_the_conversation_goes_through_a_summary_when_it_is_asked_for() {
+        let _guard = config::test_turn();
+        setup();
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        let engine = Engine::start(cfg);
+        let mut state = engine.state.lock().unwrap();
+        state.ctx_total = 20_000;
+        state.start_chat();
+        add_message(&mut state, "You", "the first request");
+        add_message(&mut state, "Assistant", &"an old answer ".repeat(500));
+        add_message(&mut state, "You", "the second request");
+        let chat_id = state.open_id();
+        state.chat_of_mut(&chat_id).unwrap().messages.push(Message {
+            id: store::new_id(),
+            role: String::from("Tool"),
+            call_id: String::from("call-1"),
+            tool_name: String::from("run_terminal"),
+            tool_args: String::from("{\"command\":\"cargo test\"}"),
+            tool: String::from("test result: ok. SECRET-RESULT"),
+            ..Default::default()
+        });
+        add_message(&mut state, "Assistant", "the tests pass");
+        let mark = state.begin_summary();
+        state.finish_summary(&mark, "Done: the parser.", 3000, 300, "");
+
+        let words = |state: &State| state.build_history_in(&chat_id).to_string();
+        // Off: only the first message and the summary stand, as before.
+        state.cfg.chat_compact_carry = false;
+        let plain = words(&state);
+        assert!(!plain.contains("the tests pass") && plain.contains("Done: the parser."));
+        // On, at a share of the window (5 per cent of 20,000 is 1,000 tokens): the end goes through, the old answer does not.
+        state.cfg.chat_compact_carry = true;
+        let carried = words(&state);
+        assert!(carried.contains("the tests pass") && carried.contains("the second request"), "{carried}");
+        assert!(!carried.contains("an old answer"), "the budget was passed");
+        assert!(carried.contains("cargo test") && !carried.contains("SECRET-RESULT"), "the result was carried");
+        assert!(carried.find("the tests pass") < carried.find("Done: the parser."), "the end stands above the summary");
+        assert!(carried.contains("exactly as they were written"));
+        // With the results on, the call goes as a call with its result.
+        state.cfg.chat_compact_carry_skip_results = false;
+        let with_results = words(&state);
+        assert!(with_results.contains("SECRET-RESULT") && with_results.contains("tool_calls"));
+        // A budget that nothing fits in carries nothing.
+        state.cfg.chat_compact_carry_skip_results = true;
+        state.ctx_total = 40;
+        assert!(!words(&state).contains("the tests pass"));
     }
 
     #[test]
