@@ -1120,13 +1120,52 @@ fn last_summary_place(chat: &Chat) -> Option<usize> {
     })
 }
 
+// The characters of one message as the request carries them, for the sizing of the part that goes through a summary. With the
+// results of the tools left out their results cost nothing, and the thinking costs where it is sent back with the turn.
+fn carried_chars(message: &Message, skip_results: bool, with_thinking: bool) -> u64 {
+    let mut chars = match message.role.as_str() {
+        "You" | "Assistant" => message.body.chars().count() as u64,
+        "Tool" if message.cancelled => 600,
+        "Tool" if !message.call_id.is_empty() => {
+            (message.tool_name.chars().count() + message.tool_args.chars().count()) as u64
+                + if skip_results { 0 } else { message.tool.chars().count() as u64 }
+        }
+        _ => 0,
+    };
+    if chars > 0 {
+        chars += message.attachments.len() as u64 * 4000;
+        // A call that goes as text leaves its thinking behind; one that goes as a call, and an answer, take it along.
+        let as_text = skip_results && message.role == "Tool";
+        if with_thinking && !as_text {
+            chars += message.reasoning.chars().count() as u64;
+        }
+    }
+    chars
+}
+
+// How many real tokens a character-count token is worth in this chat, from the last summary: the number the server gave for
+// the conversation when the summary was asked, against the same conversation counted by characters. Code and paths take
+// nearly twice the tokens that prose does, so a part sized by characters alone comes out far larger than the budget it was
+// given. Kept between 0.7 and 3, and 1.25 where the summary has no number of the server's.
+fn carry_density(chat: &Chat, cut: usize, with_thinking: bool) -> f64 {
+    let real = chat.messages[cut].context_before;
+    if real == 0 {
+        return 1.25;
+    }
+    let from = chat.messages[..cut].iter().rposition(|one| one.role == "Summary").map_or(0, |place| place + 1);
+    let chars: u64 = chat.messages[from..cut].iter().map(|one| carried_chars(one, false, with_thinking)).sum();
+    let counted = (chars / 4).max(1);
+    (real as f64 / counted as f64).clamp(0.7, 3.0)
+}
+
 // Where the part of the conversation that goes through the summary at `cut` begins: the newest messages before the
-// summary that fit in `budget` tokens, counted the way the history is estimated (four characters to a token, a block of
-// tokens for each picture), stopping at the first message of the chat and at an earlier summary. With the results of the
-// tools left out of the part, their results cost nothing. `cut` itself is returned when nothing is carried.
-fn carry_start(chat: &Chat, cut: usize, budget: u64, skip_results: bool) -> usize {
+// summary that fit in `budget` real tokens, counted by characters (four to a token) and scaled by the density of the chat
+// (`carry_density`), a block of tokens for each picture, stopping at the first message of the chat and at an earlier summary.
+// `cut` itself is returned when nothing is carried.
+fn carry_start(chat: &Chat, cut: usize, budget: u64, skip_results: bool, with_thinking: bool) -> usize {
+    let density = carry_density(chat, cut, with_thinking);
     let mut start = cut;
-    let mut used = 0u64;
+    let mut used = 0f64;
     let mut place = cut;
     while place > 1 {
         place -= 1;
@@ -1134,21 +1173,12 @@ fn carry_start(chat: &Chat, cut: usize, budget: u64, skip_results: bool) -> usiz
         if message.role == "Summary" {
             break;
         }
-        let mut chars = match message.role.as_str() {
-            "You" | "Assistant" => message.body.chars().count() as u64,
-            "Tool" if message.cancelled => 600,
-            "Tool" if !message.call_id.is_empty() => {
-                (message.tool_name.chars().count() + message.tool_args.chars().count()) as u64
-                    + if skip_results { 0 } else { message.tool.chars().count() as u64 }
-            }
-            _ => 0,
-        };
-        chars += message.attachments.len() as u64 * 4000;
-        let cost = chars.div_ceil(4) + 4;
+        let chars = carried_chars(message, skip_results, with_thinking);
         if message.role == "Chapter" || chars == 0 {
             continue;
         }
-        if used + cost > budget {
+        let cost = (chars.div_ceil(4) as f64 + 4.0) * density;
+        if used + cost > budget as f64 {
             break;
         }
         used += cost;
@@ -1695,6 +1725,9 @@ pub struct ChatLive {
     // remains only between the call that let the plan go and the turn that begins the work,
     // which follows it at once.
     pub plan_pending: Option<String>,
+    // What the last request of an answer of this chat was made of, to tell where a request for a summary stops being the
+    // same text. The server keeps the work it did on the text that is the same at the start.
+    pub sent_shape: Option<SentShape>,
     // The question the model has put to the user and is waiting on, when it has put one. The
     // request is above the chat composer until it is answered, given up, or stopped with the
     // answer of the chat that asked it.
@@ -4350,7 +4383,7 @@ impl State {
         // The end of the conversation before the summary may go through it as it was written. Where it begins, and whether
         // the results of the tools are left out of it.
         let carried_from = cut.map_or(0, |at| {
-            carry_start(chat, at, config::carry_budget(&self.cfg, self.ctx_total), self.cfg.chat_compact_carry_skip_results)
+            carry_start(chat, at, config::carry_budget(&self.cfg, self.ctx_total), self.cfg.chat_compact_carry_skip_results, keep_thinking)
         });
         for (place, message) in chat.messages.iter().enumerate() {
             // The first message of the user always goes; the text a summary implies does not, except the carried part.
@@ -10089,6 +10122,72 @@ fn empty_summary_words(finish: &str) -> &'static str {
 }
 
 #[allow(clippy::too_many_arguments)]
+// What the conversation is made of by role, in estimated tokens, for the log: the first message of the user, and the system
+// head, and the rest, so a meter that reads far above the summary can be explained from its parts.
+fn role_split(history: &Value) -> String {
+    let mut parts: std::collections::BTreeMap<String, (usize, u64)> = std::collections::BTreeMap::new();
+    for item in history.as_array().into_iter().flatten() {
+        let role = item["role"].as_str().unwrap_or("?").to_string();
+        let tokens = estimate_tokens(&json!([item]));
+        let entry = parts.entry(role).or_default();
+        entry.0 += 1;
+        entry.1 += tokens;
+    }
+    let first = history
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["role"] == "user"))
+        .map_or(0, |item| estimate_tokens(&json!([item])));
+    let list: Vec<String> = parts.iter().map(|(role, (count, tokens))| format!("{role}: {count} messages, about {tokens}")).collect();
+    format!("{} (the first message of the user alone is about {first})", list.join("; "))
+}
+
+/// What a request is made of, message by message, as numbers that tell whether two requests carry the same text.
+#[derive(Clone, Debug, Default)]
+pub struct SentShape {
+    messages: Vec<u64>,
+    settings: u64,
+    tools: u64,
+}
+
+fn hash_of(value: &Value) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    value.to_string().hash(&mut hasher);
+    hasher.finish()
+}
+
+fn shape_of(body: &Value) -> SentShape {
+    SentShape {
+        messages: body["messages"].as_array().map(|items| items.iter().map(hash_of).collect()).unwrap_or_default(),
+        settings: hash_of(&body["chat_template_kwargs"]),
+        tools: hash_of(&body["tools"]),
+    }
+}
+
+// Where the request of a summary stops being the request before it, in words for the log. The server is on the text it worked
+// through before only as far as the two are the same, so a difference near the start is a chat read through again.
+fn shape_difference(before: &SentShape, now: &SentShape, body: &Value) -> String {
+    let same = before.messages.iter().zip(&now.messages).take_while(|(a, b)| a == b).count();
+    let where_it_stops = if same == before.messages.len().min(now.messages.len()) {
+        format!(
+            "the first {same} messages are the same; the earlier request had {} and this one has {}",
+            before.messages.len(),
+            now.messages.len()
+        )
+    } else {
+        let role = body["messages"][same]["role"].as_str().unwrap_or("?");
+        format!(
+            "the two differ at message {same} of {} (a {role} message); the {same} before it are the same",
+            now.messages.len()
+        )
+    };
+    format!(
+        "{where_it_stops}. The template settings are {} and the tools are {}",
+        if before.settings == now.settings { "the same" } else { "DIFFERENT" },
+        if before.tools == now.tools { "the same" } else { "DIFFERENT" }
+    )
+}
+
 fn ask_summary_for_handoff(
     state: &Arc<Mutex<State>>,
     base_url: &str,
@@ -10417,6 +10516,16 @@ fn ask_summary(
     // is rebuilt for a short one -- which is what the second prompt of the settings is there
     // for.
     let hand = std::sync::atomic::AtomicBool::new(false);
+    // Where this request stops being the one before it, and how much of it the server then had already worked through.
+    let compared = state.lock().ok().and_then(|guard| guard.live_ref(chat).sent_shape.clone());
+    let told = std::sync::atomic::AtomicBool::new(false);
+    proglog::note(
+        proglog::SUMMARY,
+        &match &compared {
+            Some(before) => format!("the request for the summary against the last request of the chat: {}", shape_difference(before, &shape_of(body), body)),
+            None => String::from("the request for the summary has no earlier request of this chat to be compared with"),
+        },
+    );
     // The text of the summary is gathered here, out of the sight of the window.
     let mut said = String::new();
     let gauge_state = state.clone();
@@ -10440,6 +10549,15 @@ fn ask_summary(
         // The thinking of a summary is hidden with the rest of it.
         &mut |_piece: &str| {},
         &mut |made: llama::Progress| {
+            if !told.swap(true, Ordering::Relaxed) {
+                proglog::note(
+                    proglog::SUMMARY,
+                    &format!(
+                        "the server took the request for the summary as {} tokens, of which {} were already worked through and kept",
+                        made.total, made.cache
+                    ),
+                );
+            }
             if let Ok(mut guard) = gauge_state.lock() {
                 let percent = (made.part() * 100.0).round() as u32;
                 if percent != guard.live_ref(chat).progress {
@@ -11468,9 +11586,10 @@ fn run_handoff(
     proglog::note(
         proglog::SUMMARY,
         &format!(
-            "a handoff summary is started. The context meter is at {}, and the text sent with the request measures {}",
+            "a handoff summary is started. The context meter is at {}, and the text sent with the request measures {}; by role: {}",
             before,
-            estimate_tokens(&history)
+            estimate_tokens(&history),
+            role_split(&history)
         ),
     );
 
@@ -11743,7 +11862,16 @@ fn run_handoff(
     // end under the block of a summary that had just freed the space. The measure of the
     // text is the number the next ask is weighed against, and the first number the server gives
     // on the next ask takes the meter where it is, as it always does.
-    let made = estimate_tokens(&guard.build_history_in(chat));
+    let after_history = guard.build_history_in(chat);
+    let made = estimate_tokens(&after_history);
+    proglog::note(
+        proglog::SUMMARY,
+        &format!(
+            "the conversation after the summary, in estimated tokens by role: {}. The summary itself is about {}. The tools of the chat are sent with it and are not counted here",
+            role_split(&after_history),
+            after
+        ),
+    );
     // A summary that leaves almost no room for more work should not trigger a second
     // summary of the same conversation.
     let room_left = config::compaction_room(&guard.cfg, guard.ctx_total);
@@ -13106,6 +13234,9 @@ fn run_turn(
         let context_state = state.clone();
         let tool_state = state.clone();
         asked_room = estimate_tokens(&body["messages"]);
+        if let Ok(mut guard) = state.lock() {
+            guard.live_mut(chat).sent_shape = Some(shape_of(&body));
+        }
         let mut answer = llama::stream_chat(
             &base_url,
             &body,
@@ -21252,7 +21383,7 @@ mod tests {
         });
         add_message(&mut state, "Assistant", "the tests pass");
         let mark = state.begin_summary();
-        state.finish_summary(&mark, "Done: the parser.", 3000, 300, "");
+        state.finish_summary(&mark, "Done: the parser.", 2200, 300, "");
 
         let words = |state: &State| state.build_history_in(&chat_id).to_string();
         // Off: only the first message and the summary stand, as before.
@@ -21275,6 +21406,43 @@ mod tests {
         state.cfg.chat_compact_carry_skip_results = true;
         state.ctx_total = 40;
         assert!(!words(&state).contains("the tests pass"));
+    }
+
+    // The part that goes through a summary is sized in the real tokens the chat measured at the summary: a chat whose text
+    // costs more tokens than its characters say carries fewer messages, and the thinking of a carried answer is counted.
+    #[test]
+    fn the_carried_part_is_sized_by_the_density_of_the_chat_and_counts_its_thinking() {
+        let _guard = config::test_turn();
+        setup();
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        let engine = Engine::start(cfg);
+        let mut state = engine.state.lock().unwrap();
+        state.ctx_total = 20_000;
+        state.start_chat();
+        add_message(&mut state, "You", "the first request");
+        for n in 0..4 {
+            add_message(&mut state, "Assistant", &format!("answer {n} {}", "word ".repeat(400)));
+        }
+        let chat_id = state.open_id();
+        let mark = state.begin_summary();
+        // About 2,000 tokens of text by characters, and the server measured the same: a density of one.
+        state.finish_summary(&mark, "Done.", 2000, 100, "");
+        let carried = |state: &State| state.build_history_in(&chat_id).to_string().matches("answer ").count();
+        let at_one = carried(&state);
+        assert!(at_one >= 1, "nothing was carried");
+        // The server measured three times as many tokens: a third of the part fits.
+        let place = state.chat_of(&chat_id).unwrap().messages.iter().rposition(|m| m.role == "Summary").unwrap();
+        state.chat_of_mut(&chat_id).unwrap().messages[place].context_before = 6000;
+        assert!(carried(&state) < at_one, "the density made no difference");
+        // The thinking of an answer that is sent back counts against the budget.
+        state.chat_of_mut(&chat_id).unwrap().messages[place].context_before = 2000;
+        for message in state.chat_of_mut(&chat_id).unwrap().messages.iter_mut().filter(|m| m.role == "Assistant") {
+            message.reasoning = "thought ".repeat(500);
+        }
+        if state.kept_thinking() {
+            assert!(carried(&state) < at_one, "the thinking was not counted");
+        }
     }
 
     #[test]
