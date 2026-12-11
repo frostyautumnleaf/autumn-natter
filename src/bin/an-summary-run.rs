@@ -121,8 +121,11 @@ fn main() {
     settings.parallel = 1;
     settings.batch_size = 512;
     settings.ubatch_size = 128;
-    settings.cache_ram = 0;
-    settings.ctx_checkpoints = 0;
+    // `--checkpoints N` keeps the work the server did on the text, as a window does, so a request that starts as the one before
+    // it is not read again. Without it the model is worked through from its first word every time.
+    let checkpoints = number("--checkpoints", 0);
+    settings.cache_ram = if checkpoints > 0 { 4096 } else { 0 };
+    settings.ctx_checkpoints = checkpoints;
     // The testing model thinks a great deal before it writes. A ceiling over the thinking keeps
     // a request that needs no thinking at all -- the request for a summary -- from spending the
     // size of the context on thinking.

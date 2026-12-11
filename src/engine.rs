@@ -1146,7 +1146,7 @@ fn carried_chars(message: &Message, skip_results: bool, with_thinking: bool) -> 
 // How many real tokens a character-count token is worth in this chat, from the last summary: the number the server gave for
 // the conversation when the summary was asked, against the same conversation counted by characters. Code and paths take
 // nearly twice the tokens that prose does, so a part sized by characters alone comes out far larger than the budget it was
-// given. Kept between 0.7 and 3, and 1.25 where the summary has no number of the server's.
+// given. Kept between 0.7 and 4, and 1.25 where the summary has no number of the server's.
 fn carry_density(chat: &Chat, cut: usize, with_thinking: bool) -> f64 {
     let real = chat.messages[cut].context_before;
     if real == 0 {
@@ -1155,7 +1155,7 @@ fn carry_density(chat: &Chat, cut: usize, with_thinking: bool) -> f64 {
     let from = chat.messages[..cut].iter().rposition(|one| one.role == "Summary").map_or(0, |place| place + 1);
     let chars: u64 = chat.messages[from..cut].iter().map(|one| carried_chars(one, false, with_thinking)).sum();
     let counted = (chars / 4).max(1);
-    (real as f64 / counted as f64).clamp(0.7, 3.0)
+    (real as f64 / counted as f64).clamp(0.7, 4.0)
 }
 
 // Where the part of the conversation that goes through the summary at `cut` begins: the newest messages before the
@@ -10677,7 +10677,7 @@ const MOST_FOLD_PARTS: usize = 4;
 // The ceiling of one fold account, in words of the model. An account stands in the place of
 // part of a conversation, and it is read by the model that writes the summary: a long account
 // removes nothing.
-pub const FOLD_NOTE_CEILING: i64 = 900;
+pub const FOLD_NOTE_CEILING: i64 = 6000;
 
 // The ask of one fold. It is not the ask for the summary: what it writes is put into the
 // conversation again as one message of it, and only the last ask of a summarisation writes the
@@ -10710,9 +10710,15 @@ fn summary_budget(total: u64) -> u64 {
     if total == 0 {
         u64::MAX
     } else {
-        total.saturating_mul(PART_SHARE) / 10
+        // Three tenths of the window are left above the conversation for the summary, but never more than the room one summary
+        // can use: in a window of 278,528 tokens a request of 232,000 fits, and reading its parts on their own first costs far more
+        // than the room it would free.
+        (total.saturating_mul(PART_SHARE) / 10).max(total.saturating_sub(SUMMARY_ROOM_CAP))
     }
 }
+
+// The most room that is left above the conversation for the writing of a summary, in tokens.
+const SUMMARY_ROOM_CAP: u64 = 32 * 1024;
 
 // The saying of what a fold left out of a message. The start and the end of the message remain,
 // for the two of them say what the message is, and the number of what stands between them is
@@ -11187,6 +11193,16 @@ fn ask_fold_part(
         if !thought.is_null() {
             body["chat_template_kwargs"] = thought;
         }
+        // The tools of the chat go with the ask, as they go with an answer and with the summary, so that the head of the
+        // request is the head of the chat and the server keeps the work it did on it. Without them the part was read from its
+        // first word.
+        if let (list, Some(shown)) = guard.tool_fields(chat) {
+            if !list.is_empty() {
+                body["tools"] = Value::Array(list);
+                body["tool_choice"] = json!("none");
+                body["chat_template_kwargs"]["tools"] = shown;
+            }
+        }
     }
     if let Some(slot) = slot {
         body["id_slot"] = json!(slot);
@@ -11654,7 +11670,12 @@ fn run_handoff(
         .lock()
         .map(|guard| guard.ctx_total)
         .unwrap_or_default();
-    let budget = summary_budget(room);
+    // The request is weighed in the real tokens the server counted, where it counted any: the meter at the start of the summary
+    // against the same conversation by characters says how many tokens a counted token is worth in this chat, and the budget
+    // is turned into the units of the count. A budget of characters alone folded a chat that fitted the window.
+    let counted = estimate_tokens(&history).max(1);
+    let ratio = if before > 0 { (before as f64 / counted as f64).clamp(0.7, 4.0) } else { 1.0 };
+    let budget = (summary_budget(room) as f64 / ratio) as u64;
     // A handoff starts from the transcript, which can contain a much larger tool result
     // than any model-facing request. Bound that result before considering older messages.
     let mut bounded = json!({});
@@ -20459,6 +20480,9 @@ mod tests {
         assert_eq!(summary_budget(0), u64::MAX);
         assert_eq!(summary_budget(16_384), 11_468);
         assert_eq!(summary_budget(100), 70);
+        // A large window keeps the room of one summary and no more: 232,000 tokens fit a window of 278,528.
+        assert_eq!(summary_budget(278_528), 278_528 - SUMMARY_ROOM_CAP);
+        assert!(232_246 <= summary_budget(278_528));
     }
 
     // The marker of a summarisation reports which of the two asks its text came from. The short
