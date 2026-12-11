@@ -834,6 +834,11 @@ pub struct Message {
     // prompt of the settings.
     #[serde(default)]
     pub short: bool,
+    // A message of the role "Summary" only. The id of the first message that goes through this summary above it, chosen with the
+    // real token counts of the model when the summary was written; "-" when none goes. Empty when the counting was not made, and
+    // the part is then sized by characters.
+    #[serde(default)]
+    pub carry_from: String,
 }
 
 // A chat with its messages.

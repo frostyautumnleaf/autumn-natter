@@ -1493,6 +1493,16 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(60))
         .build();
+    // Strata counts a request whole, with the template, the tools and the thinking settings the request names: the body goes to it
+    // as it is, and the model does not run.
+    if let Ok(answer) = agent
+        .post(&format!("{base_url}/v1/chat/completions/count_tokens"))
+        .send_json(body.clone())
+    {
+        if let Some(number) = answer.into_json::<Value>().ok().and_then(|counted| counted["input_tokens"].as_u64()) {
+            return Some(number);
+        }
+    }
     let render: Value = match agent
         .post(&format!("{base_url}/apply-template"))
         .send_json(body.clone())
@@ -1550,6 +1560,28 @@ pub fn text_token_count(base_url: &str, text: &str) -> Option<u64> {
         }
         Err(_) => None,
     }
+}
+
+// How many tokens each of several texts is, in one request where the server answers many at once (`contents`, which Strata
+// takes) and one by one where it does not (llama-server). Nothing when any of them cannot be counted.
+pub fn token_counts(base_url: &str, texts: &[String]) -> Option<Vec<u64>> {
+    if texts.is_empty() {
+        return Some(Vec::new());
+    }
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(120)).build();
+    if let Ok(answer) = agent
+        .post(&format!("{base_url}/tokenize"))
+        .send_json(json!({ "contents": texts, "add_special": false }))
+    {
+        let counted: Value = answer.into_json().ok()?;
+        if let Some(list) = counted["counts"].as_array() {
+            let numbers: Vec<u64> = list.iter().filter_map(Value::as_u64).collect();
+            if numbers.len() == texts.len() {
+                return Some(numbers);
+            }
+        }
+    }
+    texts.iter().map(|text| text_token_count(base_url, text)).collect()
 }
 
 // The words of one message, whether they are one string or parts.
@@ -3725,5 +3757,34 @@ mod tests {
         assert!(!strata_takes_video(&json!({ "service": "strata", "images": true, "video": false })));
         // an older Strata has no such key and drops a video part without a word
         assert!(!strata_takes_video(&json!({ "service": "strata", "images": true })));
+    }
+
+    // The counting calls against a server that answers like Strata's: many texts in one request, a whole request in one.
+    #[test]
+    fn many_texts_and_a_whole_request_are_counted_by_the_server() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests().take(3) {
+                let mut body = String::new();
+                request.as_reader().read_to_string(&mut body).unwrap();
+                let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let answer = match request.url() {
+                    "/tokenize" => {
+                        let counts: Vec<usize> = value["contents"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().len()).collect();
+                        json!({ "counts": counts })
+                    }
+                    "/v1/chat/completions/count_tokens" => json!({ "input_tokens": 1234 }),
+                    _ => json!({}),
+                };
+                let _ = request.respond(tiny_http::Response::from_string(answer.to_string()).with_header(
+                    "content-type: application/json".parse::<tiny_http::Header>().unwrap(),
+                ));
+            }
+        });
+        let base = format!("http://127.0.0.1:{port}");
+        assert_eq!(token_counts(&base, &["abc".to_string(), "".to_string(), "hello".to_string()]), Some(vec![3, 0, 5]));
+        assert_eq!(prompt_token_count(&base, &json!({ "messages": [{ "role": "user", "content": "x" }] })), Some(1234));
+        assert_eq!(token_counts(&base, &[]), Some(Vec::new()));
     }
 }
