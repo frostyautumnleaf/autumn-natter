@@ -599,9 +599,9 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
         // A tool of a server of the user's own is named by the tool itself, and the parts the
         // model is writing are the text of the block.
         name if mcp::is_tool(name) => (
-            mcp::shown_tool(name),
+            tools::live_arguments(raw),
             String::new(),
-            mcp::partial_words(raw),
+            mcp::shown_tool(name),
         ),
         // A name the program does not propose, and a name that arrived parts: the text of a
         // file is the best guess of what the model is naming.
@@ -18888,6 +18888,21 @@ mod tests {
     // A tool whose text is neither a command nor a file shows the parts of the call as they
     // arrive, so the block is not blank while the model writes, and the header still names the
     // one item the call is pointed at.
+    #[test]
+    fn a_tool_of_a_server_writes_its_parts_into_the_block_as_they_arrive() {
+        let mut call = ToolCall {
+            id: String::from("call-mcp-parts"),
+            name: String::from("mcp__blender__execute"),
+            arguments: String::from("{\"code\":\"import bpy\\nbpy.ops.mesh"),
+        };
+        let first = watched(std::slice::from_ref(&call));
+        assert_eq!(first[0].target, "execute");
+        assert_eq!(first[0].command, "code: import bpy\nbpy.ops.mesh");
+        call.arguments.push_str(".primitive_cube_add()\\n\",\"count\":3");
+        let later = watched(std::slice::from_ref(&call));
+        assert_eq!(later[0].command, "code: import bpy\nbpy.ops.mesh.primitive_cube_add()\n\ncount: 3");
+    }
+
     #[test]
     fn the_parts_of_a_call_are_written_into_the_block() {
         let ask = ToolCall {
