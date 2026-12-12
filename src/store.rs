@@ -839,6 +839,10 @@ pub struct Message {
     // the part is then sized by characters.
     #[serde(default)]
     pub carry_from: String,
+    // A message of the role "Assistant" only. The model ended this reply with the end marker, so the reply is complete and
+    // goes back to the model with the marker after it. A reply without it was cut off, and goes back as it is.
+    #[serde(default)]
+    pub concluded: bool,
 }
 
 // A chat with its messages.

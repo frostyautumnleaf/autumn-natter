@@ -4068,6 +4068,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Ask a silence over</span>
           <span class="sub">When the model stops by itself without writing a word, a command or an error, the same ask is sent again this many times before the chat reports the model gave no answer. A model that thought a while and then stopped very nearly always goes on when asked again. 0 leaves a silence alone.</span>
           <div class="ctl"><input id="fSilentRetries" type="number" min="0" max="10" step="1" placeholder="2"><span class="unit">times</span></div></div>
+        <div class="fld"><span class="lbl">End-of-reply marker</span>
+          <span class="sub">The model is told to end its final reply with a marker, which is taken out of the text before it is shown. A model that stops with words, no command and no marker is taken as cut off and is asked to continue, up to two times in a row. This stops a model that says it will start working and then ends its turn. Changing it changes the first message of the chat, so a long chat is read again once.</span>
+          <div class="ctl"><input id="fEndMarker" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Commands in one answer</span>
           <span class="sub">How many terminal commands the model may run in one answer. -1 means no limit, so the model may run as many commands as it wants. Only terminal commands count toward this limit.</span>
           <div class="ctl"><input id="fToolSteps" type="number" min="-1" max="1000000" step="1" placeholder="-1"><span class="unit">commands, -1 for no limit</span></div></div>
@@ -16618,6 +16621,7 @@ function loadProgram() {
     byId('fBoldMarkdown').checked = cfg.chat_bold_markdown !== false;
     byId('fColourText').checked = cfg.chat_colour_text !== false;
     byId('fSeamless').checked = !!cfg.chat_seamless;
+    byId('fEndMarker').checked = cfg.chat_end_marker !== false;
     byId('fDisplay').value = cfg.chat_display === 'corporate' ? 'corporate' : 'plain';
     corporateGreyed(byId('fDisplay').value === 'corporate');
     byId('fSilentRetries').value = (cfg.chat_silent_retries === undefined || cfg.chat_silent_retries === null)
@@ -17284,6 +17288,7 @@ function readProgram() {
   cfg.chat_bold_markdown = byId('fBoldMarkdown').checked;
   cfg.chat_colour_text = byId('fColourText').checked;
   cfg.chat_seamless = byId('fSeamless').checked;
+  cfg.chat_end_marker = byId('fEndMarker').checked;
   cfg.chat_display = byId('fDisplay').value === 'corporate' ? 'corporate' : 'plain';
   cfg.chat_silent_retries = holdSeconds('fSilentRetries', 2, 0, 10);
   cfg.chat_max_tool_steps = stepsOf(byId('fToolSteps').value);

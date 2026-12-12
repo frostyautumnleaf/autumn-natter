@@ -602,6 +602,11 @@ pub struct Config {
     // back. 0 leaves a silence alone.
     #[serde(default = "silence_retries")]
     pub chat_silent_retries: i64,
+    // The model is told to end every reply that makes no tool call with a marker (`engine::END_MARKER`), and a turn that
+    // stops with words, no call and no marker is taken for an interruption: the model is asked to continue. On in a new
+    // set of settings.
+    #[serde(default = "on_by_default")]
+    pub chat_end_marker: bool,
     // Show the messages of the user on a line of their own, in the left gutter beside the
     // sidebar, as if the chat were bordered by them: one short dash for one message, and a little
     // of the message on the card of the dash. The line is there so a user of a long chat can go
@@ -1130,6 +1135,7 @@ impl Default for Config {
             chat_display: plain_display(),
             welcomed: false,
             chat_silent_retries: 2,
+            chat_end_marker: true,
             chat_userline: true,
             chat_grid: true,
             chat_background: String::from(BACKGROUND_NONE),

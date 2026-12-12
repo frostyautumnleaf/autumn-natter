@@ -4452,6 +4452,9 @@ impl State {
         };
         header.extend(sources);
         header.extend(last);
+        if self.cfg.chat_end_marker {
+            header.push(end_marker_prompt());
+        }
         // An active goal is independent of the visible transcript, so it is injected on every
         // request. It survives the messages a handoff summary replaces, and stays after the
         // goal is completed. One begun or cleared after the chat was first sent is told in a
@@ -4586,6 +4589,13 @@ impl State {
                         held = Some((call_at, content, thought));
                         continue;
                     }
+                    // A reply that ended with the marker goes back with it, so the model sees its own habit in the history.
+                    let said = match said {
+                        Value::String(text) if self.cfg.chat_end_marker && message.concluded && !text.trim().is_empty() => {
+                            json!(format!("{text}\n\n{END_MARKER}"))
+                        }
+                        other => other,
+                    };
                     let mut entry = json!({
                         "role": "assistant",
                         "content": said,
@@ -10096,53 +10106,46 @@ fn ends_on_summary_mark(history: &Value) -> bool {
 // the summarisation just made.
 const EMPTY_TURN_ROOF: usize = 2;
 
-// The word that rides on one ask when the model ended its turn on a line that announces work and called nothing ("Now
-// I'm adding the bar:" and then the end of the turn). The model meant to call a tool: its thinking plans the call, and
-// asked again it makes it at once. A turn that ends there is what the server reports as a plain stop, so nothing else
-// tells the program that the turn is unfinished. The word is never written into the chat, for the user never wrote it.
-pub const ANNOUNCED_WORDS: &str = "Your last message announced an action, but you made no tool call, so nothing ran. Make the call now. If the work is already complete, say so in one short line instead.";
+// The marker the model is told to end every reply with that makes no tool call. A reply that stops without it, and
+// without a call, was cut off: the model is asked to continue. The text between the bars is the whole of the name, so
+// the marker is one string to change. It is taken out of the words of the answer before they are shown or stored.
+pub const END_MARKER: &str = "<|conclude_response|>";
 
-// How many asks in a row may go out on that word. A model that answers it with words again is not asked a third time.
-const ANNOUNCE_ROOF: usize = 2;
+// The part of the head of the system that tells the model about the marker.
+pub fn end_marker_prompt() -> String {
+    format!(
+        "IMPORTANT FORMAT RULE: every final reply of yours (a reply that makes no tool call) must end with the exact text \
+{END_MARKER} on its own last line. Example of a final reply:\n\nThe file is saved.\n{END_MARKER}\n\nA reply that makes a \
+tool call does not carry it. Never write it while work is left: if you say you are about to do something, make the tool \
+call in the same message instead of stopping. A reply that ends without it and without a tool call is taken as cut off, \
+and you will be asked to continue."
+    )
+}
 
-// Whether the words of a turn end on an announcement of work that was not done: the last paragraph is short, is not a
-// question, and ends on a colon, or its last sentence begins the way an intention does ("Now", "Next", "Let me",
-// "I'll"...). Read on the saved chats of one user, every turn that ended like this was followed by the user's own
-// "Continue" or an automatic message, and no turn of any other shape was.
-pub fn announced_without_call(words: &str) -> bool {
-    let Some(last) = words.trim().rsplit("\n\n").map(str::trim).find(|p| !p.is_empty()) else {
-        return false;
-    };
-    if last.chars().count() > 300 || last.contains('?') || last.contains('\u{FF1F}') {
-        return false;
+// The word that rides on one ask when the model stopped with words and no call and did not write the end marker. It is
+// never written into the chat, for the user never wrote it.
+pub fn end_marker_reminder() -> String {
+    format!(
+        "Continue working. Your last message stopped without {END_MARKER} and without a tool call, so the program took it \
+as cut off. Carry on with the task now. When you have finished everything, end your final reply with {END_MARKER}."
+    )
+}
+
+// How many asks in a row may go out on that word. A model that answers it with words and no marker again is not asked a
+// third time.
+const END_MARKER_ASKS: usize = 2;
+
+// Whether the words carry the end marker.
+pub fn has_end_marker(words: &str) -> bool {
+    words.contains(END_MARKER)
+}
+
+// The words with the end marker, and the blank space left before it, taken out.
+pub fn strip_end_marker(words: &str) -> String {
+    if !words.contains(END_MARKER) {
+        return words.to_string();
     }
-    const ASKING: [&str; 9] = ["which", "what", "how", "do you", "would you", "should", "could you", "can you", "are you"];
-    let lowered = last.to_lowercase();
-    if ASKING.iter().any(|a| lowered.starts_with(a)) {
-        return false;
-    }
-    if last.ends_with(':') || last.ends_with('\u{FF1A}') {
-        return true;
-    }
-    // The last sentence: after the last ". ", "! " or ": " of the paragraph.
-    let mut start = 0;
-    let chars: Vec<(usize, char)> = last.char_indices().collect();
-    for w in chars.windows(2) {
-        if matches!(w[0].1, '.' | '!' | ':') && w[1].1.is_whitespace() {
-            start = w[1].0;
-        }
-    }
-    let sentence = last[start..].trim().to_lowercase();
-    if sentence.contains("know") {
-        return false;
-    }
-    const BEGINS: [&str; 15] = [
-        "now", "next", "then", "first", "finally", "let me", "let's", "i'll", "i will", "i'm going to", "i am going to",
-        "going to", "time to", "i need to", "i'm now",
-    ];
-    BEGINS.iter().any(|b| {
-        sentence.strip_prefix(b).is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
-    })
+    words.replace(END_MARKER, "").trim_end().to_string()
 }
 
 // The word the user is given when the model gave no answer twice over and the program can do no
@@ -13173,8 +13176,8 @@ fn run_turn(
     // ask of the same type can give nothing back either. The count is kept so that the user is
     // informed instead of watched.
     let mut empty_asks = 0usize;
-    // How many asks in a row went out on `ANNOUNCED_WORDS`, after a turn that announced work and called nothing.
-    let mut announce_asks = 0usize;
+    // How many asks in a row went out on `end_marker_reminder`, after a turn that stopped with words, no call and no marker.
+    let mut marker_asks = 0usize;
 
     let base_url = server_url(server);
     // The slot of this chat. The conversation it is on was worked through in that slot, so
@@ -13775,6 +13778,13 @@ fn run_turn(
                 answer.tool_calls = calls;
             }
         }
+        // The end marker is for the program: it is taken out of the words before they are kept or shown.
+        let marker_on = guard.cfg.chat_end_marker;
+        let concluded = has_end_marker(&answer_text);
+        if concluded {
+            answer_text = strip_end_marker(&answer_text);
+            answer.text = strip_end_marker(&answer.text);
+        }
         // The calls as the program takes them: those of switched off tools are not calls.
         let (heeded, ignored) = guard.heeded_calls(chat, &answer.tool_calls);
         answer.tool_calls = heeded;
@@ -14243,6 +14253,12 @@ fn run_turn(
             Kept::Nothing => {}
         }
 
+        if concluded && !answer_text.trim().is_empty() {
+            if let Some(last) = guard.chat_of_mut(chat).and_then(|c| c.messages.iter_mut().rev().find(|m| m.role == "Assistant")) {
+                last.concluded = true;
+            }
+        }
+
         if !ignored.is_empty() {
             let note = format!(
                 "The model wrote a call to {}, which is switched off. The call was ignored and nothing ran.",
@@ -14335,24 +14351,26 @@ fn run_turn(
         let finished = answer.stopped || answer.error.is_some();
         let nothing_left = step_runs.is_empty();
         if asked_for_tool {
-            announce_asks = 0;
+            marker_asks = 0;
         }
-        // A turn that said what it was about to do and ended without doing it is asked on, once or twice, with the
-        // word that names what happened. See `ANNOUNCED_WORDS`.
+        // A turn that stopped with words, no call and no end marker was cut off: the model is asked to go on, once or
+        // twice, with the word of `end_marker_reminder`.
         if use_tools
+            && marker_on
             && nothing_left
             && !finished
             && !no_room_left
+            && !concluded
             && answer.finish == "stop"
-            && announce_asks < ANNOUNCE_ROOF
+            && !answer_text.trim().is_empty()
+            && marker_asks < END_MARKER_ASKS
             && !cancel.load(Ordering::Relaxed)
-            && announced_without_call(&answer_text)
         {
-            announce_asks += 1;
-            carried = Some(String::from(ANNOUNCED_WORDS));
+            marker_asks += 1;
+            carried = Some(end_marker_reminder());
             // The step is given back: the model is still in the same piece of work.
             steps = steps.saturating_sub(1);
-            guard.set_status("The model announced an action and made no call. It is asked to make it");
+            guard.set_status("The model stopped without ending its reply. It is asked to continue");
             continue;
         }
         if finished || !use_tools || nothing_left || no_room_left {
@@ -21801,29 +21819,54 @@ mod tests {
     // call, not as a message of words that ends and a call in a new turn after it. A model that is shown its own turns in the
     // second shape learns to stop after the words.
     #[test]
-    fn a_turn_that_ends_on_an_announcement_is_found() {
-        // Taken from turns that ended in saved chats, every one followed by the user's "Continue".
-        for said in [
-            "Now I'm adding a progress bar track and a small source metadata panel:",
-            "The mouse needs a lofted profile rather than stacked slabs. Let me rework both it and its shell texture:",
-            "Let me inspect the JSON structure directly.",
-            "The Last Virus plays end-to-end. Checking the visuals:",
-            "Everything above works.\n\nNext, I'll wire the panel to the state.",
-        ] {
-            assert!(announced_without_call(said), "{said}");
+    fn the_end_marker_is_found_and_taken_out() {
+        assert!(has_end_marker(&format!("All done.\n\n{END_MARKER}")));
+        assert!(!has_end_marker("Now I'm adding the bar:"));
+        assert_eq!(strip_end_marker(&format!("All done.\n\n{END_MARKER}\n")), "All done.");
+        assert_eq!(strip_end_marker("No marker here"), "No marker here");
+        assert!(end_marker_prompt().contains(END_MARKER) && end_marker_reminder().contains(END_MARKER));
+    }
+
+    #[test]
+    fn a_concluded_reply_goes_back_with_the_marker_and_a_cut_off_one_without() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let chat_id = state.open_id();
+        {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            let say = |role: &str, body: &str, concluded: bool| Message {
+                role: role.to_string(),
+                body: body.to_string(),
+                concluded,
+                ..Default::default()
+            };
+            chat.messages.push(say("You", "do it", false));
+            chat.messages.push(say("Assistant", "Now I'm adding the bar:", false));
+            chat.messages.push(say("Assistant", "All done.", true));
         }
-        // Answers, questions and summaries are not announcements.
-        for said in [
-            "",
-            "DONE.",
-            "All systems go! I'm up and running. How can I help you today?",
-            "The file is written to `work/project/HANDOFF-STATE.md`.",
-            "Done. Let me know if you want anything changed.",
-            "Which of the two layouts do you want:",
-            "Nothing else is needed: the build passed.",
-        ] {
-            assert!(!announced_without_call(said), "{said}");
-        }
+        let texts = |state: &State| -> Vec<String> {
+            state
+                .build_history_in(&chat_id)
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .filter_map(|m| m["content"].as_str().map(String::from))
+                .collect()
+        };
+        state.cfg.chat_end_marker = true;
+        let on = texts(&state);
+        assert_eq!(on[0], "Now I'm adding the bar:");
+        assert_eq!(on[1], format!("All done.\n\n{END_MARKER}"));
+        let head = state.build_history_in(&chat_id)[0]["content"].as_str().unwrap().to_string();
+        assert!(head.contains(END_MARKER));
+        state.cfg.chat_end_marker = false;
+        let off = texts(&state);
+        assert_eq!(off[1], "All done.");
+        assert!(!state.build_history_in(&chat_id).to_string().contains(END_MARKER));
     }
 
     #[test]
@@ -22109,6 +22152,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
             let engine = Engine::start(Config {
+                chat_end_marker: false,
                 llama_dir: room.display().to_string(),
                 models_dir: room.join("models").display().to_string(),
                 chat_compaction: String::from(compaction),
@@ -23502,7 +23546,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     fn the_answer_goes_on_after_a_summary_that_the_estimate_reads_full() {
         let _guard = config::test_turn();
         setup();
-        let engine = Engine::start(Config::default());
+        let engine = Engine::start(Config { chat_end_marker: false, ..Config::default() });
         let mut state = engine.state.lock().unwrap();
         state.start_chat();
         add_message(&mut state, "You", "the first prompt");
@@ -23547,6 +23591,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         state.ctx_total = 2048;
         state.live_write().ctx_used = 1600;
         let cfg = Config {
+            chat_end_marker: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
             chat_compact_reserve: 1100,
             ..Default::default()
@@ -23591,7 +23636,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     fn the_answer_goes_on_after_the_third_summary_that_frees_the_room() {
         let _guard = config::test_turn();
         setup();
-        let engine = Engine::start(Config::default());
+        let engine = Engine::start(Config { chat_end_marker: false, ..Config::default() });
         let mut state = engine.state.lock().unwrap();
         state.start_chat();
         add_message(&mut state, "You", "the first prompt");
@@ -23603,6 +23648,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         state.ctx_total = 2048;
         state.live_write().ctx_used = 1600;
         let cfg = Config {
+            chat_end_marker: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
             chat_compact_reserve: 1100,
             ..Default::default()
@@ -26150,6 +26196,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
             std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
             let engine = Engine::start(Config {
+                chat_end_marker: false,
                 llama_dir: room.display().to_string(),
                 models_dir: room.join("models").display().to_string(),
                 ..Config::default()
@@ -26569,6 +26616,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
         let engine = Engine::start(Config {
+            chat_end_marker: false,
             llama_dir: room.display().to_string(),
             models_dir: room.join("models").display().to_string(),
             ..Config::default()
@@ -26599,6 +26647,62 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let (a, b) = (&seen[0], &seen[1]);
         let at = a.chars().zip(b.chars()).position(|(x, y)| x != y);
         assert_eq!(a, b, "the two requests differ at {at:?}: {:?} / {:?}", at.map(|n| &a[n.saturating_sub(80)..(n + 120).min(a.len())]), at.map(|n| &b[n.saturating_sub(80)..(n + 120).min(b.len())]));
+    }
+
+    // A model that stops with words, no call and no end marker is asked to continue, twice at most in a row; the
+    // stand-in server never writes the marker, so the chat sends three requests and the second and third carry the
+    // reminder, which is not written into the chat.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_without_the_end_marker_is_asked_to_continue_twice() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-end-marker");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        let code = FAKE_SERVER.replace(
+            "log.write(json.dumps({'summary': summary,",
+            "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies.jsonl'), 'a').write(json.dumps(asked, sort_keys=True) + '\\n')\n        with open(LOG, 'a') as log:\n            log.write(json.dumps({'summary': summary,",
+        );
+        std::fs::write(&binary, code).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+                        llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        let bodies = || -> Vec<String> {
+            std::fs::read_to_string(room.join("bodies.jsonl")).unwrap_or_default().lines().map(str::to_string).collect()
+        };
+        let settle = |count: usize| {
+            let until = Instant::now() + Duration::from_secs(40);
+            while Instant::now() < until {
+                if bodies().len() >= count && !engine.snapshot().generating {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_millis(600));
+        };
+        engine.set_code(true);
+        engine.new_chat();
+        engine.prompt(String::from("hello"), Vec::new());
+        settle(3);
+        let seen = bodies();
+        let snapshot_messages = engine.snapshot().messages.len();
+        engine.shutdown();
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        assert!(!seen[0].contains("Continue working"), "{}", seen[0]);
+        assert!(seen[1].contains("Continue working") && seen[2].contains("Continue working"));
+        // The reminder is for one ask and is not kept: the third request holds one of them, not two.
+        assert_eq!(seen[2].matches("Continue working").count(), 1);
+        assert!(snapshot_messages <= 4, "{snapshot_messages}");
     }
 
     // A video reaches a server that said it takes video as a part of the type `video_url`, with the
