@@ -46,7 +46,7 @@ pub fn definition(sandbox: bool) -> Value {
         "function": {
             "name": NAME,
             "description": with_rule(format!(
-                "Cut parts out of one image and look at them enlarged, to see a detail that is too small in the whole picture. Give the image and the rectangles. Coordinates are pixels of the ORIGINAL image, counted from its top-left corner: x to the right, y down; x0 and y0 are inside the crop, x1 and y1 are not (like a slice). The crops come back upright, with the same up as the image, and each is enlarged (by `scale`, or automatically until it is at least 512 pixels on its longest side). The result gives the size of the original so you can read coordinates off it. Up to eight crops per call, of PNG, JPEG, GIF, BMP or WebP files. Vision must be enabled; nothing is written to disk. Use it sparingly: each crop costs space in the context. {}",
+                "Cut parts out of one image and look at them enlarged, to see a detail that is too small in the whole picture. Give the image and the rectangles. Coordinates are pixels of the ORIGINAL image, counted from its top-left corner: x to the right, y down; x0 and y0 are inside the crop, x1 and y1 are not (like a slice). The crops come back upright, with the same up as the image, and each is enlarged (by `scale`, or automatically until it is at least 512 pixels on its longest side). The result gives the size of the original so you can read coordinates off it. Up to eight crops per call, of PNG, JPEG, GIF, BMP or WebP files. Vision must be enabled; nothing is written to disk. {}",
                 said
             )),
             "parameters": {
