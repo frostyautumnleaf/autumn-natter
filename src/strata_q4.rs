@@ -237,9 +237,10 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
     if let Some((reader, projector)) = &files.vision {
         let threads = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).max(1));
         // The reader is one program: with "gpu" it reads on the card, without it on the processor.
+        // A picture becomes up to 4096 tokens on the card (Strata's own default), 300 on the processor, where each token costs time.
         cfg["vision"] = json!({
             "exe": word(reader), "mmproj": word(projector), "model": word(files.model),
-            "gpu": !run.reader_cpu, "max_tokens": 300, "threads": threads,
+            "gpu": !run.reader_cpu, "max_tokens": if run.reader_cpu { 300 } else { 4096 }, "threads": threads,
         });
     }
     cfg
@@ -520,8 +521,10 @@ mod tests {
         };
         let card = section(ModelSettings { vision: true, mmproj_cpu: false, ..ModelSettings::default() });
         assert_eq!(card["gpu"], json!(true), "pictures are read on the card");
+        assert_eq!(card["max_tokens"], json!(4096), "a picture may become 4096 tokens on the card");
         let processor = section(ModelSettings { vision: true, mmproj_cpu: true, ..ModelSettings::default() });
         assert_eq!(processor["gpu"], json!(false), "the reader was kept off the card");
+        assert_eq!(processor["max_tokens"], json!(300), "on the processor every token costs time");
         let asked = section(ModelSettings { vision: true, extra_args: "--vision cpu".into(), ..ModelSettings::default() });
         assert_eq!(asked["gpu"], json!(false));
     }
