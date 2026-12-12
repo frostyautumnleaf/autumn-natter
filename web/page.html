@@ -3648,6 +3648,12 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         </span>
         <!--   A page of html, a drawing of lines and a file of markers are put up as the item they make.
           This marker puts the text of the file up instead. -->
+        <!--   The tools of an image: the whole image in a pop-up that zooms with the wheel, and the selection of an area to crop
+          and attach to the message or to look at enlarged. They show only while an image is open. -->
+        <button class="look-raw hidden" id="lookzoom" type="button"
+                title="Open the image in a pop-up where the wheel zooms in and out">Zoom</button>
+        <button class="look-raw hidden" id="lookselect" type="button" aria-pressed="false"
+                title="Drag over the image to select an area, then crop it and attach it to your message or enlarge it">Select area</button>
         <button class="look-raw hidden" id="lookraw" type="button"
                 title="See the text of the file, not the page it makes">Raw</button>
         <button class="look-close" id="lookclose" type="button" title="Close this window">
@@ -4560,6 +4566,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=6"></script>
 <script src="welcome.js?v=1"></script>
+<script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=4"></script>
 <script>'use strict';
@@ -4599,7 +4606,7 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'badges', 'bleft', 'bmid', 'bright',
   'ask', 'asktitle', 'askwait', 'askchoices', 'askdraft', 'asksend', 'asknote',
   'viewer', 'lookname', 'lookkind', 'lookturn', 'lookprev', 'lookcount', 'looknext',
-  'lookraw', 'lookclose', 'lookbody',
+  'lookraw', 'lookzoom', 'lookselect', 'lookclose', 'lookbody',
   'box', 'dock', 'gauge', 'gaugeNum', 'gaugeText', 'gaugeArc',
   'sumOverlay', 'sumTitle', 'sumMeta', 'sumWords', 'sumClose',
   'planhead', 'planlabel', 'planopen', 'evalhead', 'evallabel', 'evalnote', 'commands', 'cmdchip', 'prog', 'progmatch'];
@@ -12491,10 +12498,53 @@ function showFilm(body, url) {
 }
 
 function showPicture(body, url, name) {
+  // The picture of the sidebar answers a click (a pop-up that zooms) and can have an area selected to crop. See image-tools.js.
+  if (window.autumnImageTools) {
+    window.autumnImageTools.picture(body, url, name, {
+      attach: attachCrop,
+      shown: function () { lookTools(true); },
+      mode: function (on) {
+        if (!el.lookselect) { return; }
+        el.lookselect.classList.toggle('on', on);
+        el.lookselect.setAttribute('aria-pressed', String(on));
+      }
+    });
+    return;
+  }
   var pic = make('img');
   pic.src = url;
   pic.alt = name || '';
   body.appendChild(pic);
+}
+
+// The tools of an image that is open in the sidebar show while one is, and the selection is off again whenever another file
+// is put up.
+function lookTools(on) {
+  ['lookzoom', 'lookselect'].forEach(function (id) {
+    if (el[id]) { el[id].classList.toggle('hidden', !on); }
+  });
+  if (el.lookselect) {
+    el.lookselect.classList.remove('on');
+    el.lookselect.setAttribute('aria-pressed', 'false');
+  }
+  if (!on && window.autumnImageTools) { window.autumnImageTools.forget(); }
+}
+
+// A crop of an image joins the message that is being written, as an image of its own. The words with it say where in the
+// original it was cut, and go to the model with the image.
+function attachCrop(entry) {
+  if (heldFiles.length >= MOST_FILES) { return false; }
+  heldFiles.push({
+    name: freeName(entry.name),
+    mime: 'image/png',
+    kind: 'image',
+    data: entry.data,
+    text: entry.note || '',
+    url: entry.data
+  });
+  drawParts();
+  grow();
+  return true;
 }
 
 // The text of a file. They are written as they are now, and never as markers of markdown, for
@@ -12654,6 +12704,7 @@ function drawLookFile() {
   if (!body) { return; }
   lookTurnOn(body, false);
   body.innerHTML = '';
+  lookTools(false);
   noteWaiting(body);
   shownData(one.path).then(function (url) {
     if (turn !== lookTurn) { return; }
@@ -12819,6 +12870,17 @@ function openViewer(one) {
     lookRaw = false;
   }
   var session = { one: one, files: lookFiles ? lookFiles.slice() : null, at: lookAt, raw: lookRaw };
+  // What is already open in a tab of the sidebar is not opened again: that tab is brought to the front.
+  var found = findOpenLook(session);
+  if (found) {
+    if (found.at !== undefined) {
+      var held = sidebarLookSessions.get(found.id);
+      if (held) { held.at = found.at; held.raw = false; }
+    }
+    window.autumnSidebar.select(found.id);
+    return;
+  }
+  session.keys = lookKeysOf(session);
   if (typeof window.autumnOpenSidebarFile === 'function') {
     var selected = session.files && session.files[session.at];
     var label = selected ? wholeOf(selected) : (one.name || 'A file of the chat');
@@ -12826,6 +12888,43 @@ function openViewer(one) {
     return;
   }
   renderViewerContent(one);
+}
+
+// What names a file that is open in a tab, so the same file clicked again is the tab that has it: the file of a chat by its path
+// and the chat, an attachment by its number, and a file held over the box by its name and its bytes.
+function lookKeyOfOne(one, chat) {
+  if (!one) { return ''; }
+  if (one.path) { return 'file|' + chat + '|' + one.path; }
+  if (one.id) { return 'att|' + one.id; }
+  var size = one.file ? one.file.size + ':' + one.file.lastModified : (one.url || '').slice(-48);
+  return 'held|' + (one.name || '') + '|' + size;
+}
+
+function lookChatNow() {
+  return (typeof cur !== 'undefined' && cur && cur.chat && cur.chat.id) || '';
+}
+
+function lookKeysOf(session) {
+  var chat = lookChatNow();
+  if (session.files && session.files.length) {
+    return session.files.map(function (one) { return lookKeyOfOne(one, chat); });
+  }
+  return [lookKeyOfOne(session.one, chat)];
+}
+
+// The tab of the sidebar that already has the file the session asks for, with the place of the file among its files.
+function findOpenLook(session) {
+  var keys = lookKeysOf(session);
+  var want = keys[session.files && session.files.length ? Math.min(session.at || 0, keys.length - 1) : 0];
+  if (!want || !window.autumnSidebar || !window.autumnSidebar.find) { return null; }
+  var result = null;
+  sidebarLookSessions.forEach(function (held, id) {
+    if (result || !held.keys) { return; }
+    if (!window.autumnSidebar.find(function (record) { return record.id === id; })) { return; }
+    var place = held.keys.indexOf(want);
+    if (place >= 0) { result = { id: id, at: held.files && held.files.length ? place : undefined }; }
+  });
+  return result;
 }
 
 function renderViewerContent(one) {
@@ -12840,6 +12939,7 @@ function renderViewerContent(one) {
   var body = el.lookbody;
   if (!body) { return; }
   body.innerHTML = '';
+  lookTools(false);
   // The window over the contents of files carries a row of them, and records it in its header.
   // Everything else the window is given is one file of the chat.
   if (one.files) { drawLookFile(); return; }
@@ -12939,6 +13039,18 @@ function wireViewer() {
   }
   if (el.looknext) {
     el.looknext.addEventListener('click', function () { turnLook(1); });
+  }
+  if (el.lookzoom) {
+    el.lookzoom.addEventListener('click', function () {
+      var tools = window.autumnImageTools && window.autumnImageTools.current();
+      if (tools) { tools.zoom(); }
+    });
+  }
+  if (el.lookselect) {
+    el.lookselect.addEventListener('click', function () {
+      var tools = window.autumnImageTools && window.autumnImageTools.current();
+      if (tools) { tools.toggleSelect(); }
+    });
   }
   if (el.lookraw) {
     el.lookraw.addEventListener('click', function () {

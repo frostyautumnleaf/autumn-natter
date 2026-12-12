@@ -670,14 +670,25 @@ pub fn content_with(
                 }));
                 continue;
             }
+            // The words that came with an image (where in the original a crop was cut from) go to the model with it.
+            let note = kept[number].as_ref().map(|made| made.text.trim().to_string()).filter(|text| !text.is_empty());
             parts.push(json!({
                 "type": "text",
-                "text": format!(
-                    "Here is image number {}, attachment {} named {}:",
-                    picture_of,
-                    number + 1,
-                    one.name
-                ),
+                "text": match note {
+                    Some(note) => format!(
+                        "Here is image number {}, attachment {} named {}. Note from the user: {}",
+                        picture_of,
+                        number + 1,
+                        one.name,
+                        note
+                    ),
+                    None => format!(
+                        "Here is image number {}, attachment {} named {}:",
+                        picture_of,
+                        number + 1,
+                        one.name
+                    ),
+                },
             }));
             parts.push(json!({
                 "type": "image_url",
@@ -774,6 +785,24 @@ mod tests {
             data: data.to_string(),
             text: text.to_string(),
         }
+    }
+
+    // The words that come with an image (where in the original a crop was cut from) are kept with it and go to the model beside it.
+    #[test]
+    fn the_note_of_an_image_goes_to_the_model_with_the_image() {
+        let place = test_shelf();
+        let saved = save_at(
+            &place,
+            &[
+                incoming("crop.png", "image/png", "data:image/png;base64,AAA=", "Cropped from \"a.png\": x 1 to 5, y 2 to 6."),
+                incoming("plain.png", "image/png", "data:image/png;base64,AAA=", ""),
+            ],
+        );
+        let sent = content_with(&place, "look", &saved, true, false).to_string();
+        assert!(sent.contains("Note from the user: Cropped from"), "{sent}");
+        assert!(sent.contains("x 1 to 5, y 2 to 6"));
+        assert!(sent.contains("named plain.png:"), "an image with no note is introduced as before: {sent}");
+        let _ = fs::remove_dir_all(&place);
     }
 
     // The image type is known from the type of the file, and from the ending when the type

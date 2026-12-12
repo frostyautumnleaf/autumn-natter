@@ -34,6 +34,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/welcome.js"),
             include_str!("../frontend/link-panel.js"),
+            include_str!("../frontend/image-tools.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),

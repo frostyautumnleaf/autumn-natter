@@ -317,6 +317,11 @@ fn handle(engine: &Engine, mut request: Request) {
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
+        ("GET", "/image-tools.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/image-tools.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/link-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/link-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))

@@ -74,7 +74,7 @@ choices you make there are what the next new chat starts with.
 | :-- | :-- |
 | **Terminal commands** | Run one shell command per call in the working folder, with the output written back into the block. A stopped command keeps the output it had produced. |
 | **File management** | Change or create files. Every change in a call is matched against the file as it was before, and the batch is written together or not at all. |
-| **View images** | Look at an image in the working folder or on the web, and crop parts out of one to see a detail enlarged (the crops come back upright, in pixels of the original from its top-left corner). |
+| **View images** | Look at an image in the working folder or on the web, and crop parts out of one to see a detail enlarged (the crops come back upright, in pixels of the original from its top-left corner). An image open in a sidebar tab opens in a zoomable pop-up when clicked, and "Select area" crops it to attach to your message (with its coordinates as a note for the model) or to look at enlarged. |
 | **Ask questions** | Stop and ask you a question, with up to five answers to choose from. |
 | **Suggest next steps** | End an answer with up to three buttons, each one a next step. |
 | **Media management** | Probe, cut, join and caption video; layer text, tables, charts and shapes into infographics and animations; render MP4, WebM, MOV, GIF or PNG. Needs `ffmpeg` for some jobs. |
