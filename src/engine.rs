@@ -4584,11 +4584,6 @@ impl State {
                     } else {
                         String::new()
                     };
-                    if let Some(call_at) = call_of_this_turn(chat, place, cut, carried_from, self.cfg.chat_compact_carry_skip_results) {
-                        let content = if message.body.trim().is_empty() { Value::Null } else { said };
-                        held = Some((call_at, content, thought));
-                        continue;
-                    }
                     // A reply that ended with the marker goes back with it, so the model sees its own habit in the history.
                     let said = match said {
                         Value::String(text) if self.cfg.chat_end_marker && message.concluded && !text.trim().is_empty() => {
@@ -4596,6 +4591,11 @@ impl State {
                         }
                         other => other,
                     };
+                    if let Some(call_at) = call_of_this_turn(chat, place, cut, carried_from, self.cfg.chat_compact_carry_skip_results) {
+                        let content = if message.body.trim().is_empty() { Value::Null } else { said };
+                        held = Some((call_at, content, thought));
+                        continue;
+                    }
                     let mut entry = json!({
                         "role": "assistant",
                         "content": said,
@@ -10114,10 +10114,8 @@ pub const END_MARKER: &str = "<|conclude_response|>";
 // The part of the head of the system that tells the model about the marker.
 pub fn end_marker_prompt() -> String {
     format!(
-        "IMPORTANT FORMAT RULE: every final reply of yours (a reply that makes no tool call) must end with the exact text \
-{END_MARKER} on its own last line. Example of a final reply:\n\nThe file is saved.\n{END_MARKER}\n\nA reply that makes a \
-tool call does not carry it. Never write it while work is left: if you say you are about to do something, make the tool \
-call in the same message instead of stopping. A reply that ends without it and without a tool call is taken as cut off, \
+        "IMPORTANT FORMAT RULE: end every reply you write with the exact text {END_MARKER} on its own last line, once, when \
+the reply is complete. Example:\n\nThe file is saved.\n{END_MARKER}\n\nA reply that ends without it is taken as cut off, \
 and you will be asked to continue."
     )
 }
@@ -10126,8 +10124,8 @@ and you will be asked to continue."
 // never written into the chat, for the user never wrote it.
 pub fn end_marker_reminder() -> String {
     format!(
-        "Continue working. Your last message stopped without {END_MARKER} and without a tool call, so the program took it \
-as cut off. Carry on with the task now. When you have finished everything, end your final reply with {END_MARKER}."
+        "Continue working. Your last message ended without {END_MARKER}, so the program took it as cut off. Carry on with \
+the task now, and end every reply with {END_MARKER}."
     )
 }
 
@@ -21882,6 +21880,48 @@ mod tests {
         let off = texts(&state);
         assert_eq!(off[1], "All done.");
         assert!(!state.build_history_in(&chat_id).to_string().contains(END_MARKER));
+    }
+
+    #[test]
+    fn the_prompts_of_the_end_marker_do_not_speak_of_tools() {
+        for words in [end_marker_prompt(), end_marker_reminder()] {
+            let lower = words.to_lowercase();
+            assert!(words.contains(END_MARKER));
+            assert!(!lower.contains("tool") && !lower.contains("call"), "{words}");
+        }
+    }
+
+    #[test]
+    fn a_concluded_reply_before_a_call_keeps_its_marker_in_the_one_message() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let chat_id = state.open_id();
+        {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            chat.messages.push(Message { role: String::from("You"), body: String::from("do it"), ..Default::default() });
+            chat.messages.push(Message {
+                role: String::from("Assistant"),
+                body: String::from("Checking the file."),
+                concluded: true,
+                ..Default::default()
+            });
+            chat.messages.push(Message {
+                role: String::from("Tool"),
+                call_id: String::from("c1"),
+                tool_name: String::from("run_terminal"),
+                tool_args: String::from("{}"),
+                tool: String::from("ok"),
+                ..Default::default()
+            });
+        }
+        state.cfg.chat_end_marker = true;
+        let history = state.build_history_in(&chat_id);
+        let call = history.as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(call["content"], format!("Checking the file.\n\n{END_MARKER}"));
+        assert!(call["tool_calls"].is_array());
     }
 
     #[test]
