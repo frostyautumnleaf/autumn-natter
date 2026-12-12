@@ -1261,6 +1261,25 @@ fn real_carry_start(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, marke
     Some(start)
 }
 
+// The call that is the same turn as the words of the model at `place`: the next message that matters is a call of a tool that
+// goes as a call (not a call that was cut short, and not one that goes as text in the carried part), with only notes between.
+// Nothing when the turn is words alone, or something else comes first.
+fn call_of_this_turn(chat: &Chat, place: usize, cut: Option<usize>, carried_from: usize, skip_results_in_carried: bool) -> Option<usize> {
+    let next = (place + 1..chat.messages.len()).find(|&at| {
+        let one = &chat.messages[at];
+        !(one.role == "Note" || (one.role == "Chapter" && one.call_id.is_empty()))
+    })?;
+    let one = &chat.messages[next];
+    if one.role != "Tool" || one.cancelled || one.call_id.is_empty() {
+        return None;
+    }
+    let in_carried = cut.is_some_and(|at| next >= carried_from && next < at && next != 0);
+    if in_carried && skip_results_in_carried {
+        return None;
+    }
+    Some(next)
+}
+
 // Where the part of the conversation that goes through the summary at `cut` begins: the newest messages before the
 // summary that fit in `budget` real tokens, counted by characters (four to a token) and scaled by the density of the chat
 // (`carry_density`), a block of tokens for each picture, stopping at the first message of the chat and at an earlier summary.
@@ -4502,6 +4521,8 @@ impl State {
                 },
             }
         });
+        // The words of a turn that go together with the call that follows them: the place of the call, the words, the thinking.
+        let mut held: Option<(usize, Value, String)> = None;
         for (place, message) in chat.messages.iter().enumerate() {
             // The first message of the user always goes; the text a summary implies does not, except the carried part.
             if let Some(where_it_stands) = cut {
@@ -4551,6 +4572,20 @@ impl State {
                     } else {
                         json!(message.body)
                     };
+                    // A turn of the model that wrote some words and then called a tool is stored as two messages (its
+                    // words, and its call), and it is one turn: it goes to the model as one message with the words and the
+                    // call together. Sent as two, the template draws the words as a turn that ends, and the call as a new
+                    // turn after it, and the model learns from its own history to end its turn after the words.
+                    let thought = if keep_thinking && !message.reasoning.trim().is_empty() {
+                        message.reasoning.clone()
+                    } else {
+                        String::new()
+                    };
+                    if let Some(call_at) = call_of_this_turn(chat, place, cut, carried_from, self.cfg.chat_compact_carry_skip_results) {
+                        let content = if message.body.trim().is_empty() { Value::Null } else { said };
+                        held = Some((call_at, content, thought));
+                        continue;
+                    }
                     let mut entry = json!({
                         "role": "assistant",
                         "content": said,
@@ -4558,8 +4593,8 @@ impl State {
                     // The thinking of the answer rides beside its text, so the template may put
                     // it back where it was. An answer that thought nothing sends nothing, for
                     // the empty block of a turn is not worth the space.
-                    if keep_thinking && !message.reasoning.trim().is_empty() {
-                        entry["reasoning_content"] = json!(message.reasoning);
+                    if !thought.is_empty() {
+                        entry["reasoning_content"] = json!(thought);
                     }
                     out.push(entry);
                 }
@@ -4621,9 +4656,20 @@ impl State {
                         }]
                     });
                     // The thinking of a turn that requested a command is with the command, so
-                    // it goes back the same way.
-                    if keep_thinking && !message.reasoning.trim().is_empty() {
-                        call["reasoning_content"] = json!(message.reasoning);
+                    // it goes back the same way. The words that came before the call are the same turn: they stand in this
+                    // message as its content, and the thinking of the turn is the one written with the words.
+                    let own = if keep_thinking && !message.reasoning.trim().is_empty() { message.reasoning.clone() } else { String::new() };
+                    let mut reasoning = own;
+                    if held.as_ref().is_some_and(|(at, _, _)| *at == place) {
+                        if let Some((_, content, said_thought)) = held.take() {
+                            call["content"] = content;
+                            if !said_thought.is_empty() {
+                                reasoning = said_thought;
+                            }
+                        }
+                    }
+                    if !reasoning.is_empty() {
+                        call["reasoning_content"] = json!(reasoning);
                     }
                     out.push(call);
                     // The text of the result, and after it the image a tool opened, when
@@ -18259,18 +18305,20 @@ mod tests {
             // The line of the day and the clock time that goes before the first message of the
             // chat is not one of the messages this test counts.
             let list = undated(&state.build_history());
-            assert_eq!(list.len(), 4);
+            // The words of the turn and its call are one message of the model, and the result is the one after it.
+            assert_eq!(list.len(), 3);
             // The text of the user carry no thoughts of their own.
             assert!(list[0].get("reasoning_content").is_none());
+            assert_eq!(list[1]["content"], "four");
+            assert!(list[1]["tool_calls"].is_array());
+            // The thinking written with the words is the thinking of the turn; the one of the call stands in where there are
+            // no words of its own to carry one.
             assert_eq!(
                 list[1]["reasoning_content"].as_str().unwrap(),
                 "two and two make four"
             );
-            assert_eq!(
-                list[2]["reasoning_content"].as_str().unwrap(),
-                "let me look first"
-            );
-            assert!(list[3].get("reasoning_content").is_none());
+            assert_eq!(list[2]["role"], "tool");
+            assert!(list[2].get("reasoning_content").is_none());
         }
         // A chat that drops the thinking sends the answers bare.
         engine.set_preserve(false);
@@ -21675,6 +21723,61 @@ mod tests {
         // The crop tool is proposed beside the tool that views images, behind the same switch.
         assert_eq!(group_of(cropimage::NAME), Some("picture"));
         assert_eq!(group_of(viewimage::NAME), Some("picture"));
+    }
+
+    // A turn of the model that wrote words and then called a tool goes to the model as ONE assistant message with the words and the
+    // call, not as a message of words that ends and a call in a new turn after it. A model that is shown its own turns in the
+    // second shape learns to stop after the words.
+    #[test]
+    fn the_words_and_the_call_of_one_turn_are_one_message() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let chat_id = state.open_id();
+        let call = |id: &str, name: &str| Message {
+            role: String::from("Tool"),
+            call_id: id.to_string(),
+            tool_name: name.to_string(),
+            tool_args: String::from("{}"),
+            tool: format!("result of {id}"),
+            ..Default::default()
+        };
+        {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            let say = |role: &str, body: &str| Message { role: role.to_string(), body: body.to_string(), ..Default::default() };
+            chat.messages.push(say("You", "do it"));
+            // Words, a note of the program, then two calls of the same turn: the first joins the words.
+            chat.messages.push(say("Assistant", "Now I will look:"));
+            chat.messages.push(say("Note", "a note only for the window"));
+            chat.messages.push(call("c1", "run_terminal"));
+            chat.messages.push(call("c2", "run_terminal"));
+            // Words alone stay words, and a user message between words and a call keeps them apart.
+            chat.messages.push(say("Assistant", "That is all."));
+            chat.messages.push(say("You", "more"));
+            chat.messages.push(say("Assistant", "Again:"));
+            // A call that was cut short is no call and stays beside the words as it was.
+            let mut cut = call("c3", "run_terminal");
+            cut.cancelled = true;
+            chat.messages.push(cut);
+        }
+        let list: Vec<Value> = undated(&state.build_history_in(&chat_id));
+        let shape: Vec<String> = list
+            .iter()
+            .map(|m| format!("{}{}", m["role"].as_str().unwrap(), if m.get("tool_calls").is_some() { "+calls" } else { "" }))
+            .collect();
+        assert_eq!(
+            shape,
+            vec!["user", "assistant+calls", "tool", "assistant+calls", "tool", "assistant", "user", "assistant", "assistant"],
+            "{list:?}"
+        );
+        assert_eq!(list[1]["content"], "Now I will look:");
+        assert_eq!(list[1]["tool_calls"][0]["id"], "c1");
+        assert!(list[3]["content"].is_null(), "the second call of the turn has no words of its own");
+        assert_eq!(list[3]["tool_calls"][0]["id"], "c2");
+        assert_eq!(list[5]["content"], "That is all.");
+        assert_eq!(list[7]["content"], "Again:");
     }
 
     #[test]
