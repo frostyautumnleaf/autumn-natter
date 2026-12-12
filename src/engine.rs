@@ -10096,6 +10096,55 @@ fn ends_on_summary_mark(history: &Value) -> bool {
 // the summarisation just made.
 const EMPTY_TURN_ROOF: usize = 2;
 
+// The word that rides on one ask when the model ended its turn on a line that announces work and called nothing ("Now
+// I'm adding the bar:" and then the end of the turn). The model meant to call a tool: its thinking plans the call, and
+// asked again it makes it at once. A turn that ends there is what the server reports as a plain stop, so nothing else
+// tells the program that the turn is unfinished. The word is never written into the chat, for the user never wrote it.
+pub const ANNOUNCED_WORDS: &str = "Your last message announced an action, but you made no tool call, so nothing ran. Make the call now. If the work is already complete, say so in one short line instead.";
+
+// How many asks in a row may go out on that word. A model that answers it with words again is not asked a third time.
+const ANNOUNCE_ROOF: usize = 2;
+
+// Whether the words of a turn end on an announcement of work that was not done: the last paragraph is short, is not a
+// question, and ends on a colon, or its last sentence begins the way an intention does ("Now", "Next", "Let me",
+// "I'll"...). Read on the saved chats of one user, every turn that ended like this was followed by the user's own
+// "Continue" or an automatic message, and no turn of any other shape was.
+pub fn announced_without_call(words: &str) -> bool {
+    let Some(last) = words.trim().rsplit("\n\n").map(str::trim).find(|p| !p.is_empty()) else {
+        return false;
+    };
+    if last.chars().count() > 300 || last.contains('?') || last.contains('\u{FF1F}') {
+        return false;
+    }
+    const ASKING: [&str; 9] = ["which", "what", "how", "do you", "would you", "should", "could you", "can you", "are you"];
+    let lowered = last.to_lowercase();
+    if ASKING.iter().any(|a| lowered.starts_with(a)) {
+        return false;
+    }
+    if last.ends_with(':') || last.ends_with('\u{FF1A}') {
+        return true;
+    }
+    // The last sentence: after the last ". ", "! " or ": " of the paragraph.
+    let mut start = 0;
+    let chars: Vec<(usize, char)> = last.char_indices().collect();
+    for w in chars.windows(2) {
+        if matches!(w[0].1, '.' | '!' | ':') && w[1].1.is_whitespace() {
+            start = w[1].0;
+        }
+    }
+    let sentence = last[start..].trim().to_lowercase();
+    if sentence.contains("know") {
+        return false;
+    }
+    const BEGINS: [&str; 15] = [
+        "now", "next", "then", "first", "finally", "let me", "let's", "i'll", "i will", "i'm going to", "i am going to",
+        "going to", "time to", "i need to", "i'm now",
+    ];
+    BEGINS.iter().any(|b| {
+        sentence.strip_prefix(b).is_some_and(|rest| rest.chars().next().is_none_or(|c| !c.is_alphanumeric()))
+    })
+}
+
 // The word the user is given when the model gave no answer twice over and the program can do no
 // more about it. What the user has to do is informed in the same text every time: send the
 // message again, or request less at a time. One row of them is in the chat as well, for the
@@ -13124,6 +13173,8 @@ fn run_turn(
     // ask of the same type can give nothing back either. The count is kept so that the user is
     // informed instead of watched.
     let mut empty_asks = 0usize;
+    // How many asks in a row went out on `ANNOUNCED_WORDS`, after a turn that announced work and called nothing.
+    let mut announce_asks = 0usize;
 
     let base_url = server_url(server);
     // The slot of this chat. The conversation it is on was worked through in that slot, so
@@ -13198,8 +13249,8 @@ fn run_turn(
         // conversation ends on, and an answer that was stopped at the limit and went on after
         // the space was freed is asked with the word that names the report of the call it was
         // stopped at. Both mean a call the server would else owe an answer to.
-        let mut carried_prompt: String = match &carried {
-            Some(word) => word.clone(),
+        let mut carried_prompt: String = match carried.take() {
+            Some(word) => word,
             None if going_on => {
                 let sub = state
                     .lock()
@@ -14283,6 +14334,27 @@ fn run_turn(
         // holds.
         let finished = answer.stopped || answer.error.is_some();
         let nothing_left = step_runs.is_empty();
+        if asked_for_tool {
+            announce_asks = 0;
+        }
+        // A turn that said what it was about to do and ended without doing it is asked on, once or twice, with the
+        // word that names what happened. See `ANNOUNCED_WORDS`.
+        if use_tools
+            && nothing_left
+            && !finished
+            && !no_room_left
+            && answer.finish == "stop"
+            && announce_asks < ANNOUNCE_ROOF
+            && !cancel.load(Ordering::Relaxed)
+            && announced_without_call(&answer_text)
+        {
+            announce_asks += 1;
+            carried = Some(String::from(ANNOUNCED_WORDS));
+            // The step is given back: the model is still in the same piece of work.
+            steps = steps.saturating_sub(1);
+            guard.set_status("The model announced an action and made no call. It is asked to make it");
+            continue;
+        }
         if finished || !use_tools || nothing_left || no_room_left {
             guard.finish_answer(chat);
             // An answer the user stopped never finished of its own, so it carries the marker of
@@ -21728,6 +21800,32 @@ mod tests {
     // A turn of the model that wrote words and then called a tool goes to the model as ONE assistant message with the words and the
     // call, not as a message of words that ends and a call in a new turn after it. A model that is shown its own turns in the
     // second shape learns to stop after the words.
+    #[test]
+    fn a_turn_that_ends_on_an_announcement_is_found() {
+        // Taken from turns that ended in saved chats, every one followed by the user's "Continue".
+        for said in [
+            "Now I'm adding a progress bar track and a small source metadata panel:",
+            "The mouse needs a lofted profile rather than stacked slabs. Let me rework both it and its shell texture:",
+            "Let me inspect the JSON structure directly.",
+            "The Last Virus plays end-to-end. Checking the visuals:",
+            "Everything above works.\n\nNext, I'll wire the panel to the state.",
+        ] {
+            assert!(announced_without_call(said), "{said}");
+        }
+        // Answers, questions and summaries are not announcements.
+        for said in [
+            "",
+            "DONE.",
+            "All systems go! I'm up and running. How can I help you today?",
+            "The file is written to `work/project/HANDOFF-STATE.md`.",
+            "Done. Let me know if you want anything changed.",
+            "Which of the two layouts do you want:",
+            "Nothing else is needed: the build passed.",
+        ] {
+            assert!(!announced_without_call(said), "{said}");
+        }
+    }
+
     #[test]
     fn the_words_and_the_call_of_one_turn_are_one_message() {
         let _guard = config::test_turn();
