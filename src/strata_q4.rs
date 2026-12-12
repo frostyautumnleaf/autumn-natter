@@ -61,6 +61,8 @@ pub struct Run {
     pub pictures: bool,
     /// The picture reader runs on the processor (`--vision cpu`); otherwise on the card.
     pub reader_cpu: bool,
+    /// The chat template the user wrote, which the server uses in place of the model's own.
+    pub chat_template: Option<String>,
 }
 
 impl Run {
@@ -128,6 +130,7 @@ pub fn run_of(ask: &StrataAsk) -> Run {
                 }
             }
             "--parallel" => run.parallel = value.parse().unwrap_or(1).max(1),
+            "--chat-template" => run.chat_template = Some(value),
             "--kv" => run.put("--kv", Some(value)),
             "--gpu" => run.gpus = value.split(',').filter_map(|n| n.trim().parse().ok()).collect(),
             "--vision" => {
@@ -233,6 +236,10 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
         cfg["qwen4_mtp"] = json!(word(runtime));
         cfg["qwen4_mtp_mode"] = json!("on");
         cfg["qwen4_mtp_spec"] = json!(ahead);
+    }
+    // The server reads this key (serve/server.py custom_chat_template) and uses the text in place of the model's own template.
+    if let Some(text) = run.chat_template.as_deref().filter(|text| !text.trim().is_empty()) {
+        cfg["chat_template"] = json!(text);
     }
     if let Some((reader, projector)) = &files.vision {
         let threads = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).max(1));
@@ -527,6 +534,22 @@ mod tests {
         assert_eq!(processor["max_tokens"], json!(4096), "the same cap on the processor");
         let asked = section(ModelSettings { vision: true, extra_args: "--vision cpu".into(), ..ModelSettings::default() });
         assert_eq!(asked["gpu"], json!(false));
+    }
+
+    // The chat template of the settings goes to the server by the run file, which takes it in place of the model's own.
+    #[test]
+    fn the_run_file_carries_the_chat_template_the_user_wrote() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let file = |template: &str| {
+            let settings = ModelSettings { chat_template: template.into(), ..ModelSettings::default() };
+            let run = run_of(&ask(&settings, model));
+            let files = Files { model, pack: "/w/pack".into(), profile: "/w/p.bin".into(), mtp: None, vision: None };
+            config(&run, &files, 5, vec![], Path::new("/w/e.log"))
+        };
+        let template = "{%- for m in messages %}{{ m.content }}{%- endfor %}";
+        assert_eq!(file(template)["chat_template"], json!(template));
+        assert!(file("")["chat_template"].is_null(), "no template: the model's own");
+        assert!(!file(template)["args"].as_array().unwrap().iter().any(|a| a == "--chat-template"), "it is not an engine option");
     }
 
     #[test]

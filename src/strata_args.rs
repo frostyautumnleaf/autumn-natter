@@ -254,8 +254,12 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
     if settings.load_index != first.load_index {
         missing.push("model load mode");
     }
-    if !settings.chat_template.trim().is_empty() {
-        missing.push("custom chat template");
+    // Strata takes the template text as llama.cpp does (`--chat-template`); a template that is not Jinja or cannot
+    // render a chat stops the start with the reason, where it was left out in silence before.
+    let template = settings.chat_template.trim();
+    if !template.is_empty() {
+        made.options.push("--chat-template".into());
+        made.options.push(template.to_string());
     }
     if !settings.reasoning_message.trim().is_empty() {
         missing.push("reasoning budget message");
@@ -309,6 +313,18 @@ mod tests {
     // True when the two words stand next to each other.
     fn holds(args: &[String], one: &str, two: &str) -> bool {
         args.windows(2).any(|pair| pair[0] == one && pair[1] == two)
+    }
+
+    // Strata takes the template text as llama.cpp does: a custom template is passed, not left out.
+    #[test]
+    fn a_custom_chat_template_is_passed_to_strata() {
+        let template = "{%- for m in messages %}{{ m.content }}{%- endfor %}";
+        let settings = ModelSettings { chat_template: format!("  {template}\n"), ..ModelSettings::default() };
+        let made = translate(&settings, "qwen4exp", &[], true);
+        assert!(holds(&made.options, "--chat-template", template));
+        assert!(made.notes.iter().all(|note| !note.contains("custom chat template")));
+        let made = translate(&ModelSettings::default(), "qwen4exp", &[], true);
+        assert!(!made.options.iter().any(|option| option == "--chat-template"));
     }
 
     #[test]
@@ -395,7 +411,7 @@ mod tests {
         assert_eq!(made.request["reasoning_budget_tokens"], json!(1));
         assert_eq!(made.extra, ["--set", "prefill=8192"]);
         let note = made.notes.join(" ");
-        assert!(note.contains("micro batch size") && note.contains("custom chat template"), "{note}");
+        assert!(note.contains("micro batch size") && !note.contains("custom chat template"), "{note}");
     }
 
     // Pictures on are read on the card, and on the processor only when the user kept the reader
