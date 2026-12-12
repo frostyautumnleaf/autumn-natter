@@ -21780,6 +21780,66 @@ mod tests {
         assert_eq!(list[7]["content"], "Again:");
     }
 
+    // A call with no words before it, and a call in the part carried through a summary, keep the shapes they had: a call alone is
+    // one message with no words, and in the carried part a call goes as text (results left out) or merges with its words (kept).
+    #[test]
+    fn a_call_alone_and_a_carried_call_keep_their_shapes() {
+        let _guard = config::test_turn();
+        setup();
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        let engine = Engine::start(cfg);
+        let mut state = engine.state.lock().unwrap();
+        state.ctx_total = 20_000;
+        state.start_chat();
+        let chat_id = state.open_id();
+        let say = |role: &str, body: &str| Message { role: role.to_string(), body: body.to_string(), ..Default::default() };
+        let call = |id: &str| Message {
+            role: String::from("Tool"),
+            call_id: id.to_string(),
+            tool_name: String::from("run_terminal"),
+            tool_args: String::from("{\"command\":\"ls\"}"),
+            tool: String::from("one file"),
+            ..Default::default()
+        };
+        let shape = |state: &State| -> Vec<String> {
+            undated(&state.build_history_in(&chat_id))
+                .iter()
+                .map(|m| format!("{}{}", m["role"].as_str().unwrap(), if m.get("tool_calls").is_some() { "+calls" } else { "" }))
+                .collect()
+        };
+        {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            chat.messages.push(say("You", "look"));
+            chat.messages.push(call("c0"));
+        }
+        assert_eq!(shape(&state), vec!["user", "assistant+calls", "tool"], "a call alone is one message");
+        assert!(undated(&state.build_history_in(&chat_id))[1]["content"].is_null());
+        // Words and a call, then more words, then a summary that carries all of it.
+        let first = {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            chat.messages.clear();
+            chat.messages.push(say("You", "look"));
+            let words = say("Assistant", "Now I will look:");
+            let id = words.id.clone();
+            chat.messages.push(words);
+            chat.messages.push(call("c1"));
+            chat.messages.push(say("Assistant", "done"));
+            chat.messages.push(Message { role: String::from("Summary"), body: String::from("Summary."), ..Default::default() });
+            id
+        };
+        let marker = |state: &mut State, from: &str| {
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            chat.messages.iter_mut().find(|m| m.role == "Summary").unwrap().carry_from = from.to_string();
+        };
+        marker(&mut state, &first);
+        // Results left out: the call goes as text, so nothing is merged and no call stands without its answer.
+        assert_eq!(shape(&state), vec!["user", "assistant", "assistant", "assistant", "user"]);
+        // Results kept: the words and the call are one message in the carried part too.
+        state.cfg.chat_compact_carry_skip_results = false;
+        assert_eq!(shape(&state), vec!["user", "assistant+calls", "tool", "assistant", "user"]);
+    }
+
     #[test]
     fn a_handoff_cannot_replace_only_the_first_prompt() {
         let _guard = config::test_turn();
