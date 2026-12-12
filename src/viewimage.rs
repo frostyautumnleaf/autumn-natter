@@ -151,6 +151,17 @@ fn names_of(call: &Value, keys: &[&str]) -> Vec<String> {
     found
 }
 
+// Every image the call named, one to a line, for the block the user is shown: the files and then the addresses, in the order the
+// call gave them. While the call is still being written only the first name has come, and that one is given. Nothing when none has.
+pub fn all_words(raw: &str) -> String {
+    let (paths, urls) = parts_of(raw);
+    let all: Vec<String> = paths.into_iter().chain(urls).collect();
+    if all.is_empty() {
+        return partial_words(raw);
+    }
+    all.join("\n")
+}
+
 // One name more, when it has text in it and has not been held already.
 fn hold_name(found: &mut Vec<String>, text: &str) {
     let one = text.trim();
@@ -364,6 +375,72 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
         report: tools::Report { ok: true, output },
         pictures,
     }
+}
+
+// The bytes of one image the call named, by its file or its address, under the same rules as the tool that shows images: the
+// working directory of the chat while the sandbox is on, the size ceiling, the records of the attachments kept out.
+pub(crate) fn source_of(workdir: &Path, what: &str, address: bool, in_room: bool) -> Result<(String, Vec<u8>), String> {
+    if address { from_address(what) } else { from_room(workdir, what, in_room) }
+}
+
+// The pixels of an image, top row first, as the model is shown it: left to right and top to bottom from the top-left corner,
+// which is the order every coordinate a model reads off a picture is in. The type is read from the first bytes. A WebP is
+// decoded here, an animated GIF gives its first frame, and the turn a camera wrote into the file (EXIF) is not applied, for the
+// model is shown the pixels as they stand and reads its coordinates off those. The size is checked before anything is decoded.
+pub(crate) fn decode_rgba(bytes: &[u8], name: &str) -> Result<(image::RgbaImage, &'static str), String> {
+    let Some(kind) = kind_of(bytes) else {
+        return Err(format!(
+            "'{}' is not an image this program can read. It reads PNG, JPEG, GIF, BMP and WebP. The type is read from the first bytes of the file, not from the end of its name.",
+            short(name)
+        ));
+    };
+    if let Some((wide, high)) = pixels(kind, bytes) {
+        if wide.saturating_mul(high) > MOST_PIXELS {
+            return Err(format!(
+                "'{}' is {} by {} pixels, which is more than this program works on ({} pixels at the most).",
+                short(name),
+                util::count(wide),
+                util::count(high),
+                util::count(MOST_PIXELS)
+            ));
+        }
+    }
+    if kind.mime == WEBP.mime {
+        let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
+            .map_err(|one| format!("'{}' could not be read as a WebP ({one})", short(name)))?;
+        let (wide, high) = decoder.dimensions();
+        if u64::from(wide) * u64::from(high) > MOST_PIXELS {
+            return Err(format!("'{}' is larger than this program works on", short(name)));
+        }
+        let room = decoder
+            .output_buffer_size()
+            .ok_or_else(|| String::from("the image is too large for this program to hold in memory"))?;
+        let mut raw = vec![0u8; room];
+        decoder
+            .read_image(&mut raw)
+            .map_err(|one| format!("the pixels of '{}' could not be decoded ({one})", short(name)))?;
+        let rgba = if decoder.has_alpha() {
+            image::RgbaImage::from_raw(wide, high, raw)
+        } else {
+            let mut full = Vec::with_capacity(raw.len() / 3 * 4);
+            for pixel in raw.chunks_exact(3) {
+                full.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
+            }
+            image::RgbaImage::from_raw(wide, high, full)
+        };
+        return rgba
+            .map(|made| (made, kind.name))
+            .ok_or_else(|| format!("the pixels of '{}' did not fit its size", short(name)));
+    }
+    let format = match kind.mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        "image/gif" => image::ImageFormat::Gif,
+        _ => image::ImageFormat::Bmp,
+    };
+    image::load_from_memory_with_format(bytes, format)
+        .map(|made| (made.to_rgba8(), kind.name))
+        .map_err(|one| format!("'{}' could not be decoded ({one})", short(name)))
 }
 
 // An image of the chat. The work-directory rule of the file tools applies to this path: while the

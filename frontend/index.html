@@ -6240,7 +6240,7 @@ var TOOL_LINES = [
   ['files', 'File management',
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
-   'The model may look at an image of the chat. The image is read by the program and passed to the model; it is never shown in a window over the chat.'],
+   'The model may look at an image of the chat, and cut parts out of an image to see a detail enlarged. The image is read by the program and passed to the model; it is never shown in a window over the chat.'],
   ['ask', 'Ask questions',
    'The model may stop and ask you a question, with up to five answers to choose from, when it cannot continue without a word from you. An ordinary question is given up after the short wait in the Chatting settings; one the model marked as weighty waits until you answer.'],
   ['suggest', 'Suggest next steps',
@@ -7866,13 +7866,19 @@ var TOOL_SHAPES = {
   // under that name is drawn the same way.
   view_images: {
     mark: 'M2.2 3h11.6v10H2.2zM4.4 10.6l2.2-2.8 1.8 2.2 1.6-2 1.6 2.6M11.2 5.2a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8',
-    head: 'Looking at images: ', word: 'image', end: 'result',
+    head: 'Looking at images: ', word: 'images', end: 'result', lines: true,
     empty: 'nothing to look at', begun: 'the images to look at'
   },
   view_image: {
     mark: 'M2.2 3h11.6v10H2.2zM4.4 10.6l2.2-2.8 1.8 2.2 1.6-2 1.6 2.6M11.2 5.2a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8',
-    head: 'Looking at images: ', word: 'image', end: 'result',
+    head: 'Looking at images: ', word: 'images', end: 'result', lines: true,
     empty: 'nothing to look at', begun: 'the images to look at'
+  },
+  // Parts cut out of one image and shown to the model enlarged. The block names the image and lists each rectangle that was cut.
+  crop_images: {
+    mark: 'M4.5 1.8v9.7a1 1 0 0 0 1 1h8.7M1.8 4.5h9.7a1 1 0 0 1 1 1v8.7',
+    head: 'Cropping an image: ', done: 'Cropped an image: ', word: 'image and crops', end: 'result', lines: true, crops: true,
+    empty: 'nothing to crop', begun: 'the image to crop'
   },
   // A file held out to the user. The block of the run reports which file was
   // proposed; the block of the offer itself, with the button, is under the
@@ -8133,6 +8139,18 @@ function toolShape(name) {
 // The text of the header of a block: the text of the tool, and after it the
 // one item its call named. A call that named nothing yet reports what is still
 // coming, and a call that is over reports that nothing was named.
+// The header of a block that names several items, one to a line of its body: every image a call looked at, or the image a call cut
+// and how many parts of it. A header that named the first alone read as if the call had looked at one.
+function listedHead(shape, body) {
+  var lines = String(body || '').split('\n').map(function (one) { return one.trim(); })
+    .filter(function (one) { return one; });
+  if (!lines.length) { return ''; }
+  if (shape.crops) {
+    return lines.length > 1 ? lines[0] + ' (' + (lines.length - 1) + (lines.length > 2 ? ' crops)' : ' crop)') : lines[0];
+  }
+  return lines.join(', ');
+}
+
 function headWords(shape, named, over) {
   var words = named && named.trim() ? named : (over ? shape.empty : shape.begun);
   // A call that is over reports what it did in the past, and one that is still
@@ -8239,7 +8257,7 @@ function shownRow(given) {
 // so the first line of what arrived is the file they named.
 function headName(one, shape) {
   if (shape && shape.named) { return shape.named; }
-  if (one.target && one.target.trim()) { return one.target; }
+  if (one.target && one.target.trim()) { return shape && shape.lines ? listedHead(shape, one.target) : one.target; }
   return shape && shape.file ? '' : firstLine(one.command);
 }
 
@@ -8425,7 +8443,9 @@ function toolBox(m) {
         ? suggestHead(shape, m, !running && !m.failed && !cut)
         : shape.steps
           ? stepsHead(shape, m, !running && !m.failed && !cut)
-          : headWords(shape, shape.named || firstLine(m.body), !running && !m.failed && !cut);
+          : shape.lines
+            ? headWords(shape, listedHead(shape, m.body), !running && !m.failed && !cut)
+            : headWords(shape, shape.named || firstLine(m.body), !running && !m.failed && !cut);
   head.appendChild(cmd);
   // A change of a file reports how many lines it wrote and how many it removed.
   var hunks = hunkCount(m);

@@ -27,6 +27,7 @@ pub mod attach;
 pub mod command_words;
 pub mod config;
 pub mod contexts;
+pub mod cropimage;
 pub mod corporate;
 pub mod db;
 pub mod destructive;

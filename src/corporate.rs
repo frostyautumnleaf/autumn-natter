@@ -12,6 +12,7 @@ use crate::mcp;
 use crate::media;
 use crate::askuser;
 use crate::display;
+use crate::cropimage;
 use crate::download;
 use crate::editfile;
 use crate::goal;
@@ -145,6 +146,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
         crate::chat_title::NAME => ["Naming the chat", "Named the chat", "Naming the chat", "Named the chat"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
+        cropimage::NAME => ["Cropping an image", "Cropped image", "Cropping images", "Cropped images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
         goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
         goal::UPDATE_NAME => ["Changing a goal criterion", "Changed a goal criterion", "Changing goal criteria", "Changed goal criteria"],
@@ -375,7 +377,7 @@ fn short_of(name: &str, args: &Value) -> String {
         tools::TOOL_NAME => one_line(text("command")),
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
-        viewimage::NAME | viewimage::ONE_NAME | display::NAME => text("path"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | display::NAME => text("path"),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
         tasks::CREATE_NAME => after_colon(one_line(text("name"))),
         crate::subchat::CREATE_NAME => after_colon(one_line(text("task_details"))),
@@ -468,7 +470,7 @@ pub fn streaming_block(
         tools::TOOL_NAME => command,
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
         | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
-        | viewimage::ONE_NAME | askuser::NAME => target,
+        | viewimage::ONE_NAME | cropimage::NAME | askuser::NAME => target,
         _ => "",
     }
     .trim();
@@ -516,6 +518,7 @@ pub fn streaming_block(
                 | editfile::CREATE_NAME
                 | viewimage::NAME
                 | viewimage::ONE_NAME
+                | cropimage::NAME
                 | display::NAME
                 | download::NAME
         ) {
@@ -553,6 +556,7 @@ fn file_of(name: &str, args: &Value) -> String {
         | editfile::CREATE_NAME
         | viewimage::NAME
         | viewimage::ONE_NAME
+        | cropimage::NAME
         | display::NAME
         | download::NAME => {
             let mut held: Vec<String> = Vec::new();
@@ -581,6 +585,9 @@ fn file_of(name: &str, args: &Value) -> String {
 }
 
 fn image_count(name: &str, args: &Value) -> usize {
+    if cropimage::is_crop(name) {
+        return cropimage::count_of(&args.to_string()).max(1);
+    }
     if !viewimage::is_look(name) {
         return 0;
     }
@@ -627,6 +634,11 @@ pub fn settle(block: &mut WorkBlock) {
     }
     block.done = true;
     if block.reading && cat_files(&block.command).is_some() {
+        return;
+    }
+    if cropimage::is_crop(&block.tool) {
+        let word = if block.image_count > 1 { "Cropped images" } else { "Cropped image" };
+        block.head = block.head.replacen(doing_word(&block.tool), word, 1);
         return;
     }
     if viewimage::is_look(&block.tool) {
@@ -776,6 +788,12 @@ fn action_summary(action: &ActionCounts) -> String {
         }
     } else if mcp::is_tool(&action.tool) {
         own_words(&action.tool, &Value::Null).map_or_else(String::new, |(_, done)| done)
+    } else if cropimage::is_crop(&action.tool) {
+        if action.images.max(action.succeeded) > 1 {
+            String::from("Cropped images")
+        } else {
+            String::from("Cropped image")
+        }
     } else if viewimage::is_look(&action.tool) {
         if action.images.max(action.succeeded) > 1 {
             String::from("Viewed images")

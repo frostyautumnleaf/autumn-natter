@@ -19,6 +19,7 @@ use crate::attach;
 use crate::store::Attachment;
 use crate::config::{self, Config, ModelSettings};
 use crate::contexts;
+use crate::cropimage;
 use crate::evaluation;
 use crate::display;
 use crate::download;
@@ -552,10 +553,17 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             summarise::reason(raw),
             String::from("the conversation of this chat"),
         ),
+        // Every image the call named is listed, not the first alone.
         viewimage::NAME | viewimage::ONE_NAME => (
             tools::live_arguments(raw),
             String::new(),
-            named(viewimage::partial_words(raw), "an image"),
+            named(viewimage::all_words(raw), "an image"),
+        ),
+        // A crop is named by its image and its rectangles.
+        cropimage::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(cropimage::all_words(raw), "an image"),
         ),
         // A tool of subchats is named by the task, the question, the answer or the result it
         // carries.
@@ -3541,6 +3549,8 @@ impl State {
                 if viewimage::is_look(&call.name) {
                     let (paths, urls) = viewimage::parts_of(&call.arguments);
                     place.image_count = paths.len() + urls.len();
+                } else if cropimage::is_crop(&call.name) {
+                    place.image_count = cropimage::count_of(&call.arguments).max(1);
                 }
             }
             // The call is under the heading the model opened last, when it opened one, and on
@@ -14497,7 +14507,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         }
         tools::TOOL_NAME => Some("commands"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
-        viewimage::NAME | viewimage::ONE_NAME => Some("picture"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME => Some("picture"),
         download::NAME => Some("hand_out"),
         askuser::NAME => Some("ask"),
         suggest::NAME => Some("suggest"),
@@ -14775,6 +14785,7 @@ fn offered(
         }
         if switches.picture {
             list.push(viewimage::definition(sandbox));
+            list.push(cropimage::definition(sandbox));
         }
         if switches.hand_out {
             list.push(download::definition());
@@ -15116,6 +15127,7 @@ fn run_program_tool(
         editfile::CREATE_NAME => "Creating a file",
         search::NAME => "Searching the web",
         viewimage::NAME | viewimage::ONE_NAME => "Looking at images",
+        cropimage::NAME => "Cropping an image",
         download::NAME => "Offering a file",
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
@@ -15471,7 +15483,7 @@ fn run_program_tool(
     // sandbox boundary of the chat is above the names of the files, as it does over the tools
     // that work on files: with the sandbox off, an image may remain anywhere the computer has
     // it.
-    if viewimage::is_look(&call.name) {
+    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) {
         let (vision, jailed) = {
             let Ok(guard) = state.lock() else { return };
             (
@@ -15479,7 +15491,11 @@ fn run_program_tool(
                 guard.chat_of(chat).map(|one| one.meta.sandbox_enabled).unwrap_or(false),
             )
         };
-        let made = viewimage::open(workdir, &call.arguments, vision, jailed);
+        let made = if cropimage::is_crop(&call.name) {
+            cropimage::open(workdir, &call.arguments, vision, jailed)
+        } else {
+            viewimage::open(workdir, &call.arguments, vision, jailed)
+        };
         let records = if made.pictures.is_empty() {
             Vec::new()
         } else {
@@ -21640,6 +21656,25 @@ mod tests {
         // The carrying switched off carries nothing, whatever the marker says.
         state.cfg.chat_compact_carry = false;
         assert!(!words(&state).contains("answer three"));
+    }
+
+    // The block of a call that looked at several images names every one of them, and the block of a crop names the image and each
+    // rectangle; neither names the first alone.
+    #[test]
+    fn the_block_of_an_image_call_lists_every_image() {
+        let many = r#"{"paths":["tmp/ref_top.png","tmp/ref_face.png"],"urls":["https://example.org/x.png"]}"#;
+        let (_, _, target) = words_of(viewimage::NAME, many);
+        assert_eq!(target, "tmp/ref_top.png\ntmp/ref_face.png\nhttps://example.org/x.png");
+        let one = r#"{"path":"a.png"}"#;
+        assert_eq!(words_of(viewimage::NAME, one).2, "a.png");
+        let crop = r#"{"path":"image.png","crops":[{"x0":230,"y0":20,"x1":480,"y1":210,"name":"top"},{"left":390,"top":260,"width":140,"height":140}]}"#;
+        let (_, _, target) = words_of(cropimage::NAME, crop);
+        assert_eq!(target, "image.png\ncrop 1 top: x 230..480, y 20..210\ncrop 2: x 390..+140, y 260..+140");
+        assert_eq!(cropimage::count_of(crop), 2);
+        assert_eq!(call_shown(&ToolCall { id: String::from("1"), name: String::from(viewimage::NAME), arguments: many.to_string() }).lines().count(), 3);
+        // The crop tool is proposed beside the tool that views images, behind the same switch.
+        assert_eq!(group_of(cropimage::NAME), Some("picture"));
+        assert_eq!(group_of(viewimage::NAME), Some("picture"));
     }
 
     #[test]
