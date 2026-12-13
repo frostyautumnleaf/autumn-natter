@@ -4269,7 +4269,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 
         <div class="sec">Speculative decoding</div>
         <div class="fld"><span class="lbl">Speculation type</span>
-          <span class="sub">The model may guess a few tokens ahead and then verify them. "ngram-mod + MTP" runs both at once: the drafts come from the context by n-gram and from the MTP header of the model.</span>
+          <span class="sub">The model may guess a few tokens ahead and then verify them. "ngram-mod + MTP" and "ngram-mod + DFlash" run two ways at once: the drafts come from the context by n-gram and from the MTP header of the model or the DFlash draft model.</span>
           <div class="ctl"><select id="mSpec"></select></div></div>
         <div class="fld wide"><span class="lbl">Draft model</span>
           <span class="sub">The file of the small model that drafts tokens ahead. Leave it empty to draft from the context. With MTP requested and nothing set here, the MTP header is taken from the MTP file beside the model file.</span>

@@ -21,9 +21,9 @@ pub const KV_TYPES: &[&str] = &[
 ];
 
 // Speculative decoding methods llama.cpp accepts for --spec-type, with the text each choice of
-// the settings panel pointers to the server. The two remain together here because one choice is
-// a pair: ngram-mod and MTP at once, which the server takes as a comma-separated list and runs
-// both ways of guessing.
+// the settings panel pointers to the server. The two remain together here because some choices are
+// a pair: ngram-mod and a draft model (MTP or DFlash) at once, which the server takes as a
+// comma-separated list and runs both ways of guessing.
 //
 // The place in this list is the number a set of settings keeps, so a new choice goes at the
 // end: the choices before it keep the places the settings files of the users name.
@@ -42,6 +42,8 @@ pub const SPEC_TYPES: &[(&str, &str)] = &[
     // The pair. The ngram-mod guesses come out of the conversation itself and cost nothing of
     // the model, and the MTP header guesses what it can while the n-grams remain empty handed.
     ("ngram-mod + MTP", "ngram-mod,draft-mtp"),
+    // The same pair with a DFlash draft model, which is the file named as the draft model.
+    ("ngram-mod + DFlash", "ngram-mod,draft-dflash"),
 ];
 
 // The names of the choices, for the settings panel.
@@ -3535,9 +3537,13 @@ mod tests {
     // the settings files of the users name.
     #[test]
     fn the_two_ways_of_guessing_go_to_the_server_together() {
-        assert_eq!(SPEC_TYPES.len(), 12);
+        assert_eq!(SPEC_TYPES.len(), 13);
         let pair = place_of("ngram-mod + MTP");
-        assert_eq!(pair, SPEC_TYPES.len() - 1);
+        assert_eq!(pair, 11);
+        let flash = place_of("ngram-mod + DFlash");
+        assert_eq!(flash, SPEC_TYPES.len() - 1);
+        assert_eq!(spec_value(flash), "ngram-mod,draft-dflash");
+        assert!(spec_has_ngram_mod(flash) && !spec_has_mtp(flash));
         assert_eq!(spec_value(place_of("ngram-mod")), "ngram-mod");
         assert_eq!(spec_value(place_of("draft-mtp")), "draft-mtp");
         assert_eq!(spec_value(pair), "ngram-mod,draft-mtp");
@@ -3567,6 +3573,17 @@ mod tests {
         );
         assert_eq!(find_flag(&args, "--spec-type"), "ngram-mod,draft-mtp");
         assert_eq!(find_flag(&args, "--spec-draft-n-max"), "6");
+
+        let settings = ModelSettings {
+            spec_index: flash,
+            draft_model: String::from("/models/dflash.gguf"),
+            ngram_match: 24,
+            ..Default::default()
+        };
+        let args = build_args(std::path::Path::new(""), &model(), &settings, &[], 8080, true, &mut notes);
+        assert_eq!(find_flag(&args, "--spec-type"), "ngram-mod,draft-dflash");
+        assert_eq!(find_flag(&args, "--spec-draft-model"), "/models/dflash.gguf");
+        assert_eq!(find_flag(&args, "--spec-ngram-mod-n-match"), "24");
     }
 
     // The three numbers ngram-mod is given reach the server with a choice that requests

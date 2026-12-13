@@ -417,6 +417,13 @@ mod tests {
         assert_eq!(made.extra, ["--set", "prefill=8192"]);
         let note = made.notes.join(" ");
         assert!(note.contains("micro batch size") && !note.contains("custom chat template"), "{note}");
+
+        // With DFlash in the pair Strata drafts with DFlash2 and keeps its own lookup on.
+        settings.spec_index = llama::spec_names().iter().position(|n| *n == "ngram-mod + DFlash").unwrap();
+        let made = translate(&settings, QWEN36, &cards, true);
+        assert!(holds(&made.options, "--set", "suffix-draft=5"));
+        assert!(holds(&made.options, "--set", "lookup-max-t=16"));
+        assert_eq!(made.drafting, Some(("dflash2", vec!["--set".into(), "spec=3".into()])));
     }
 
     // Pictures on are read on the card, and on the processor only when the user kept the reader
