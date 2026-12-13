@@ -23,7 +23,7 @@
 // The link has no encryption of its own, as the page of the remote mode has none: it is for a network
 // the user trusts, or for a tunnel such as the one `ssh -L` makes.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -258,11 +258,46 @@ fn pipe(mut request: Request, target: &str, token: Option<&str>) {
     let mut headers = Vec::new();
     for name in ["content-type", "cache-control"] {
         if let Some(value) = reply.header(name) {
-            headers.push(header(name, value));
+            headers.push((name, value.to_string()));
         }
     }
-    let streamed = Response::new(StatusCode(code), headers, reply.into_reader(), None, None);
-    let _ = request.respond(streamed);
+    let reason = reply.status_text().to_string();
+    // A writer that fails has lost its caller. Dropping the reply then hangs up on the server, which stops the answer.
+    let _ = hand_back(request.into_writer(), code, &reason, &headers, reply.into_reader());
+}
+
+// The answer written to the caller piece by piece, each sent on as soon as it arrives. It is written here and not
+// by `respond`, which holds a streamed answer back until some thousands of bytes of it have gathered: the short
+// reports of how far a prompt has been read, and the first words of an answer, then arrive late and in bunches.
+fn hand_back(
+    mut out: Box<dyn Write + Send>,
+    code: u16,
+    reason: &str,
+    headers: &[(&str, String)],
+    mut from: impl Read,
+) -> std::io::Result<()> {
+    write!(out, "HTTP/1.1 {code} {reason}\r\n")?;
+    for (name, value) in headers {
+        write!(out, "{name}: {value}\r\n")?;
+    }
+    write!(out, "transfer-encoding: chunked\r\nconnection: close\r\n\r\n")?;
+    out.flush()?;
+    let mut piece = [0u8; 16 * 1024];
+    loop {
+        let held = match from.read(&mut piece) {
+            Ok(0) => break,
+            Ok(held) => held,
+            Err(problem) if problem.kind() == std::io::ErrorKind::Interrupted => continue,
+            // Without the closing mark the caller reads the answer as cut off, which it is.
+            Err(problem) => return Err(problem),
+        };
+        write!(out, "{held:x}\r\n")?;
+        out.write_all(&piece[..held])?;
+        out.write_all(b"\r\n")?;
+        out.flush()?;
+    }
+    out.write_all(b"0\r\n\r\n")?;
+    out.flush()
 }
 
 // ------------------------------------------------------------------ the client
@@ -574,6 +609,41 @@ mod tests {
         wrong.close();
         bridge.close();
         assert!(!is_bridge(&format!("{}/x", bridge.url)));
+    }
+
+    // A report of progress is a few dozen bytes, and the server says nothing more for a long time after it. It has to
+    // cross both ends of the link when it is written, not when the answer ends.
+    #[test]
+    fn a_short_piece_of_a_stream_crosses_the_link_at_once() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let slow = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let request = server.recv().unwrap();
+            let mut out = request.into_writer();
+            let _ = write!(out, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n");
+            let _ = write!(out, "b\r\ndata: one\n\n\r\n");
+            let _ = out.flush();
+            // The rest only once the first piece was seen on the far side, or after a long wait.
+            let _ = wait.recv_timeout(Duration::from_secs(20));
+            let _ = write!(out, "e\r\ndata: [DONE]\n\n\r\n0\r\n\r\n");
+            let _ = out.flush();
+        });
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(Some(slow)), served: Mutex::new(Vec::new()) });
+        let base = host(fake);
+        let bridge = Bridge::start(&base, "good-token").expect("bridge");
+        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
+        let begun = Instant::now();
+        let mut reader = quick.get(&format!("{}/v1/stream", bridge.url)).call().expect("through the bridge").into_reader();
+        let mut first = [0u8; 64];
+        let held = reader.read(&mut first).unwrap();
+        assert_eq!(&first[..held], b"data: one\n\n");
+        assert!(begun.elapsed() < Duration::from_secs(10), "the first piece was held back");
+        let _ = go_on.send(());
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "data: [DONE]\n\n");
+        bridge.close();
     }
 
     #[test]

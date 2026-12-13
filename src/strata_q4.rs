@@ -18,6 +18,9 @@ use serde_json::{json, Value};
 use crate::engines::{self, StrataAsk, StrataStart};
 use crate::strata_args::{IMAGE_MAX, IMAGE_MIN};
 
+// The memory of the card left free of experts when the picture reader is on it (`VISION` in Strata's setup).
+const READER_RESERVE_MIB: &str = "700";
+
 /// The name of the shape, as the engine and the build of it say it.
 pub const SHAPE: &str = "q4_lite";
 
@@ -161,6 +164,11 @@ pub fn run_of(ask: &StrataAsk) -> Run {
             // The rest are choices of `strata launch`.
             _ => {}
         }
+    }
+    // A reader on the card takes memory there: Strata's own figure is kept free for it, unless the user named one.
+    let named = words.iter().any(|word| word.trim_start_matches('-').starts_with("vram-reserve-mib"));
+    if run.pictures && !run.reader_cpu && !named {
+        run.put("--vram-reserve-mib", Some(READER_RESERVE_MIB.into()));
     }
     // This engine does not start with a window of less than two words.
     if run.value("--spec").and_then(|n| n.parse::<u32>().ok()).is_none_or(|n| n < 2) {

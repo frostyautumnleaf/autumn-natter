@@ -37,7 +37,9 @@ sys.path.insert(0, sys.argv[1])
 import setup
 gpu = setup.gpu_info()
 if gpu:
-    setup.build_engine(gpu, "cpu", False, None)
+    # The picture reader is compiled for the card as well: without it, pictures are read on the processor, many
+    # times slower, whatever the settings say.
+    setup.build_engine(gpu, "gpu", False, None)
     print("NATTER_BACKEND=cuda", flush=True)
 else:
     cards = setup.amd_gpus()
