@@ -11018,19 +11018,34 @@ const MOST_FOLD_ROUNDS: usize = 50;
 // The space a request for a handoff summary is kept within. Nothing is known of the window
 // before a server is started, and a window of nothing is a window with room for everything:
 // such a measure folds nothing at all.
-fn summary_budget(total: u64) -> u64 {
+// `set_aside` is what the user's settings keep free above the conversation, where the summaries begin by themselves.
+fn summary_budget(total: u64, set_aside: u64) -> u64 {
     if total == 0 {
         u64::MAX
     } else {
-        // Three tenths of the window are left above the conversation for the summary, but never more than the room one summary
-        // can use: in a window of 278,528 tokens a request of 232,000 fits, and reading its parts on their own first costs far more
-        // than the room it would free.
-        (total.saturating_mul(PART_SHARE) / 10).max(total.saturating_sub(SUMMARY_ROOM_CAP))
+        total - summary_room(total, set_aside)
     }
 }
 
-// The most room that is left above the conversation for the writing of a summary, in tokens.
+// The room left above the conversation for the writing of a summary: what the user set aside for it, but never more
+// than three tenths of the window, nor more than one summary can use.
+fn summary_room(total: u64, set_aside: u64) -> u64 {
+    set_aside
+        .max(SUMMARY_ROOM_LEAST)
+        .min(total - total.saturating_mul(PART_SHARE) / 10)
+        .min(SUMMARY_ROOM_CAP)
+}
+
+// Whether a request for a summary of `request` tokens is sent with the conversation as it is. Anything taken out of it
+// changes its beginning, and the server then reads all of it again, so that is done only when less than half of the
+// room of the summary is left. The request is past the place the summaries begin by itself, by its own instructions.
+fn summary_fits_whole(request: u64, total: u64, set_aside: u64) -> bool {
+    total != 0 && request.saturating_add(summary_room(total, set_aside) / 2) <= total
+}
+
+// The most room that is left above the conversation for the writing of a summary, in tokens, and the least.
 const SUMMARY_ROOM_CAP: u64 = 32 * 1024;
+const SUMMARY_ROOM_LEAST: u64 = 4096;
 
 // The saying of what a fold left out of a message. The start and the end of the message remain,
 // for the two of them say what the message is, and the number of what stands between them is
@@ -11978,10 +11993,12 @@ fn run_handoff(
     // the last token of the space and comes back with no summary in it: before this fold such a
     // chat was stopped at the size it grew to, and every message after it was stopped again.
     // See `fold_history_for_handoff`.
-    let room = state
+    let (room, threshold) = state
         .lock()
-        .map(|guard| guard.ctx_total)
-        .unwrap_or_default();
+        .map(|guard| (guard.ctx_total, config::compaction_room(&guard.cfg, guard.ctx_total)))
+        .unwrap_or((0, u64::MAX));
+    // With the summaries switched off nothing is set aside by the user, and the most one can use is kept.
+    let set_aside = if threshold == u64::MAX { u64::MAX } else { room.saturating_sub(threshold) };
     // The request is weighed in the real tokens the server counted, where it counted any: the meter at the start of the summary
     // against the same conversation by characters says how many tokens a counted token is worth in this chat, and the budget
     // is turned into the units of the count. A budget of characters alone folded a chat that fitted the window.
@@ -12002,11 +12019,13 @@ fn run_handoff(
         );
     }
     let budget = match exact {
+        // It fits with room to write in: nothing of it is cut or read ahead.
+        Some(real) if summary_fits_whole(real, room, set_aside) => u64::MAX,
         // The template, the tools and the prompt take their tokens off the room; the messages are counted as they are.
         Some(real) if crate::tokens::of_messages(&history).is_some() => {
-            summary_budget(room).saturating_sub(real.saturating_sub(counted))
+            summary_budget(room, set_aside).saturating_sub(real.saturating_sub(counted))
         }
-        _ => (summary_budget(room) as f64 / ratio) as u64,
+        _ => (summary_budget(room, set_aside) as f64 / ratio) as u64,
     };
     // A handoff starts from the transcript, which can contain a much larger tool result
     // than any model-facing request. Bound that result before considering older messages.
@@ -20957,7 +20976,7 @@ mod tests {
                 "content": "x".repeat(40_000)
             }),
         ];
-        let budget = summary_budget(16_384);
+        let budget = summary_budget(16_384, u64::MAX);
         let before = estimate_tokens(&Value::Array(items.clone()));
         assert!(
             before > budget,
@@ -21135,12 +21154,19 @@ mod tests {
     #[test]
     fn the_room_of_a_summary_ask_is_a_part_of_the_window() {
         let _guard = config::test_turn();
-        assert_eq!(summary_budget(0), u64::MAX);
-        assert_eq!(summary_budget(16_384), 11_468);
-        assert_eq!(summary_budget(100), 70);
+        assert_eq!(summary_budget(0, u64::MAX), u64::MAX);
+        assert_eq!(summary_budget(16_384, u64::MAX), 11_468);
+        assert_eq!(summary_budget(100, u64::MAX), 70);
         // A large window keeps the room of one summary and no more: 232,000 tokens fit a window of 278,528.
-        assert_eq!(summary_budget(278_528), 278_528 - SUMMARY_ROOM_CAP);
-        assert!(232_246 <= summary_budget(278_528));
+        assert_eq!(summary_budget(278_528, u64::MAX), 278_528 - SUMMARY_ROOM_CAP);
+        assert!(232_246 <= summary_budget(278_528, u64::MAX));
+        // What the user set aside is what is kept, and a conversation that leaves half of it free goes as it is.
+        assert_eq!(summary_budget(278_528, 16_384), 262_144);
+        assert!(summary_fits_whole(248_700, 278_528, 16_384));
+        assert!(summary_fits_whole(263_000, 278_528, 16_384));
+        assert!(!summary_fits_whole(272_000, 278_528, 16_384));
+        assert!(summary_fits_whole(248_700, 278_528, u64::MAX));
+        assert!(!summary_fits_whole(100, 0, 16_384));
     }
 
     // The marker of a summarisation reports which of the two asks its text came from. The short
