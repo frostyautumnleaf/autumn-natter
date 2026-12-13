@@ -150,7 +150,7 @@
       // live answer is in the items. It is given a blank of its own here so that the chat that is
       // being written is never reset or fed by the drawing of the subchat.
       ink = blankInk();
-      if (items.length) { drawWorkingThread(inner, items); }
+      if (items.length) { keepSelection(function () { drawWorkingThread(inner, items); }); }
     } finally {
       view.stick = stick;
       el.col = saved.col;

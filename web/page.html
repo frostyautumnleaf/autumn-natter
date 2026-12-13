@@ -765,7 +765,8 @@ body.home .gridbg, body.home .fall { display: none; }
   background: var(--surface); border: 1px solid var(--line-strong); color: var(--dim);
   transition: color 140ms, background 140ms;
 }
-.railmark .svg { width: 12px; height: 12px; }
+/* Odd, as the space inside the mark's border is, so the arrow lies on whole pixels. */
+.railmark .svg { width: 11px; height: 11px; }
 .railmark:hover, .railmark:focus-visible {
   background: var(--hover); color: var(--accent); outline: none;
 }
@@ -1796,7 +1797,7 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
 .look-arrow:hover { border-color: var(--accent-line); background: var(--tint); }
 .look-arrow:disabled { opacity: .3; cursor: default; }
 .look-arrow:disabled:hover { border-color: var(--line); background: var(--surface-2); }
-.look-arrow .svg { width: 13px; height: 13px; stroke: var(--ink); }
+.look-arrow .svg { width: 12px; height: 12px; stroke: var(--ink); }
 .look-count { min-width: 40px; text-align: center; font-size: 11px; color: var(--dim);
   font-variant-numeric: tabular-nums; }
 /* The marker that shows the text of a file instead of what the file renders as. */
@@ -2715,7 +2716,9 @@ img.pic { animation: plate-in 180ms ease-out; }
   color: var(--on-accent); display: inline-flex; align-items: center; justify-content: center;
   opacity: .38; transition: opacity 160ms, background 160ms, transform 120ms;
 }
-.send .svg { width: 17px; height: 17px; stroke-width: 2; display: block; }
+/* An even size, as the button's is, so the marker lies on whole pixels: at an odd size it starts half a pixel
+   in, is rounded, and sits right of the middle and below it. */
+.send .svg { width: 16px; height: 16px; stroke-width: 2; display: block; }
 .send .mark-stop { display: none; fill: currentColor; stroke: none; }
 .send.live { opacity: 1; }
 .send.live:hover { background: var(--warm); }
@@ -4572,13 +4575,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 
-<script src="../frontend/markdown.js?v=2"></script>
-<script src="../frontend/corporate.js?v=24"></script>
+<script src="../frontend/markdown.js?v=3"></script>
+<script src="../frontend/corporate.js?v=25"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=12"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=1"></script>
-<script src="subchat-panel.js?v=6"></script>
+<script src="subchat-panel.js?v=7"></script>
 <script src="welcome.js?v=1"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -4855,7 +4858,7 @@ function draw(s) {
   var live = !!s.generating || anythingToSend();
   el.send.className = 'send' + (s.generating ? ' stop' : '') + (live ? ' live' : '');
 
-  drawThread(s);
+  keepSelection(function () { drawThread(s); });
   drawPlanAsks(s);
   drawTimeline(s);
   drawUserLine(s);
@@ -9144,9 +9147,25 @@ function placeCode(holder) {
   putPlace(holder, holder.scrollHeight);
 }
 
-// Text put on the page as blocks of markdown. A block that arrived is rebuilt; a block that
-// only grew takes the new text at its end. The form of the blocks last time is in state, so a
-// change of form is seen at once. The node whose text can still grow is given back.
+// Whether a block on the page is what a block just built would be, the fading of its newest text, the marker of
+// the writer and where the user scrolled it aside.
+function sameBlock(have, built) {
+  var copy = have.cloneNode(true);
+  var faded = copy.querySelectorAll('.ink');
+  for (var n = 0; n < faded.length; n++) { faded[n].replaceWith(document.createTextNode(faded[n].textContent)); }
+  var carets = copy.querySelectorAll('.caret');
+  for (var c = 0; c < carets.length; c++) { carets[c].remove(); }
+  var looked = copy.querySelectorAll('[data-looked]');
+  for (var k = 0; k < looked.length; k++) { looked[k].removeAttribute('data-looked'); }
+  copy.normalize();
+  built.normalize();
+  return copy.isEqualNode(built);
+}
+
+// Text put on the page as blocks of markdown. A block that arrived or changed is built; a block that only grew
+// takes the new text at its end; a block that is as it was is left alone, with any selection in it. The form of
+// the blocks last time is in state, so a change of form is seen at once. The node whose text can still grow is
+// given back.
 function writeBlocks(node, state, text) {
   if (!node) { return null; }
   var made = blocks(text);
@@ -9156,11 +9175,21 @@ function writeBlocks(node, state, text) {
   var rebuilt = false;
   var fadeRebuilt = !state.shape;
   if (shape !== state.shape) {
+    // The blocks that are as they were stay, up to the first one that is not.
+    var n = 0;
+    var next = null;
+    for (; state.shape && n < made.length && n < node.children.length; n++) {
+      next = blockNode(made[n]);
+      if (!sameBlock(node.children[n], next)) { break; }
+      next = null;
+    }
     state.shape = shape;
-    node.innerHTML = '';
-    for (var n = 0; n < made.length; n++) { node.appendChild(blockNode(made[n])); }
+    while (node.childNodes.length > n) { node.lastChild.remove(); }
+    // The last block is put on again only when it is one that was just built.
+    rebuilt = n < made.length;
+    if (next) { node.appendChild(next); n++; }
+    for (; n < made.length; n++) { node.appendChild(blockNode(made[n])); }
     holder = holderOf(lastBlock(node));
-    rebuilt = true;
   } else if (made.length) {
     holder = holderOf(lastBlock(node));
   }
@@ -9200,7 +9229,7 @@ function writeThought() {
   // the panel to read the start of it. The body of the panel is what moves, for the thoughts
   // are inside it.
   var box = ink.panelWords || node;
-  if (box.scrollHeight - (box.scrollTop + box.clientHeight) < 60) {
+  if (box.scrollHeight - (box.scrollTop + box.clientHeight) < 60 && !userHolds(box)) {
     box.scrollTop = box.scrollHeight;
   }
   thinkHeadWords();
@@ -9219,6 +9248,99 @@ function thinkHeadWords() {
 }
 
 
+// ------------------------------------------------- the selection through a redraw
+//
+// Text the user has selected stays selected while the chat is drawn again under it. A drawing that leaves the
+// nodes of the selection alone leaves it as it is; one that replaces them would drop it or move it, so where
+// its two ends stand is taken down first, as a count of characters in the text they stand in, and the
+// selection is put back on the new nodes. The timers in the headings of a turn count for nothing there.
+var SELECT_TEXT = { thought: '.thought', words: '.answer-words, .plain[data-live]' };
+var SELECT_LEAD = 24;     // how much text before an end shows that it is found again
+
+function selectionEnd(col, node, offset) {
+  var turn = node;
+  while (turn && turn.parentNode !== col) { turn = turn.parentNode; }
+  var end = { node: node, offset: offset };
+  if (!turn || turn.nodeType !== 1) { return end; }
+  var from = node.nodeType === 1 ? node : node.parentNode;
+  var role = from.closest('.thought') ? 'thought' : (from.closest(SELECT_TEXT.words) ? 'words' : 'turn');
+  var box = role === 'turn' ? turn : from.closest(SELECT_TEXT[role]);
+  var range = document.createRange();
+  range.setStart(box, 0);
+  range.setEnd(node, offset);
+  end.turn = Array.prototype.indexOf.call(col.children, turn);
+  end.role = role;
+  end.nth = role === 'turn' ? 0 : Array.prototype.indexOf.call(turn.querySelectorAll(SELECT_TEXT[role]), box);
+  end.at = range.toString().length;
+  end.lead = box.textContent.slice(Math.max(0, end.at - SELECT_LEAD), end.at);
+  return end;
+}
+
+// Where an end of the selection stands after a drawing, or nothing when its text is gone. `first` is the end
+// nearer the top: on the border of two pieces of text it takes the later one, and the other end the earlier.
+function selectionPlace(col, end, first) {
+  if (end.node.isConnected) {
+    var size = end.node.nodeType === 3 ? end.node.data.length : end.node.childNodes.length;
+    if (end.offset <= size) {
+      var same = selectionEnd(col, end.node, end.offset);
+      if (same.turn === end.turn && same.lead === end.lead) { return [end.node, end.offset]; }
+    }
+  }
+  var turn = end.turn === undefined ? null : col.children[end.turn];
+  var box = turn && (end.role === 'turn' ? turn : turn.querySelectorAll(SELECT_TEXT[end.role])[end.nth]);
+  if (!box) { return null; }
+  var text = box.textContent;
+  var at = end.at;
+  if (text.slice(Math.max(0, at - end.lead.length), at) !== end.lead) {
+    // Marks of the markdown that were finished took some characters from the text before this place.
+    var found = text.lastIndexOf(end.lead, at);
+    if (found < 0) { return null; }
+    at = found + end.lead.length;
+  }
+  var walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+  var past = 0;
+  for (var piece = walker.nextNode(); piece; piece = walker.nextNode()) {
+    var next = past + piece.data.length;
+    if (first ? at < next : at <= next) { return [piece, at - past]; }
+    past = next;
+  }
+  return null;
+}
+
+// Whether the user has a hand on the text inside a node: some of it selected, or the pointer pressed in it at
+// the start of a selection that has nothing in it yet.
+function userHolds(node) {
+  var chosen = window.getSelection();
+  return !!chosen && !!chosen.anchorNode && node.contains(chosen.anchorNode) && (!chosen.isCollapsed || threadHeld);
+}
+
+// Draw, and leave the user's selection on the text it was on.
+function keepSelection(draw) {
+  var chosen = window.getSelection();
+  var col = el.col;
+  if (!chosen || !chosen.anchorNode || (chosen.isCollapsed && !threadHeld)
+      || !col.contains(chosen.anchorNode) || !col.contains(chosen.focusNode)) {
+    draw();
+    return;
+  }
+  var chat = col.dataset.chat;
+  var was = [chosen.anchorNode, chosen.anchorOffset, chosen.focusNode, chosen.focusOffset];
+  var range = chosen.getRangeAt(0);
+  var downward = range.startContainer === was[0] && range.startOffset === was[1];
+  var anchor = selectionEnd(col, was[0], was[1]);
+  var focus = selectionEnd(col, was[2], was[3]);
+  draw();
+  if (chosen.anchorNode === was[0] && chosen.anchorOffset === was[1]
+      && chosen.focusNode === was[2] && chosen.focusOffset === was[3] && was[0].isConnected && was[2].isConnected) {
+    return;
+  }
+  // Another chat is another text, however alike.
+  if (col.dataset.chat !== chat) { return; }
+  var from = selectionPlace(col, anchor, downward);
+  var to = selectionPlace(col, focus, !downward);
+  if (from && to) { chosen.setBaseAndExtent(from[0], from[1], to[0], to[1]); }
+}
+
 // One look of the writer. A few characters go on the page, and more of them while the model is
 // ahead of the user.
 function stepInk(now) {
@@ -9226,16 +9348,18 @@ function stepInk(now) {
   if (!ink.words) { return; }
   if (now - ink.clock < 26) { ink.frame = requestAnimationFrame(stepInk); return; }
   ink.clock = now;
-  var room = ink.said.length - ink.shown;
-  if (room > 0) {
-    ink.shown += reduce ? room : Math.min(140, Math.max(2, Math.ceil(room / 5)));
-    writeSaid();
-  }
-  var musing = ink.musing.length - ink.shownMusing;
-  if (musing > 0) {
-    ink.shownMusing += reduce ? musing : Math.min(200, Math.max(3, Math.ceil(musing / 5)));
-    writeThought();
-  }
+  keepSelection(function () {
+    var room = ink.said.length - ink.shown;
+    if (room > 0) {
+      ink.shown += reduce ? room : Math.min(140, Math.max(2, Math.ceil(room / 5)));
+      writeSaid();
+    }
+    var musing = ink.musing.length - ink.shownMusing;
+    if (musing > 0) {
+      ink.shownMusing += reduce ? musing : Math.min(200, Math.max(3, Math.ceil(musing / 5)));
+      writeThought();
+    }
+  });
   if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
   if (ink.shown < ink.said.length || ink.shownMusing < ink.musing.length) {
     ink.frame = requestAnimationFrame(stepInk);
@@ -9783,7 +9907,7 @@ function editAnswer(m) {
         m.body = words.trim();
         m.thought_offsets = [];
       }
-      drawThread(cur);
+      keepSelection(function () { drawThread(cur); });
     } else {
       m.body = words;
       host.replaceChildren(...blocks(words).map(blockNode));
@@ -10953,7 +11077,11 @@ el.thread.addEventListener('scroll', function () {
   var box = el.thread;
   var up = box.scrollTop < threadTop - 1;
   threadTop = box.scrollTop;
-  if (box.scrollHeight - (box.scrollTop + box.clientHeight) < 4) { stick = true; return; }
+  if (box.scrollHeight - (box.scrollTop + box.clientHeight) < 4) {
+    // A selection dragged down to the end has not asked for the end to be followed.
+    if (!selectingInChat()) { stick = true; }
+    return;
+  }
   if (up && (threadHeld || Date.now() - threadTouched < 1500)) {
     // A finger lets go and the chat runs on by itself for a while.
     threadTouched = Date.now();
@@ -10972,6 +11100,13 @@ el.thread.addEventListener('scroll', function () {
 window.addEventListener('keydown', function (ev) {
   if (ev.key === 'PageUp' || ev.key === 'Home' || ev.key === 'ArrowUp') { threadTouched = Date.now(); }
 }, true);
+// Selecting text stops the following as turning the wheel up does: the text must not run away under the pointer.
+function selectingInChat() {
+  return threadHeld && userHolds(el.thread) && !window.getSelection().isCollapsed;
+}
+document.addEventListener('selectionchange', function () {
+  if (selectingInChat()) { stick = false; }
+});
 // An image that has just loaded made the chat longer: the end is followed to where it is now.
 el.thread.addEventListener('load', function (ev) {
   if (stick && ev.target.tagName === 'IMG') { el.thread.scrollTop = el.thread.scrollHeight; }
@@ -11863,7 +11998,7 @@ function railMark(box, way, place, words) {
   hit.type = 'button';
   hit.title = words;
   hit.setAttribute('aria-label', words);
-  hit.appendChild(mark(way < 0 ? 'M4 10.2 8 6.2 12 10.2' : 'M4 5.8 8 9.8 12 5.8'));
+  hit.appendChild(mark(way < 0 ? 'M4 10 8 6 12 10' : 'M4 6 8 10 12 6'));
   hit.addEventListener('click', function () { railTurn(box, way); });
   return hit;
 }

@@ -1326,7 +1326,8 @@ const toBottom = (() => {
       transition: opacity 180ms ease-out, transform 180ms ease-out, bottom 200ms ease-out, visibility 180ms; }
     .tobottom.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
     .tobottom:hover { color: var(--accent); border-color: var(--accent); }
-    .tobottom svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8;
+    /* An even size, so the arrow lies on whole pixels inside the border. */
+    .tobottom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
       stroke-linecap: round; stroke-linejoin: round; }
     /* The circle of the processing is some 64 pixels tall, from 10 above the box. */
     .dock:has(.gauge.on) .tobottom { bottom: calc(100% + 84px + var(--queue-h, 0px)); }

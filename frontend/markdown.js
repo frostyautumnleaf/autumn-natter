@@ -875,6 +875,8 @@ function putTail(holder, written, rebuilt, fadeRebuilt) {
     // reading in the middle must not be sent back to its first line because a colour was put on
     // a note about it.
     var place = holder.scrollTop;
+    // Text the user is selecting must not move from under the pointer.
+    if (userHolds(holder)) { holder.dataset.looked = '1'; }
     paintCode(holder, written, holder.dataset.lang || '');
     if (holder.dataset.looked === '1') { putPlace(holder, place); }
     else { placeCode(holder); }
