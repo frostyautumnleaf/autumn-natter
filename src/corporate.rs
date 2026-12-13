@@ -22,6 +22,7 @@ use crate::suggest;
 use crate::summarise;
 use crate::tools;
 use crate::viewimage;
+use crate::viewpage;
 
 // Legacy marker retained to display saved cards created by earlier versions.
 pub const NAME: &str = "work_log";
@@ -146,6 +147,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
         crate::chat_title::NAME => ["Naming the chat", "Named the chat", "Naming the chat", "Named the chat"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
+        viewpage::NAME => ["Looking at a page", "Viewed a page", "Looking at pages", "Viewed pages"],
         cropimage::NAME => ["Cropping an image", "Cropped image", "Cropping images", "Cropped images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
         goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
@@ -377,7 +379,7 @@ fn short_of(name: &str, args: &Value) -> String {
         tools::TOOL_NAME => one_line(text("command")),
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
-        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | display::NAME => text("path"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | display::NAME => text("path"),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
         tasks::CREATE_NAME => after_colon(one_line(text("name"))),
         crate::subchat::CREATE_NAME => after_colon(one_line(text("task_details"))),
@@ -470,7 +472,7 @@ pub fn streaming_block(
         tools::TOOL_NAME => command,
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
         | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
-        | viewimage::ONE_NAME | cropimage::NAME | askuser::NAME => target,
+        | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | askuser::NAME => target,
         _ => "",
     }
     .trim();
@@ -519,6 +521,7 @@ pub fn streaming_block(
                 | viewimage::NAME
                 | viewimage::ONE_NAME
                 | cropimage::NAME
+                | viewpage::NAME
                 | display::NAME
                 | download::NAME
         ) {
@@ -557,6 +560,7 @@ fn file_of(name: &str, args: &Value) -> String {
         | viewimage::NAME
         | viewimage::ONE_NAME
         | cropimage::NAME
+        | viewpage::NAME
         | display::NAME
         | download::NAME => {
             let mut held: Vec<String> = Vec::new();

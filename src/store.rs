@@ -716,6 +716,10 @@ pub struct Attachment {
     pub video: bool,
 }
 
+fn is_zero(count: &u64) -> bool {
+    *count == 0
+}
+
 // One message. The role is "You", "Assistant", "Tool", "Note", "Chapter" or "Summary". A
 // "Chapter" is kept for markers in older conversations and is never drawn as a message. A
 // summary is the handoff summary of a compaction: it holds its place too, it is drawn as the heading of the
@@ -746,6 +750,9 @@ pub struct Message {
     // that never ran, and for one run before this was kept.
     #[serde(default)]
     pub took_ms: u64,
+    // Tokens the model wrote for this message, thinking and tool calls included, as the server counted them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub tokens: u64,
     // A change of the tools told to the model in front of this message of the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_notice: Option<crate::toolnotes::Notice>,

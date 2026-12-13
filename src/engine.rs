@@ -45,6 +45,7 @@ use crate::summarise;
 use crate::tasks;
 use crate::tools;
 use crate::viewimage;
+use crate::viewpage;
 
 // The time each press of the marker adds to a call that is still running. The marker is in the
 // header of the block of the call, and a call may be given more time as often as the user
@@ -558,6 +559,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(viewimage::all_words(raw), "an image"),
+        ),
+        viewpage::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(viewpage::path_of(raw), "a page"),
         ),
         // A crop is named by its image and its rectangles.
         cropimage::NAME => (
@@ -1865,6 +1871,8 @@ pub struct ChatLive {
     // text the model had written out of the conversation again - and a meter that only climbs
     // would stay still for all of the answer that followed, for ever after.
     pub ctx_fresh: bool,
+    // Tokens written since the last message of the model was put in the chat.
+    reply_tokens: u64,
     // A response used an excerpt of a tool result that would not fit in the prompt.
     tool_result_shortened: bool,
     // Tool runs that have returned but whose result has not gone through the check that
@@ -1974,6 +1982,8 @@ pub struct State {
     pub sandbox_note: String,
     // What the chat template of the current model can do with thinking.
     pub thinking: markdown::ThinkingOptions,
+    // What `thinking` was read for, as `thinking_source` tells it.
+    thinking_for: u64,
     pub rev: u64,
     pub structure_rev: u64,
     // The chat settings a new chat starts with. They matter while no chat is open, where a
@@ -2084,6 +2094,9 @@ impl State {
     fn touch_structure(&mut self) {
         self.structure_rev += 1;
         self.rev += 1;
+        // Opening, starting and deleting a chat all come through here, and each may change the
+        // model in front.
+        self.sync_thinking();
     }
 
     // The live state of one chat, when it has any. A chat that has never answered has nothing
@@ -3153,11 +3166,21 @@ impl State {
         } else {
             Vec::new()
         };
+        // A new ask starts the count afresh; a message of the model takes what was counted.
+        let tokens = match role {
+            "Assistant" => std::mem::take(&mut self.live_mut(chat).reply_tokens),
+            "You" => {
+                self.live_mut(chat).reply_tokens = 0;
+                0
+            }
+            _ => 0,
+        };
         if let Some(chat) = self.chat_of_mut(chat) {
             chat.messages.push(Message {
                 id: store::new_id(),
                 role: role.to_string(),
                 body: body.to_string(),
+                tokens,
                 reasoning: reasoning.to_string(),
                 reasoning_ms,
                 thought_offsets,
@@ -3193,6 +3216,7 @@ impl State {
         let joined = self.corporate_on_in(chat_id);
         let live = self.live_mut(chat_id);
         let offsets = std::mem::take(&mut live.live_thought_offsets);
+        let written = std::mem::take(&mut live.reply_tokens);
         let more = if joined {
             let mut held = std::mem::take(&mut live.live_work);
             corporate::finish_reads(&mut held);
@@ -3206,6 +3230,7 @@ impl State {
             last.thought_offsets.push(0);
         }
         let previous = last.body.encode_utf16().count();
+        last.tokens += written;
         last.body.push_str(body);
         if !reasoning.trim().is_empty() {
             if last.reasoning.trim().is_empty() {
@@ -5012,9 +5037,52 @@ impl State {
         settings
     }
 
+    // Measure the open chat again after messages were cut from it. The number the server last
+    // reported counted text that is gone, and the room check takes the larger of that number and
+    // the text there is: left standing, it holds a short chat over the summarisation limit, where
+    // there is nothing left to summarise and no answer can start.
+    fn measure_cut_chat(&mut self) {
+        let chat = self.open_id();
+        let made = estimate_tokens(&self.build_history_in(&chat));
+        let live = self.live_mut(&chat);
+        live.ctx_used = made;
+        // The next number of the server is taken as it is, smaller or larger.
+        live.ctx_fresh = true;
+        if let Some(open) = self.chat_mut() {
+            open.meta.context_used = made;
+        }
+    }
+
+    // Everything the thinking options are read from: the model in front and where its template
+    // comes from. Cheap enough for every snapshot, unlike reading the template out of the file.
+    fn thinking_source(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let id = self.current_model_id();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        id.hash(&mut hasher);
+        self.link.is_some().hash(&mut hasher);
+        self.models.iter().any(|one| one.id() == id).hash(&mut hasher);
+        self.model_settings_of(&id).chat_template.hash(&mut hasher);
+        if self.link.is_some() {
+            self.link_models.iter().find(|one| one.id == id).map(|one| &one.template).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
+    // Read the options again when the model in front, or its template, is no longer the one they
+    // were read for: another chat was opened, the settings were saved, or the host of a link told
+    // its models afresh.
+    fn sync_thinking(&mut self) {
+        if self.thinking_for != self.thinking_source() {
+            self.refresh_thinking();
+            self.rev += 1;
+        }
+    }
+
     // Read the chat template the model will use, and what it can do with thinking. A custom
     // template from the settings wins over the one the model file carries.
     fn refresh_thinking(&mut self) {
+        self.thinking_for = self.thinking_source();
         let model_id = self.current_model_id();
         let custom = self.model_settings_of(&model_id).chat_template;
         let template: Option<String> = if !custom.trim().is_empty() {
@@ -5844,6 +5912,7 @@ impl Engine {
             link_saved: None,
             sandbox_note,
             thinking: markdown::ThinkingOptions::default(),
+            thinking_for: 0,
             rev: 0,
             structure_rev: 0,
             new_code: store::ToolSwitches::fresh().any_on(),
@@ -5967,7 +6036,10 @@ impl Engine {
 
     pub fn snapshot(&self) -> Snap {
         match self.state.lock() {
-            Ok(state) => state.snap(),
+            Ok(mut state) => {
+                state.sync_thinking();
+                state.snap()
+            }
             Err(_) => Snap::empty(),
         }
     }
@@ -7937,6 +8009,7 @@ impl Engine {
             state.set_status("The message was removed. The chat had nothing left, so it was removed too");
             return;
         }
+        state.measure_cut_chat();
         state.persist();
         state.touch();
         state.set_status("The message was removed, with everything after it");
@@ -8001,6 +8074,7 @@ impl Engine {
             Some(chat) => (chat.meta.repo_id.clone(), chat.meta.id.clone()),
             None => return,
         };
+        state.measure_cut_chat();
         if empty {
             state.store.delete_chat(&repo, &chat_id);
             state.touch_structure();
@@ -8118,6 +8192,7 @@ impl Engine {
         if let Some(chat) = state.chat_mut() {
             clear_stopped_marks(chat);
         }
+        state.measure_cut_chat();
         state.persist();
         state.touch();
         let chat = state.open_id();
@@ -13747,6 +13822,8 @@ fn run_turn(
         }
         // A step that ended without a word leaves no meter remaining behind.
         guard.live_mut(chat).progress_on = false;
+        // The number at the end of the answer, or the running one where a stop left none.
+        guard.live_mut(chat).reply_tokens += answer.completion_tokens.max(answer.context.written);
         let live = std::mem::take(&mut guard.live_mut(chat).live_text);
         let live_thinking = std::mem::take(&mut guard.live_mut(chat).live_reasoning);
         // The call is over, so the block of the text being written goes. The run of the command
@@ -14641,7 +14718,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         }
         tools::TOOL_NAME => Some("commands"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
-        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME => Some("picture"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME => Some("picture"),
         download::NAME => Some("hand_out"),
         askuser::NAME => Some("ask"),
         suggest::NAME => Some("suggest"),
@@ -14920,6 +14997,7 @@ fn offered(
         if switches.picture {
             list.push(viewimage::definition(sandbox));
             list.push(cropimage::definition(sandbox));
+            list.push(viewpage::definition(sandbox));
         }
         if switches.hand_out {
             list.push(download::definition());
@@ -15262,6 +15340,7 @@ fn run_program_tool(
         search::NAME => "Searching the web",
         viewimage::NAME | viewimage::ONE_NAME => "Looking at images",
         cropimage::NAME => "Cropping an image",
+        viewpage::NAME => "Looking at a page",
         download::NAME => "Offering a file",
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
@@ -15617,7 +15696,8 @@ fn run_program_tool(
     // sandbox boundary of the chat is above the names of the files, as it does over the tools
     // that work on files: with the sandbox off, an image may remain anywhere the computer has
     // it.
-    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) {
+    // A page is drawn by a browser, which runs as a command of the chat does, and its pictures go the way of the images.
+    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || call.name == viewpage::NAME {
         let (vision, jailed) = {
             let Ok(guard) = state.lock() else { return };
             (
@@ -15625,7 +15705,19 @@ fn run_program_tool(
                 guard.chat_of(chat).map(|one| one.meta.sandbox_enabled).unwrap_or(false),
             )
         };
-        let made = if cropimage::is_crop(&call.name) {
+        let made = if call.name == viewpage::NAME {
+            // Drawing takes a while, so the call has a clock of its own and can be stopped.
+            let watch = match tool_watch(state) {
+                watch if watch.limit().is_some() => watch,
+                _ => crate::util::Watch::new(viewpage::LONGEST),
+            };
+            let access = {
+                let Ok(mut guard) = state.lock() else { return };
+                guard.begin_running_in(chat, &message_id, &watch);
+                guard.access_of_chat(chat)
+            };
+            viewpage::open(workdir, &call.arguments, vision, jailed, access, &watch)
+        } else if cropimage::is_crop(&call.name) {
             cropimage::open(workdir, &call.arguments, vision, jailed)
         } else {
             viewimage::open(workdir, &call.arguments, vision, jailed)
@@ -18248,6 +18340,98 @@ mod tests {
     // never is on a word the new template cannot read, and the flags of the server agree with
     // the badge.
     #[test]
+    fn a_reply_carries_the_tokens_of_its_steps() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            state.push_message_in(&chat, "You", "Count", "", 0, false);
+            state.live_mut(&chat).reply_tokens = 120;
+            state.push_message_in(&chat, "Assistant", "", "a thought", 1, false);
+            state.live_mut(&chat).reply_tokens = 30;
+            state.push_message_in(&chat, "Assistant", "Done", "", 0, false);
+        }
+        let page = crate::web::state(&engine.snapshot(), None);
+        let counts: Vec<u64> = page["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|one| one["role"] == "Assistant")
+            .map(|one| one["tokens"].as_u64().unwrap())
+            .collect();
+        // The whole answer is counted once, under its last message.
+        assert_eq!(counts, vec![0, 150]);
+    }
+
+    #[test]
+    fn a_chat_cut_back_is_measured_again() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let first = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.chat_mut().unwrap();
+            for (role, body) in [("You", "the first ask"), ("Assistant", "an answer")] {
+                chat.messages.push(Message {
+                    id: format!("cut-{}", role),
+                    role: String::from(role),
+                    body: String::from(body),
+                    ..Default::default()
+                });
+            }
+            chat.meta.context_used = 263_520;
+            state.live_write().ctx_used = 263_520;
+            String::from("cut-You")
+        };
+        // The first ask goes back into the composer, and every turn after it goes with it.
+        engine.rewrite_message(first);
+        // What is left is the system prompt alone, far under what was counted before.
+        assert!(engine.snapshot().context_used < 20_000);
+    }
+
+    #[test]
+    fn the_thinking_options_follow_the_chat_that_is_opened() {
+        let _guard = config::test_turn();
+        setup();
+        let keeps = String::from("{% if enable_thinking %}{{ preserve_thinking }}{% endif %}");
+        let drops = String::from("{% if enable_thinking %}think{% endif %}");
+        let mut settings = std::collections::BTreeMap::new();
+        for (id, template) in [("model-a", keeps), ("model-b", drops.clone())] {
+            settings.insert(
+                String::from(id),
+                ModelSettings {
+                    chat_template: template,
+                    ..Default::default()
+                },
+            );
+        }
+        let cfg = Config {
+            model_id: String::from("model-a"),
+            model_settings: settings,
+            ..Config::default()
+        };
+        let engine = Engine::start(cfg);
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+        }
+        assert!(engine.snapshot().thinking_preserve_available);
+        // The chat now wears another model, without anyone picking it in the list.
+        engine.state.lock().unwrap().chat_mut().unwrap().meta.model_id = String::from("model-b");
+        assert!(!engine.snapshot().thinking_preserve_available);
+        // Back on the home page the model of the settings is in front again.
+        engine.new_chat();
+        assert!(engine.snapshot().thinking_preserve_available);
+        // A template saved for that model is read at once.
+        engine.state.lock().unwrap().cfg.model_settings.get_mut("model-a").unwrap().chat_template = drops;
+        assert!(!engine.snapshot().thinking_preserve_available);
+    }
+
+    #[test]
     fn a_thinking_mode_the_new_model_lacks_gives_place_to_off() {
         let _guard = config::test_turn();
         setup();
@@ -19389,6 +19573,49 @@ mod tests {
             .expect("the record of the image is with the chat");
         assert_eq!(record.data, "data:image/png;base64,AAA=");
         assert_eq!(record.mime, "image/png");
+    }
+
+    // A call of view_html through the engine: the page is drawn by a real browser and its picture hangs on the message of the run.
+    // Starts Firefox: run it with `cargo test -p autumn-natter-core --lib a_page_the_model_looks_at -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_page_the_model_looks_at_hangs_its_picture_on_the_run() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let (chat, workdir) = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            let workdir = state.open_workdir().unwrap();
+            std::fs::create_dir_all(&workdir).unwrap();
+            let model = ModelInfo { path: workdir.join("test.gguf"), name: String::from("test"), kind: "GGUF" };
+            std::fs::write(workdir.join("mmproj-test.gguf"), "").unwrap();
+            state.cfg.model_settings.entry(model.id()).or_default().vision = true;
+            state.chat_of_mut(&chat).unwrap().meta.model_id = model.id();
+            state.models.push(model);
+            (chat, workdir)
+        };
+        std::fs::write(workdir.join("index.html"), "<title>T</title><h1>Hello</h1>").unwrap();
+        let call = ToolCall {
+            id: String::from("call-page"),
+            name: String::from(viewpage::NAME),
+            arguments: String::from("{\"path\":\"index.html\"}"),
+        };
+        run_program_tool(&call, "", 0, &engine.state, &workdir, &Arc::new(AtomicBool::new(false)), &chat);
+        let state = engine.state.lock().unwrap();
+        let run = state
+            .chat_of(&chat)
+            .unwrap()
+            .messages
+            .iter()
+            .find(|one| one.tool_name == viewpage::NAME)
+            .expect("the chat holds the run");
+        assert!(!run.failed, "{}", run.tool);
+        assert!(run.tool.contains("Shown: the whole page"), "{}", run.tool);
+        assert_eq!(run.attachments.len(), 1);
+        assert!(run.attachments[0].image);
+        assert_eq!(run.attachments[0].name, "index.html-1.png");
     }
 
     #[test]
@@ -21826,6 +22053,8 @@ mod tests {
         // The crop tool is proposed beside the tool that views images, behind the same switch.
         assert_eq!(group_of(cropimage::NAME), Some("picture"));
         assert_eq!(group_of(viewimage::NAME), Some("picture"));
+        assert_eq!(group_of(viewpage::NAME), Some("picture"));
+        assert_eq!(words_of(viewpage::NAME, r#"{"path":"site/index.html"}"#).2, "site/index.html");
     }
 
     // A turn of the model that wrote words and then called a tool goes to the model as ONE assistant message with the words and the

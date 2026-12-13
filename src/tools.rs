@@ -526,6 +526,9 @@ fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
     for room in CA_ROOMS {
         push_read_only(&mut args, room);
     }
+    // Which font stands for which name. Without it a program that draws text, a browser first of
+    // all, puts whatever font it finds in place of every one asked for.
+    push_read_only(&mut args, "/etc/fonts");
     // The rules of Java, which the programs of the computer are built to read under /etc.
     for rule in java_paths() {
         push_read_only(&mut args, &rule);

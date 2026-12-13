@@ -209,6 +209,23 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             }
         }
     }
+    // What a whole answer took is said once, under its last message: the steps of one answer are
+    // several messages, from one ask of the user to the next.
+    let mut reply_tokens = vec![0u64; snap.messages.len()];
+    let (mut sum, mut last) = (0u64, None);
+    for (i, m) in snap.messages.iter().enumerate() {
+        match m.role.as_str() {
+            "You" => (sum, last) = (0, None),
+            "Assistant" => {
+                sum += m.tokens;
+                if let Some(before) = last.replace(i) {
+                    reply_tokens[before] = 0;
+                }
+                reply_tokens[i] = sum;
+            }
+            _ => {}
+        }
+    }
     let mut activity_tools = Vec::new();
     // The newest summary among them, which heads their card in place of a count of the calls.
     let mut activity_summary = None;
@@ -288,6 +305,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "failed": m.failed,
                 // How long a terminal command ran, for the Background tasks tab.
                 "took_ms": m.took_ms,
+                // Tokens of the whole answer, on its last message alone.
+                "tokens": reply_tokens[i],
                 // A call the context window filled under. The block of it reports what the tool
                 // was for, and this reports the page that the writing of it was stopped rather
                 // than the running of it failed.

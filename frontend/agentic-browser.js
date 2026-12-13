@@ -222,7 +222,8 @@
     button.setAttribute('aria-selected', 'false');
     var text = document.createElement('span');
     text.className = 'general-sidebar-tab-label';
-    button.appendChild(iconOf(record.icon));
+    // A tab with no icon asked for is drawn by its words alone.
+    if (record.icon !== '') { button.appendChild(iconOf(record.icon)); }
     button.appendChild(text);
     button.addEventListener('click', function () { setSidebarTab(record.id, true); });
     button.addEventListener('dblclick', function () { record.pin(); });

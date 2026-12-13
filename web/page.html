@@ -648,7 +648,7 @@ textarea, input { font: inherit; color: inherit; }
 .spot .title.none { color: var(--faint); font-weight: 500; }
 
 /* The right of the top bar: the context meter, then the settings. */
-.meter-box { flex: 0 0 auto; width: 122px; display: flex; flex-direction: column; gap: 5px;
+.meter-box { flex: 0 0 auto; min-width: 122px; display: flex; flex-direction: column; gap: 5px;
   padding: 0 6px; }
 .meter-box .row1 { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
 .meter-box .num { font-size: 11px; color: var(--dim); white-space: nowrap;
@@ -2217,6 +2217,10 @@ body:not(.touch) #send:not(.stop) { display: none; }
   padding: 4px 5px; border: 1px solid var(--line); border-radius: 9px;
   background: var(--surface-2); color: var(--text-2); font-size: 12px; line-height: 1.3;
 }
+.part[draggable="true"] { cursor: grab; }
+.part.dragging { opacity: .45; }
+.part.before { box-shadow: -3px 0 0 var(--accent); }
+.part.after { box-shadow: 3px 0 0 var(--accent); }
 .part .pic {
   width: 26px; height: 26px; flex: 0 0 auto; display: block; object-fit: cover;
   border-radius: 6px; background: var(--surface-3); border: 1px solid var(--line);
@@ -2932,7 +2936,7 @@ pre.code.line {
   .spot .title { max-width: 26ch; }
 }
 @media (max-width: 860px) {
-  .meter-box { width: 84px; }
+  .meter-box { min-width: 84px; }
   .meter-box .pct { display: none; }
 }
 @media (max-width: 720px) {
@@ -6135,7 +6139,7 @@ var TOOL_LINES = [
   ['files', 'File management',
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
-   'The model may look at an image of the chat, and cut parts out of an image to see a detail enlarged. The image is read by the program and passed to the model; it is never shown in a window over the chat.'],
+   'The model may look at an image of the chat, cut parts out of an image to see a detail enlarged, and see an HTML file as a browser draws it (needs Firefox and Python). The pictures are passed to the model; they are never shown in a window over the chat.'],
   ['ask', 'Ask questions',
    'The model may stop and ask you a question, with up to five answers to choose from, when it cannot continue without a word from you. An ordinary question is given up after the short wait in the Chatting settings; one the model marked as weighty waits until you answer.'],
   ['suggest', 'Suggest next steps',
@@ -7769,6 +7773,12 @@ var TOOL_SHAPES = {
     mark: 'M2.2 3h11.6v10H2.2zM4.4 10.6l2.2-2.8 1.8 2.2 1.6-2 1.6 2.6M11.2 5.2a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8',
     head: 'Looking at images: ', word: 'images', end: 'result', lines: true,
     empty: 'nothing to look at', begun: 'the images to look at'
+  },
+  // An HTML file drawn by a browser and shown to the model.
+  view_html: {
+    mark: 'M2.2 3h11.6v10H2.2zM2.2 5.8h11.6M6.6 7.6L5 9.3l1.6 1.7M9.4 7.6L11 9.3l-1.6 1.7',
+    head: 'Looking at a page: ', done: 'Viewed a page: ', word: 'page', end: 'result', lines: true,
+    empty: 'nothing to look at', begun: 'the page to look at'
   },
   // Parts cut out of one image and shown to the model enlarged. The block names the image and lists each rectangle that was cut.
   crop_images: {
@@ -9583,15 +9593,20 @@ function fill(turn, m) {
 // The markers of what the user may do with a message. They are in the line where the time of
 // the message remains, and that line opens when the pointer goes over the message. An answer
 // that is still arriving has no place in the chat yet, so it has no line and no marker.
-function actLine(m) {
+function actLine(m, counted) {
   if (!m || !m.id || m.id === 'live') { return null; }
   var line = make('div', 'stamp');
   var when = make('span', 'when');
   when.textContent = m.when || '';
+  var tokens = counted || m.tokens;
+  if (tokens) {
+    when.textContent += (when.textContent ? ' \u00b7 ' : '') +
+      Number(tokens).toLocaleString('en-US') + ' tokens';
+  }
   line.appendChild(when);
   var acts = actsOf(m);
   if (acts.firstChild) { line.appendChild(acts); }
-  if (!m.when && !acts.firstChild) { return null; }
+  if (!when.textContent && !acts.firstChild) { return null; }
   return line;
 }
 
@@ -9691,7 +9706,7 @@ function takeBack(m, records) {
 // read again.
 function heldFromRecord(one) {
   var kind = fileKind(one.name, one.mime);
-  return { name: freeName(one.name), mime: one.mime || '', kind: kind,
+  return { name: freeName(one.name), mime: one.mime || '', kind: kind, auto: AUTO_NAME.test(one.name),
     data: one.data || '', text: one.text || '',
     url: kind === 'image' ? (one.data || '') : (kind === 'video' ? videoBlobUrl(one.data || '') : '') };
 }
@@ -10192,7 +10207,10 @@ function fillGroup(turn, items, from, to) {
   }
   // The line under a train of thought belongs to the last message of it, which is the answer
   // the thought led to, or the last run of a tool.
-  var line = actLine(items[to - 1]);
+  // The count of the answer is on its last saying, which a run of a tool may follow.
+  var tokens = 0;
+  for (var t = from; t < to; t++) { tokens += Number(items[t].tokens) || 0; }
+  var line = actLine(items[to - 1], tokens);
   if (line) { turn.appendChild(line); }
   return { panel: made.panel, words: made.words, head: made.head,
     label: made.label, ms: ms };
@@ -10352,6 +10370,7 @@ function roleStamp(m) {
     m.cancelled ? 'cut' : '',
     // The line under a message carries the marker of going on with an answer, so the row is
     // rebuilt when the state starts or stops offering one.
+    m.tokens || 0,
     m.can_continue ? 'goable' : ''].join('#');
 }
 
@@ -12389,6 +12408,23 @@ function freeName(base) {
   }
 }
 
+// The names the program or the system gave: a pasted picture or a long paste comes without a name
+// of its own. They are numbered in the order of the blocks, so the numbers follow a block that is
+// moved or taken away. A file that has its own name keeps it.
+var AUTO_NAME = /^(image|pasted-picture|pasted-text)(-\d+)?\.(png|txt)$/;
+function numberParts() {
+  var taken = {}, last = {};
+  heldFiles.forEach(function (one) { if (!one.auto) { taken[one.name] = true; } });
+  heldFiles.forEach(function (one) {
+    var made = one.auto && AUTO_NAME.exec(one.name);
+    if (!made) { return; }
+    var key = made[1] + '.' + made[3], n = last[key] || 0, name;
+    do { n++; name = made[1] + '-' + n + '.' + made[3]; } while (taken[name]);
+    last[key] = n;
+    one.name = name;
+  });
+}
+
 // Hold one file: its name, its type, and its text or its data URL as soon as it has been read.
 // The block is at once, so the user sees the file even while it is arriving.
 function holdFile(file) {
@@ -12398,7 +12434,7 @@ function holdFile(file) {
   // The file itself is beside its text, so a text file that was never read yet can still be
   // read when the user requests its text.
   var held = { name: name, mime: file.type || '', kind: kind, data: '', text: '', url: '',
-    file: file };
+    file: file, auto: kind === 'image' && (!file.name || file.name === 'image.png') };
   heldFiles.push(held);
   if (kind === 'image') {
     var reader = new FileReader();
@@ -12464,6 +12500,7 @@ function holdWords(words) {
   if (heldFiles.length >= MOST_FILES) { return; }
   heldFiles.push({
     name: freeName('pasted-text.txt'),
+    auto: true,
     mime: 'text/plain',
     kind: 'text',
     data: '',
@@ -13258,11 +13295,63 @@ function partBlock(one, place, look) {
 }
 
 // The row of blocks over the text of the box.
+var partDrag = -1;    // the place of the block being dragged, or -1
+function clearPartMarks() {
+  for (var n = 0; n < el.parts.children.length; n++) {
+    el.parts.children[n].classList.remove('before', 'after', 'dragging');
+  }
+}
+function movePart(from, at, before) {
+  var to = before ? at : at + 1;
+  if (from < to) { to--; }
+  if (to === from) { return; }
+  heldFiles.splice(to, 0, heldFiles.splice(from, 1)[0]);
+  drawParts();
+}
+// A block of the box is dragged past the others to change the order the files are sent in.
+function dragPart(part, at) {
+  part.draggable = true;
+  var pic = part.querySelector('img, video');
+  if (pic) { pic.draggable = false; }
+  function before(ev) {
+    var box = part.getBoundingClientRect();
+    return (ev.clientX - box.left) < box.width / 2;
+  }
+  part.addEventListener('dragstart', function (ev) {
+    partDrag = at;
+    part.classList.add('dragging');
+    ev.dataTransfer.effectAllowed = 'move';
+    // A type of its own, so nothing is written into the box of the text when it is let go there.
+    ev.dataTransfer.setData('application/x-natter-part', String(at));
+  });
+  part.addEventListener('dragend', function () { partDrag = -1; clearPartMarks(); });
+  part.addEventListener('dragover', function (ev) {
+    if (partDrag < 0) { return; }
+    ev.preventDefault();
+    ev.stopPropagation();
+    var left = before(ev);
+    part.classList.toggle('before', left);
+    part.classList.toggle('after', !left);
+  });
+  part.addEventListener('dragleave', function () { part.classList.remove('before', 'after'); });
+  part.addEventListener('drop', function (ev) {
+    if (partDrag < 0) { return; }
+    ev.preventDefault();
+    ev.stopPropagation();
+    var from = partDrag;
+    partDrag = -1;
+    clearPartMarks();
+    movePart(from, at, before(ev));
+  });
+}
 function drawParts() {
+  numberParts();
   el.parts.innerHTML = '';
   el.parts.classList.toggle('hidden', heldFiles.length === 0);
   for (var n = 0; n < heldFiles.length; n++) {
-    el.parts.appendChild(partBlock(heldFiles[n], n, lookOfHeld(heldFiles[n])));
+    var block = partBlock(heldFiles[n], n, lookOfHeld(heldFiles[n]));
+    dragPart(block, n);
+    el.parts.appendChild(block);
   }
 }
 
@@ -14633,6 +14722,7 @@ document.addEventListener('drop', function (e) {
 // The box reports that a file let go there would land in it.
 el.box.addEventListener('dragover', function (e) {
   e.preventDefault();
+  if (partDrag >= 0) { return; }
   el.box.classList.add('drop');
 });
 el.box.addEventListener('dragleave', function (e) {
