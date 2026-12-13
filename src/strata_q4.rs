@@ -16,6 +16,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::engines::{self, StrataAsk, StrataStart};
+use crate::strata_args::{IMAGE_MAX, IMAGE_MIN};
 
 /// The name of the shape, as the engine and the build of it say it.
 pub const SHAPE: &str = "q4_lite";
@@ -61,6 +62,8 @@ pub struct Run {
     pub pictures: bool,
     /// The picture reader runs on the processor (`--vision cpu`); otherwise on the card.
     pub reader_cpu: bool,
+    /// The fewest and the most tokens a picture becomes; 0 where the user set none.
+    pub image_tokens: (u32, u32),
     /// The chat template the user wrote, which the server uses in place of the model's own.
     pub chat_template: Option<String>,
 }
@@ -139,6 +142,15 @@ pub fn run_of(ask: &StrataAsk) -> Run {
             }
             "--set" => {
                 let (name, value) = value.split_once('=').unwrap_or((value.as_str(), "on"));
+                // These two are for the server's picture reader, not for the engine.
+                if name == IMAGE_MIN {
+                    run.image_tokens.0 = value.parse().unwrap_or(0);
+                    continue;
+                }
+                if name == IMAGE_MAX {
+                    run.image_tokens.1 = value.parse().unwrap_or(0);
+                    continue;
+                }
                 let name = format!("--{}", name.trim_start_matches("--"));
                 match value {
                     "off" | "false" | "no" | "none" => run.remove(&name),
@@ -244,11 +256,17 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
     if let Some((reader, projector)) = &files.vision {
         let threads = std::thread::available_parallelism().map_or(8, |n| (n.get() / 2).max(1));
         // The reader is one program: with "gpu" it reads on the card, without it on the processor.
-        // A picture becomes up to 4096 tokens, on the card and on the processor alike.
+        // With no limit set, a picture becomes up to 4096 tokens, on the card and on the
+        // processor alike.
+        let (least, most) = run.image_tokens;
+        let most = if most > 0 { most.max(least) } else { least.max(4096) };
         cfg["vision"] = json!({
             "exe": word(reader), "mmproj": word(projector), "model": word(files.model),
-            "gpu": !run.reader_cpu, "max_tokens": 4096, "threads": threads,
+            "gpu": !run.reader_cpu, "max_tokens": most, "threads": threads,
         });
+        if least > 0 {
+            cfg["vision"]["min_tokens"] = json!(least);
+        }
     }
     cfg
 }
@@ -508,6 +526,16 @@ mod tests {
         assert_eq!(cfg["tokenizer"], "/w/pack/tokenizer");
         assert_eq!((cfg["parallel"].as_u64(), cfg["qwen4_mtp_spec"].as_u64()), (Some(2), Some(4)));
         assert!(cfg.get("vision").is_none() && cfg.get("gpu").is_none());
+    }
+
+    // The limits of a picture's size in the settings reach the reader, and no engine option.
+    #[test]
+    fn the_limits_of_a_picture_go_to_the_reader_alone() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let settings = ModelSettings { vision: true, image_min_tokens: 4096, image_max_tokens: 4096, ..ModelSettings::default() };
+        let run = run_of(&ask(&settings, model));
+        assert_eq!(run.image_tokens, (4096, 4096));
+        assert!(!run.args.iter().any(|(name, _)| name.contains("IMAGE")));
     }
 
     // The run file tells the picture reader which side to read on: the card unless the user kept

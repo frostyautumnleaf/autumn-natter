@@ -1175,7 +1175,13 @@ fn carry_density(chat: &Chat, cut: usize, with_thinking: bool) -> f64 {
 // The messages that may go through the summary at `place`, newest first, with the texts each of them sends, so the model can count
 // them: the words of a turn, its thinking where that goes back, a call of a tool as the text it becomes. The walk stops once the
 // characters alone would pass the budget at the densest the text could be, so only as many messages are counted as can matter.
-fn carry_candidates(chat: &Chat, place: usize, budget: u64, skip_results: bool, with_thinking: bool) -> Vec<(String, Vec<String>, u64)> {
+fn carry_candidates(
+    chat: &Chat,
+    place: usize,
+    budget: u64,
+    skip_results: bool,
+    with_thinking: bool,
+) -> Vec<(String, Vec<String>, Vec<store::Attachment>)> {
     let mut out = Vec::new();
     let mut lower = 0u64;
     let mut at = place;
@@ -1218,7 +1224,7 @@ fn carry_candidates(chat: &Chat, place: usize, budget: u64, skip_results: bool, 
             continue;
         }
         lower += chars / 8;
-        out.push((message.id.clone(), texts, message.attachments.len() as u64 * 1000));
+        out.push((message.id.clone(), texts, message.attachments.clone()));
         if lower > budget {
             break;
         }
@@ -1230,7 +1236,7 @@ fn carry_candidates(chat: &Chat, place: usize, budget: u64, skip_results: bool, 
 // the id of the first message that goes, "-" for none, and nothing when the server cannot count (the part is then sized by
 // characters when the history is made). The counting is done outside the lock of the state.
 fn real_carry_start(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, marker: &str) -> Option<String> {
-    let (candidates, budget) = {
+    let (candidates, budget, attached) = {
         let guard = state.lock().ok()?;
         let budget = config::carry_budget(&guard.cfg, guard.ctx_total);
         if budget == 0 {
@@ -1238,18 +1244,30 @@ fn real_carry_start(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, marke
         }
         let one = guard.chat_of(chat)?;
         let place = one.messages.iter().position(|m| m.id == marker)?;
-        (
-            carry_candidates(one, place, budget, guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking()),
-            budget,
-        )
+        let candidates =
+            carry_candidates(one, place, budget, guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking());
+        // What each attachment is sent as, to be counted with the words.
+        let shelf = guard.attach_place_for(one);
+        let (sees, watches) = (guard.pictures_can_go_in(chat), guard.videos_can_go_in(chat));
+        let attached: Vec<Option<Value>> = candidates
+            .iter()
+            .map(|(_, _, held)| {
+                (!held.is_empty()).then(|| attach::content_with(&shelf, "", held, sees, watches))
+            })
+            .collect();
+        (candidates, budget, attached)
     };
     let texts: Vec<String> = candidates.iter().flat_map(|(_, texts, _)| texts.iter().cloned()).collect();
     let counts = llama::token_counts(base_url, &texts)?;
     let mut next = 0usize;
     let mut used = 0u64;
     let mut start = String::from("-");
-    for (id, parts, extra) in &candidates {
-        let cost = counts[next..next + parts.len()].iter().sum::<u64>() + 4 + extra;
+    // What the template puts around a message, and what an attachment adds to one.
+    let message = |content: &Value| estimate_tokens(&json!([{ "role": "user", "content": content }]));
+    let around = message(&json!(""));
+    for ((id, parts, _), content) in candidates.iter().zip(&attached) {
+        let extra = content.as_ref().map_or(0, |content| message(content).saturating_sub(around));
+        let cost = counts[next..next + parts.len()].iter().sum::<u64>() + around + extra;
         next += parts.len();
         if used + cost > budget {
             break;
@@ -10754,7 +10772,7 @@ fn ask_summary(
         // Include the handoff prompt and tool schemas in the count. Keep enough context
         // for the summary itself, including when a cancelled call is added to this request.
         let limit = total.saturating_sub(RESULT_HANDOFF_RESERVE);
-        if fit_tool_results(body, limit, None, Some(base_url), cancel) == Some(ResultFit::TooLarge)
+        if fit_tool_results(body, limit, None, Some(base_url), cancel, 0) == Some(ResultFit::TooLarge)
         {
             return SummaryShot {
                 error: Some(String::from("The conversation and handoff prompt cannot fit in the model context window")),
@@ -11731,17 +11749,17 @@ fn fold_messages_to_fit(items: &mut [Value], budget: u64) -> usize {
             // are taken off it. A message with nothing left to give stands at the least it may
             // hold, and the next message is the next to be asked.
             let over = last.saturating_sub(budget);
+            let before = estimate_tokens(&json!([item]));
+            // How many letters a token of this message is, to know how far to cut it.
+            let letters = held.div_ceil(before.max(1));
             let keep = held
-                .saturating_sub(over.saturating_mul(4) + FOLD_SAYING_CHARS as u64)
+                .saturating_sub(over.saturating_mul(letters) + FOLD_SAYING_CHARS as u64)
                 .max(LEAST_KEPT_CHARS as u64) as usize;
             if fold_item(item, keep) {
                 moved = true;
                 folded += 1;
-                // The measure is of characters and the tokens of it are the quarter of them, so
-                // the room this message won comes off the number of the conversation as the
-                // quarter of the text it gave up.
-                let after = item_chars(item) as u64;
-                last = last.saturating_sub(held.saturating_sub(after) / 4);
+                // The room this message won comes off the number of the conversation.
+                last = last.saturating_sub(before.saturating_sub(estimate_tokens(&json!([item]))));
             }
         }
         if !moved {
@@ -11983,13 +12001,19 @@ fn run_handoff(
             &format!("the request for the summary measures {real} tokens by the server's own count, against {counted} by characters"),
         );
     }
-    let budget = (summary_budget(room) as f64 / ratio) as u64;
+    let budget = match exact {
+        // The template, the tools and the prompt take their tokens off the room; the messages are counted as they are.
+        Some(real) if crate::tokens::of_messages(&history).is_some() => {
+            summary_budget(room).saturating_sub(real.saturating_sub(counted))
+        }
+        _ => (summary_budget(room) as f64 / ratio) as u64,
+    };
     // A handoff starts from the transcript, which can contain a much larger tool result
     // than any model-facing request. Bound that result before considering older messages.
     let mut bounded = json!({});
     bounded["messages"] = history;
     if estimate_tokens(&bounded["messages"]) > budget {
-        fit_tool_results(&mut bounded, budget, None, Some(&base_url), cancel);
+        fit_tool_results(&mut bounded, budget, None, Some(&base_url), cancel, 0);
     }
     let history = std::mem::take(&mut bounded["messages"]);
     let (history, before_fold, parts, cut_by_hand) =
@@ -12355,6 +12379,7 @@ impl Drop for MakingRoom {
 // Leave room for the message wrappers on servers that cannot render the prompt for us.
 const RESULT_ROOM_MARGIN: u64 = 64;
 const RESULT_HANDOFF_RESERVE: u64 = 512;
+const RESULT_LEAST_BYTES: usize = 4 * 1024;
 // Bound the work done by the tokenizer and the server's template endpoint even if a command
 // prints millions of lines. This ceiling applies only to copies of results sent to the model.
 const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
@@ -12438,17 +12463,31 @@ fn estimated_prompt(body: &Value) -> u64 {
     estimate_tokens(&body["messages"]).saturating_add(schema)
 }
 
+// Where the messages the model has not read yet begin: behind its last answer.
+fn first_unread(messages: &Value) -> usize {
+    messages
+        .as_array()
+        .and_then(|items| items.iter().rposition(|item| item["role"] == "assistant"))
+        .map_or(0, |at| at + 1)
+}
+
 // The input here is the request itself, including the message wrappers and tool definitions.
 // Moving text out of this copy keeps the stored transcript and the tool call IDs intact.
+//
+// Only the results from the message `from` on are shortened. A result the model has read is part
+// of what the server keeps of the conversation: one letter changed in it and the server reads
+// everything behind it again. Where the newer results cannot make the room, the answer is
+// `TooLarge`, and the space is made by a summary.
 fn fit_tool_results(
     body: &mut Value,
     limit: u64,
     tokenizer: Option<(&str, &str)>,
     base_url: Option<&str>,
     cancel: &AtomicBool,
+    from: usize,
 ) -> Option<ResultFit> {
     let mut results = Vec::new();
-    for (index, item) in body["messages"].as_array_mut()?.iter_mut().enumerate() {
+    for (index, item) in body["messages"].as_array_mut()?.iter_mut().enumerate().skip(from) {
         if let Some(text) = result_text(item).filter(|text| !text.is_empty()) {
             results.push(ResultBody {
                 index,
@@ -12457,14 +12496,17 @@ fn fit_tool_results(
             });
         }
     }
-    if results.is_empty() {
+    if results.is_empty() && from == 0 {
         return None;
     }
     let room = limit.saturating_sub(estimated_prompt(body).saturating_add(RESULT_ROOM_MARGIN));
     let original = results.iter().map(|one| one.text.len()).sum::<usize>();
+    // With the older results left alone, a new one is not cut to its notice alone: it keeps
+    // enough to be of use, and where it cannot, the space is made by a summary.
+    let keep = if from == 0 { RESULT_NOTICE_BYTES } else { RESULT_LEAST_BYTES };
     let minimum = results
         .iter()
-        .map(|one| one.text.len().min(RESULT_NOTICE_BYTES))
+        .map(|one| one.text.len().min(keep))
         .sum::<usize>();
     let upper = original
         .min(MAX_RESULT_BYTES)
@@ -12474,7 +12516,7 @@ fn fit_tool_results(
 
     // Count the complete result once when it is reasonably sized. An enormous result has
     // already been reduced to a bounded candidate, so it can never exhaust the tokenizer.
-    let count = tokenizer.and_then(|(dir, model)| {
+    let count = tokenizer.filter(|_| base_url.is_none()).and_then(|(dir, model)| {
         let mut words = String::new();
         for one in &results {
             let text = result_text(&mut body["messages"][one.index])?;
@@ -12497,8 +12539,10 @@ fn fit_tool_results(
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
-        llama::prompt_token_count(base_url?, body)
-            .map(|tokens| tokens.saturating_add(images.saturating_mul(1000)))
+        llama::prompt_count(base_url?, body).map(|(tokens, pictured)| {
+            // A server that leaves the pictures out of its count gets the usual allowance.
+            if pictured { tokens } else { tokens.saturating_add(images.saturating_mul(1000)) }
+        })
     };
     match measure(body) {
         Some(tokens) if tokens <= limit => return Some(ResultFit::Fits { shortened: short }),
@@ -12527,6 +12571,9 @@ fn fit_tool_results(
                 shortened: put_tool_results(body, &results, best),
             });
         }
+        // Nothing is cut on a guess: a server that could not count this request is given it
+        // as it is.
+        None if base_url.is_some() => return None,
         None if results.len() == 1 && count.is_some_and(|tokens| tokens <= room) => {
             return Some(ResultFit::Fits { shortened: short });
         }
@@ -13309,6 +13356,8 @@ fn run_turn(
     // once in one answer: a model that requests it again after it would put a summary under the
     // summary it just had, and spend what it won on text of its own making.
     let mut room_made = false;
+    // True for the request that follows a summary made because the next one did not fit.
+    let mut made_space = false;
     let silence_room = {
         let Ok(guard) = state.lock() else { return Ended::Halted };
         guard.cfg.chat_silent_retries.max(0) as usize
@@ -13442,11 +13491,16 @@ fn run_turn(
             (total, config::compaction_room(&guard.cfg, total), engines::llama_dir(&guard.cfg))
         };
         crate::agentic::note_server(&base_url, total);
+        crate::tokens::note_request(&body);
         let room = threshold.saturating_sub(1).min(total.saturating_sub(
             if compaction_on { RESULT_HANDOFF_RESERVE } else { RESULT_ROOM_MARGIN }
         ));
         let fitted = if total != 0 {
-            fit_tool_results(&mut body, room, Some((&llama_dir, &model.id())), Some(&base_url), cancel)
+            // Right after a summary there is nothing kept to spare, and with the summaries off
+            // cutting is the only way on.
+            let from = if compaction_on && !made_space { first_unread(&body["messages"]) } else { 0 };
+            made_space = false;
+            fit_tool_results(&mut body, room, Some((&llama_dir, &model.id())), Some(&base_url), cancel, from)
         } else {
             None
         };
@@ -13469,8 +13523,8 @@ fn run_turn(
                     guard.settle_results_in(chat, &cut);
                 }
                 if shortened {
-                    proglog::note(proglog::ROOM,
-                        "Tool results were shortened to fit in the context window.");
+                    proglog::note(proglog::ROOM, &format!(
+                        "Tool results were shortened to fit under {room} tokens; the context window holds {total}."));
                 }
                 false
             }
@@ -13515,12 +13569,16 @@ fn run_turn(
             }
             guard.live_mut(chat).generating = true;
             guard.set_status("Space was created. The model is going on with the answer");
+            made_space = true;
             steps -= 1;
             continue;
         }
 
         // Every piece of new text goes into the state, so the window can show it while it
         // arrives.
+        let recounted = (fitted == Some(ResultFit::Fits { shortened: true }))
+            .then(|| llama::prompt_count(&base_url, &body))
+            .flatten();
         let stream_state = state.clone();
         let mut text_update = Instant::now();
         let mut reason_update = Instant::now();
@@ -13530,7 +13588,14 @@ fn run_turn(
             if fitted == Some(ResultFit::Fits { shortened: true }) {
                 // A previous request or the transcript may have put a larger number
                 // on the meter. That size must not interrupt this smaller request.
-                guard.live_mut(chat).ctx_used = estimate_tokens(&body["messages"]);
+                if let Some((counted, _)) = recounted {
+                    proglog::note(proglog::ROOM, &format!("The shortened request counts {counted} tokens."));
+                    guard.live_mut(chat).ctx_used = counted;
+                } else {
+                    let under = room.saturating_sub(1);
+                    let live = guard.live_mut(chat);
+                    live.ctx_used = live.ctx_used.min(under);
+                }
                 guard.live_mut(chat).ctx_fresh = true;
             }
             guard.live_mut(chat).thought_start = None;
@@ -16059,6 +16124,19 @@ fn ensure_server(
     settings: &ModelSettings,
     cancel: &Arc<AtomicBool>,
     chat: &str) -> Result<u64, String> {
+    let total = load_server(state, server, model, settings, cancel, chat)?;
+    // From here on the tokens of this chat are counted by the model that is loaded.
+    crate::tokens::use_server(&server_url(server), &model.id());
+    Ok(total)
+}
+
+fn load_server(
+    state: &Arc<Mutex<State>>,
+    server: &ServerSlot,
+    model: &ModelInfo,
+    settings: &ModelSettings,
+    cancel: &Arc<AtomicBool>,
+    chat: &str) -> Result<u64, String> {
     // The model is on a host: it is asked to load it, and nothing here is started.
     let linked = state
         .lock()
@@ -16475,6 +16553,12 @@ fn video_tokens(bytes: u64) -> u64 {
     (bytes / 300).clamp(1_500, 12_300)
 }
 
+// The tokens of the messages, by the tokenizer of the model the server holds (`tokens`). Characters are counted only
+// where no model is loaded at all, for the meter has to show something then; nothing is sent or cut on that number.
+fn estimate_tokens(history: &Value) -> u64 {
+    crate::tokens::of_messages(history).unwrap_or_else(|| estimate_by_characters(history))
+}
+
 // Rough token count, used when the server gives no usage numbers, and as the floor under the
 // number the server spoke (see `used_after`). It is the measure of the text that actually go
 // out with the request, so every part of a message the server is sent is counted: the text of
@@ -16488,7 +16572,7 @@ fn video_tokens(bytes: u64) -> u64 {
 // the meter wherever the two disagree. What this count is not allowed to do is read the
 // conversation smaller than it is by ignoring a part of the request, for a space weighed on
 // too small a number is sent for again and again until it is removed.
-fn estimate_tokens(history: &Value) -> u64 {
+fn estimate_by_characters(history: &Value) -> u64 {
     let mut chars = 0u64;
     if let Some(items) = history.as_array() {
         for item in items {
@@ -16759,6 +16843,53 @@ mod tests {
     // back on the measure of the text, for the folder of the server has no tokenizer in it, which
     // is how a build of the user's own may stand.
     #[test]
+    fn a_result_the_model_has_read_is_left_as_it_is() {
+        // A counting server: a token per letter of the messages, the pictures counted by it.
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", server.server_addr().to_ip().unwrap().port());
+        std::thread::spawn(move || {
+            for mut request in server.incoming_requests() {
+                let mut text = String::new();
+                let _ = request.as_reader().read_to_string(&mut text);
+                let body: Value = serde_json::from_str(&text).unwrap_or_default();
+                let letters: usize = body["messages"].as_array().into_iter().flatten()
+                    .filter_map(|message| message["content"].as_str())
+                    .map(str::len)
+                    .sum();
+                let answer = json!({ "input_tokens": letters, "pictures_counted": true });
+                let _ = request.respond(tiny_http::Response::from_string(answer.to_string()));
+            }
+        });
+        let old = "a".repeat(20_000);
+        let body = json!({ "messages": [
+            { "role": "assistant", "content": "" },
+            { "role": "tool", "tool_call_id": "one", "content": old },
+            { "role": "assistant", "content": "" },
+            { "role": "tool", "tool_call_id": "two", "content": "b".repeat(20_000) },
+        ] });
+        assert_eq!(first_unread(&body["messages"]), 3);
+        let fit = |limit| {
+            let mut request = body.clone();
+            let from = first_unread(&request["messages"]);
+            let made = fit_tool_results(&mut request, limit, None, Some(&base), &AtomicBool::new(false), from);
+            (made, request)
+        };
+
+        // The new result alone gives the room, and the read one keeps every letter.
+        let (made, request) = fit(30_000);
+        assert_eq!(made, Some(ResultFit::Fits { shortened: true }));
+        assert_eq!(request["messages"][1]["content"], json!(old));
+        assert!(request["messages"][3]["content"].as_str().unwrap().len() <= 10_000);
+
+        // Where the new result cannot give it, nothing is taken out of the read one: a summary
+        // is asked for.
+        assert_eq!(fit(21_000).0, Some(ResultFit::TooLarge));
+
+        // All that the model has to read fits, and nothing is cut.
+        assert_eq!(fit(50_000).0, Some(ResultFit::Fits { shortened: false }));
+    }
+
+    #[test]
     fn a_result_bigger_than_the_space_is_cut_only_in_the_request() {
         let _guard = config::test_turn();
         setup();
@@ -16841,7 +16972,7 @@ mod tests {
         );
         let mut request = json!({ "messages": state.lock().unwrap().build_history_in(&chat) });
         assert_eq!(
-            fit_tool_results(&mut request, limit - 1, None, None, &AtomicBool::new(false)),
+            fit_tool_results(&mut request, limit - 1, None, None, &AtomicBool::new(false), 0),
             Some(ResultFit::Fits { shortened: true }),
         );
         let request_history = &request["messages"];

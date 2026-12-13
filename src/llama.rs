@@ -1486,8 +1486,14 @@ pub fn token_count(llama_dir: &str, model: &str, text: &str, cancel: &AtomicBool
 }
 
 // Use the running model's template and vocabulary to check the actual request. Neither
-// endpoint runs generation. Image tokens are accounted for by the caller.
+// endpoint runs generation.
 pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
+    prompt_count(base_url, body).map(|(tokens, _)| tokens)
+}
+
+// The same count, and whether the pictures of the request are in it at the size the model reads
+// them. Where they are not, the caller has to account for them.
+pub fn prompt_count(base_url: &str, body: &Value) -> Option<(u64, bool)> {
     // A long conversation takes a while to write out and count; giving up early would leave
     // only a guess, which reads text dense in numbers far too small.
     let agent = ureq::AgentBuilder::new()
@@ -1499,8 +1505,19 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
         .post(&format!("{base_url}/v1/chat/completions/count_tokens"))
         .send_json(body.clone())
     {
+        if let Ok(counted) = answer.into_json::<Value>() {
+            if let Some(number) = counted["input_tokens"].as_u64() {
+                return Some((number, counted["pictures_counted"].as_bool().unwrap_or(false)));
+            }
+        }
+    }
+    // llama.cpp counts a request whole as well, pictures and all.
+    if let Ok(answer) = agent
+        .post(&format!("{base_url}/v1/chat/completions/input_tokens"))
+        .send_json(body.clone())
+    {
         if let Some(number) = answer.into_json::<Value>().ok().and_then(|counted| counted["input_tokens"].as_u64()) {
-            return Some(number);
+            return Some((number, true));
         }
     }
     let render: Value = match agent
@@ -1516,7 +1533,7 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
                 .ok()?
                 .into_json()
                 .ok()?;
-            return counted["input_tokens"].as_u64();
+            return Some((counted["input_tokens"].as_u64()?, false));
         }
         Err(_) => return None,
     };
@@ -1527,7 +1544,7 @@ pub fn prompt_token_count(base_url: &str, body: &Value) -> Option<u64> {
         .ok()?
         .into_json()
         .ok()?;
-    counted["tokens"].as_array().map(|tokens| tokens.len() as u64)
+    counted["tokens"].as_array().map(|tokens| (tokens.len() as u64, false))
 }
 
 // How many tokens a text is to the model the running server holds, by its own vocabulary.

@@ -778,7 +778,7 @@ body.home .gridbg, body.home .fall { display: none; }
 .railtrack {
   position: absolute; left: 0; right: 0; top: 0;
   display: flex; flex-direction: column; align-items: center;
-  gap: 21px; transition: transform 170ms ease-out;
+  gap: 21px; transition: top 170ms ease-out;
 }
 .railtrack .out { visibility: hidden; }
 .railmark {
@@ -810,17 +810,21 @@ body.home .gridbg, body.home .fall { display: none; }
   .stage.withtimeline .thread { padding-right: 0; }
   .timeline { display: none; }
 }
+/*
+ * The two lines and their cards are placed by the layout alone, never by a transform: a transform
+ * that moves them by half a pixel, or scales them, draws the text of a card blurred. */
 .timeline {
-  position: absolute; right: var(--railro, 64px); top: 50%;
-  transform: translate(50%, -50%);
+  position: absolute; right: calc(var(--railro, 64px) - 6px); top: 0; bottom: 0;
+  margin: auto 0;
   width: 11px; z-index: 14;
 }
 .timeline::before {
   content: ""; position: absolute; left: 50%; top: -13px; bottom: -13px; width: 2px;
   transform: translateX(-50%); border-radius: 2px; background: var(--line-strong);
 }
-.tnode {
-  position: relative; width: 11px; height: 11px; padding: 0; border: 2px solid var(--surface);
+.tnode { position: relative; width: 11px; height: 11px; padding: 0; border: 0; background: transparent; }
+.tnode::before {
+  content: ""; position: absolute; inset: 0; border: 2px solid var(--surface);
   border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 1px var(--line-strong);
   transition: transform 140ms, background 140ms;
 }
@@ -828,14 +832,16 @@ body.home .gridbg, body.home .fall { display: none; }
  * A summarisation that was never written is reported with the colour of an error, for the chat
  * is at that place until the text come. While the text is coming the node wears the accent, so
  * the user sees the program at work. */
-.tnode.writing { background: var(--accent); }
-.tnode.owed { background: var(--ink-fail); }
-.tnode:hover, .tnode:focus-visible { background: var(--accent); transform: scale(1.35); outline: none; }
-.tnode.owed:hover, .tnode.owed:focus-visible { background: var(--ink-fail); }
+.tnode.writing::before { background: var(--accent); }
+.tnode.owed::before { background: var(--ink-fail); }
+.tnode:hover, .tnode:focus-visible { outline: none; }
+.tnode:hover::before, .tnode:focus-visible::before { background: var(--accent); transform: scale(1.35); }
+.tnode.owed:hover::before, .tnode.owed:focus-visible::before { background: var(--ink-fail); }
 /*
  * The card of a node is to the left of the line, for the line is at the right of the chat. */
 .tnode .card {
-  position: absolute; right: 21px; top: 50%; transform: translateY(-50%); width: 252px;
+  position: absolute; right: 21px; top: -300px; bottom: -300px; margin: auto 0; height: max-content;
+  width: 252px;
   padding: 9px 11px; background: var(--surface-2); border: 1px solid var(--line-strong);
   border-radius: 10px; box-shadow: var(--shadow); opacity: 0; visibility: hidden;
   text-align: left; transition: opacity 140ms, visibility 140ms;
@@ -863,8 +869,8 @@ body.home .gridbg, body.home .fall { display: none; }
   .userline { display: none; }
 }
 .userline {
-  position: absolute; left: var(--railuo, 28px); top: 50%;
-  transform: translate(-50%, -50%);
+  position: absolute; left: calc(var(--railuo, 28px) - 7px); top: 0; bottom: 0;
+  margin: auto 0;
   width: 13px; z-index: 14;
 }
 .userline::before {
@@ -885,7 +891,8 @@ body.home .gridbg, body.home .fall { display: none; }
 }
 .unode:hover, .unode:focus-visible { outline: none; }
 .unode .card {
-  position: absolute; left: 15px; top: 50%; transform: translateY(-50%); width: 252px;
+  position: absolute; left: 15px; top: -300px; bottom: -300px; margin: auto 0; height: max-content;
+  width: 252px;
   padding: 9px 11px; background: var(--surface-2); border: 1px solid var(--line-strong);
   border-radius: 10px; box-shadow: var(--shadow); opacity: 0; visibility: hidden;
   text-align: left; transition: opacity 140ms, visibility 140ms;
@@ -12017,7 +12024,7 @@ function railShow(box, to, byHand) {
   var off = to > 0 ? (to < max ? to : max) : 0;
   box.__off = off;
   if (box.__track) {
-    box.__track.style.transform = off ? 'translateY(' + (-off) + 'px)' : '';
+    box.__track.style.top = off ? (-Math.round(off)) + 'px' : '';
   }
   box.classList.toggle('railup', off > 0);
   box.classList.toggle('raildown', off < max);
@@ -17052,7 +17059,21 @@ function chatWidthOf(value) {
 }
 
 // Read the command line again, but not on every keystroke.
+// The settings of the tab Strata is never given, greyed out while it is the engine chosen.
+// The same names are in the notes of `strata_args.rs`.
+function dimForEngine() {
+  var strata = byId('mEngine').value === 'strata';
+  ['mLoad', 'mNoShift', 'mNgramMin', 'mUbatch', 'mReasonMsg'].forEach(function (id) {
+    var node = byId(id);
+    var row = node.closest('.fld');
+    node.disabled = strata;
+    row.classList.toggle('dim', strata);
+    row.title = strata ? 'Strata has nothing like this setting' : '';
+  });
+}
+
 function refreshPreview() {
+  dimForEngine();
   if (!mdl) { return; }
   clearTimeout(prevTimer);
   prevTimer = setTimeout(function () {

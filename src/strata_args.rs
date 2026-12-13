@@ -41,6 +41,10 @@ pub struct Translated {
     pub notes: Vec<String>,
 }
 
+/// The names Strata's server reads the limits of a picture's size under.
+pub(crate) const IMAGE_MIN: &str = "STRATA_IMAGE_MIN_TOKENS";
+pub(crate) const IMAGE_MAX: &str = "STRATA_IMAGE_MAX_TOKENS";
+
 // An engine option, handed through by name.
 pub(crate) fn set(options: &mut Vec<String>, name: &str, value: impl std::fmt::Display) {
     options.push("--set".into());
@@ -223,6 +227,10 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
             // to keep the reader off the card. "on" would leave it to Strata, which reads on the
             // processor under 24 GiB of card memory whatever was asked.
             made.pictures = Some(if settings.mmproj_cpu { "cpu" } else { "gpu" });
+            // How many tokens a picture may take. Strata keeps these with the config of the
+            // start, so 0 is said too: it takes an earlier limit away.
+            set(&mut made.options, IMAGE_MIN, settings.image_min_tokens.max(0));
+            set(&mut made.options, IMAGE_MAX, settings.image_max_tokens.max(0));
         } else {
             made.notes.push("No vision projector file is beside the model, so pictures are off".into());
         }
@@ -263,9 +271,6 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
     }
     if !settings.reasoning_message.trim().is_empty() {
         missing.push("reasoning budget message");
-    }
-    if settings.vision && (settings.image_min_tokens > 0 || settings.image_max_tokens > 0) {
-        missing.push("image token limits");
     }
     if !named.is_empty() && made.draft_file.is_none() {
         missing.push("draft model file without MTP");
