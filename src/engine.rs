@@ -10215,21 +10215,29 @@ const EMPTY_TURN_ROOF: usize = 2;
 // the marker is one string to change. It is taken out of the words of the answer before they are shown or stored.
 pub const END_MARKER: &str = "<|conclude_response|>";
 
-// The part of the head of the system that tells the model about the marker.
+// The part of the head of the system that tells the model about the marker. It says where the marker goes (the same
+// message, the last line), that it holds for every reply however short (a model that took "test" or a greeting for
+// too small to need it was the one that left it out), and what an omission costs.
 pub fn end_marker_prompt() -> String {
     format!(
-        "IMPORTANT FORMAT RULE: end every reply you write with the exact text {END_MARKER} on its own last line, once, when \
-the reply is complete. Example:\n\nThe file is saved.\n{END_MARKER}\n\nA reply that ends without it is taken as cut off, \
-and you will be asked to continue."
+        "IMPORTANT FORMAT RULE: every reply you write must end with the exact text {END_MARKER} on its own last line, once, \
+as the very last thing in that same message. It has no exceptions: it ends a long report, a one-word answer, a greeting, \
+a question you put to the user, a refusal, and the answer to a message as small as \"test\" or \"hi\". Never judge a reply \
+too short or too trivial for it, and never leave it for a later message. Examples:\n\nThe file is saved.\n{END_MARKER}\n\n\
+Hello! What would you like to work on?\n{END_MARKER}\n\nA reply that ends without it is taken as cut off, you will be \
+asked to continue, and that turn is wasted."
     )
 }
 
 // The word that rides on one ask when the model stopped with words and no call and did not write the end marker. It is
-// never written into the chat, for the user never wrote it.
+// never written into the chat, for the user never wrote it. It does not tell the model to go on with a task: a reply that
+// was complete only lacked the marker, and "carry on" made such a model write a second, empty message after it.
 pub fn end_marker_reminder() -> String {
     format!(
-        "Continue working. Your last message ended without {END_MARKER}, so the program took it as cut off. Carry on with \
-the task now, and end every reply with {END_MARKER}."
+        "[Notice from the program, not from the user] Your last message ended without {END_MARKER}, so the program took it as \
+cut off. If that message already completed your reply, answer now with {END_MARKER} alone: do not repeat, summarise, greet \
+or add anything else. If you were not finished, carry on with the task from where you stopped, and end the reply with \
+{END_MARKER} as the last line of that same message."
     )
 }
 
@@ -13086,6 +13094,22 @@ fn kept_of(
     Kept::Note
 }
 
+// A turn that wrote the end marker and no other words is an end, not a silence: it is what a model answers the
+// reminder of `end_marker_reminder` with when its last message was already whole. Left as a note it would be asked over
+// as an empty turn, and the end it gave would be written off as an answer that never came.
+fn kept_with_marker(kept: Kept, concluded: bool, thinking: &str) -> Kept {
+    match kept {
+        Kept::Note if concluded => {
+            if thinking.trim().is_empty() {
+                Kept::Nothing
+            } else {
+                Kept::Thinking
+            }
+        }
+        other => other,
+    }
+}
+
 // A silence worth asking over. The model came to its own end with nothing to read, no command
 // requested and nothing that went wrong: it thought, and then it stopped, which is not an end
 // of the work it was given. A stop because the space for the context was used up is not
@@ -14323,12 +14347,16 @@ fn run_turn(
         // its own about a missing answer.
         // A step of nothing but ignored calls is not asked over as a silence would be.
         let only_ignored = !ignored.is_empty() && !asked_for_tool && no_words;
-        match kept_of(
-            &answer_text,
+        match kept_with_marker(
+            kept_of(
+                &answer_text,
+                &answer_thinking,
+                answer.stopped,
+                asked_for_tool || stopped_call || (only_ignored && answer_thinking.trim().is_empty()),
+                answer.error.is_some(),
+            ),
+            concluded && marker_on,
             &answer_thinking,
-            answer.stopped,
-            asked_for_tool || stopped_call || (only_ignored && answer_thinking.trim().is_empty()),
-            answer.error.is_some(),
         ) {
             // The text is kept as they arrived, also when the user stopped the run.
             Kept::Words => {
@@ -14423,7 +14451,8 @@ fn run_turn(
             Kept::Nothing => {}
         }
 
-        if concluded && !answer_text.trim().is_empty() {
+        // (A marker alone, the answer to the reminder, ends the message before it: the one that lacked it.)
+        if concluded && (!answer_text.trim().is_empty() || marker_asks > 0) {
             if let Some(last) = guard.chat_of_mut(chat).and_then(|c| c.messages.iter_mut().rev().find(|m| m.role == "Assistant")) {
                 last.concluded = true;
             }
@@ -20189,7 +20218,7 @@ mod tests {
             .into_iter()
             .find(|one| one.starts_with(tools::TOOL_NAME))
             .expect("the tool of the commands is proposed");
-        assert!(jailed.contains("sandbox"), "{}", jailed);
+        assert!(jailed.to_lowercase().contains("sandbox"), "{}", jailed);
         assert!(jailed.contains("There is no network access."), "{}", jailed);
         // The file tools say how far the working directory of the chat reaches in both states, so
         // a chat with the sandbox off still hears that a file of this computer may be named,
@@ -22236,6 +22265,37 @@ mod tests {
         assert_eq!(strip_end_marker(&format!("All done.\n\n{END_MARKER}\n")), "All done.");
         assert_eq!(strip_end_marker("No marker here"), "No marker here");
         assert!(end_marker_prompt().contains(END_MARKER) && end_marker_reminder().contains(END_MARKER));
+    }
+
+    #[test]
+    fn the_marker_prompt_leaves_no_reply_too_small_for_it() {
+        let prompt = end_marker_prompt();
+        // Every reply, the smallest included, in the same message, as its last line.
+        for word in ["every reply", "no exceptions", "\"test\"", "greeting", "same message", "last line", "too trivial"] {
+            assert!(prompt.contains(word), "{word}: {prompt}");
+        }
+        // The examples show the marker on a line of its own after a short and a long reply.
+        assert!(prompt.matches(&format!("\n{END_MARKER}\n")).count() >= 2, "{prompt}");
+    }
+
+    #[test]
+    fn the_reminder_asks_for_the_marker_alone_when_the_reply_was_whole() {
+        let words = end_marker_reminder();
+        assert!(words.contains(&format!("{END_MARKER} alone")), "{words}");
+        assert!(words.contains("do not repeat, summarise, greet"), "{words}");
+        // It still lets an unfinished piece of work go on.
+        assert!(words.contains("carry on with the task"), "{words}");
+        // It names the program as the sender, so a model does not answer it as a request of the user.
+        assert!(words.contains("not from the user"), "{words}");
+    }
+
+    #[test]
+    fn a_marker_alone_ends_the_turn_and_is_not_a_silence() {
+        assert_eq!(kept_with_marker(Kept::Note, true, ""), Kept::Nothing);
+        assert_eq!(kept_with_marker(Kept::Note, true, "It was whole."), Kept::Thinking);
+        // Without the marker a turn of nothing is still a silence, and words stay words.
+        assert_eq!(kept_with_marker(Kept::Note, false, ""), Kept::Note);
+        assert_eq!(kept_with_marker(Kept::Words, true, ""), Kept::Words);
     }
 
     #[test]
@@ -27144,10 +27204,10 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let snapshot_messages = engine.snapshot().messages.len();
         engine.shutdown();
         assert_eq!(seen.len(), 3, "{seen:?}");
-        assert!(!seen[0].contains("Continue working"), "{}", seen[0]);
-        assert!(seen[1].contains("Continue working") && seen[2].contains("Continue working"));
+        assert!(!seen[0].contains("Notice from the program"), "{}", seen[0]);
+        assert!(seen[1].contains("Notice from the program") && seen[2].contains("Notice from the program"));
         // The reminder is for one ask and is not kept: the third request holds one of them, not two.
-        assert_eq!(seen[2].matches("Continue working").count(), 1);
+        assert_eq!(seen[2].matches("Notice from the program").count(), 1);
         assert!(snapshot_messages <= 4, "{snapshot_messages}");
     }
 

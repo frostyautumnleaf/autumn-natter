@@ -254,7 +254,8 @@ mod tests {
         let said = made["function"]["description"].as_str().expect("words");
         assert!(said.contains("planning mode"), "{said}");
         assert!(said.contains("ask_plan"), "{said}");
-        assert!(said.contains("instead"), "{said}");
+        // The tool keeps itself for what the questionnaire does not take.
+        assert!(said.contains("reserve this tool"), "{said}");
     }
 
     // The form of the tool: one question, up to five answers to choose from, and the two types

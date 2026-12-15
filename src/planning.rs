@@ -1447,13 +1447,12 @@ mod tests {
     fn the_prompt_sends_the_questions_to_the_questionnaire() {
         let said = system_prompt("plan-7.md");
         assert!(said.contains(ASK_NAME), "{said}");
-        assert!(said.contains("ask_user"), "{said}");
         assert!(said.contains("through ask_plan"), "{said}");
         let words = ask_definition()["function"]["description"]
             .as_str()
             .expect("words")
             .to_string();
-        assert!(words.contains("instead of `ask_user`"), "{words}");
+        assert!(words.contains("instead of ask_user"), "{words}");
         assert!(words.contains("no timeout"), "{words}");
     }
 
