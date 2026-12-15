@@ -4517,9 +4517,27 @@ impl State {
     // this computer are at the top of the list, in a message of the role `system`, once for the
     // conversation.
     fn build_history_in(&self, chat_id: &str) -> Value {
+        // The part of the end of the chat that goes through a summary is sized before it is built, by the characters or by the
+        // count the server gave, and each of those leaves something out (what a notice says, the text of a file, the words of an
+        // image). The history is therefore measured as it was built, and when the carried part is above its limit the oldest
+        // message of it is dropped and the history is built again, until it is within the limit.
+        let mut floor = 0usize;
+        for _ in 0..200 {
+            let (history, over) = self.build_history_floor(chat_id, floor);
+            match over {
+                Some(next) if next > floor => floor = next,
+                _ => return history,
+            }
+        }
+        self.build_history_floor(chat_id, usize::MAX).0
+    }
+
+    // The history with the carried part beginning no earlier than `floor`. The second value is the place the floor is to be
+    // moved to when the carried part measured above its limit.
+    fn build_history_floor(&self, chat_id: &str, floor: usize) -> (Value, Option<usize>) {
         let mut out: Vec<Value> = Vec::new();
         let Some(chat) = self.chat_of(chat_id) else {
-            return json!([]);
+            return (json!([]), None);
         };
         // A subchat begins with the very head of the chat that made it, word for word, so the
         // server does not read it again, and its own instructions come after it.
@@ -4554,21 +4572,25 @@ impl State {
         let cut = last_summary_place(chat);
         // The end of the conversation before the summary may go through it as it was written. Where it begins, and whether
         // the results of the tools are left out of it.
+        let budget = config::carry_budget(&self.cfg, self.ctx_total);
         let carried_from = cut.map_or(0, |at| {
-            let budget = config::carry_budget(&self.cfg, self.ctx_total);
             if budget == 0 {
                 return at;
             }
             // The part was chosen in the real tokens of the model when the summary was written, where the model could count them.
-            match chat.messages[at].carry_from.as_str() {
+            let chosen = match chat.messages[at].carry_from.as_str() {
                 "" => carry_start(chat, at, budget, self.cfg.chat_compact_carry_skip_results, keep_thinking),
                 "-" => at,
                 id => match chat.messages[..at].iter().position(|one| one.id == id) {
                     Some(place) => place.max(1),
                     None => carry_start(chat, at, budget, self.cfg.chat_compact_carry_skip_results, keep_thinking),
                 },
-            }
+            };
+            chosen.max(floor).min(at)
         });
+        // Where what is carried begins in the list, and where the summary does.
+        let mut carried_out: Option<usize> = None;
+        let mut summary_out: Option<usize> = None;
         // The words of a turn that go together with the call that follows them: the place of the call, the words, the thinking.
         let mut held: Option<(usize, Value, String)> = None;
         for (place, message) in chat.messages.iter().enumerate() {
@@ -4579,6 +4601,9 @@ impl State {
                 }
             }
             let in_carried = cut.is_some_and(|at| place >= carried_from && place < at && place != 0);
+            if in_carried && carried_out.is_none() {
+                carried_out = Some(out.len());
+            }
             match message.role.as_str() {
                 // The handoff summary of a compaction, sent as the text of the program beside
                 // the text of the user. The marker of a summary that was never written sends
@@ -4586,6 +4611,9 @@ impl State {
                 "Summary" => {
                     if message.body.trim().is_empty() {
                         continue;
+                    }
+                    if cut == Some(place) {
+                        summary_out = Some(out.len());
                     }
                     let mut said = handoff_block_carrying(&message.body, cut == Some(place) && carried_from < place, self.cfg.chat_compact_carry_skip_results);
                     if let Some(criteria) = criteria_behind(chat, place) {
@@ -4753,9 +4781,25 @@ impl State {
         // A marker of an image remaining among the text is broken before the conversation is
         // sent: the server would search for an image at it and refuse the whole ask. See
         // `break_media_marks`.
+        // The carried part, measured as it stands in the list. Above its limit, the oldest message of it goes.
+        let over = match (cut, carried_out, summary_out) {
+            (Some(at), Some(from), Some(to)) if budget > 0 && carried_from < at && from < to => {
+                let measured = estimate_tokens(&Value::Array(out[from..to].to_vec()));
+                if measured > budget + budget / 8 {
+                    // The next message after the first carried one that is of the conversation, or the summary itself.
+                    let next = (carried_from + 1..at)
+                        .find(|&place| carried_chars(&chat.messages[place], false, true) > 0)
+                        .unwrap_or(at);
+                    Some(next)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
         let mut history = Value::Array(out);
         break_media_marks_in(&mut history);
-        history
+        (history, over)
     }
 
     // The same work for the chat the side bar has open, which is what the window and the page
@@ -22155,6 +22199,43 @@ mod tests {
         state.cfg.chat_compact_carry_skip_results = true;
         state.ctx_total = 40;
         assert!(!words(&state).contains("the tests pass"));
+    }
+
+    // What the sizing by characters leaves out (here the words of the notices of a change of tools, which stand in the list as
+    // messages of the system) still counts against the limit: the carried part is measured as it is built.
+    #[test]
+    fn the_carried_part_never_passes_its_limit_whatever_the_sizing_left_out() {
+        let _guard = config::test_turn();
+        setup();
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        let engine = Engine::start(cfg);
+        let mut state = engine.state.lock().unwrap();
+        state.ctx_total = 40_000;
+        state.start_chat();
+        add_message(&mut state, "You", "the first request");
+        let chat_id = state.open_id();
+        for n in 0..6 {
+            add_message(&mut state, "You", &format!("request {n}"));
+            let chat = state.chat_of_mut(&chat_id).unwrap();
+            chat.messages.last_mut().unwrap().tool_notice =
+                Some(crate::toolnotes::Notice { words: format!("notice {n} {}", "x".repeat(8000)), ..Default::default() });
+            add_message(&mut state, "Assistant", &format!("answer {n}"));
+        }
+        let mark = state.begin_summary();
+        state.finish_summary(&mark, "Done.", 20_000, 100, "");
+        let budget = config::carry_budget(&state.cfg, state.ctx_total);
+        assert_eq!(budget, 2000);
+        let history = state.build_history_in(&chat_id);
+        let items = history.as_array().unwrap();
+        let summary_at = items.iter().position(|item| item["content"].as_str().is_some_and(|text| text.contains("Done."))).unwrap();
+        let first_at = items.iter().position(|item| item["content"].as_str() == Some("the first request")).unwrap();
+        let carried = Value::Array(items[first_at + 1..summary_at].to_vec());
+        let measured = estimate_tokens(&carried);
+        assert!(measured <= budget + budget / 8, "the carried part is {measured} tokens, the limit {budget}");
+        // The newest message is still carried: the part was shortened from its old end.
+        assert!(history.to_string().contains("answer 5"));
+        assert!(!history.to_string().contains("notice 0"));
     }
 
     // The part that goes through a summary is sized in the real tokens the chat measured at the summary: a chat whose text
