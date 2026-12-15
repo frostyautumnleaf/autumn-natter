@@ -1029,8 +1029,11 @@ pub fn strata_choices(ask: &StrataAsk) -> Vec<Choice> {
         }
         return all;
     }
+    // The draft layer is here when Strata keeps it prepared, or when a shared MTP head sits beside
+    // the model: Strata makes the layer from that file, and fetches nothing.
     let layer_here = ask.arch == QWEN36
-        || fs::read_dir(ask.data.join("mtp")).is_ok_and(|mut held| held.next().is_some());
+        || fs::read_dir(ask.data.join("mtp")).is_ok_and(|mut held| held.next().is_some())
+        || crate::llama::find_shared_mtp(ask.model).is_some();
     let drafting = settings.drafting.as_ref().filter(|(kind, _)| *kind != "mtp" || layer_here);
     let sights: &[bool] = if settings.pictures.is_some() { &[true, false] } else { &[false] };
     for &sees in sights {
@@ -1241,6 +1244,43 @@ mod tests {
         let flash = strata_choices(&ask(&settings, "qwen4exp"));
         assert_eq!(flash.len(), 2);
         assert!(flash.iter().all(|choice| !choice.drafts && choice.args.join(" ").contains("--mtp off")));
+        // A shared MTP head beside the model is the draft layer: Strata makes it from the file, so
+        // drafting is tried first and nothing is fetched for it.
+        let folder = Path::new("uidata/engines-tests/shared-head");
+        let _ = std::fs::create_dir_all(folder);
+        let model = folder.join("Flash-Next-Q4.gguf");
+        let head = folder.join("mtp-Flash-Next-shared-Q8_0.gguf");
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GGUF");
+        file.extend_from_slice(&3u32.to_le_bytes());
+        file.extend_from_slice(&0u64.to_le_bytes());
+        file.extend_from_slice(&2u64.to_le_bytes());
+        for (key, value) in [("general.architecture", "qwen4exp")] {
+            file.extend_from_slice(&(key.len() as u64).to_le_bytes());
+            file.extend_from_slice(key.as_bytes());
+            file.extend_from_slice(&8u32.to_le_bytes());
+            file.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            file.extend_from_slice(value.as_bytes());
+        }
+        let key = "qwen4exp.nextn_shared_target_tensors";
+        file.extend_from_slice(&(key.len() as u64).to_le_bytes());
+        file.extend_from_slice(key.as_bytes());
+        file.extend_from_slice(&7u32.to_le_bytes());
+        file.push(1);
+        std::fs::write(&head, &file).unwrap();
+        std::fs::write(&model, b"not read").unwrap();
+        let beside = StrataAsk {
+            model: &model,
+            port: 1,
+            data: PathBuf::from("/nowhere"),
+            arch: "qwen4exp".into(),
+            shape: None,
+            settings: crate::strata_args::translate(&settings, "qwen4exp", &[], true, &|| None),
+        };
+        let shared = strata_choices(&beside);
+        assert_eq!(shared.len(), 4, "drafting is tried first");
+        assert!(shared[0].drafts && strata_line(&beside, &shared[0]).join(" ").contains("--drafting mtp"));
+        let _ = std::fs::remove_dir_all(folder);
         // Qwen3.6 carries the layer in the model file.
         let q36 = ask(&settings, QWEN36);
         let choices = strata_choices(&q36);

@@ -306,6 +306,25 @@ pub fn find_mmproj(model: &Path) -> Option<PathBuf> {
 // A header answers to `mtp` in its name. It is never the file of the model itself, for a model
 // whose own name carries the word is not a header of itself, and the server would be asked to
 // header a model with the model.
+/// The shared MTP head (Unsloth's `mtp-<model>-shared-<quant>.gguf`) that sits beside a model, which
+/// Strata makes its draft layer from, with nothing to fetch.
+pub fn find_shared_mtp(model: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(model.parent()?).ok()?;
+    let mut heads: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path != model
+                && path.file_name().is_some_and(|name| {
+                    let name = name.to_string_lossy().to_lowercase();
+                    name.ends_with(".gguf") && name.contains("mtp")
+                })
+        })
+        .collect();
+    heads.sort();
+    heads.into_iter().find(|head| crate::gguf::is_shared_mtp_head(head))
+}
+
 pub fn find_mtp(model: &Path) -> Option<PathBuf> {
     let dir = model.parent()?;
     let stem = model.file_stem()?.to_string_lossy().to_lowercase();

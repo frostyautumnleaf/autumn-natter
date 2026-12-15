@@ -170,6 +170,41 @@ pub fn read_number(path: &Path, key: &str) -> Option<u64> {
     None
 }
 
+/// Read one true-or-false value from the header of a GGUF file.
+pub fn read_flag(path: &Path, key: &str) -> Option<bool> {
+    let mut file = std::io::BufReader::new(File::open(path).ok()?);
+    if read_u32(&mut file)? != MAGIC {
+        return None;
+    }
+    read_u32(&mut file)?;
+    read_u64(&mut file)?;
+    let keys = read_u64(&mut file)?;
+    for _ in 0..keys.min(MAX_ARRAY) {
+        let name = read_string_value(&mut file)?;
+        let kind = read_u32(&mut file)?;
+        if name == key {
+            if kind != 7 {
+                return None;
+            }
+            let mut raw = [0u8; 1];
+            file.read_exact(&mut raw).ok()?;
+            return Some(raw[0] != 0);
+        }
+        if !skip_value(&mut file, kind) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Whether a file is an Unsloth shared MTP head: a head that has no token embedding or output
+/// of its own and takes both from the model it drafts for (`nextn_shared_target_tensors`).
+/// Strata makes its draft layer from such a file where it sits beside the model, so nothing is
+/// fetched for it.
+pub fn is_shared_mtp_head(path: &Path) -> bool {
+    is_mtp_head(path) && read_flag(path, "qwen4exp.nextn_shared_target_tensors") == Some(true)
+}
+
 /// The shape of a model that needs a Strata engine of its own: `q4_lite` for the qwen4exp
 /// models of 2048 values wide with 256 experts, as Qwen4-35B-A3B is. Strata's main engine is
 /// compiled for the wider Flash-Next of the same architecture name.
@@ -342,6 +377,41 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, &file).unwrap();
         path
+    }
+
+    // A head with the keys named, `shared` being the key of Unsloth's shared head when it is some.
+    fn write_head(dir: &Path, name: &str, shared: Option<bool>) -> PathBuf {
+        let mut file = Vec::new();
+        file.extend_from_slice(b"GGUF");
+        file.extend_from_slice(&3u32.to_le_bytes());
+        file.extend_from_slice(&0u64.to_le_bytes());
+        file.extend_from_slice(&(1 + shared.is_some() as u64).to_le_bytes());
+        push_key(&mut file, "general.architecture");
+        file.extend_from_slice(&8u32.to_le_bytes());
+        push_string(&mut file, "qwen4exp");
+        if let Some(flag) = shared {
+            push_key(&mut file, "qwen4exp.nextn_shared_target_tensors");
+            file.extend_from_slice(&7u32.to_le_bytes());
+            file.push(flag as u8);
+        }
+        let path = dir.join(name);
+        std::fs::write(&path, &file).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_shared_head_is_told_from_a_head_with_its_own_embedding() {
+        let dir = Path::new("uidata/gguf-tests");
+        let _ = std::fs::create_dir_all(dir);
+        let shared = write_head(dir, "mtp-Flash-shared-Q8_0.gguf", Some(true));
+        let own = write_head(dir, "mtp-Flash-Q8_0.gguf", None);
+        let off = write_head(dir, "mtp-Flash-unshared-Q8_0.gguf", Some(false));
+        assert_eq!(read_flag(&shared, "qwen4exp.nextn_shared_target_tensors"), Some(true));
+        assert_eq!(read_flag(&own, "qwen4exp.nextn_shared_target_tensors"), None);
+        assert!(is_shared_mtp_head(&shared));
+        assert!(!is_shared_mtp_head(&own));
+        assert!(!is_shared_mtp_head(&off));
+        assert!(!is_shared_mtp_head(Path::new("uidata/gguf-tests/not-here.gguf")));
     }
 
     #[test]
