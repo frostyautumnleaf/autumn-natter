@@ -29,7 +29,6 @@ pub fn run(cfg: Config) -> Result<(), String> {
             commands::browser_window_sync,
             commands::browser_window_action,
             commands::action,
-            commands::connect_remote,
             commands::get_attachment,
             commands::get_plan,
             commands::get_gift,

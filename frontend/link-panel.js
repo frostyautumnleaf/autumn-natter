@@ -46,6 +46,18 @@
       + 'Its chats, files and tools stay on its own computer: only the models run here, and it can use the ones in your models folder. '
       + 'Allow it only if you started this connection yourself.'));
     body.appendChild(words);
+    if (request.code) {
+      var check = document.createElement('div');
+      check.style.cssText = 'padding:8px 0 4px;line-height:1.5';
+      check.appendChild(document.createTextNode('The connection is encrypted. Its code is '));
+      var code = document.createElement('b');
+      code.style.cssText = 'font-family:ui-monospace,monospace;letter-spacing:.06em';
+      code.textContent = request.code;
+      check.appendChild(code);
+      check.appendChild(document.createTextNode('. The other computer shows the same code while it waits. If the two differ, '
+        + 'something sits between the computers: refuse it.'));
+      body.appendChild(check);
+    }
     var foot = document.createElement('div');
     foot.className = 'sheet-foot';
     var refuse = document.createElement('button');

@@ -613,7 +613,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "computer_use_available": snap.computer_use_available,
         // The link to a computer that runs the models, and a computer asking this one to let it use theirs.
         "link": { "host": snap.link_host, "connecting": snap.link_connecting, "note": snap.link_note },
-        "link_request": snap.link_request.as_ref().map(|(id, name, address)| json!({ "id": id, "name": name, "address": address })),
+        "link_request": snap.link_request.as_ref().map(|(id, name, address, code)| json!({ "id": id, "name": name, "address": address, "code": code })),
         "computer_workspace_available": snap.computer_use_available && cfg!(target_os = "linux"),
         "computer_target": snap.tool_switches.computer_target,
         "computer_cursor_shared": snap.computer_use_available && computer_cursor_shared(),

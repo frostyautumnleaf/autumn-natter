@@ -7,16 +7,26 @@
 //
 // Only a computer of the local network may open the page. A stranger on the internet is
 // refused, even when the router maps the port.
+//
+// Everything between the browser and this program is encrypted: TLS 1.3 with AES-256 and a key
+// exchange that a quantum computer does not break (see `secure.rs`). The web server itself
+// listens on this computer only; the door in front of it (`front.rs`) is what the network
+// reaches. The page has no password. A browser that is new to this program is shown a code, and
+// the user types that code here, in the terminal of the program (see `access.rs`).
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
 use tiny_http::{Header, Request, Response, Server};
 
+use crate::access::{self, Access};
 use crate::config::Config;
 use crate::engine::Engine;
+use crate::front::Front;
 use crate::link;
+use crate::secure;
 use crate::upnp;
 use crate::util;
 use crate::web;
@@ -49,11 +59,26 @@ pub fn start(cfg: Config) -> Result<(), String> {
 
     let lan = util::lan_address();
     let bind = lan.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    let server =
-        Server::http((bind, port)).map_err(|e| format!("Cannot listen on port {}: {}", port, e))?;
+    // The web server listens on this computer only. The network reaches the door in front of it.
+    let server = Server::http("127.0.0.1:0").map_err(|e| format!("Cannot start the web server: {}", e))?;
+    let inner = server.server_addr().to_ip().ok_or_else(|| String::from("The web server has no address"))?;
+    let folder = crate::config::paths().data.join("tls");
+    let identity = secure::Identity::open(&folder, &secure::names_of(bind))?;
+    let print = identity.fingerprint();
+    let listener = TcpListener::bind((bind, port)).map_err(|e| format!("Cannot listen on port {}: {}", port, e))?;
+    let front = Front::start(listener, identity.server_config()?, inner);
+    let door = Door {
+        access: Arc::new(Access::open(folder.join("browsers.json"))),
+        cookie: format!("natter_browser_{port}"),
+    };
+    listen_for_codes(door.access.clone());
 
-    println!("Autumn Natter serves the page on http://{}:{}", bind, port);
+    println!("Autumn Natter serves the page on https://{}:{}", bind, port);
     println!("Open that address in a browser on another computer.");
+    println!("Everything that crosses the network is encrypted: TLS 1.3, AES-256, post-quantum key exchange.");
+    println!("The certificate is made by this computer, so a browser warns about it once. Its SHA-256 fingerprint is:");
+    println!("  {}", secure::written(&print));
+    println!("A browser that opens the page for the first time shows a code. Type that code here, and press Enter, to let it in.");
     if lan.is_none() {
         println!("No local network address was found, so only this machine can connect.");
     }
@@ -82,15 +107,23 @@ pub fn start(cfg: Config) -> Result<(), String> {
         match server.recv_timeout(WAIT) {
             // The link answers on threads of its own: loading a model takes minutes, and an answer is
             // streamed for as long as the model writes it.
-            Ok(Some(request)) if link::is_link(request.url().split('?').next().unwrap_or("")) => {
-                if !allowed(&request) {
-                    let _ = request.respond(text_response("Only a computer on the local network may use the models of this one.", 403));
+            Ok(Some(request)) => {
+                // Only what came through the door is answered, and it is known who it came from.
+                let Some(caller) = front.caller(request.remote_addr()) else {
+                    let _ = request.respond(text_response("This address is only reached through the encrypted port.", 403));
                     continue;
+                };
+                if link::is_link(request.url().split('?').next().unwrap_or("")) {
+                    if !link::lan_only(Some(caller)) {
+                        let _ = request.respond(text_response("Only a computer on the local network may use the models of this one.", 403));
+                        continue;
+                    }
+                    let host = engine.link_host();
+                    std::thread::spawn(move || link::handle(&host, request, Some(caller), &print));
+                } else {
+                    handle(&engine, request, caller, &door);
                 }
-                let host = engine.link_host();
-                std::thread::spawn(move || link::handle(&host, request));
             }
-            Ok(Some(request)) => handle(&engine, request),
             Ok(None) => {}
             Err(problem) => eprintln!("autumn-natter: the web server had a problem: {}", problem),
         }
@@ -104,14 +137,21 @@ pub fn start(cfg: Config) -> Result<(), String> {
 }
 
 // Answer one request.
-fn handle(engine: &Engine, mut request: Request) {
+fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door) {
     let url = request.url().to_string();
     let (path, query) = split_url(&url);
     let method = request.method().as_str().to_string();
 
-    if !allowed(&request) {
+    if !link::lan_only(Some(caller)) {
         let text = "Only a computer on the local network may open this page.";
         let _ = request.respond(text_response(text, 403));
+        return;
+    }
+    // A browser that was not let in is told how to be, and shown nothing else.
+    let secret = cookie_of(&request, &door.cookie);
+    let known = door.access.allows(secret.as_deref());
+    if !known && !matches!((method.as_str(), path.as_str()), ("GET", "/autumn-natter.svg") | ("GET", "/favicon.ico")) {
+        ask_to_be_let_in(request, &method, &path, secret, caller, door);
         return;
     }
 
@@ -155,6 +195,9 @@ fn handle(engine: &Engine, mut request: Request) {
                     // The icon never changes while the program runs.
                     .with_header(header("cache-control", "public, max-age=86400")),
             );
+        }
+        ("GET", "/api/access") => {
+            let _ = request.respond(json_response(&json!({ "allowed": true })).with_header(header("cache-control", "no-store")));
         }
         ("GET", "/api/state") => {
             let snap = engine.snapshot();
@@ -374,9 +417,77 @@ fn handle(engine: &Engine, mut request: Request) {
     }
 }
 
-// True when the caller sits on this computer or inside the local network.
-fn allowed(request: &Request) -> bool {
-    link::lan_only(request.remote_addr().copied())
+// What the door of the web server holds: the browsers let in, and the name of the cookie a browser proves it by.
+struct Door {
+    access: Arc<Access>,
+    cookie: String,
+}
+
+// The value of one cookie of the request.
+fn cookie_of(request: &Request, name: &str) -> Option<String> {
+    request
+        .headers()
+        .iter()
+        .filter(|one| one.field.as_str().as_str().eq_ignore_ascii_case("cookie"))
+        .flat_map(|one| one.value.as_str().split(';').map(str::trim).map(str::to_string).collect::<Vec<_>>())
+        .find_map(|pair| pair.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')).map(str::to_string))
+        .filter(|value| !value.is_empty() && value.len() <= 128 && value.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+// A browser the user of this program has not let in. The page it is shown holds a code, and the user types that code
+// in the terminal of the program.
+fn ask_to_be_let_in(request: Request, method: &str, path: &str, secret: Option<String>, caller: SocketAddr, door: &Door) {
+    match (method, path) {
+        ("GET", "/") => {
+            let address = caller.ip().to_string();
+            let Some(asked) = door.access.ask(secret.as_deref(), &address) else {
+                let _ = request.respond(text_response("Too many browsers wait to be let in. Try again later.", 429));
+                return;
+            };
+            if asked.first {
+                let spaced = format!("{} {}", &asked.code[..3], &asked.code[3..]);
+                println!("autumn-natter: a browser at {address} asks to open the page. Its code is {spaced}. Type the code here and press Enter to let it in.");
+            }
+            let mut answer = Response::from_string(access::waiting_page(&asked.code))
+                .with_header(content_type("text/html; charset=utf-8"))
+                .with_header(header("cache-control", "no-store"));
+            if let Some(secret) = asked.secret {
+                answer = answer.with_header(header(
+                    "set-cookie",
+                    &format!("{}={}; Path=/; Max-Age=31536000; Secure; HttpOnly; SameSite=Strict", door.cookie, secret),
+                ));
+            }
+            let _ = request.respond(answer);
+        }
+        ("GET", "/api/access") => {
+            let code = secret.as_deref().and_then(|secret| door.access.code_of(secret));
+            let _ = request.respond(json_response(&json!({ "allowed": false, "code": code })).with_header(header("cache-control", "no-store")));
+        }
+        _ => {
+            let _ = request.respond(json_status(401, "This browser has not been let in yet").with_header(header("cache-control", "no-store")));
+        }
+    }
+}
+
+// The user types the code a browser shows, here, to let that browser in.
+fn listen_for_codes(access: Arc<Access>) {
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.eq_ignore_ascii_case("forget") {
+                access.forget();
+                println!("autumn-natter: every browser has to be let in again.");
+            } else if let Some(address) = access.let_in(line) {
+                println!("autumn-natter: the browser at {address} is let in.");
+            } else {
+                println!("autumn-natter: no browser waits with that code. Type forget to take every browser out.");
+            }
+        }
+    });
 }
 
 // Split "a/b?x=1" into the path and the query.

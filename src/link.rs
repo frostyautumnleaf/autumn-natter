@@ -20,8 +20,11 @@
 //    the answers back as they come. To the rest of the program it is just a llama-server that is
 //    running here, so nothing of the rest has to know that the model is somewhere else.
 //
-// The link has no encryption of its own, as the page of the remote mode has none: it is for a network
-// the user trusts, or for a tunnel such as the one `ssh -L` makes.
+// Everything that crosses the link is TLS 1.3 with AES-256 and a post-quantum key exchange (see `secure.rs`). The host
+// makes a certificate of its own, and nobody vouches for it, so the two computers check each other by a code: both
+// work it out from the certificate the client was shown and from the request, and the host's window shows its code
+// beside Allow. The client holds to the certificate it saw first for as long as the link stands. A computer that
+// sits between the two has a certificate of its own, and the two codes then differ.
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +36,7 @@ use serde_json::{json, Value};
 use tiny_http::{Header, Method, Request, Response, StatusCode};
 
 use crate::config::ModelSettings;
+use crate::secure::{self, Fingerprint, Pin};
 
 // The port the remote mode listens on when the address names none.
 pub const DEFAULT_PORT: u16 = 8723;
@@ -78,8 +82,9 @@ pub enum PairState {
 // What the host has to answer with. The host program fills it in out of its engine, and the tests
 // out of a few lines.
 pub trait Hooks: Send + Sync {
-    // A computer asks to be let in. The id of the request goes back.
-    fn pair(&self, name: &str, address: &str) -> String;
+    // A computer asks to be let in. The id of the request goes back. `print` is the fingerprint of the certificate of
+    // this host, which the code shown to the user is worked out from.
+    fn pair(&self, name: &str, address: &str, print: &Fingerprint) -> String;
     fn pair_state(&self, id: &str) -> Option<PairState>;
     fn token_ok(&self, token: &str) -> bool;
     fn revoke(&self, token: &str);
@@ -150,12 +155,12 @@ fn bearer(request: &Request) -> String {
 
 // Answer one request of the link, on the host. The call blocks for as long as the answer takes, so
 // the caller gives each request a thread of its own.
-pub fn handle(hooks: &dyn Hooks, mut request: Request) {
+pub fn handle(hooks: &dyn Hooks, mut request: Request, caller: Option<std::net::SocketAddr>, print: &Fingerprint) {
     let url = request.url().to_string();
     let path = url.split('?').next().unwrap_or("").to_string();
     let method = request.method().clone();
     // Only a computer of the local network is answered, whatever the caller of this function checked.
-    if !lan_only(request.remote_addr().copied()) {
+    if !lan_only(caller) {
         let _ = request.respond(refused(403, "Only a computer on the local network may use the models of this one"));
         return;
     }
@@ -165,8 +170,8 @@ pub fn handle(hooks: &dyn Hooks, mut request: Request) {
         let _ = request.as_reader().read_to_string(&mut body);
         let asked: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         let name = asked.get("name").and_then(Value::as_str).unwrap_or("another computer");
-        let from = request.remote_addr().map(|a| a.ip().to_string()).unwrap_or_default();
-        let id = hooks.pair(name, &from);
+        let from = caller.map(|a| a.ip().to_string()).unwrap_or_default();
+        let id = hooks.pair(name, &from, print);
         let _ = request.respond(json_answer(200, &json!({ "ok": true, "id": id })));
         return;
     }
@@ -209,7 +214,7 @@ pub fn handle(hooks: &dyn Hooks, mut request: Request) {
     }
     if let Some(rest) = url.strip_prefix("/link/llama") {
         match hooks.upstream() {
-            Some(base) => pipe(request, &format!("{}{}", base.trim_end_matches('/'), rest), None),
+            Some(base) => pipe(request, &format!("{}{}", base.trim_end_matches('/'), rest), None, None),
             None => {
                 let _ = request.respond(refused(503, "No model is loaded on the host"));
             }
@@ -221,8 +226,8 @@ pub fn handle(hooks: &dyn Hooks, mut request: Request) {
 
 // The one agent every hand-over uses: a long wait for the first word, for a model reads a long prompt in before
 // it says one, and no wait at all for the rest.
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn agent(wire: Option<&Wire>) -> ureq::Agent {
+    wire.map_or_else(ureq::AgentBuilder::new, Wire::builder)
         .timeout_connect(Duration::from_secs(10))
         .timeout_read(Duration::from_secs(3600))
         .timeout_write(Duration::from_secs(600))
@@ -231,11 +236,11 @@ fn agent() -> ureq::Agent {
 
 // Hand a request on to `target` and give the answer back as it arrives, so a streamed answer is a streamed
 // answer on both sides. `token` goes on the request as the bearer when there is one.
-fn pipe(mut request: Request, target: &str, token: Option<&str>) {
+fn pipe(mut request: Request, target: &str, token: Option<&str>, wire: Option<&Wire>) {
     let method = request.method().as_str().to_string();
     let mut body = Vec::new();
     let _ = request.as_reader().read_to_end(&mut body);
-    let mut call = agent().request(&method, target);
+    let mut call = agent(wire).request(&method, target);
     for one in request.headers() {
         let name = one.field.as_str().as_str().to_ascii_lowercase();
         if matches!(name.as_str(), "content-type" | "accept") {
@@ -302,7 +307,8 @@ fn hand_back(
 
 // ------------------------------------------------------------------ the client
 
-// Make an address of what the user typed: a host and maybe a port, with or without the scheme.
+// Make an address of what the user typed: a host and maybe a port, with or without the scheme. The link is always
+// encrypted, so whatever scheme was typed, the address that comes out is an https one.
 pub fn base_of(address: &str) -> Result<String, String> {
     let text = address.trim().trim_end_matches('/');
     if text.is_empty() {
@@ -317,7 +323,36 @@ pub fn base_of(address: &str) -> Result<String, String> {
     } else {
         format!("{}:{}", bare, DEFAULT_PORT)
     };
-    Ok(format!("http://{with_port}"))
+    Ok(format!("https://{with_port}"))
+}
+
+// A host as the client holds it: where it is, and the encryption settings of every call made to it. The certificate
+// the host showed first is kept, and each call after it has to find the same one.
+#[derive(Clone)]
+pub struct Wire {
+    pub base: String,
+    config: std::sync::Arc<rustls::ClientConfig>,
+    pin: std::sync::Arc<Pin>,
+}
+
+impl Wire {
+    pub fn new(base: &str) -> Wire {
+        let (config, pin) = secure::link_client();
+        Wire { base: base.to_string(), config, pin }
+    }
+
+    fn builder(&self) -> ureq::AgentBuilder {
+        ureq::AgentBuilder::new().tls_config(self.config.clone())
+    }
+
+    // The host without the scheme, as the user typed it.
+    pub fn name(&self) -> &str {
+        self.base.trim_start_matches("https://").trim_start_matches("http://")
+    }
+
+    pub fn print(&self) -> Option<Fingerprint> {
+        self.pin.seen()
+    }
 }
 
 fn read_json(reply: Result<ureq::Response, ureq::Error>) -> Result<Value, String> {
@@ -332,10 +367,20 @@ fn read_json(reply: Result<ureq::Response, ureq::Error>) -> Result<Value, String
 }
 
 // Ask to be let in, and wait for the user of the host to answer. `name` is what the host's window calls this computer.
-pub fn pair(base: &str, name: &str, stop: &AtomicBool) -> Result<String, String> {
-    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(15)).build();
-    let made = read_json(quick.post(&format!("{base}/link/pair")).send_json(json!({ "name": name })))?;
+// `shown` is given the code both users are to compare as soon as the host has made the request.
+pub fn pair(wire: &Wire, name: &str, stop: &AtomicBool, shown: &dyn Fn(&str)) -> Result<String, String> {
+    let base = &wire.base;
+    let quick = wire.builder().timeout(Duration::from_secs(15)).build();
+    let made = match read_json(quick.post(&format!("{base}/link/pair")).send_json(json!({ "name": name }))) {
+        Ok(made) => made,
+        Err(problem) if problem.starts_with("The host could not be reached") => {
+            return Err(format!("{problem}. If it is an Autumn Natter host, it may be an older version, which has no encryption and is not used any more"));
+        }
+        Err(problem) => return Err(problem),
+    };
     let id = made.get("id").and_then(Value::as_str).ok_or_else(|| String::from("That address did not answer as an Autumn Natter host"))?.to_string();
+    let print = wire.print().ok_or_else(|| String::from("The host showed no certificate"))?;
+    shown(&secure::link_code(&print, &id));
     let until = Instant::now() + ANSWER_WAIT;
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -356,27 +401,27 @@ pub fn pair(base: &str, name: &str, stop: &AtomicBool) -> Result<String, String>
     }
 }
 
-pub fn models(base: &str, token: &str) -> Result<(Vec<LinkModel>, Vec<crate::gpu::Gpu>), String> {
-    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();
-    let answer = read_json(quick.get(&format!("{base}/link/models")).set("authorization", &format!("Bearer {token}")).call())?;
+pub fn models(wire: &Wire, token: &str) -> Result<(Vec<LinkModel>, Vec<crate::gpu::Gpu>), String> {
+    let quick = wire.builder().timeout(Duration::from_secs(30)).build();
+    let answer = read_json(quick.get(&format!("{}/link/models", wire.base)).set("authorization", &format!("Bearer {token}")).call())?;
     let list = serde_json::from_value(answer.get("models").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The model list of the host could not be read: {problem}"))?;
     let cards = serde_json::from_value(answer.get("gpus").cloned().unwrap_or(json!([]))).unwrap_or_default();
     Ok((list, cards))
 }
 
 // Have the host load a model. Waits as long as the load takes.
-pub fn serve(base: &str, token: &str, model_id: &str) -> Result<Served, String> {
-    let patient = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(3600)).build();
-    let answer = read_json(patient.post(&format!("{base}/link/serve")).set("authorization", &format!("Bearer {token}")).send_json(json!({ "id": model_id })))?;
+pub fn serve(wire: &Wire, token: &str, model_id: &str) -> Result<Served, String> {
+    let patient = wire.builder().timeout_connect(Duration::from_secs(10)).timeout_read(Duration::from_secs(3600)).build();
+    let answer = read_json(patient.post(&format!("{}/link/serve", wire.base)).set("authorization", &format!("Bearer {token}")).send_json(json!({ "id": model_id })))?;
     if answer.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(answer.get("status").and_then(Value::as_str).unwrap_or("The host could not load the model").to_string());
     }
     serde_json::from_value(answer.get("served").cloned().unwrap_or(Value::Null)).map_err(|problem| format!("The answer of the host could not be read: {problem}"))
 }
 
-pub fn bye(base: &str, token: &str) {
-    let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).build();
-    let _ = quick.post(&format!("{base}/link/bye")).set("authorization", &format!("Bearer {token}")).send_bytes(&[]);
+pub fn bye(wire: &Wire, token: &str) {
+    let quick = wire.builder().timeout(Duration::from_secs(5)).build();
+    let _ = quick.post(&format!("{}/link/bye", wire.base)).set("authorization", &format!("Bearer {token}")).send_bytes(&[]);
 }
 
 // The address of the bridge now standing, so the parts that talk to a server can tell it from a server of their
@@ -400,20 +445,20 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn start(base: &str, token: &str) -> Result<Bridge, String> {
+    pub fn start(wire: &Wire, token: &str) -> Result<Bridge, String> {
         let server = tiny_http::Server::http("127.0.0.1:0").map_err(|problem| format!("The bridge could not be opened: {problem}"))?;
         let port = server.server_addr().to_ip().map(|a| a.port()).ok_or_else(|| String::from("The bridge has no port"))?;
         let url = format!("http://127.0.0.1:{port}");
         let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let (flag, base, token) = (stop.clone(), format!("{base}/link/llama"), token.to_string());
+        let (flag, base, token, wire) = (stop.clone(), format!("{}/link/llama", wire.base), token.to_string(), wire.clone());
         std::thread::spawn(move || {
             while !flag.load(Ordering::Relaxed) {
                 match server.recv_timeout(Duration::from_millis(200)) {
                     Ok(Some(request)) => {
-                        let (base, token) = (base.clone(), token.clone());
+                        let (base, token, wire) = (base.clone(), token.clone(), wire.clone());
                         std::thread::spawn(move || {
                             let target = format!("{}{}", base, request.url());
-                            pipe(request, &target, Some(&token));
+                            pipe(request, &target, Some(&token), Some(&wire));
                         });
                     }
                     Ok(None) => {}
@@ -438,6 +483,27 @@ impl Bridge {
 }
 
 #[cfg(test)]
+pub(crate) fn secure_test_host(hooks: std::sync::Arc<dyn Hooks>) -> String {
+    let folder = std::env::temp_dir().join(format!("autumn-test-tls-{}", crate::store::new_id()));
+    let identity = secure::Identity::open(&folder, &secure::names_of("127.0.0.1".parse().unwrap())).expect("a certificate");
+    let print = identity.fingerprint();
+    let config = identity.server_config().expect("the settings of the encryption");
+    let _ = std::fs::remove_dir_all(&folder);
+    let inner = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let inner_at = inner.server_addr().to_ip().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let front = std::sync::Arc::new(crate::front::Front::start(listener, config, inner_at));
+    std::thread::spawn(move || {
+        for request in inner.incoming_requests() {
+            let (hooks, caller) = (hooks.clone(), front.caller(request.remote_addr()));
+            std::thread::spawn(move || handle(&*hooks, request, caller, &print));
+        }
+    });
+    format!("https://127.0.0.1:{port}")
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Arc;
@@ -449,7 +515,7 @@ mod tests {
     }
 
     impl Hooks for Fake {
-        fn pair(&self, name: &str, _address: &str) -> String {
+        fn pair(&self, name: &str, _address: &str, _print: &Fingerprint) -> String {
             let id = format!("p{}", self.state.lock().unwrap().len());
             self.state.lock().unwrap().push((id.clone(), PairState::Waiting));
             let _ = name;
@@ -484,17 +550,9 @@ mod tests {
         }
     }
 
-    // A host over a socket of its own: every request on a thread, as the program does.
-    fn host(fake: Arc<Fake>) -> String {
-        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = server.server_addr().to_ip().unwrap().port();
-        std::thread::spawn(move || {
-            for request in server.incoming_requests() {
-                let fake = fake.clone();
-                std::thread::spawn(move || handle(&*fake, request));
-            }
-        });
-        format!("http://127.0.0.1:{port}")
+    // A host over a socket of its own, behind the encrypted door, as the program runs it.
+    fn host(fake: Arc<Fake>) -> Wire {
+        Wire::new(&secure_test_host(fake))
     }
 
     // A server that stands for llama-server: it echoes what it was sent, and streams a few lines.
@@ -527,9 +585,9 @@ mod tests {
 
     #[test]
     fn an_address_is_made_of_what_the_user_typed() {
-        assert_eq!(base_of("192.168.1.20").unwrap(), "http://192.168.1.20:8723");
-        assert_eq!(base_of(" http://pc.lan:9000/ ").unwrap(), "http://pc.lan:9000");
-        assert_eq!(base_of("pc.lan:8723").unwrap(), "http://pc.lan:8723");
+        assert_eq!(base_of("192.168.1.20").unwrap(), "https://192.168.1.20:8723");
+        assert_eq!(base_of(" http://pc.lan:9000/ ").unwrap(), "https://pc.lan:9000");
+        assert_eq!(base_of("pc.lan:8723").unwrap(), "https://pc.lan:8723");
         assert!(base_of("").is_err());
         assert!(base_of("http://a/b").is_err());
         assert!(base_of("user@pc").is_err());
@@ -538,15 +596,15 @@ mod tests {
     #[test]
     fn nothing_but_the_request_to_be_let_in_is_answered_without_a_token() {
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
-        let base = host(fake.clone());
-        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
+        let wire = host(fake.clone());
+        let quick = wire.builder().timeout(Duration::from_secs(10)).build();
         for path in ["/link/models", "/link/llama/health"] {
-            match quick.get(&format!("{base}{path}")).call() {
+            match quick.get(&format!("{}{path}", wire.base)).call() {
                 Err(ureq::Error::Status(401, _)) => {}
                 other => panic!("{path} was answered: {other:?}"),
             }
         }
-        assert!(matches!(quick.get(&format!("{base}/link/models")).set("authorization", "Bearer wrong").call(), Err(ureq::Error::Status(401, _))));
+        assert!(matches!(quick.get(&format!("{}/link/models", wire.base)).set("authorization", "Bearer wrong").call(), Err(ureq::Error::Status(401, _))));
         // A request to be let in waits until the user answers.
         let stop = AtomicBool::new(false);
         let flag = Arc::new(AtomicBool::new(false));
@@ -558,42 +616,45 @@ mod tests {
                 flag.store(true, Ordering::Relaxed);
             })
         };
-        let token = pair(&base, "a laptop", &stop).expect("let in");
+        let shown = Mutex::new(String::new());
+        let token = pair(&wire, "a laptop", &stop, &|code| *shown.lock().unwrap() = code.to_string()).expect("let in");
+        // Both computers work out the same code from what they saw.
+        assert_eq!(shown.lock().unwrap().len(), 19);
         answer.join().unwrap();
         assert_eq!(token, "good-token");
         assert!(flag.load(Ordering::Relaxed));
         // A refused one says so.
         let fake2 = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
-        let base2 = host(fake2.clone());
+        let wire2 = host(fake2.clone());
         let refuser = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(600));
             fake2.state.lock().unwrap()[0].1 = PairState::Refused;
         });
-        assert!(pair(&base2, "x", &AtomicBool::new(false)).unwrap_err().contains("refused"));
+        assert!(pair(&wire2, "x", &AtomicBool::new(false), &|_| {}).unwrap_err().contains("refused"));
         refuser.join().unwrap();
     }
 
     #[test]
     fn the_models_are_read_and_a_model_is_served_with_the_token() {
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
-        let base = host(fake.clone());
-        let (list, cards) = models(&base, "good-token").expect("models");
+        let wire = host(fake.clone());
+        let (list, cards) = models(&wire, "good-token").expect("models");
         assert_eq!(cards.len(), 1);
         assert_eq!(cards[0].name, "Host card");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "/host/models/a.gguf");
         assert!(list[0].vision);
-        let served = serve(&base, "good-token", "/host/models/a.gguf").expect("served");
+        let served = serve(&wire, "good-token", "/host/models/a.gguf").expect("served");
         assert_eq!(served.ctx_total, 4096);
         assert_eq!(fake.served.lock().unwrap().as_slice(), ["/host/models/a.gguf"]);
-        assert!(serve(&base, "bad", "x").is_err());
+        assert!(serve(&wire, "bad", "x").is_err());
     }
 
     #[test]
     fn the_bridge_carries_requests_to_the_server_of_the_host_and_streams_the_answer_back() {
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(Some(upstream())), served: Mutex::new(Vec::new()) });
-        let base = host(fake.clone());
-        let bridge = Bridge::start(&base, "good-token").expect("bridge");
+        let wire = host(fake.clone());
+        let bridge = Bridge::start(&wire, "good-token").expect("bridge");
         assert!(is_bridge(&format!("{}/v1/chat/completions", bridge.url)));
         assert!(!is_bridge("http://127.0.0.1:1/v1"));
         let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
@@ -604,7 +665,7 @@ mod tests {
         assert!(text.contains("POST /v1/chat/completions?x=1 {\"hello\":1}"), "{text}");
         assert!(text.contains("[DONE]"));
         // A wrong token gets nothing through.
-        let wrong = Bridge::start(&base, "wrong").expect("bridge");
+        let wrong = Bridge::start(&wire, "wrong").expect("bridge");
         assert!(matches!(quick.get(&format!("{}/health", wrong.url)).call(), Err(ureq::Error::Status(401, _))));
         wrong.close();
         bridge.close();
@@ -630,8 +691,8 @@ mod tests {
             let _ = out.flush();
         });
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(Some(slow)), served: Mutex::new(Vec::new()) });
-        let base = host(fake);
-        let bridge = Bridge::start(&base, "good-token").expect("bridge");
+        let wire = host(fake);
+        let bridge = Bridge::start(&wire, "good-token").expect("bridge");
         let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(60)).build();
         let begun = Instant::now();
         let mut reader = quick.get(&format!("{}/v1/stream", bridge.url)).call().expect("through the bridge").into_reader();
@@ -649,9 +710,78 @@ mod tests {
     #[test]
     fn with_no_model_up_the_host_says_so() {
         let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
-        let base = host(fake);
-        let quick = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
-        let made = quick.get(&format!("{base}/link/llama/health")).set("authorization", "Bearer good-token").call();
+        let wire = host(fake);
+        let quick = wire.builder().timeout(Duration::from_secs(10)).build();
+        let made = quick.get(&format!("{}/link/llama/health", wire.base)).set("authorization", "Bearer good-token").call();
         assert!(matches!(made, Err(ureq::Error::Status(503, _))), "{made:?}");
+    }
+
+    // The certificate that was first shown is the only one the client takes after it.
+    #[test]
+    fn a_host_that_shows_another_certificate_is_not_talked_to() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(None), served: Mutex::new(Vec::new()) });
+        let first = host(fake.clone());
+        assert!(models(&first, "good-token").is_ok());
+        let seen = first.print().expect("a certificate was seen");
+        // Another host stands where the first was: the same address, a certificate of its own.
+        let other = Wire::new(&secure_test_host(fake));
+        let mixed = Wire { base: other.base.clone(), config: first.config.clone(), pin: first.pin.clone() };
+        let problem = models(&mixed, "good-token").unwrap_err();
+        assert!(problem.contains("could not be reached"), "{problem}");
+        assert_eq!(first.print(), Some(seen));
+        // And the plain way is not answered at all.
+        let plain = ureq::AgentBuilder::new().timeout(Duration::from_secs(5)).redirects(0).build();
+        let plain_base = first.base.replacen("https://", "http://", 1);
+        match plain.get(&format!("{plain_base}/link/models")).set("authorization", "Bearer good-token").call() {
+            // Nothing but a redirect to the encrypted address comes back, and no data.
+            Ok(reply) => {
+                assert_eq!(reply.status(), 308);
+                assert!(reply.header("location").unwrap_or("").starts_with("https://"));
+                assert!(reply.into_string().unwrap().is_empty());
+            }
+            Err(problem) => panic!("{problem}"),
+        }
+    }
+
+    // The bytes that cross the wire are not the bytes that were sent.
+    #[test]
+    fn nothing_readable_crosses_the_wire() {
+        let fake = Arc::new(Fake { state: Mutex::new(Vec::new()), upstream: Mutex::new(Some(upstream())), served: Mutex::new(Vec::new()) });
+        let wire = host(fake);
+        let port: u16 = wire.base.rsplit(':').next().unwrap().parse().unwrap();
+        // A spy that sits between the client and the host and keeps what passes.
+        let spy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let spy_port = spy.local_addr().unwrap().port();
+        let kept = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let log = kept.clone();
+        std::thread::spawn(move || {
+            for caller in spy.incoming().flatten() {
+                let Ok(onward) = std::net::TcpStream::connect(("127.0.0.1", port)) else { continue };
+                for (mut from, mut to) in [(caller.try_clone().unwrap(), onward.try_clone().unwrap()), (onward, caller)] {
+                    let log = log.clone();
+                    std::thread::spawn(move || {
+                        let mut piece = [0u8; 4096];
+                        while let Ok(read) = from.read(&mut piece) {
+                            if read == 0 || to.write_all(&piece[..read]).is_err() {
+                                break;
+                            }
+                            log.lock().unwrap().extend_from_slice(&piece[..read]);
+                        }
+                        let _ = to.shutdown(std::net::Shutdown::Both);
+                    });
+                }
+            }
+        });
+        let through = Wire::new(&format!("https://127.0.0.1:{spy_port}"));
+        let secret = "a-secret-token-that-must-not-show";
+        let _ = models(&through, secret);
+        let seen = kept.lock().unwrap().clone();
+        assert!(seen.len() > 200, "the spy saw almost nothing");
+        let text = String::from_utf8_lossy(&seen);
+        for word in [secret, "Bearer", "/link/models", "HTTP/1.1"] {
+            assert!(!text.contains(word), "{word} crossed the wire in the open");
+        }
+        // It opens with a handshake of TLS.
+        assert_eq!(seen[0], 0x16);
     }
 }

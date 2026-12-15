@@ -130,8 +130,8 @@ Usage:
   autumn-natter [arguments]
 
 Arguments:
-  -r, --remote        Start without a window and serve a page for other
-                      computers on the local network.
+  -r, --remote        Start without a window and serve an encrypted (https)
+                      page for other computers on the local network.
   -p, --port PORT     Port for the remote page. The settings file holds the
                       port when this is not given.
       --data-dir DIR  Keep the program data in another folder, over the

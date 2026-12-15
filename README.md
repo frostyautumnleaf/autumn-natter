@@ -181,15 +181,28 @@ The browser reads the filter lists of [uBlock Origin](https://github.com/gorhill
 
 `./autumn-natter --remote` runs the same engine with no window and serves one page to your network: the chats, the
 tools and every page of the settings. Nothing is pushed to the browser; the page polls. UPnP can open the port
-beyond your network, only if you switch it on in the settings, on a port you choose. The page has no password, so
-share it only on a network you trust.
+beyond your network, only if you switch it on in the settings, on a port you choose.
+
+Everything between the browser and the program is **encrypted end to end**: TLS 1.3 only, AES-256-GCM, and the hybrid
+X25519MLKEM768 key exchange, so what is recorded today cannot be read later by a quantum computer. The program makes
+a certificate of its own the first time (kept in `tls/` of the data folder, readable by its owner alone) and prints
+its SHA-256 fingerprint when it starts. No authority vouches for it, so the browser warns once; compare the
+fingerprint it shows with the one printed in the terminal. A plain `http://` address is sent on to the `https://`
+one, and nothing is answered in the clear.
+
+There is no password. Instead a browser that is new to the program is shown a code, and nothing else, until the user of
+the host types that code in the terminal where `--remote` runs. The browser then holds a secret of its own in a cookie
+and is not asked again. Typing `forget` there makes every browser ask again. The browsers let in are kept as hashes in
+`tls/browsers.json`.
 
 ### Models on another computer
 
 A computer that runs `--remote` can also lend its **models** to another Autumn Natter. In the window of the other
 computer press the connect button at the top right and give the address of the host, such as `192.168.1.25:8723`.
 A window pops up on the host's page asking its user to allow the connection, and nothing is answered until they do.
-After that:
+Both windows show the same **code**, worked out from the certificate the client was shown and from the request: if a
+computer sits between the two, the codes differ, and the host's user refuses it. The client also holds to the first
+certificate it saw for as long as the link stands. After that:
 
 - the host's models, with the settings the host has for each, take the place of the local models list for as long as you stay connected;
 - **everything else stays on your own computer**: the chats, the repositories, every tool, every file the model reads or writes, and every system prompt with its file paths. The host only runs the model;
@@ -197,8 +210,9 @@ After that:
 
 Only computers on the local network can ask: a request from any other address is refused before anything is read, even when the router maps the port.
 
-The link is not encrypted and the permission lasts until the host program is started again, so use it on a network you
-trust or through an SSH tunnel. Pressing the button again disconnects. A chat's saved context is not kept while linked.
+The link has the same encryption as the page (TLS 1.3, AES-256, post-quantum key exchange), and the permission lasts
+until the host program is started again. An older Autumn Natter host, which spoke without encryption, is not
+connected to. Pressing the button again disconnects. A chat's saved context is not kept while linked.
 
 ## Build
 

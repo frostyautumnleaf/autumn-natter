@@ -233,13 +233,15 @@ pub struct LinkPending {
     pub id: String,
     pub name: String,
     pub address: String,
+    // What the user of the host compares with what the other computer shows, to know that nothing sits between them.
+    pub code: String,
     pub state: link::PairState,
     pub at: Instant,
 }
 
 // The host this computer takes its models from. The bridge is the server of this computer that hands requests to it.
 pub struct LinkClient {
-    pub base: String,
+    pub wire: link::Wire,
     pub token: String,
     pub name: String,
     pub bridge: link::Bridge,
@@ -1589,8 +1591,8 @@ pub struct Snap {
     pub link_connecting: bool,
     pub link_note: String,
     // A computer that asks this one to let it use its models, waiting for the answer of the user:
-    // the id, the name and the address.
-    pub link_request: Option<(String, String, String)>,
+    // the id, the name, the address and the code both users compare.
+    pub link_request: Option<(String, String, String, String)>,
     // True when the open chat is working in planning mode: the model plans the work and writes
     // it to its plan file, and does none of the work itself.
     pub planning: bool,
@@ -5502,7 +5504,7 @@ impl State {
                 .link_pending
                 .iter()
                 .find(|one| one.state == link::PairState::Waiting)
-                .map(|one| (one.id.clone(), one.name.clone(), one.address.clone())),
+                .map(|one| (one.id.clone(), one.name.clone(), one.address.clone(), one.code.clone())),
             tool_switches,
             search_enabled: chat
                 .map(|c| c.meta.search_enabled)
@@ -8904,8 +8906,8 @@ impl Engine {
     // may take a while, so this answers at once and the rest goes on a thread of its own; the page reads how it went
     // from the state.
     pub fn link_connect(&self, address: &str) {
-        let base = match link::base_of(address) {
-            Ok(base) => base,
+        let wire = match link::base_of(address) {
+            Ok(base) => link::Wire::new(&base),
             Err(problem) => {
                 if let Ok(mut state) = self.state.lock() {
                     state.link_note = problem;
@@ -8920,13 +8922,22 @@ impl Engine {
                 return;
             }
             state.link_connecting = true;
-            state.link_note = format!("Waiting for the user of {} to allow this computer", base.trim_start_matches("http://"));
+            state.link_note = format!("Waiting for the user of {} to allow this computer", wire.name());
             state.touch();
         }
         let shared = self.state.clone();
         let jobs = self.jobs.clone();
         std::thread::spawn(move || {
-            let made = link_open(&base);
+            let said = shared.clone();
+            let name = wire.name().to_string();
+            // The code goes on the page at once, for the user to compare while the host waits for its own user.
+            let showing = move |code: &str| {
+                if let Ok(mut state) = said.lock() {
+                    state.link_note = format!("Waiting for the user of {name} to allow this computer. Check that its window shows the code {code}");
+                    state.touch();
+                }
+            };
+            let made = link_open(&wire, &showing);
             let Ok(mut state) = shared.lock() else { return };
             state.link_connecting = false;
             match made {
@@ -8950,8 +8961,8 @@ impl Engine {
                     }
                     state.link_saved = Some(saved);
                     state.link_note = String::new();
-                    state.set_status(&format!("Using the models of {}", base.trim_start_matches("http://")));
-                    state.link = Some(LinkClient { name: base.trim_start_matches("http://").to_string(), base, token, bridge });
+                    state.set_status(&format!("Using the models of {}", wire.name()));
+                    state.link = Some(LinkClient { name: wire.name().to_string(), wire, token, bridge });
                     state.refresh_thinking();
                     state.touch_structure();
                     drop(state);
@@ -8984,7 +8995,7 @@ impl Engine {
             state.touch_structure();
             one
         };
-        link::bye(&taken.base, &taken.token);
+        link::bye(&taken.wire, &taken.token);
         taken.bridge.close();
         let _ = self.jobs.send(Job::UnloadModel);
     }
@@ -16160,9 +16171,9 @@ fn load_server(
     let linked = state
         .lock()
         .ok()
-        .and_then(|guard| guard.link.as_ref().map(|one| (one.base.clone(), one.token.clone(), one.bridge.url.clone())));
-    if let Some((base, token, bridge)) = linked {
-        return ensure_linked(state, server, model, chat, &base, &token, &bridge);
+        .and_then(|guard| guard.link.as_ref().map(|one| (one.wire.clone(), one.token.clone(), one.bridge.url.clone())));
+    if let Some((wire, token, bridge)) = linked {
+        return ensure_linked(state, server, model, chat, &wire, &token, &bridge);
     }
     let (binary, gpus, wants, keeping) = {
         let Ok(state) = state.lock() else {
@@ -16282,14 +16293,15 @@ pub struct LinkHost {
 }
 
 impl link::Hooks for LinkHost {
-    fn pair(&self, name: &str, address: &str) -> String {
+    fn pair(&self, name: &str, address: &str, print: &crate::secure::Fingerprint) -> String {
         let id = store::new_id();
+        let code = crate::secure::link_code(print, &id);
         if let Ok(mut state) = self.state.lock() {
             // A request nobody answered for ten minutes is forgotten.
             state.link_pending.retain(|one| one.at.elapsed() < Duration::from_secs(600));
             let name: String = name.chars().filter(|ch| !ch.is_control()).take(60).collect();
-            println!("autumn-natter: {name} ({address}) asks to use the models of this computer. Allow or refuse it on the page.");
-            state.link_pending.push(LinkPending { id: id.clone(), name, address: address.to_string(), state: link::PairState::Waiting, at: Instant::now() });
+            println!("autumn-natter: {name} ({address}) asks to use the models of this computer. Its code is {code}: allow it on the page only if the other computer shows the same code.");
+            state.link_pending.push(LinkPending { id: id.clone(), name, address: address.to_string(), code, state: link::PairState::Waiting, at: Instant::now() });
             state.set_status("A computer asks to use the models of this one");
             state.touch();
         }
@@ -16356,7 +16368,7 @@ impl link::Hooks for LinkHost {
 }
 
 // Ask a host to let this computer in, and when it does take its models and open the bridge to it.
-fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, Vec<Gpu>, link::Bridge), String> {
+fn link_open(wire: &link::Wire, showing: &dyn Fn(&str)) -> Result<(String, Vec<link::LinkModel>, Vec<Gpu>, link::Bridge), String> {
     let name = std::fs::read_to_string("/etc/hostname")
         .ok()
         .map(|text| text.trim().to_string())
@@ -16364,13 +16376,13 @@ fn link_open(base: &str) -> Result<(String, Vec<link::LinkModel>, Vec<Gpu>, link
         .or_else(|| std::env::var("COMPUTERNAME").ok())
         .or_else(|| std::env::var("HOSTNAME").ok())
         .unwrap_or_else(|| String::from("a computer"));
-    let token = link::pair(base, &name, &AtomicBool::new(false))?;
-    let (models, cards) = link::models(base, &token)?;
+    let token = link::pair(wire, &name, &AtomicBool::new(false), showing)?;
+    let (models, cards) = link::models(wire, &token)?;
     if models.is_empty() {
-        link::bye(base, &token);
+        link::bye(wire, &token);
         return Err(String::from("The host has no models in its models folder"));
     }
-    let bridge = link::Bridge::start(base, &token)?;
+    let bridge = link::Bridge::start(wire, &token)?;
     Ok((token, models, cards, bridge))
 }
 
@@ -16402,7 +16414,7 @@ fn ensure_linked(
     server: &ServerSlot,
     model: &ModelInfo,
     chat: &str,
-    base: &str,
+    wire: &link::Wire,
     token: &str,
     bridge: &str,
 ) -> Result<u64, String> {
@@ -16423,10 +16435,10 @@ fn ensure_linked(
     }
     waiting.get_or_insert_with(|| LoadingMark::new(state, chat));
     stop_run(state, &mut held);
-    let served = link::serve(base, token, &model.id())?;
+    let served = link::serve(wire, token, &model.id())?;
     // The host's user may have changed the settings since this computer last read them: read them again now that
     // the model was loaded with the ones the host has.
-    let fresh = link::models(base, token).ok();
+    let fresh = link::models(wire, token).ok();
     let started = Server::linked(bridge.to_string(), model.id(), served.ctx_total, served.video, served.splits_tools, served.notes.clone());
     *held = Some(started);
     drop(held);
@@ -22682,16 +22694,9 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         hosted.temperature = 0.33;
         hosted.ctx_size = 3000;
         host.save_model_settings(hosted_id.clone(), hosted);
-        // The host's web server, as `--remote` runs it, on a socket of its own.
-        let listener = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let port = listener.server_addr().to_ip().unwrap().port();
-        let hooks = host.link_host();
-        std::thread::spawn(move || {
-            for request in listener.incoming_requests() {
-                let hooks = hooks.clone();
-                std::thread::spawn(move || link::handle(&hooks, request));
-            }
-        });
+        // The host's web server, as `--remote` runs it: behind the encrypted door, on sockets of its own.
+        let address = link::secure_test_host(Arc::new(host.link_host()));
+        let port: u16 = address.rsplit(':').next().unwrap().parse().unwrap();
         let client = Engine::start(Config {
             models_dir: room.join("nothing-here").display().to_string(),
             ..Config::default()

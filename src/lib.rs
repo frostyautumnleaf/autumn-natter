@@ -53,6 +53,9 @@ pub mod gguf;
 #[cfg(target_os = "linux")]
 pub mod launcher;
 pub mod link;
+pub mod access;
+pub mod front;
+pub mod secure;
 pub mod goal;
 pub mod gpu;
 pub mod greet;

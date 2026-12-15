@@ -53,6 +53,10 @@ getrandom = "0.3"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
 # Small blocking HTTP server for the remote (browser) mode.
 tiny_http = "0.12"
+# TLS 1.3 for everything that crosses the network, on the AWS-LC library, which has the hybrid
+# post-quantum key exchange; and the certificate the host makes for itself.
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
 urlencoding = "2"
 pulldown-cmark = "0.13"
 # The contexts the model processed are compressed before they are written to disk. Deflate at
