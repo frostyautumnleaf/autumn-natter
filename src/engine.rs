@@ -600,6 +600,8 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             if name == tasks::VIEW_ALL_NAME {
                 String::from("the list of tasks")
+            } else if name == tasks::CREATE_MANY_NAME {
+                named(tasks::partial_words(name, raw), "some tasks")
             } else {
                 named(tasks::partial_words(name, raw), "a task")
             },
@@ -14929,6 +14931,7 @@ fn goal_requires_criteria(name: &str) -> bool {
             | media::CAPTIONS_NAME
             | media::CONVERT_NAME
             | tasks::CREATE_NAME
+            | tasks::CREATE_MANY_NAME
             | tasks::EDIT_NAME
             | tasks::APPEND_NAME
             | tasks::COMPLETE_NAME
@@ -15533,6 +15536,7 @@ fn run_program_tool(
         media::CAPTIONS_NAME => "Laying captions",
         media::CONVERT_NAME => "Converting a file",
         tasks::CREATE_NAME => "Making a task",
+        tasks::CREATE_MANY_NAME => "Making tasks",
         tasks::VIEW_ALL_NAME => "Reading the list of tasks",
         tasks::VIEW_ONE_NAME => "Reading a task",
         tasks::EDIT_NAME => "Changing a task",
@@ -19404,6 +19408,7 @@ mod tests {
             media::CAPTIONS_NAME,
             media::CONVERT_NAME,
             tasks::CREATE_NAME,
+            tasks::CREATE_MANY_NAME,
             tasks::VIEW_ALL_NAME,
             tasks::VIEW_ONE_NAME,
             tasks::COMPLETE_NAME,
@@ -25833,6 +25838,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let held = names(true);
         for one in [
             tasks::CREATE_NAME,
+            tasks::CREATE_MANY_NAME,
             tasks::VIEW_ALL_NAME,
             tasks::VIEW_ONE_NAME,
             tasks::EDIT_NAME,

@@ -1,8 +1,9 @@
 // The tasks of a working directory: a list of items to be done that the model writes itself, works
 // through, and checks before it ends an answer.
 //
-// The eight tools are behind one line of the badge of the tools, "Track tasks", which is off
-// until the user turns it on. They are: `create_task`, `view_tasks`, `view_task`, `edit_task`,
+// The nine tools are behind one line of the badge of the tools, "Track tasks", which is off
+// until the user turns it on. They are: `create_task`, `create_tasks` (several tasks in one call,
+// made all or none), `view_tasks`, `view_task`, `edit_task`,
 // `append_task`, `complete_task`, `cancel_task` and `delete_task`. `edit_task` changes the name,
 // the summary or the content of a task by matching the text to change, as the tool that changes a
 // file does, and `append_task` adds to the content of a task without writing all of it again. The
@@ -32,8 +33,9 @@ use crate::db;
 use crate::proglog;
 use crate::tools;
 
-// The eight names the model calls the suite by.
+// The nine names the model calls the suite by.
 pub const CREATE_NAME: &str = "create_task";
+pub const CREATE_MANY_NAME: &str = "create_tasks";
 pub const VIEW_ALL_NAME: &str = "view_tasks";
 pub const VIEW_ONE_NAME: &str = "view_task";
 pub const EDIT_NAME: &str = "edit_task";
@@ -48,11 +50,12 @@ pub const STATUS_OPEN: &str = "open";
 pub const STATUS_DONE: &str = "completed";
 pub const STATUS_CANCELLED: &str = "cancelled";
 
-// True for a name of one of the eight tools of the suite.
+// True for a name of one of the nine tools of the suite.
 pub fn is_tool(name: &str) -> bool {
     matches!(
         name,
         CREATE_NAME
+            | CREATE_MANY_NAME
             | VIEW_ALL_NAME
             | VIEW_ONE_NAME
             | EDIT_NAME
@@ -69,6 +72,9 @@ pub const FIELDS: [&str; 3] = ["name", "summary", "content"];
 
 // The most changes of a task one call of `edit_task` may carry.
 const MOST_EDITS: usize = 20;
+
+// The most tasks one call of `create_tasks` may make.
+const MOST_TASKS: usize = 25;
 
 // One row of the table of the tasks.
 #[derive(Clone, Debug, Default)]
@@ -135,6 +141,9 @@ pub fn new_index() -> String {
 }
 
 // Read the rows of one working directory, in the order the tasks were created in.
+// The clock of a task is in whole seconds, so tasks made in one second (every task of one
+// `create_tasks` call) are kept in the order they were written in, by the row number, and not by
+// their random indexes.
 fn rows(work: &str) -> Vec<Task> {
     let Ok(kept) = database() else {
         return Vec::new();
@@ -143,7 +152,7 @@ fn rows(work: &str) -> Vec<Task> {
         let mut said = conn
             .prepare(
                 "SELECT id, name, summary, content, status, created, updated FROM tasks
-                 WHERE work = ?1 ORDER BY created ASC, id ASC",
+                 WHERE work = ?1 ORDER BY created ASC, rowid ASC",
             )
             .map_err(db::fault)?;
         let made = said
@@ -203,9 +212,9 @@ fn lookup(work: &str, index: &str) -> Result<Task, String> {
     ))
 }
 
-// Make a task. The name, the summary and the contents are all wanted, for a task the model
-// cannot summarise is a task it has not thought about.
-pub fn create(work: &str, name: &str, summary: &str, content: &str) -> Result<Task, String> {
+// A task as it is made, before it is kept: the name, the summary and the contents are all
+// wanted, for a task the model cannot summarise is a task it has not thought about.
+fn built(name: &str, summary: &str, content: &str) -> Result<Task, String> {
     let name = name.trim();
     let summary = summary.trim();
     let content = content.trim();
@@ -214,12 +223,7 @@ pub fn create(work: &str, name: &str, summary: &str, content: &str) -> Result<Ta
             "A task needs a name, a summary and content. Write all three.",
         ));
     }
-    if work.trim().is_empty() {
-        return Err(String::from(
-            "This chat has no working directory to hold tasks, so nothing was created.",
-        ));
-    }
-    let made = Task {
+    Ok(Task {
         id: new_index(),
         name: name.to_string(),
         summary: summary.to_string(),
@@ -227,27 +231,117 @@ pub fn create(work: &str, name: &str, summary: &str, content: &str) -> Result<Ta
         status: STATUS_OPEN.to_string(),
         created: crate::store::now_secs(),
         updated: crate::store::now_secs(),
-    };
+    })
+}
+
+// The refusal for a chat that has no directory to keep tasks under.
+fn no_work_dir(work: &str) -> Result<(), String> {
+    if work.trim().is_empty() {
+        return Err(String::from(
+            "This chat has no working directory to hold tasks, so nothing was created.",
+        ));
+    }
+    Ok(())
+}
+
+// Write one row of a new task.
+fn insert(conn: &rusqlite::Connection, work: &str, made: &Task) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO tasks (id, work, name, summary, content, status, created, updated)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            made.id,
+            work,
+            made.name,
+            made.summary,
+            made.content,
+            made.status,
+            made.created,
+            made.updated
+        ],
+    )
+    .map_err(db::fault)?;
+    Ok(())
+}
+
+// Make a task.
+pub fn create(work: &str, name: &str, summary: &str, content: &str) -> Result<Task, String> {
+    let made = built(name, summary, content)?;
+    no_work_dir(work)?;
+    let kept = database()?;
+    kept.write(|conn| insert(conn, work, &made))?;
+    Ok(made)
+}
+
+// Make several tasks in one step: all of them, or none. Every task is checked before the first is
+// written, and the rows go in under one transaction, so a call with a task that lacks a part
+// leaves the list as it was and the model writes the call again with that one mended. The rows are
+// kept in the order of the call, which is the order `view_tasks` writes them out in.
+pub fn create_many(work: &str, parts: &[(String, String, String)]) -> Result<Vec<Task>, String> {
+    if parts.is_empty() {
+        return Err(String::from(
+            "create_tasks needs a list of tasks, each with a name, a summary and content.",
+        ));
+    }
+    if parts.len() > MOST_TASKS {
+        return Err(format!(
+            "create_tasks makes at most {} tasks in one call, and {} were sent. Nothing was created; send the first {} and the rest in another call.",
+            MOST_TASKS,
+            parts.len(),
+            MOST_TASKS
+        ));
+    }
+    let mut all = Vec::with_capacity(parts.len());
+    for (at, (name, summary, content)) in parts.iter().enumerate() {
+        match built(name, summary, content) {
+            Ok(one) => all.push(one),
+            Err(why) => {
+                return Err(format!(
+                    "Task {} of {}: {} Nothing was created.",
+                    at + 1,
+                    parts.len(),
+                    why
+                ))
+            }
+        }
+    }
+    no_work_dir(work)?;
     let kept = database()?;
     kept.write(|conn| {
-        conn.execute(
-            "INSERT INTO tasks (id, work, name, summary, content, status, created, updated)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                made.id,
-                work,
-                made.name,
-                made.summary,
-                made.content,
-                made.status,
-                made.created,
-                made.updated
-            ],
-        )
-        .map_err(db::fault)?;
+        for one in all.iter() {
+            insert(conn, work, one)?;
+        }
         Ok(())
     })?;
-    Ok(made)
+    Ok(all)
+}
+
+// The tasks a call of `create_tasks` carries, as (name, summary, content). The list is the
+// `tasks` part; a model that sends the list as the text of a list is read all the same.
+fn parts_of(value: &Value) -> Result<Vec<(String, String, String)>, String> {
+    let listed = match value.get("tasks") {
+        Some(Value::Array(list)) => list.clone(),
+        Some(Value::String(text)) => match serde_json::from_str::<Value>(text) {
+            Ok(Value::Array(list)) => list,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    if listed.is_empty() {
+        return Err(String::from(
+            "create_tasks needs `tasks`: a list of objects, each with a name, a summary and content.",
+        ));
+    }
+    Ok(listed
+        .iter()
+        .map(|one| {
+            (
+                word_of(one, "name"),
+                word_of(one, "summary"),
+                word_of(one, "content"),
+            )
+        })
+        .collect())
 }
 
 // Move one task to another state. The row is written whole, so a state is never changed beside
@@ -654,6 +748,29 @@ pub fn run(name: &str, work: &str, raw: &str) -> tools::Report {
                 }
             }
         }
+        CREATE_MANY_NAME => match parts_of(&value).and_then(|parts| create_many(work, &parts)) {
+            Err(why) => report(false, why),
+            Ok(all) => {
+                let left = rows(work)
+                    .iter()
+                    .filter(|task| task.status == STATUS_OPEN)
+                    .count();
+                let lines = all
+                    .iter()
+                    .map(|one| format!("- {}  {}: {}", one.id, one.name, one.summary))
+                    .collect::<Vec<String>>()
+                    .join("\n");
+                report(
+                    true,
+                    format!(
+                        "{} tasks created.\nindex  name: summary\n{}\n\n{} open task(s) for this working directory.",
+                        all.len(),
+                        lines,
+                        left
+                    ),
+                )
+            }
+        },
         VIEW_ALL_NAME => list_words(work),
         VIEW_ONE_NAME => one_words(work, word_of(&value, "index").as_str()),
         EDIT_NAME => {
@@ -735,11 +852,27 @@ fn word_of(value: &Value, part: &str) -> String {
 // the index of the task being pointed at.
 pub fn partial_words(name: &str, raw: &str) -> String {
     let value = serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({}));
+    if name == CREATE_MANY_NAME {
+        // The first name of the list, and how many more follow it.
+        let names = match value.get("tasks") {
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|one| word_of(one, "name"))
+                .filter(|one| !one.trim().is_empty())
+                .collect::<Vec<String>>(),
+            _ => Vec::new(),
+        };
+        return match names.len() {
+            0 => String::new(),
+            1 => names[0].clone(),
+            more => format!("{} (+{} more)", names[0], more - 1),
+        };
+    }
     let part = if name == CREATE_NAME { "name" } else { "index" };
     word_of(&value, part)
 }
 
-// The eight definitions of the suite, in the order the model is proposed them in.
+// The nine definitions of the suite, in the order the model is proposed them in.
 pub fn definitions() -> Vec<Value> {
     vec![
         json!({
@@ -755,6 +888,32 @@ pub fn definitions() -> Vec<Value> {
                         "content": { "type": "string", "description": "Complete, actionable instructions." }
                     },
                     "required": ["name", "summary", "content"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": CREATE_MANY_NAME,
+                "description": "Create several persistent tasks in one call, when the work splits into parts. Each task has a short name, a one-sentence summary and self-contained instructions, as in create_task. All the tasks are created, in the order given, or none are: if one lacks a part, nothing is created and the error names it. At most 25 per call. The result returns a UUID for each task.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "tasks": {
+                            "type": "array",
+                            "description": "The tasks to create, in order.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string", "description": "Short task name." },
+                                    "summary": { "type": "string", "description": "One-sentence purpose." },
+                                    "content": { "type": "string", "description": "Complete, actionable instructions." }
+                                },
+                                "required": ["name", "summary", "content"]
+                            }
+                        }
+                    },
+                    "required": ["tasks"]
                 }
             }
         }),
@@ -874,8 +1033,8 @@ pub fn definitions() -> Vec<Value> {
 pub fn system_prompt() -> String {
     String::from(
         "TASKS SUITE\n\n\
-Tasks belong to the working directory, persist across chats, and are identified by the UUID returned from create_task. Use these tools: create_task, view_tasks, view_task, edit_task, append_task, complete_task, cancel_task and delete_task.\n\n\
-Create tasks for work that spans steps or turns. Make each task self-contained. Read it with view_task before editing; use edit_task for exact replacements and append_task to add content. Mark it complete only when finished.\n\n\
+Tasks belong to the working directory, persist across chats, and are identified by the UUID returned from create_task. Use these tools: create_task, create_tasks, view_tasks, view_task, edit_task, append_task, complete_task, cancel_task and delete_task.\n\n\
+Create tasks for work that spans steps or turns; use create_tasks to make several in one call. Make each task self-contained. Read it with view_task before editing; use edit_task for exact replacements and append_task to add content. Mark it complete only when finished.\n\n\
 cancel_task and delete_task are for the user alone: use them only when the user explicitly requests cancellation or deletion.\n\n\
 Before you write your final message, call view_tasks and read the list. Resolve every open task or explain why it remains open and what is needed to finish it.",
     )
@@ -1150,12 +1309,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&work);
     }
 
-    // The definitions of the suite: eight of them, all parts wanted of a task, and the two tools
+    // Several tasks in one call: all of them, in the order given, kept under the work directory
+    // of the call; and none when one of them lacks a part.
+    #[test]
+    fn create_tasks_makes_all_in_order_or_none() {
+        let _guard = config::test_turn();
+        setup();
+        let work = place("many");
+        let said = run(
+            CREATE_MANY_NAME,
+            &work,
+            r#"{"tasks":[
+                {"name":"Write the reader","summary":"Read the file.","content":"Read the file whole."},
+                {"name":"Write the table","summary":"Lay out rules.","content":"Write the table of rules."},
+                {"name":"Run the tests","summary":"Check it.","content":"Run the six tests."}
+            ]}"#,
+        );
+        assert!(said.ok, "{}", said.output);
+        assert!(said.output.contains("3 tasks created"), "{}", said.output);
+        assert!(said.output.contains("3 open task(s)"), "{}", said.output);
+        let held = rows(&work);
+        assert_eq!(
+            held.iter().map(|one| one.name.as_str()).collect::<Vec<_>>(),
+            vec!["Write the reader", "Write the table", "Run the tests"]
+        );
+        for one in held.iter() {
+            assert!(said.output.contains(&one.id), "{}", said.output);
+            assert_eq!(one.status, STATUS_OPEN);
+        }
+        // The indexes are all different.
+        assert_eq!(
+            held.iter().map(|one| one.id.clone()).collect::<std::collections::HashSet<_>>().len(),
+            3
+        );
+        // One task of the call lacks its content: nothing is made, and the error names the task.
+        let before = rows(&work).len();
+        let bad = run(
+            CREATE_MANY_NAME,
+            &work,
+            r#"{"tasks":[
+                {"name":"Fine","summary":"Fine.","content":"Fine."},
+                {"name":"No content","summary":"Missing.","content":"  "}
+            ]}"#,
+        );
+        assert!(!bad.ok, "{}", bad.output);
+        assert!(bad.output.contains("Task 2 of 2"), "{}", bad.output);
+        assert!(bad.output.contains("Nothing was created"), "{}", bad.output);
+        assert_eq!(rows(&work).len(), before, "a refused call leaves the list as it was");
+        // No list, an empty list and a list that is too long are all refused.
+        for raw in [r#"{}"#, r#"{"tasks":[]}"#, r#"{"tasks":"not a list"}"#] {
+            let none = run(CREATE_MANY_NAME, &work, raw);
+            assert!(!none.ok, "{raw}: {}", none.output);
+        }
+        let long = (0..MOST_TASKS + 1)
+            .map(|at| format!(r#"{{"name":"t{at}","summary":"s","content":"c"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let over = run(CREATE_MANY_NAME, &work, &format!(r#"{{"tasks":[{long}]}}"#));
+        assert!(!over.ok && over.output.contains("at most"), "{}", over.output);
+        assert_eq!(rows(&work).len(), before);
+        // A list sent as the text of a list is read all the same, and a chat with no directory
+        // makes nothing.
+        let text = run(
+            CREATE_MANY_NAME,
+            &work,
+            r#"{"tasks":"[{\"name\":\"As text\",\"summary\":\"s\",\"content\":\"c\"}]"}"#,
+        );
+        assert!(text.ok, "{}", text.output);
+        assert_eq!(rows(&work).len(), before + 1);
+        let nowhere = run(
+            CREATE_MANY_NAME,
+            "",
+            r#"{"tasks":[{"name":"a","summary":"b","content":"c"}]}"#,
+        );
+        assert!(!nowhere.ok, "{}", nowhere.output);
+        // The header of the block names the first task and how many follow.
+        assert_eq!(
+            partial_words(
+                CREATE_MANY_NAME,
+                r#"{"tasks":[{"name":"One"},{"name":"Two"},{"name":"Three"}]}"#
+            ),
+            "One (+2 more)"
+        );
+        assert_eq!(partial_words(CREATE_MANY_NAME, r#"{"tasks":[{"name":"Only"}]}"#), "Only");
+        assert_eq!(partial_words(CREATE_MANY_NAME, r#"{"tasks":[{"na"#), "");
+        let _ = std::fs::remove_dir_all(&work);
+    }
+
+    // The definitions of the suite: nine of them, all parts wanted of a task, and the two tools
     // of the user's own saying so in their text.
     #[test]
-    fn the_eight_definitions_are_offered() {
+    fn the_nine_definitions_are_offered() {
         let list = definitions();
-        assert_eq!(list.len(), 8);
+        assert_eq!(list.len(), 9);
         let names: Vec<&str> = list
             .iter()
             .map(|one| one["function"]["name"].as_str().expect("a name"))
@@ -1164,6 +1410,7 @@ mod tests {
             names,
             vec![
                 CREATE_NAME,
+                CREATE_MANY_NAME,
                 VIEW_ALL_NAME,
                 VIEW_ONE_NAME,
                 EDIT_NAME,
@@ -1186,7 +1433,7 @@ mod tests {
         assert_eq!(wanted, vec!["name", "summary", "content"]);
         // The two tools that change what a task says name the part they change, and the words to
         // change it by.
-        let changed = &list[3]["function"];
+        let changed = &list[4]["function"];
         assert_eq!(changed["name"], EDIT_NAME);
         assert_eq!(
             changed["parameters"]["required"]
@@ -1206,7 +1453,7 @@ mod tests {
                 .collect::<Vec<&str>>(),
             FIELDS
         );
-        let added = &list[4]["function"];
+        let added = &list[5]["function"];
         assert_eq!(added["name"], APPEND_NAME);
         assert!(
             added["description"]
@@ -1216,25 +1463,26 @@ mod tests {
             "{}",
             added["description"]
         );
-        let cancel = list[6]["function"]["description"]
+        let cancel = list[7]["function"]["description"]
             .as_str()
             .expect("words")
             .to_lowercase();
         assert!(cancel.contains("only use this when the user has requested"), "{cancel}");
-        let remove = list[7]["function"]["description"]
+        let remove = list[8]["function"]["description"]
             .as_str()
             .expect("words")
             .to_lowercase();
         assert!(remove.contains("only use this when the user has requested"), "{remove}");
     }
 
-    // The prompt of the suite names all eight tools and the rule the suite exists for: the list
+    // The prompt of the suite names all nine tools and the rule the suite exists for: the list
     // is read before an answer ends.
     #[test]
     fn the_prompt_names_the_suite_and_the_rule_at_the_end_of_a_turn() {
         let said = system_prompt();
         for name in [
             CREATE_NAME,
+            CREATE_MANY_NAME,
             VIEW_ALL_NAME,
             VIEW_ONE_NAME,
             COMPLETE_NAME,
