@@ -4363,6 +4363,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">The text the server appends when the model has used all the thinking space.</span>
           <div class="ctl"><input class="txt" id="mReasonMsg" type="text" placeholder="nothing"></div></div>
 
+        <div class="sec">Loop adapter</div>
+        <div class="fld wide"><span class="lbl">Loop adapter file</span>
+          <span class="sub">For Qwen4-35B-A3B on Strata. A loop adapter file (Qwen4-35B-A3B-Loop.safetensors) makes the middle layers of the model run twice for every word, so answers come about a quarter slower. It goes well with a thinking budget above: 2000 measured well. While it is on, there is no draft layer and one ask is answered at a time. Leave it empty to run the model as it is.</span>
+          <div class="ctl"><input class="txt" id="mLoop" type="text" placeholder="no loop adapter" spellcheck="false"></div></div>
+
         <div class="sec">Cards</div>
         <div class="cards" id="mCards"></div>
         <details class="adv" id="advCards">
@@ -17044,6 +17049,7 @@ function fillModelForm(given) {
   rng.value = vramShareOf(s.vram_budget);
   byId('mVramText').textContent = vramShareOf(s.vram_budget) + '%';
   byId('mTemplate').value = s.chat_template || '';
+  byId('mLoop').value = s.loop_adapter || '';
   byId('mExtra').value = s.extra_args || '';
   // A setting of a file written before this switch existed reads as the switch of a new set of
   // settings, which is on.
@@ -17112,6 +17118,7 @@ function readModel() {
   s.split_mode = byId('mSplitMode').value;
   delete s.tensor_parallel;
   s.chat_template = byId('mTemplate').value;
+  s.loop_adapter = byId('mLoop').value.trim();
   s.extra_args = byId('mExtra').value;
   s.send_default_args = byId('mDefaultArgs').checked;
   s.vram_budget = vramShareOf(byId('mVram').value);
@@ -17205,6 +17212,11 @@ function dimForEngine() {
     row.classList.toggle('dim', strata);
     row.title = strata ? 'Strata has nothing like this setting' : '';
   });
+  // The reverse: only Strata runs a loop adapter.
+  var loop = byId('mLoop');
+  loop.disabled = !strata;
+  loop.closest('.fld').classList.toggle('dim', !strata);
+  loop.closest('.fld').title = strata ? '' : 'Only Strata runs a loop adapter: choose it as the engine first';
 }
 
 function refreshPreview() {
@@ -18142,7 +18154,7 @@ byId('fRainSplash').addEventListener('change', function () {
   'mNgramMatch', 'mNgramMax', 'mNgramMin', 'mParallel', 'mBatch', 'mUbatch',
   'mVision', 'mImgMin', 'mImgMax', 'mMmprojCpu', 'mBudget', 'mReasonMsg', 'mSplitMode',
   'mVram',
-  'mTemplate', 'mExtra', 'mDefaultArgs'].forEach(function (id) {
+  'mTemplate', 'mLoop', 'mExtra', 'mDefaultArgs'].forEach(function (id) {
   var node = byId(id);
   node.addEventListener('input', function () {
     if (id === 'mVram') { byId('mVramText').textContent = vramShareOf(node.value) + '%'; }

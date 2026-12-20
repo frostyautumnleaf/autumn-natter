@@ -165,6 +165,10 @@ pub fn run_of(ask: &StrataAsk) -> Run {
             _ => {}
         }
     }
+    // The engine answers one ask at a time with the loop adapter, whatever the settings say.
+    if ask.settings.loop_adapter.is_some() {
+        run.parallel = 1;
+    }
     // A reader on the card takes memory there: Strata's own figure is kept free for it, unless the user named one.
     let named = words.iter().any(|word| word.trim_start_matches('-').starts_with("vram-reserve-mib"));
     if run.pictures && !run.reader_cpu && !named {
@@ -211,6 +215,8 @@ pub struct Files<'a> {
     pub mtp: Option<(PathBuf, u32)>,
     /// The picture reader and the projector of the model.
     pub vision: Option<(PathBuf, PathBuf)>,
+    /// The loop adapter the user named. With it the run has no draft layer.
+    pub loop_adapter: Option<PathBuf>,
 }
 
 /// The run file Strata's server is started with.
@@ -252,7 +258,11 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
         [one] => cfg["gpu"] = json!(one),
         many => cfg["gpu"] = json!(many),
     }
-    if let Some((runtime, ahead)) = &files.mtp {
+    // Strata's server turns this key into the engine's own words (`--loop-adapter` and two passes) and, with Loop on, leaves the draft
+    // layer out and sends a single pass for an ask that has thinking off. The engine runs one ask at a time then.
+    if let Some(adapter) = &files.loop_adapter {
+        cfg["qwen4_loop"] = json!(word(adapter));
+    } else if let Some((runtime, ahead)) = &files.mtp {
         cfg["qwen4_mtp"] = json!(word(runtime));
         cfg["qwen4_mtp_mode"] = json!("on");
         cfg["qwen4_mtp_spec"] = json!(ahead);
@@ -331,12 +341,46 @@ pub fn repeatable(ask: &StrataAsk) -> bool {
     engines::asks_repeatable(ask)
 }
 
+/// The loop adapter file the settings name, when it is there.
+pub fn loop_file(ask: &StrataAsk) -> Result<Option<PathBuf>, String> {
+    let Some(named) = ask.settings.loop_adapter.as_deref() else {
+        return Ok(None);
+    };
+    let file = PathBuf::from(named);
+    if file.is_file() {
+        Ok(Some(file))
+    } else {
+        Err(format!("The loop adapter file is not there: {}", file.display()))
+    }
+}
+
+// What the note says when the loop is not known to run, and the beginning of Strata's own line when it is not.
+const LOOP_OFF_WORDS: &str = "Loop: NOT RUNNING";
+const LOOP_UNKNOWN_WORDS: &str =
+    "The loop adapter was given, but this Strata does not say whether the loop runs, so it is not confirmed. Install Strata again under Program in the settings";
+
+/// Whether a note about the loop says that it is not running, or not confirmed.
+pub fn is_loop_warning(note: &str) -> bool {
+    note.starts_with(LOOP_OFF_WORDS) || note.starts_with(LOOP_UNKNOWN_WORDS)
+}
+
+/// The note for a start that was given a loop adapter, from the health answer of the server once it is ready: Strata's own line,
+/// which says whether the engine reported the loop and which file it read, or a warning that an older Strata does not check.
+pub fn loop_note(health: &Value) -> String {
+    match health["loop"]["line"].as_str() {
+        Some(line) => line.to_string(),
+        None => format!("{LOOP_UNKNOWN_WORDS}. The engine's own log has a \"loop adapter loaded\" line when it read the file."),
+    }
+}
+
 /// The command that starts Strata for a model of this shape, with everything it needs made
 /// ready first.
 pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart, String> {
     if !installed() {
         return Err("This model needs Strata's engine for its shape, which is not compiled yet. Press Install again for Strata under Program in the settings".into());
     }
+    // Before anything is made ready, which takes long the first time.
+    let loop_adapter = loop_file(ask)?;
     let terminal = engines::strata_terminal();
     let work = ask.data.join(SHAPE).join(stem(ask.model));
     fs::create_dir_all(&work).map_err(|problem| format!("{}: {problem}", work.display()))?;
@@ -361,8 +405,12 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     if repeatable(ask) {
         notes.push("Strata starts for an evaluation chat, with repeatable answers".into());
     }
+    if loop_adapter.is_some() {
+        notes.push("The loop adapter is on: the middle layers run twice for every word, there is no draft layer, and one ask is answered at a time".into());
+    }
+    // The loop adapter stands in for the draft layer: the two are not run together, so the layer is not even prepared.
     let mut mtp = None;
-    if let Some(ahead) = draft_of(&ask.settings) {
+    if let Some(ahead) = draft_of(&ask.settings).filter(|_| loop_adapter.is_none()) {
         let named = ask.settings.draft_file.as_ref().map(PathBuf::from);
         match named.clone().or_else(|| crate::llama::find_mtp(ask.model)) {
             // A folder made ready before is what the engine takes as it is.
@@ -399,7 +447,7 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
             None => notes.push("Pictures are off: the projector file is not beside the model".into()),
         }
     }
-    let files = Files { model: ask.model, pack, profile, mtp, vision };
+    let files = Files { model: ask.model, pack, profile, mtp, vision, loop_adapter };
     let mut cfg = config(&run, &files, ask.port, lib_dirs(), &work.join("engine.log"));
     // This engine takes the switch for repeatable answers from the environment: it is set for the run of an evaluation
     // chat and only for that one.
@@ -448,7 +496,9 @@ pub fn preview(ask: &StrataAsk) -> String {
     if run.pictures {
         line.push_str(if run.reader_cpu { " (pictures on, read on the processor)" } else { " (pictures on, read on the card)" });
     }
-    if let Some(ahead) = draft_of(&ask.settings) {
+    if let Some(adapter) = &ask.settings.loop_adapter {
+        line.push_str(&format!(" (--loop-adapter {adapter}, two passes, no draft layer)"));
+    } else if let Some(ahead) = draft_of(&ask.settings) {
         let file = ask.settings.draft_file.as_ref().map(PathBuf::from).or_else(|| crate::llama::find_mtp(ask.model));
         if let Some(file) = file {
             line.push_str(&format!(" (--mtp made from {}, --spec {ahead})", file.display()));
@@ -526,6 +576,7 @@ mod tests {
             profile: "/w/p.bin".into(),
             mtp: Some(("/w/rt".into(), 4)),
             vision: None,
+            loop_adapter: None,
         };
         let cfg = config(&run, &files, 5, vec![], Path::new("/w/e.log"));
         assert_eq!(cfg["args"][2], "--native");
@@ -559,6 +610,7 @@ mod tests {
                 profile: "/w/p.bin".into(),
                 mtp: None,
                 vision: Some(("/e/strata-vision".into(), "/m/mmproj.gguf".into())),
+                loop_adapter: None,
             };
             config(&run, &files, 5, vec![], Path::new("/w/e.log"))["vision"].clone()
         };
@@ -579,13 +631,77 @@ mod tests {
         let file = |template: &str| {
             let settings = ModelSettings { chat_template: template.into(), ..ModelSettings::default() };
             let run = run_of(&ask(&settings, model));
-            let files = Files { model, pack: "/w/pack".into(), profile: "/w/p.bin".into(), mtp: None, vision: None };
+            let files = Files { model, pack: "/w/pack".into(), profile: "/w/p.bin".into(), mtp: None, vision: None, loop_adapter: None };
             config(&run, &files, 5, vec![], Path::new("/w/e.log"))
         };
         let template = "{%- for m in messages %}{{ m.content }}{%- endfor %}";
         assert_eq!(file(template)["chat_template"], json!(template));
         assert!(file("")["chat_template"].is_null(), "no template: the model's own");
         assert!(!file(template)["args"].as_array().unwrap().iter().any(|a| a == "--chat-template"), "it is not an engine option");
+    }
+
+    // The loop adapter of the settings goes to the server by the run file, which turns the key into the engine's own words.
+    #[test]
+    fn the_run_file_carries_the_loop_adapter_in_place_of_the_draft_layer() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let settings = ModelSettings {
+            loop_adapter: "  /l/Qwen4-35B-A3B-Loop.safetensors \n".into(),
+            parallel: 4,
+            ..ModelSettings::default()
+        };
+        let made = ask(&settings, model);
+        assert_eq!(made.settings.loop_adapter.as_deref(), Some("/l/Qwen4-35B-A3B-Loop.safetensors"), "the spaces around the path are dropped");
+        let run = run_of(&made);
+        assert_eq!(run.parallel, 1, "the engine answers one ask at a time with the loop adapter");
+        let files = Files {
+            model,
+            pack: "/w/pack".into(),
+            profile: "/w/p.bin".into(),
+            mtp: Some(("/w/rt".into(), 4)),
+            vision: None,
+            loop_adapter: Some("/l/Qwen4-35B-A3B-Loop.safetensors".into()),
+        };
+        let cfg = config(&run, &files, 5, vec![], Path::new("/w/e.log"));
+        assert_eq!(cfg["qwen4_loop"], json!("/l/Qwen4-35B-A3B-Loop.safetensors"));
+        assert!(cfg.get("qwen4_mtp").is_none() && cfg.get("qwen4_mtp_spec").is_none(), "no draft layer beside the loop");
+        assert!(cfg.get("parallel").is_none());
+        assert!(!cfg["args"].as_array().unwrap().iter().any(|a| a.as_str().is_some_and(|a| a.contains("loop"))), "it is no engine option of the run file");
+        assert!(preview(&made).contains("--loop-adapter /l/Qwen4-35B-A3B-Loop.safetensors"));
+        // No adapter named: nothing of it is written, and the draft layer stays.
+        let plain = ask(&ModelSettings::default(), model);
+        assert!(plain.settings.loop_adapter.is_none());
+        let files = Files { loop_adapter: None, ..files };
+        let cfg = config(&run_of(&plain), &files, 5, vec![], Path::new("/w/e.log"));
+        assert!(cfg.get("qwen4_loop").is_none());
+        assert_eq!(cfg["qwen4_mtp"], json!("/w/rt"));
+    }
+
+    // A loop adapter that is not there stops the start with the name of the file, before anything is made ready.
+    #[test]
+    fn a_loop_adapter_file_that_is_not_there_stops_the_start() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let said = loop_file(&ask(&ModelSettings { loop_adapter: "/nowhere/Loop.safetensors".into(), ..ModelSettings::default() }, model));
+        assert_eq!(said, Err("The loop adapter file is not there: /nowhere/Loop.safetensors".to_string()));
+        assert_eq!(loop_file(&ask(&ModelSettings::default(), model)), Ok(None));
+        let dir = std::env::temp_dir().join(format!("natter-loop-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Loop.safetensors");
+        fs::write(&file, b"x").unwrap();
+        let named = ModelSettings { loop_adapter: file.display().to_string(), ..ModelSettings::default() };
+        assert_eq!(loop_file(&ask(&named, model)), Ok(Some(file)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // The note of a start with a loop adapter is the line Strata wrote about it; an older Strata that says nothing is a warning, and so is a loop that does not run.
+    #[test]
+    fn the_start_says_whether_the_loop_runs() {
+        let on = json!({ "loop": { "state": "on", "passes": 2, "line": "Loop: ON, verified. The engine loaded /l/Loop.safetensors" } });
+        assert_eq!(loop_note(&on), "Loop: ON, verified. The engine loaded /l/Loop.safetensors");
+        assert!(!is_loop_warning(&loop_note(&on)));
+        let off = json!({ "loop": { "state": "off", "passes": 0, "line": "Loop: NOT RUNNING. A Loop file is set (/l/Loop.safetensors)" } });
+        assert!(is_loop_warning(&loop_note(&off)));
+        let older = json!({ "status": "ok", "service": "strata" });
+        assert!(is_loop_warning(&loop_note(&older)), "{}", loop_note(&older));
     }
 
     #[test]

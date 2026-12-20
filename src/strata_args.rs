@@ -15,6 +15,9 @@ use crate::llama;
 /// memory and whose model files carry their draft layer.
 pub const QWEN36: &str = "qwen35moe";
 
+/// The architecture of Qwen4-35B-A3B, the one model Strata has a loop adapter for.
+pub const QWEN4: &str = "qwen4exp";
+
 // The least a card is left with, as for llama.cpp.
 const LEAST_RESERVE_MIB: u64 = 256;
 
@@ -29,6 +32,9 @@ pub struct Translated {
     pub drafting: Option<(&'static str, Vec<String>)>,
     /// A file the user named for the draft layer. Only the engine of Qwen4-35B-A3B takes one.
     pub draft_file: Option<String>,
+    /// The loop adapter the user named, for a model that has one. Strata's run file takes it by
+    /// its path; the middle layers of the model then run twice for every word.
+    pub loop_adapter: Option<String>,
     /// Where the picture reader runs, when the settings ask for pictures.
     pub pictures: Option<&'static str>,
     /// The fields every chat request carries.
@@ -221,6 +227,16 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
         made.draft_file = Some(named.to_string());
     }
 
+    // The loop adapter is a file of the model it was made for, which Strata runs for Qwen4-35B-A3B only.
+    let adapter = settings.loop_adapter.trim();
+    if !adapter.is_empty() {
+        if arch == QWEN4 {
+            made.loop_adapter = Some(adapter.to_string());
+        } else {
+            made.notes.push("Strata runs a loop adapter only for Qwen4-35B-A3B, so the one named here is not used".into());
+        }
+    }
+
     if settings.vision {
         if projector {
             // Pictures on are read on the graphics card, and on the processor when the user chose
@@ -321,6 +337,20 @@ mod tests {
     }
 
     // Strata takes the template text as llama.cpp does: a custom template is passed, not left out.
+    // A loop adapter is for Qwen4-35B-A3B alone; for another model the name of the file is dropped, with a note.
+    #[test]
+    fn a_loop_adapter_is_kept_for_qwen4_and_noted_for_the_rest() {
+        let settings = ModelSettings { loop_adapter: " /l/Loop.safetensors ".into(), ..ModelSettings::default() };
+        let qwen4 = translate(&settings, QWEN4, &[], false);
+        assert_eq!(qwen4.loop_adapter.as_deref(), Some("/l/Loop.safetensors"));
+        assert!(!qwen4.notes.iter().any(|note| note.contains("loop adapter")), "{:?}", qwen4.notes);
+        let other = translate(&settings, QWEN36, &[], false);
+        assert!(other.loop_adapter.is_none());
+        assert!(other.notes.iter().any(|note| note.contains("loop adapter")), "{:?}", other.notes);
+        assert!(translate(&ModelSettings::default(), QWEN4, &[], false).loop_adapter.is_none());
+        assert!(!qwen4.options.iter().chain(&qwen4.extra).any(|word| word.contains("loop")), "it is told by the run file, not by an option");
+    }
+
     #[test]
     fn a_custom_chat_template_is_passed_to_strata() {
         let template = "{%- for m in messages %}{{ m.content }}{%- endfor %}";

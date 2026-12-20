@@ -333,6 +333,10 @@ pub struct ModelSettings {
     // Custom jinja chat template. Empty uses the model's own embedded template.
     #[serde(default)]
     pub chat_template: String,
+    // The file of a loop adapter, for a model on Strata that has one (Qwen4-35B-A3B): the middle
+    // layers of the model then run twice for every word. Empty runs the model as it is.
+    #[serde(default)]
+    pub loop_adapter: String,
     // The engine the model runs on: empty for llama.cpp, "strata" for Strata. See engines.rs.
     #[serde(default)]
     pub engine: String,
@@ -396,6 +400,7 @@ impl Default for ModelSettings {
             reasoning_budget: -1,
             reasoning_message: String::new(),
             chat_template: String::new(),
+            loop_adapter: String::new(),
             engine: String::new(),
             // mmap keeps the model in the file cache.
             load_index: 1,

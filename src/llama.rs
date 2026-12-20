@@ -373,6 +373,7 @@ pub fn is_warning(note: &str) -> bool {
     note.starts_with(NOT_KEPT_WORDS)
         || note == NO_TEMPLATE_WORDS
         || note.starts_with(NO_PROJECTOR_WORDS)
+        || crate::strata_q4::is_loop_warning(note)
 }
 
 // Whether a Strata process of this program is running.
@@ -543,6 +544,10 @@ impl Server {
                     }
                     server.splits_tools = health["chat_template_tools_override"] == true;
                     server.video = strata_takes_video(&health);
+                    // A start that was given a loop adapter says whether the loop runs, in the notes of the start.
+                    if ask.shape == Some(crate::strata_q4::SHAPE) && ask.settings.loop_adapter.is_some() {
+                        server.notes.push(crate::strata_q4::loop_note(&health));
+                    }
                     keep_strata_fields(Some((server.url.clone(), ask.settings.request.clone())));
                     return Ok(server);
                 }
