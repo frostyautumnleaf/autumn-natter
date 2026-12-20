@@ -4159,10 +4159,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">When a summary is written, the last part of the conversation before it is kept as it was written and placed above the summary, so the model that goes on has the end of the work in front of it. Only with the handoff summary on.</span>
           <div class="ctl"><input id="fCarry" type="checkbox"></div></div>
         <div class="fld" id="fCarryPercentRow"><span class="lbl">Part to keep</span>
-          <span class="sub">The share of the context window that is kept, at most half of it.</span>
+          <span class="sub">The share of the context window that is kept, counted with the tokenizer of the loaded model as the conversation is sent. A quarter of the window is the most that is ever kept. The summary, the first message, the instructions and the tools come on top of it.</span>
           <div class="ctl"><input id="fCarryPercent" type="number" min="1" max="50" step="1" placeholder="5"><span class="unit">per cent</span></div></div>
         <div class="fld" id="fCarryTokensRow"><span class="lbl">Part to keep</span>
-          <span class="sub">The number of tokens that is kept. A quarter of the window is the most that is ever kept.</span>
+          <span class="sub">The number of tokens that is kept, counted with the tokenizer of the loaded model as the conversation is sent. A quarter of the window is the most that is ever kept. The summary, the first message, the instructions and the tools come on top of it.</span>
           <div class="ctl"><input id="fCarryTokens" type="number" min="256" max="200000" step="1" placeholder="4096"><span class="unit">tokens</span></div></div>
         <div class="fld" id="fCarrySkipRow"><span class="lbl">Leave out tool results</span>
           <span class="sub">The kept part holds the calls of the tools and not what they returned, which is often the largest part of it. Turn this off to keep the results too.</span>

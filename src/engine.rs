@@ -1176,71 +1176,45 @@ fn carry_density(chat: &Chat, cut: usize, with_thinking: bool) -> f64 {
     (real as f64 / counted as f64).clamp(0.7, 4.0)
 }
 
-// The messages that may go through the summary at `place`, newest first, with the texts each of them sends, so the model can count
-// them: the words of a turn, its thinking where that goes back, a call of a tool as the text it becomes. The walk stops once the
-// characters alone would pass the budget at the densest the text could be, so only as many messages are counted as can matter.
-fn carry_candidates(
-    chat: &Chat,
-    place: usize,
+// A history as it was built, and where its carried part stands.
+struct Built {
+    history: Value,
+    carried: Option<Carried>,
+    // The limit of the carried part, in tokens.
     budget: u64,
-    skip_results: bool,
-    with_thinking: bool,
-) -> Vec<(String, Vec<String>, Vec<store::Attachment>)> {
-    let mut out = Vec::new();
-    let mut lower = 0u64;
-    let mut at = place;
-    while at > 1 {
-        at -= 1;
-        let message = &chat.messages[at];
-        if message.role == "Summary" {
-            break;
-        }
-        let mut texts: Vec<String> = Vec::new();
-        match message.role.as_str() {
-            "You" => texts.push(message.body.clone()),
-            "Assistant" => {
-                texts.push(message.body.clone());
-                if with_thinking {
-                    texts.push(message.reasoning.clone());
-                }
-            }
-            "Tool" if message.cancelled => texts.push(if message.user_stopped {
-                stopped_words(&message.tool_name, &message.tool_args)
-            } else {
-                cut_words(&message.tool_name, &message.tool_args)
-            }),
-            "Tool" if !message.call_id.is_empty() => {
-                let called = if message.tool_name.is_empty() { tools::TOOL_NAME } else { message.tool_name.as_str() };
-                if skip_results {
-                    texts.push(format!("[Tool call before the summary: {called} {}]", head_chars(&message.tool_args, 1500)));
-                } else {
-                    texts.push(format!("{called} {}", message.tool_args));
-                    texts.push(message.tool.clone());
-                    if with_thinking {
-                        texts.push(message.reasoning.clone());
-                    }
-                }
-            }
-            _ => continue,
-        }
-        let chars: u64 = texts.iter().map(|text| text.chars().count() as u64).sum();
-        if chars == 0 {
-            continue;
-        }
-        lower += chars / 8;
-        out.push((message.id.clone(), texts, message.attachments.clone()));
-        if lower > budget {
-            break;
-        }
-    }
-    out
 }
 
-// Where the part that goes through the summary just written begins, counted in the real tokens of the model the server holds:
-// the id of the first message that goes, "-" for none, and nothing when the server cannot count (the part is then sized by
-// characters when the history is made). The counting is done outside the lock of the state.
-fn real_carry_start(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, marker: &str) -> Option<String> {
-    let (candidates, budget, attached) = {
+// The carried part of a history: the place in the chat of the first message of it and of the summary it stands above, and the
+// places of the same two in the list of the history.
+#[derive(Clone, Copy)]
+struct Carried {
+    first: usize,
+    cut: usize,
+    out_from: usize,
+    out_to: usize,
+}
+
+// What the carried part costs the context, counted by the model's own tokenizer through the server, in the conversation as the next
+// ask sends it: the head, the first message, the carried part and the summary, against the same without the carried part. So what
+// the template writes around each message, a call as the template writes it, the thinking it keeps and what it drops are all in the
+// number. Nothing when the server cannot count; the characters are never counted instead.
+fn carried_tokens(history: &Value, part: &Carried) -> Option<u64> {
+    let items = history.as_array()?;
+    let through = (part.out_to + 1).min(items.len());
+    let with = crate::tokens::of_messages(&Value::Array(items[..through].to_vec()))?;
+    let mut without: Vec<Value> = items[..part.out_from].to_vec();
+    without.extend_from_slice(&items[part.out_to..through]);
+    let without = crate::tokens::of_messages(&Value::Array(without))?;
+    Some(with.saturating_sub(without))
+}
+
+// Where the part that goes through the summary just written begins, counted by the model's own tokenizer: the id of the first message
+// that goes, "-" for none, and nothing when the server cannot count (the part is then sized by characters when the history is made).
+// The history is built the way the next ask builds it, from a copy of the chat with the summary in its marker, and the part is
+// measured as it stands in that history (`carried_tokens`); the start is found by halving, so the part is the longest end of the chat
+// that is within the limit. The counting is done outside the lock of the state.
+fn real_carry_start(state: &Arc<Mutex<State>>, chat: &str, marker: &str, summary: &str) -> Option<String> {
+    let (mut copy, place, budget, earliest) = {
         let guard = state.lock().ok()?;
         let budget = config::carry_budget(&guard.cfg, guard.ctx_total);
         if budget == 0 {
@@ -1248,45 +1222,92 @@ fn real_carry_start(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, marke
         }
         let one = guard.chat_of(chat)?;
         let place = one.messages.iter().position(|m| m.id == marker)?;
-        let candidates =
-            carry_candidates(one, place, budget, guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking());
-        // What each attachment is sent as, to be counted with the words.
-        let shelf = guard.attach_place_for(one);
-        let (sees, watches) = (guard.pictures_can_go_in(chat), guard.videos_can_go_in(chat));
-        let attached: Vec<Option<Value>> = candidates
-            .iter()
-            .map(|(_, _, held)| {
-                (!held.is_empty()).then(|| attach::content_with(&shelf, "", held, sees, watches))
-            })
-            .collect();
-        (candidates, budget, attached)
-    };
-    let texts: Vec<String> = candidates.iter().flat_map(|(_, texts, _)| texts.iter().cloned()).collect();
-    let counts = llama::token_counts(base_url, &texts)?;
-    let mut next = 0usize;
-    let mut used = 0u64;
-    let mut start = String::from("-");
-    // What the template puts around a message, and what an attachment adds to one.
-    let message = |content: &Value| estimate_tokens(&json!([{ "role": "user", "content": content }]));
-    let around = message(&json!(""));
-    for ((id, parts, _), content) in candidates.iter().zip(&attached) {
-        let extra = content.as_ref().map_or(0, |content| message(content).saturating_sub(around));
-        let cost = counts[next..next + parts.len()].iter().sum::<u64>() + around + extra;
-        next += parts.len();
-        if used + cost > budget {
-            break;
+        let (skip, thinking) = (guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking());
+        // How far back the part could reach at the most: until the characters alone, at one token to eight of them, pass the limit.
+        let mut earliest = place;
+        let mut lower = 0u64;
+        let mut at = place;
+        while at > 1 {
+            at -= 1;
+            if one.messages[at].role == "Summary" {
+                break;
+            }
+            let chars = carried_chars(&one.messages[at], skip, thinking);
+            if chars == 0 {
+                continue;
+            }
+            earliest = at;
+            lower += chars / 8;
+            if lower > budget {
+                break;
+            }
         }
-        used += cost;
-        start = id.clone();
+        // The chat as far as the summary, with the text of the summary in its marker.
+        let mut copy = one.clone();
+        copy.messages.truncate(place + 1);
+        copy.messages[place].body = summary.to_string();
+        (copy, place, budget, earliest)
+    };
+    if earliest >= place {
+        return Some(String::from("-"));
     }
+    // What the part of the chat from message `at` costs, and the history it stands in.
+    let mut measure = |at: usize| -> Option<u64> {
+        if at >= place {
+            return Some(0);
+        }
+        copy.messages[place].carry_from = copy.messages[at].id.clone();
+        let built = state.lock().ok()?.build_history_part(&copy, chat, 0);
+        match &built.carried {
+            Some(part) => carried_tokens(&built.history, part),
+            None => Some(0),
+        }
+    };
+    let (mut low, mut high) = (earliest, place);
+    let mut cost = 0u64;
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let counted = measure(mid)?;
+        if counted <= budget {
+            high = mid;
+            cost = counted;
+        } else {
+            low = mid + 1;
+        }
+    }
+    if high < place && cost == 0 {
+        cost = measure(high)?;
+    }
+    let start = if high >= place { String::from("-") } else { copy.messages[high].id.clone() };
     proglog::note(
         proglog::SUMMARY,
         &format!(
-            "the end of the chat kept through the summary was counted in the model's own tokens: {used} of the {budget} allowed, {} messages",
-            candidates.iter().take_while(|(id, _, _)| *id != start).count() + usize::from(start != "-")
+            "the end of the chat kept through the summary was counted by the model's own tokenizer, as the request sends it: {cost} of the {budget} allowed, {} messages",
+            place - high.min(place)
         ),
     );
     Some(start)
+}
+
+// Whether the tokens of a conversation are counted by the tokenizer of the model the server holds, and not by characters.
+fn counted_by_the_model() -> bool {
+    crate::tokens::of_messages(&json!([{ "role": "user", "content": "." }])).is_some()
+}
+
+// What the tools of a chat cost every request, counted by the server: the same small request with the tools and without them.
+fn tools_token_cost(state: &Arc<Mutex<State>>, base_url: &str, chat: &str, tools: Option<&Value>) -> Option<u64> {
+    tools?;
+    let with = summary_body(state, &json!([]), ".", tools, chat);
+    let mut without = with.clone();
+    if let Some(map) = without.as_object_mut() {
+        map.remove("tools");
+        map.remove("tool_choice");
+    }
+    if let Some(kwargs) = without.get_mut("chat_template_kwargs").and_then(Value::as_object_mut) {
+        kwargs.remove("tools");
+    }
+    let (with, without) = (llama::prompt_token_count(base_url, &with)?, llama::prompt_token_count(base_url, &without)?);
+    Some(with.saturating_sub(without))
 }
 
 // The call that is the same turn as the words of the model at `place`: the next message that matters is a call of a tool that
@@ -4519,28 +4540,42 @@ impl State {
     // this computer are at the top of the list, in a message of the role `system`, once for the
     // conversation.
     fn build_history_in(&self, chat_id: &str) -> Value {
-        // The part of the end of the chat that goes through a summary is sized before it is built, by the characters or by the
-        // count the server gave, and each of those leaves something out (what a notice says, the text of a file, the words of an
-        // image). The history is therefore measured as it was built, and when the carried part is above its limit the oldest
-        // message of it is dropped and the history is built again, until it is within the limit.
-        let mut floor = 0usize;
-        for _ in 0..200 {
-            let (history, over) = self.build_history_floor(chat_id, floor);
-            match over {
-                Some(next) if next > floor => floor = next,
-                _ => return history,
+        // The part of the end of the chat that goes through a summary is chosen when the summary is written, counted by the model's own
+        // tokenizer as the request sends it (`real_carry_start`). Here it is measured again as it is built, in the same way, and when
+        // it comes to more than its limit the oldest messages of it go, found by halving, until what is left is within the limit. A
+        // server that cannot count leaves the part as it was chosen.
+        let first = self.build_history_floor(chat_id, 0);
+        let Some(part) = first.carried else { return first.history };
+        match carried_tokens(&first.history, &part) {
+            Some(counted) if counted > first.budget => {}
+            _ => return first.history,
+        }
+        let (mut low, mut high) = (part.first + 1, part.cut);
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let built = self.build_history_floor(chat_id, mid);
+            let fits = built.carried.as_ref().is_none_or(|one| carried_tokens(&built.history, one).is_some_and(|counted| counted <= built.budget));
+            if fits {
+                high = mid;
+            } else {
+                low = mid + 1;
             }
         }
-        self.build_history_floor(chat_id, usize::MAX).0
+        self.build_history_floor(chat_id, high).history
     }
 
-    // The history with the carried part beginning no earlier than `floor`. The second value is the place the floor is to be
-    // moved to when the carried part measured above its limit.
-    fn build_history_floor(&self, chat_id: &str, floor: usize) -> (Value, Option<usize>) {
+    // The history with the carried part beginning no earlier than `floor`.
+    fn build_history_floor(&self, chat_id: &str, floor: usize) -> Built {
+        match self.chat_of(chat_id) {
+            Some(chat) => self.build_history_part(chat, chat_id, floor),
+            None => Built { history: json!([]), carried: None, budget: 0 },
+        }
+    }
+
+    // The same for a chat given: the chat as it is, or a copy of it with a summary written into its marker, which is how the part to
+    // carry is chosen before the summary is kept.
+    fn build_history_part(&self, chat: &Chat, chat_id: &str, floor: usize) -> Built {
         let mut out: Vec<Value> = Vec::new();
-        let Some(chat) = self.chat_of(chat_id) else {
-            return (json!([]), None);
-        };
         // A subchat begins with the very head of the chat that made it, word for word, so the
         // server does not read it again, and its own instructions come after it.
         let head = match &chat.meta.subchat {
@@ -4783,25 +4818,16 @@ impl State {
         // A marker of an image remaining among the text is broken before the conversation is
         // sent: the server would search for an image at it and refuse the whole ask. See
         // `break_media_marks`.
-        // The carried part, measured as it stands in the list. Above its limit, the oldest message of it goes.
-        let over = match (cut, carried_out, summary_out) {
+        // Where the carried part stands in the list: the messages from `from` up to the summary at `to`.
+        let carried = match (cut, carried_out, summary_out) {
             (Some(at), Some(from), Some(to)) if budget > 0 && carried_from < at && from < to => {
-                let measured = estimate_tokens(&Value::Array(out[from..to].to_vec()));
-                if measured > budget + budget / 8 {
-                    // The next message after the first carried one that is of the conversation, or the summary itself.
-                    let next = (carried_from + 1..at)
-                        .find(|&place| carried_chars(&chat.messages[place], false, true) > 0)
-                        .unwrap_or(at);
-                    Some(next)
-                } else {
-                    None
-                }
+                Some(Carried { first: carried_from, cut: at, out_from: from, out_to: to })
             }
             _ => None,
         };
         let mut history = Value::Array(out);
         break_media_marks_in(&mut history);
-        (history, over)
+        Built { history, carried, budget }
     }
 
     // The same work for the chat the side bar has open, which is what the window and the page
@@ -12212,7 +12238,10 @@ fn run_handoff(
     }
 
     // The end of the chat that goes through the summary is chosen in the model's own tokens, away from the lock of the state.
-    let carry_from = if summary.trim().is_empty() { None } else { real_carry_start(state, &base_url, chat, &id) };
+    let carry_from = if summary.trim().is_empty() { None } else { real_carry_start(state, chat, &id, &summary) };
+    // What the tools of the chat cost every request, in the model's own tokens: the meter after the summary holds them, for the next ask
+    // sends them with the conversation.
+    let tools_cost = if summary.trim().is_empty() { 0 } else { tools_token_cost(state, &base_url, chat, tools.as_ref()).unwrap_or(0) };
     let Ok(mut guard) = state.lock() else {
         return false;
     };
@@ -12306,13 +12335,15 @@ fn run_handoff(
     // text is the number the next ask is weighed against, and the first number the server gives
     // on the next ask takes the meter where it is, as it always does.
     let after_history = guard.build_history_in(chat);
-    let made = estimate_tokens(&after_history);
+    let made = estimate_tokens(&after_history).saturating_add(tools_cost);
     proglog::note(
         proglog::SUMMARY,
         &format!(
-            "the conversation after the summary, in estimated tokens by role: {}. The summary itself is about {}. The tools of the chat are sent with it and are not counted here",
+            "the conversation after the summary, in {} tokens by role: {}. The summary itself is about {}. The tools of the chat take {} tokens more with every request, which are in the number of the meter",
+            if counted_by_the_model() { "the model's own" } else { "estimated (the server cannot count them)" },
             role_split(&after_history),
-            after
+            after,
+            tools_cost
         ),
     );
     // A summary that leaves almost no room for more work should not trigger a second
@@ -22212,6 +22243,7 @@ mod tests {
     fn the_carried_part_never_passes_its_limit_whatever_the_sizing_left_out() {
         let _guard = config::test_turn();
         setup();
+        let _tokenizer = TokenizerHook::set(dense_count);
         let mut cfg = Config::default();
         cfg.chat_compact_carry = true;
         let engine = Engine::start(cfg);
@@ -22236,11 +22268,164 @@ mod tests {
         let summary_at = items.iter().position(|item| item["content"].as_str().is_some_and(|text| text.contains("Done."))).unwrap();
         let first_at = items.iter().position(|item| item["content"].as_str() == Some("the first request")).unwrap();
         let carried = Value::Array(items[first_at + 1..summary_at].to_vec());
-        let measured = estimate_tokens(&carried);
-        assert!(measured <= budget + budget / 8, "the carried part is {measured} tokens, the limit {budget}");
+        let measured = dense_count(&carried);
+        assert!(measured <= budget, "the carried part is {measured} tokens, the limit {budget}");
         // The newest message is still carried: the part was shortened from its old end.
         assert!(history.to_string().contains("answer 5"));
         assert!(!history.to_string().contains("notice 0"));
+    }
+
+    // A stand-in for the tokenizer of the model: three characters to a token and a few for every message, denser than the four to a
+    // token the characters are reckoned at. It counts a list of messages by the sum of its messages, so the cost of a part is the
+    // same in any company.
+    fn dense_count(history: &Value) -> u64 {
+        history.as_array().map_or(0, |items| items.iter().map(|item| item.to_string().chars().count() as u64 / 3 + 4).sum())
+    }
+
+    // Puts a counter in the place of the server for the test, and takes it away again however the test ends.
+    struct TokenizerHook;
+    impl TokenizerHook {
+        fn set(counter: fn(&Value) -> u64) -> Self {
+            crate::tokens::TEST_COUNTER.with(|held| held.set(Some(counter)));
+            TokenizerHook
+        }
+    }
+    impl Drop for TokenizerHook {
+        fn drop(&mut self) {
+            crate::tokens::TEST_COUNTER.with(|held| held.set(None));
+        }
+    }
+
+    // A chat of calls of tools and their long results, thought through, which is the kind of chat whose text reads at four
+    // characters to a token far smaller than it is.
+    fn chat_of_calls(state: &mut State, rounds: usize) {
+        state.start_chat();
+        add_message(state, "You", "the first request");
+        for n in 0..rounds {
+            add_message(state, "You", &format!("request {n}: {}", "change the function and run the tests again ".repeat(3)));
+            let chat = state.chat_mut().unwrap();
+            chat.messages.push(Message {
+                id: store::new_id(),
+                role: "Tool".to_string(),
+                tool_name: "run_command".to_string(),
+                call_id: format!("call_{n}"),
+                tool_args: format!("{{\"command\":\"cargo test -p core --lib -- test_{n} --nocapture\",\"cwd\":\"/work/project\"}}"),
+                tool: format!("running 3 tests\ntest a_{n} ... ok\n{}", "{ \"id\": 12, \"path\": \"src/lib.rs\" }\n".repeat(40)),
+                reasoning: "I should run the tests again and look at what fails ".repeat(4),
+                when: store::now_secs(),
+                ..Default::default()
+            });
+            add_message(state, "Assistant", &format!("answer {n}: the tests pass now ({})", "done ".repeat(30)));
+        }
+    }
+
+    // The part that goes through a summary is chosen by counting it as the request sends it, with the tokenizer of the model: the
+    // longest end of the chat that is within the limit, one message more being over it.
+    #[test]
+    fn the_part_to_carry_is_the_longest_end_that_the_models_tokenizer_counts_within_the_limit() {
+        let _guard = config::test_turn();
+        setup();
+        let _tokenizer = TokenizerHook::set(dense_count);
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        cfg.chat_compact_carry_skip_results = false;
+        let engine = Engine::start(cfg);
+        let (chat_id, mark, budget) = {
+            let mut state = engine.state.lock().unwrap();
+            state.ctx_total = 40_000;
+            chat_of_calls(&mut state, 30);
+            let chat_id = state.open_id();
+            let mark = state.begin_summary();
+            (chat_id, mark, config::carry_budget(&state.cfg, state.ctx_total))
+        };
+        assert_eq!(budget, 2000);
+        let from = real_carry_start(&engine.state, &chat_id, &mark, "Done.").expect("the tokenizer counts");
+        let mut state = engine.state.lock().unwrap();
+        state.finish_summary(&mark, "Done.", 100_000, 100, "");
+        let cost_from = |state: &State, id: &str| {
+            let chat = state.chat_of(&chat_id).unwrap();
+            let mut copy = chat.clone();
+            let place = copy.messages.iter().position(|m| m.role == "Summary").unwrap();
+            copy.messages[place].carry_from = id.to_string();
+            let built = state.build_history_part(&copy, &chat_id, 0);
+            built.carried.and_then(|part| carried_tokens(&built.history, &part))
+        };
+        assert_ne!(from, "-", "something of the chat goes through");
+        let cost = cost_from(&state, &from).expect("the part is counted");
+        assert!(cost <= budget, "the carried part counts {cost} tokens, the limit is {budget}");
+        // One message more reaches over the limit.
+        let chat = state.chat_of(&chat_id).unwrap();
+        let place = chat.messages.iter().position(|m| m.id == from).unwrap();
+        let before = chat.messages[..place].iter().rposition(|m| carried_chars(m, false, true) > 0).map(|at| chat.messages[at].id.clone()).unwrap();
+        let more = cost_from(&state, &before).expect("counted");
+        assert!(more > budget, "one message more is {more} tokens, within the limit {budget}: the part was not the longest");
+        // The history that goes out carries what was chosen.
+        state.chat_of_mut(&chat_id).unwrap().messages.iter_mut().find(|m| m.role == "Summary").unwrap().carry_from = from;
+        let history = state.build_history_in(&chat_id);
+        let text = history.to_string();
+        assert!(text.contains("answer 29"), "the newest message goes through");
+        assert!(!text.contains("request 0:"), "the oldest does not");
+    }
+
+    // A part that was chosen under a bigger limit, or sized by characters when the server could not count, is cut to the limit in the
+    // tokenizer's count when it is built, by halving the messages it holds, and the newest message stays.
+    #[test]
+    fn a_part_that_is_over_the_limit_in_the_tokenizers_count_is_cut_when_it_is_built() {
+        let _guard = config::test_turn();
+        setup();
+        let _tokenizer = TokenizerHook::set(dense_count);
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        cfg.chat_compact_carry_skip_results = false;
+        let engine = Engine::start(cfg);
+        let mut state = engine.state.lock().unwrap();
+        state.ctx_total = 40_000;
+        chat_of_calls(&mut state, 30);
+        let chat_id = state.open_id();
+        let mark = state.begin_summary();
+        state.finish_summary(&mark, "Done.", 100_000, 100, "");
+        let budget = config::carry_budget(&state.cfg, state.ctx_total);
+        // The summary says the part begins at the second message: far more than the limit.
+        let second = state.chat_of(&chat_id).unwrap().messages[2].id.clone();
+        state.chat_of_mut(&chat_id).unwrap().messages.iter_mut().find(|m| m.role == "Summary").unwrap().carry_from = second;
+        let built = state.build_history_floor(&chat_id, 0);
+        let part = built.carried.expect("a part is carried");
+        assert!(carried_tokens(&built.history, &part).unwrap() > budget, "the stand-in chat is not over the limit");
+        let history = state.build_history_in(&chat_id);
+        let items = history.as_array().unwrap();
+        let summary_at = items.iter().position(|item| item["content"].as_str().is_some_and(|text| text.contains("Done."))).unwrap();
+        let first_at = items.iter().position(|item| item["content"].as_str() == Some("the first request")).unwrap();
+        let with = dense_count(&Value::Array(items[..=summary_at].to_vec()));
+        let without = dense_count(&Value::Array(items[..=first_at].iter().chain(&items[summary_at..=summary_at]).cloned().collect()));
+        let carried = with - without;
+        assert!(carried <= budget, "the carried part counts {carried}, the limit is {budget}");
+        assert!(carried + budget / 4 >= budget || carried > 0, "something is still carried");
+        assert!(history.to_string().contains("answer 29"), "the newest message stays");
+    }
+
+    // With no server that can count, nothing is counted by characters in its place: the part stays as it was chosen.
+    #[test]
+    fn without_a_tokenizer_the_carried_part_is_left_as_it_was_chosen() {
+        let _guard = config::test_turn();
+        setup();
+        let mut cfg = Config::default();
+        cfg.chat_compact_carry = true;
+        let engine = Engine::start(cfg);
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.ctx_total = 40_000;
+            chat_of_calls(&mut state, 12);
+        }
+        let (chat_id, mark) = {
+            let mut state = engine.state.lock().unwrap();
+            (state.open_id(), state.begin_summary())
+        };
+        assert!(real_carry_start(&engine.state, &chat_id, &mark, "Done.").is_none(), "nothing counted, nothing chosen");
+        let mut state = engine.state.lock().unwrap();
+        state.finish_summary(&mark, "Done.", 100_000, 100, "");
+        let second = state.chat_of(&chat_id).unwrap().messages[1].id.clone();
+        state.chat_of_mut(&chat_id).unwrap().messages.iter_mut().find(|m| m.role == "Summary").unwrap().carry_from = second;
+        assert!(state.build_history_in(&chat_id).to_string().contains("request 0:"), "the part stays as it was chosen");
     }
 
     // The part that goes through a summary is sized in the real tokens the chat measured at the summary: a chat whose text

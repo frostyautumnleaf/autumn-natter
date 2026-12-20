@@ -48,8 +48,18 @@ pub fn note_request(body: &Value) {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A counter a test puts in the place of the server: the tokens of the messages by a rule of its own.
+    pub static TEST_COUNTER: std::cell::Cell<Option<fn(&Value) -> u64>> = const { std::cell::Cell::new(None) };
+}
+
 /// The tokens of these messages, or nothing when no server can say.
 pub fn of_messages(history: &Value) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(counter) = TEST_COUNTER.with(|held| held.get()) {
+        return Some(counter(history));
+    }
     let (base, kwargs, key) = {
         let held = HELD.lock().ok()?;
         let one = held.as_ref()?;
