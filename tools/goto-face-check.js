@@ -1,4 +1,4 @@
-// Going to a place of the chat from a node of one of the two lines beside it,
+// Going to a place of the chat from the heading over it or the line beside it,
 // checked in both pages with no engine behind the page. The chat is long - the
 // type a context of an hour makes - and all of it is in the space of the
 // conversation, so the way from the end of it back to an early message is many screens.
@@ -57,7 +57,7 @@ function makeTalk(many) {
   return { messages: messages, handoffs: handoffs };
 }
 
-// The chat of many turns begins at the end of itself, with the user-message and summary lines
+// The chat of many turns begins at the end of itself, with the heading over it and the summary line
 // drawn beside it.
 function setup(many) {
   var talk = makeTalk(many);
@@ -68,7 +68,7 @@ function setup(many) {
   readChatting(cur);
   drawThread(cur);
   drawTimeline(cur);
-  drawUserLine(cur);
+  window.autumnHeading.draw(cur);
   stick = true;
   el.thread.scrollTop = el.thread.scrollHeight;
   return { height: Math.round(el.thread.scrollHeight), view: Math.round(el.thread.clientHeight) };
@@ -112,6 +112,8 @@ async function main() {
     page.on('pageerror', (e) => faults.push(String(e)));
     await page.evaluateOnNewDocument(inject);
     await page.goto('file://' + one.file, { waitUntil: 'domcontentloaded' });
+    // The browser page asks the program for its scripts; opened as a file it has none beside it.
+    if (!await page.evaluate(() => !!window.autumnHeading)) { await page.addScriptTag({ path: path.join(__dirname, '..', 'frontend', 'message-heading.js') }); }
     const notes = [];
     const note = (what) => { notes.push(what); console.log('  ERROR: ' + what); };
 
@@ -130,7 +132,7 @@ async function main() {
       return { mid: mid, before: window.place(mid) };
     });
     if (!first.mid) { note('the user message to go to was not found'); }
-    await page.evaluate(() => { gotoUserMessage('u4'); });
+    await page.evaluate(() => { window.autumnHeading.go('u4'); });
     await sleep(LATE);
     const landed = await page.evaluate((mid) => window.place(mid), first.mid);
     if (landed.gone) { note('the user message row is removed from the chat'); }
@@ -148,7 +150,7 @@ async function main() {
     // going.
     const up = await page.evaluate(() => {
       const mid = 'u2';
-      gotoUserMessage('u2');
+      window.autumnHeading.go('u2');
       return mid;
     });
     await sleep(LATE);
@@ -158,7 +160,7 @@ async function main() {
     }
     const down = await page.evaluate(() => {
       const mid = 'u20';
-      gotoUserMessage('u20');
+      window.autumnHeading.go('u20');
       return mid;
     });
     await sleep(LATE);
@@ -172,7 +174,7 @@ async function main() {
     // that was requested.
     const grown = await page.evaluate(() => {
       const mid = 'u6';
-      gotoUserMessage('u6');
+      window.autumnHeading.go('u6');
       el.col.children[0].style.minHeight = '900px';
       return mid;
     });
@@ -187,7 +189,7 @@ async function main() {
     // conversation.
     const drawn = await page.evaluate(() => {
       const mid = 'u8';
-      gotoUserMessage('u8');
+      window.autumnHeading.go('u8');
       drawThread(cur);
       return mid;
     });
@@ -214,13 +216,13 @@ async function main() {
     }
     const dash = await page.evaluate(() => {
       setup(40);
-      gotoUserMessage('u5');
+      window.autumnHeading.go('u5');
       return 'u5';
     });
     await sleep(LATE);
     const dashLanded = await page.evaluate((mid) => window.place(mid), dash);
     if (Math.abs(dashLanded.rel) > SLACK) {
-      note('a dash of the user message line stopped ' + dashLanded.rel + ' away from its row');
+      note('the heading of the messages stopped ' + dashLanded.rel + ' away from its row');
     }
 
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run the live check of the line of the user's messages against a program that
+# Run the live check of the heading of the user's messages against a program that
 # is really running. That check asks the engine for its messages, so it needs a
 # program with a model chosen: it is the one check of the page that no state
 # written manually can be in for, and the reason it is not part of the run of
@@ -34,7 +34,7 @@ elif [ -x "$ROOT/../llamacpp/build/bin/llama-server" ]; then
 else
   LLAMA=""
 fi
-CHECK=${CHECK:-$ROOT/tools/userline-check.js}
+CHECK=${CHECK:-$ROOT/tools/message-heading-live.js}
 
 if [ -n "$AN_URL" ]; then
   # A program of your own: nothing is started, and nothing is changed in it.

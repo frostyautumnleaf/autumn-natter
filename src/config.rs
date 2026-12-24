@@ -619,10 +619,9 @@ pub struct Config {
     // set of settings.
     #[serde(default = "on_by_default")]
     pub chat_end_marker: bool,
-    // Show the messages of the user on a line of their own, in the left gutter beside the
-    // sidebar, as if the chat were bordered by them: one short dash for one message, and a little
-    // of the message on the card of the dash. The line is there so a user of a long chat can go
-    // back to an item they asked without scrolling all of the conversation over.
+    // Show the heading over the chat: the message whose answer is being read, the steps to the
+    // one before it and the one after, and a list of all the messages of the user to search. The
+    // name is from the line of dashes that was there before, so a setting saved then still holds.
     #[serde(default = "on_by_default")]
     pub chat_userline: bool,
     // Draw the background of the chat as a faint grid of hairlines instead of as a solid colour.
@@ -698,7 +697,7 @@ pub struct Config {
     pub pasted_text_char_limit: u32,
     // How wide the chat may be, in pixels. The width the chat always had is the least it can be
     // set to. The page keeps the chat within 80 per cent of the width of the window, and within
-    // the space left by the user-message rail, the summarisation timeline and the arrows.
+    // the space left by the summarisation timeline and the arrows.
     #[serde(default = "default_chat_width")]
     pub chat_width: u32,
     // How long the model waits for an answer to a question it put to the user. When the time is

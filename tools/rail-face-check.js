@@ -1,11 +1,11 @@
-// The two lines beside the chat, checked in both pages with no engine behind
+// The line beside the chat, checked in both pages with no engine behind
 // them: the drawing is driven manually, so the window face and the browser face
 // are read the same way.
 //
 //   node rail-face-check.js
 //   AN_PAGE=../web/page.html node rail-face-check.js   # one page only
 //
-// Seven items are checked, for each of the two lines:
+// Seven items are checked:
 //   * a line with space to spare keeps the distance between its nodes and shows
 //     all of them, with no marker at either end - it looks as it did before the
 //     line became a window;
@@ -54,9 +54,8 @@ window.__talk = function (many) {
 window.__draw = function (which, many) {
   var state = window.__talk(many);
   cur = { messages: state.messages, handoffs: state.handoffs, compaction: {} };
-  chatting.timeline = true; chatting.userline = true;
+  chatting.timeline = true;
   if (which === 'timeline') { drawTimeline(state); }
-  if (which === 'userline') { drawUserLine(state); }
 };
 
 // The line as it stands: how far the window has slid, and what it shows. The
@@ -106,16 +105,16 @@ window.__mark = function (which, place) {
 };
 `;
 
-const LINES = ['timeline', 'userline'];
+const LINES = ['timeline'];
 
 // How tall a line of three nodes is, and how tall the window of a line that overflows is. The
 // first is the height of three nodes and the two distances between them; the second is the
 // space of the stage with the margin the line keeps at either end taken off.
-const SHORT_HEIGHT = { timeline: 75, userline: 51 };
+const SHORT_HEIGHT = { timeline: 75 };
 const EDGE = 26;
 
 // The distance from the top of one node to the next, and the height of a node.
-const ROW = { timeline: [32, 11], userline: [24, 3] };
+const ROW = { timeline: [32, 11] };
 
 async function main() {
   let trouble = 0;

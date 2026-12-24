@@ -746,7 +746,7 @@ body.home .gridbg, body.home .fall { display: none; }
 
 /* --------------------------------------------------------- line windows */
 /*
- * Each of the two lines beside the chat is a window onto a longer line when the chat has more
+ * The line beside the chat is a window onto a longer line when the chat has more
  * nodes than the screen is tall for. The nodes are in a track that slides up and down inside
  * the window, and a marker at either end of the window does the sliding - the markers are
  * outside the window, in the space the window keeps at its ends. The rows the
@@ -787,7 +787,7 @@ body.home .gridbg, body.home .fall { display: none; }
   .timeline { display: none; }
 }
 /*
- * The two lines and their cards are placed by the layout alone, never by a transform: a transform
+ * The line and its cards are placed by the layout alone, never by a transform: a transform
  * that moves them by half a pixel, or scales them, draws the text of a card blurred. */
 .timeline {
   position: absolute; right: calc(var(--railro, 64px) - 6px); top: 0; bottom: 0;
@@ -831,58 +831,6 @@ body.home .gridbg, body.home .fall { display: none; }
   display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
 }
 .tnode .cprev.none { font-style: italic; opacity: .8; }
-
-/* --------------------------------------------------------- user message line */
-/*
- * The messages the user sent are on a line in the left gutter beside the sidebar: one short dash
- * for one message they wrote.
- * The line is there for the long chat, where finding again the item one asked means scrolling a
- * deal of conversation over: a dash is clicked and the chat is there. It leaves a gutter beside
- * the sidebar, and is hidden when the window is too narrow for that gutter. */
-.stage.withuserline .thread { padding-left: var(--railu, 56px); }
-@media (max-width: 880px) {
-  .stage.withuserline .thread { padding-left: 0; }
-  .userline { display: none; }
-}
-.userline {
-  position: absolute; left: calc(var(--railuo, 28px) - 7px); top: 0; bottom: 0;
-  margin: auto 0;
-  width: 13px; z-index: 14;
-}
-.userline::before {
-  content: ""; position: absolute; left: 50%; top: -13px; bottom: -13px; width: 2px;
-  transform: translateX(-50%); border-radius: 2px; background: var(--line-strong);
-}
-.unode {
-  position: relative; width: 13px; height: 3px; padding: 0; border: 0;
-  background: transparent;
-}
-.unode::before {
-  content: ""; position: absolute; left: 0; right: 0; top: 0; bottom: 0;
-  border-radius: 2px; background: var(--dim);
-  transition: transform 140ms, background 140ms;
-}
-.unode:hover::before, .unode:focus-visible::before {
-  background: var(--accent); transform: scaleX(1.45);
-}
-.unode:hover, .unode:focus-visible { outline: none; }
-.unode .card {
-  position: absolute; left: 15px; top: -300px; bottom: -300px; margin: auto 0; height: max-content;
-  width: 252px;
-  padding: 9px 11px; background: var(--surface-2); border: 1px solid var(--line-strong);
-  border-radius: 10px; box-shadow: var(--shadow); opacity: 0; visibility: hidden;
-  text-align: left; transition: opacity 140ms, visibility 140ms;
-}
-.unode:hover .card, .unode:focus-visible .card { opacity: 1; visibility: visible; }
-.unode .cname { font-size: 12px; font-weight: 650; color: var(--ink);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.unode .uwhen { font-size: 11px; color: var(--faint); margin-top: 3px; }
-.unode .ufiles { font-size: 11px; color: var(--faint); margin-top: 5px; }
-.unode .cprev {
-  margin-top: 5px; font-size: 11.5px; line-height: 1.45; color: var(--dim);
-  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
-}
-.unode .cprev.none { font-style: italic; opacity: .8; }
 
 /* ------------------------------------------------------------ summarisation */
 /*
@@ -3905,6 +3853,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 
   <!-- The chat in use. The other chats are in the side bar at the left, and are not drawn beside it. -->
+  <div class="msghead hidden" id="msghead" role="navigation" aria-label="Your messages"></div>
   <div class="stage" id="stage">
     <!--   The field of random digits the cursor uncovers. It is the deepest thing in the chat, and
       only the numbers the aura about the pointer reaches are drawn; the Chatting setting decides
@@ -3912,9 +3861,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <canvas class="digits" id="digits" aria-hidden="true"></canvas>
     <!--   The summarisations of the chat. They remain out of the text, on a line at the right of the
       chat: one node for one time the conversation was created short. -->
-    <!--   The messages the user sent. They remain out of the text, on a line in the left gutter
-      of the chat: one dash for one message of theirs. -->
-    <div class="userline hidden" id="userline"></div>
     <div class="timeline hidden" id="timeline"></div>
     <div class="thread" id="thread">
       <div class="col" id="col"></div>
@@ -4461,8 +4407,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Summarisation timeline</span>
           <span class="sub">A vertical line at the right of the chat with one node for every summarisation. A node shows which summarisation it is and part of its text; clicking one scrolls there.</span>
           <div class="ctl"><input id="fTimeline" type="checkbox"></div></div>
-        <div class="fld"><span class="lbl">Message timeline</span>
-          <span class="sub">A vertical line hard against the right edge of the chat, with one short dash for every message you sent. A dash says which message it is and when you sent it, and shows part of it and what was attached to it; clicking one scrolls there. Turn this off to hide the line.</span>
+        <div class="fld"><span class="lbl">Message heading</span>
+          <span class="sub">A row above the chat with the message whose answer you are reading, and two arrows to the message before and the next one (Alt+Up and Alt+Down). Click it for a list of all your messages that can be searched, answers included. The strip under it has a bar for each message, red where the answer failed. It shows from your second message on. Turn this off to hide it.</span>
           <div class="ctl"><input id="fUserline" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Background of the chat</span>
           <span class="sub">What falls behind the text of the chat. Nothing falls by default. Autumn leaves are the leaf of the program icon, in a colour just off the background of the chat - a shade darker on a pale theme, a shade lighter on a dark one - turning as they come down. They fall only while a model is answering, and stop when it stops. Rain falls in squares of colour, one tone off the background of the chat, and goes on whether a model is answering or not.</span>
@@ -4915,6 +4861,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
+<script src="message-heading.js?v=1"></script>
 <script>'use strict';
 
 // The page sends requests to the engine over the small HTTP server of the remote mode. The
@@ -4941,7 +4888,7 @@ window.addEventListener('autumn-agentic-action', function (event) {
 // The parts of the page that stay in place. Their text is written again on every draw.
 var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo', 'repoChoice', 'repoChoiceText', 'repoMenu', 'newrepo', 'title', 'ctx', 'ctxtext', 'ctxused', 'ctxtail', 'ctxpct', 'ctxpctnum', 'ctxfill', 'ctxcut',
   'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
-  'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'timeline', 'userline',
+  'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'timeline',
   'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
   'rag', 'ragtext',
@@ -5190,7 +5137,7 @@ function draw(s) {
   keepSelection(function () { drawThread(s); });
   drawPlanAsks(s);
   drawTimeline(s);
-  drawUserLine(s);
+  if (window.autumnHeading) { window.autumnHeading.draw(s); }
 }
 
 function drawGoal(s) {
@@ -10571,7 +10518,7 @@ function drawRow(turn, items, row) {
     var last = row.live ? row.to - 1 : row.to;
     var made = fillGroup(turn, items, row.from, last);
     turn.dataset.stamp = groupStamp(items, row);
-    // The user-message line is tied to the first message in a row.
+    // The row is found by the first message in it.
     turn.dataset.mid = items[row.from].id;
     markTurnRange(turn, row);
     if (row.live) {
@@ -12283,10 +12230,9 @@ function wireAsk() {
   }
 }
 
-// ------------------------------------------------- the lines beside the chat
+// -------------------------------------------------- the line beside the chat
 //
-// The summarisations and the messages of the user each are on a
-// line of their own. A chat can hold more nodes than the screen is tall for. As
+// The summarisations are on a line of their own. A chat can hold more nodes than the screen is tall for. As
 // long as the line fits, the nodes keep the distance between them and the whole
 // of the line is shown. When it does not, the line becomes a window onto a
 // longer line: the window is as tall as the chat space allows, a track of nodes
@@ -12434,7 +12380,7 @@ function railFollow(box) {
 // The space a line has changes with the window of the program, and with the
 // other lines beside the chat coming and going: every line is checked again.
 function railResize() {
-  var two = [el.timeline, el.userline];
+  var two = [el.timeline];
   for (var n = 0; n < two.length; n++) {
     var box = two[n];
     if (box && box.__track && box.__stride) {
@@ -12499,154 +12445,6 @@ function gotoPlace(node) {
   stand();
 }
 
-// ------------------------------------------------------- user message line
-//
-// One dash for one message of the user, in the left gutter beside the sidebar,
-// the oldest at the top. The line is a border of the chat rather than
-// an item beside it: a user who wants the question they asked three hours ago
-// clicks the dash and the chat goes there, instead of scrolling a long conversation over
-// looking for it. A dash the user hovers over reports which message it is, when it
-// was sent, a little of what it reports, and what hung on it.
-var USER_GAP = 21;      // the distance two dashes keep
-var USER_NODE = 3;      // the height of one dash
-var userLineMark = '';  // what the line was made of last
-
-// The messages of the user, in the order they are in the conversation. The sayings of
-// the model, the notes of the program and the runs of the tools are none of them
-// sayings of the user, so they are on no dash.
-function userMessages(s) {
-  var out = [];
-  var list = (s && s.messages) || [];
-  for (var n = 0; n < list.length; n++) {
-    if (list[n].role === 'You') { out.push(list[n]); }
-  }
-  return out;
-}
-
-// What the line is made of, so it is built again only when a message of the user
-// arrived, or one of them was deleted.
-function userLineSignature(list) {
-  var parts = [];
-  for (var n = 0; n < list.length; n++) { parts.push(list[n].id); }
-  return parts.join('|');
-}
-
-// The text of a message, for the card of a dash: the markers of the writing go,
-// the lines are brought onto one line, and what is left is truncated by the card
-// that shows it.
-function briefWords(text) {
-  return String(text || '')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\n\s*[-+]\s+/g, ' ')
-    .replace(/[#*_`>~]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-// What was attached to a message, in a few words: the images are counted apart from the other
-// files, so a user who sees '2 images' knows at once what the message carried.
-function fileWords(files) {
-  var pictures = 0, films = 0;
-  for (var n = 0; n < files.length; n++) {
-    if (files[n].image) { pictures++; } else if (files[n].video) { films++; }
-  }
-  var rest = files.length - pictures - films;
-  var parts = [];
-  if (pictures) { parts.push(pictures + (pictures === 1 ? ' picture' : ' pictures')); }
-  if (films) { parts.push(films + (films === 1 ? ' video' : ' videos')); }
-  if (rest) { parts.push(rest + (rest === 1 ? ' file' : ' files')); }
-  return parts.join(' and ');
-}
-
-// The line in the left gutter, rebuilt when a message of the user arrived or was removed.
-// What the model answered each message of the user with, by the id of the message: the last words it wrote before
-// the next message of the user. The answer that is still arriving belongs to the last message.
-function answersTo(s) {
-  var out = {}, list = (s && s.messages) || [], at = '';
-  for (var n = 0; n < list.length; n++) {
-    var m = list[n];
-    if (m.role === 'You') { at = m.id; out[at] = ''; }
-    else if (at && m.role === 'Assistant' && String(m.body || '').trim()) { out[at] = m.body; }
-  }
-  if (at && !out[at] && s && s.live) { out[at] = s.live; }
-  return out;
-}
-
-// The words on the card of a dash: the message of the user as its title, cut to one line of the card, and under it,
-// where the message used to be written out, what the model answered, cut the same way a long message always was.
-// They are written into the cards that stand, so a card the pointer is over is not made again under it.
-function fillUserCards(track, list, s) {
-  var answers = answersTo(s);
-  var cards = track.children;
-  for (var n = 0; n < list.length && n < cards.length; n++) {
-    var node = cards[n];
-    if (!node._cname) { continue; }
-    var one = list[n];
-    var said = briefWords(one.body) || fileWords(one.attachments || []) || 'No words were written there.';
-    if (node._cname.textContent !== said) { node._cname.textContent = said; }
-    var answer = briefWords(answers[one.id]).slice(0, 400);
-    if (node._cprev.textContent !== answer) { node._cprev.textContent = answer; }
-    node._cprev.style.display = answer ? '' : 'none';
-  }
-}
-
-function drawUserLine(s) {
-  var box = el.userline;
-  if (!box) { return; }
-  var list = chatting.userline === false ? [] : userMessages(s);
-  var stage = el.stage || document.body;
-  stage.classList.toggle('withuserline', list.length > 0);
-  var track = railTrack(box);
-  // The space the dashes have changes with the window, so the window is checked again at every
-  // draw, and not only when a message arrived.
-  if (userLineSignature(list) === userLineMark) {
-    fillUserCards(track, list, s);
-    railFit(box, stage, USER_NODE + USER_GAP, USER_NODE);
-    return;
-  }
-  userLineMark = userLineSignature(list);
-  box.classList.toggle('hidden', list.length === 0);
-  track.innerHTML = '';
-  for (var n = 0; n < list.length; n++) {
-    var one = list[n];
-    var node = make('button', 'unode');
-    node.type = 'button';
-    node.setAttribute('aria-label', 'Your message ' + (n + 1) + ' of ' + list.length);
-    var card = make('div', 'card');
-    var name = make('div', 'cname');
-    card.appendChild(name);
-    var when = make('div', 'uwhen');
-    when.textContent = one.when ? 'Sent ' + one.when : 'The time is not known';
-    card.appendChild(when);
-    var words = make('div', 'cprev');
-    card.appendChild(words);
-    node._cname = name;
-    node._cprev = words;
-    var hung = fileWords(one.attachments || []);
-    if (hung) {
-      var files = make('div', 'ufiles');
-      files.textContent = 'With ' + hung;
-      card.appendChild(files);
-    }
-    node.appendChild(card);
-    node.addEventListener('click', function (id) {
-      return function () { gotoUserMessage(id); };
-    }(one.id));
-    track.appendChild(node);
-  }
-  fillUserCards(track, list, s);
-  railFit(box, stage, USER_NODE + USER_GAP, USER_NODE);
-  railFollow(box);
-}
-
-// Take the chat to the message one dash means.
-function gotoUserMessage(id) {
-  var node = el.col.querySelector('[data-mid="' + id + '"]');
-  if (!node) { return; }
-  gotoPlace(node);
-}
-
-// -------------------------------------------------------- summarisation line
 // -------------------------------------------------------- summarisation line
 //
 // Every time the conversation was created short a node is on a line at the right of the chat,
