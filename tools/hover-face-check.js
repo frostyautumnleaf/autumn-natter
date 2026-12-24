@@ -6,15 +6,13 @@
 //   AN_PAGE=../web/page.html node hover-face-check.js   # one page only
 //
 // Six items are checked:
-//   * an icon animates - the class that animates it is on it, its keyframes are running, and it
-//     is drawn somewhere it is not drawn at rest - further off, turned, widened, squeezed or
-//     skewed - when the control it stands in is hovered and when the icon itself is hovered. How
-//     an icon moves is its own (see markAssign), so the measure is the distance from the place
-//     it was drawn at and not one movement such as growing;
-//   * the program icon in the top bar, which is an image rather than one of the icons the
-//     buttons carry, animates as well;
-//   * leaving an icon is answered: the settle class is on it, and once that animation ends no
-//     class is left and the icon is back where it was drawn;
+//   * an icon acts when the control it stands in is hovered and when the icon itself is hovered:
+//     parts of its drawing move, and the icon itself stands still. What each icon does is its own
+//     (see MARK_ACTS), so only that is measured and not what the movement is;
+//   * the program icon in the top bar, which is an image and has no parts, is moved as a whole by
+//     the style;
+//   * leaving an icon is answered: it goes back, and once it is there nothing is left on it and it
+//     is what it was before the pointer came;
 //   * hovering the text of a control animates the icon of that control, so text and icon answer
 //     as one;
 //   * plain text starts no animation;
@@ -34,11 +32,10 @@ const PAGES = process.env.AN_PAGE
 const shell = process.env.AN_SHELL_BIN || '';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// How an icon stands now: animating, settling or at rest, and how far it is drawn from where it
-// was drawn. `mat` is its transform as a 4x4 matrix in column order, which carries every kind of
-// movement the style gives an icon - travel, turn, scale on one axis, skew and a turn in three
-// dimensions - so a movement is not mistaken for one kind only. `box` is the box of the control
-// it stands in, so that the movement of an icon is not mistaken for a movement of the page.
+// How an icon stands now: acting, going back or at rest, how many of its parts move, and how far the
+// icon itself is drawn from where it stands. `mat` is its transform as a 4x4 matrix in column order.
+// `box` is the box of the control it stands in, so that the movement of an icon is not mistaken for
+// a movement of the page.
 const LOOK = `
 // A transform as a 4x4 matrix in column order, so a transform of either kind - 2d, which the
 // style writes, or 3d - can be compared with the same numbers. An icon with no transform is the
@@ -61,18 +58,18 @@ window.__look = function (sel) {
   var style = getComputedStyle(one);
   var host = one.closest('button, label, .bar, .hello') || one.parentElement;
   var box = host ? host.getBoundingClientRect() : null;
-  // The resting size of an icon, for the report. A movement that is not a widening leaves it at 1.
-  var scale = 1;
-  if (style.transform !== 'none') {
-    var nums = style.transform.slice(style.transform.indexOf('(') + 1).split(',');
-    var a = parseFloat(nums[0]) || 0;
-    var b = parseFloat(nums[1]) || 0;
-    scale = Math.round(Math.sqrt(a * a + b * b) * 100) / 100;
-  }
+  var image = one.matches('img.mark');
+  var on = image ? null : markActing.get(one);
+  var parts = one.getAnimations({ subtree: true }).filter(function (run) {
+    return run.effect.target !== one && run.effect.target.closest('.mk-act');
+  });
   return {
-    woke: one.classList.contains('mark-in'),
-    set: one.classList.contains('mark-out'),
-    scale: scale,
+    image: image,
+    woke: image ? one.classList.contains('mark-in') : !!on && !on.back,
+    set: image ? one.classList.contains('mark-out') : !!on && !!on.back,
+    act: one.getAttribute('data-mk') || '',
+    parts: parts.length,
+    html: one.outerHTML,
     mat: window.__mat(style.transform),
     animation: style.animationName,
     box: box ? [Math.round(box.left), Math.round(box.top), Math.round(box.width),
@@ -115,7 +112,7 @@ function drawChat() {
         reasoning: 'Because the conversation requested the tests, they are run and read.',
         reasoning_ms: 1200, attachments: [] },
       { id: 't1', role: 'Tool', body: 'cargo test\n\ntest result: ok', tool: 'ran in 3 s',
-        tool_name: 'run_command', mono: true, when: '11:06', when_full: 'today at 11:06',
+        tool_name: 'run_terminal', mono: true, when: '11:06', when_full: 'today at 11:06',
         reasoning: '', reasoning_ms: 0, failed: false, attachments: [] } ],
     chapters: [], handoffs: [], compaction: {}, generating: false, live: '', reasoning: '',
     live_tools: [] };
@@ -137,7 +134,7 @@ function wordPlace(sel) {
 const PLACES = [
   { sel: '#code', what: 'the tools badge' },
   { sel: '#themebtn', what: 'the theme icon' },
-  { sel: 'label.field > .svg', what: 'the model field icon' },
+  { sel: '.field > .svg', what: 'the model field icon' },
   { sel: 'img.mark', what: 'the program icon' },
 ];
 
@@ -157,7 +154,20 @@ async function main() {
     await page.evaluateOnNewDocument('window.__drawChat = ' + drawChat.toString()
       + '\nwindow.__wordPlace = ' + wordPlace.toString());
     await page.goto('file://' + one.file, { waitUntil: 'domcontentloaded' });
-    await sleep(220);
+    // The badges take their places as the page starts, and the places are measured when they stand.
+    await page.evaluate(() => new Promise((done) => {
+      var last = '';
+      var same = 0;
+      var from = performance.now();
+      (function look() {
+        var box = document.querySelector('#code').getBoundingClientRect();
+        var now = [box.left, box.top, box.width].join();
+        same = now === last ? same + 1 : 0;
+        last = now;
+        if (same > 5 || performance.now() - from > 5000) { return done(); }
+        setTimeout(look, 60);
+      })();
+    }));
     const notes = [];
     const note = (what) => { notes.push(what); console.log('  ERROR: ' + what); };
 
@@ -169,13 +179,20 @@ async function main() {
         return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
       }, place.sel);
       await page.mouse.move(where.x, where.y);
-      await sleep(60);
-      const woke = await page.evaluate((sel) => window.__look(sel), place.sel);
+      // A busy computer shows the first picture of a movement late, so it is waited for.
+      let woke = null;
+      for (let n = 0; n < 12; n++) {
+        await sleep(40);
+        woke = await page.evaluate((sel) => window.__look(sel), place.sel);
+        if (woke.woke && (woke.parts || shift(rest.mat, woke.mat) > MOVED)) { break; }
+      }
       if (!woke.woke) { note(place.what + ' did not animate on hover'); }
-      if (woke.animation === 'none') { note(place.what + ' has the class but no keyframes run'); }
-      // The icon is drawn somewhere it is not drawn at rest, by whatever movement its kind takes.
+      // The program icon moves itself. Every other icon stands still, and parts of it move.
       const moved = shift(rest.mat, woke.mat);
-      if (!(moved > MOVED)) { note(place.what + ' has the class but does not move: ' + moved); }
+      if (woke.image && !(moved > MOVED)) { note(place.what + ' has the class but does not move: ' + moved); }
+      if (!woke.image && moved > MOVED) { note(place.what + ' moves as a whole: ' + moved); }
+      if (!woke.image && !woke.parts) { note(place.what + ' acts, but no part of it moves'); }
+      if (!woke.image && (!woke.act || woke.act === 'redrawn')) { note(place.what + ' has no act of its own'); }
       if (rest.box && woke.box && String(rest.box) !== String(woke.box)) {
         note(place.what + ' moved the control it stands in: ' + rest.box + ' -> ' + woke.box);
       }
@@ -186,11 +203,12 @@ async function main() {
       if (!settling.set) { note(place.what + ' was left without a settle animation'); }
       await sleep(420);
       const back = await page.evaluate((sel) => window.__look(sel), place.sel);
-      if (back.woke || back.set) { note(place.what + ' kept an animation class after the animation ended'); }
+      if (back.woke || back.set) { note(place.what + ' did not come to rest'); }
+      if (!back.image && back.html !== rest.html) { note(place.what + ' is not what it was before'); }
       const left = shift(rest.mat, back.mat);
       if (left > MOVED) { note(place.what + ' did not return to where it was drawn: ' + left); }
       console.log('  ' + one.name + ' ' + place.what + ': ' + JSON.stringify({
-        woke: woke.woke, move: moved, animation: woke.animation, scale: woke.scale,
+        woke: woke.woke, move: moved, act: woke.act || woke.animation, parts: woke.parts,
         set: settling.set, back: left,
       }));
     }
@@ -212,7 +230,7 @@ async function main() {
     } else {
       await page.mouse.move(idle.x, idle.y);
       await sleep(80);
-      const woken = await page.evaluate(() => document.querySelectorAll('.mark-in').length);
+      const woken = await page.evaluate(() => document.querySelectorAll('svg[data-mk], .mark-in').length);
       if (woken) { note('plain text started ' + woken + ' icon animations'); }
       await page.mouse.move(6, 6);
       await sleep(400);
@@ -226,6 +244,16 @@ async function main() {
       return window.__drawChat ? window.__drawChat() : { skipped: true };
     });
     if (!chat.skipped) {
+      // The calls stand in blocks of work, and what is shut is opened.
+      for (let round = 0; round < 4; round++) {
+        await sleep(120);
+        chat.heads = await page.evaluate(() => {
+          document.querySelectorAll('.work-turn-head[aria-expanded="false"], .whead[aria-expanded="false"]')
+            .forEach((one) => one.click());
+          return Array.from(document.querySelectorAll('.turn .thead'))
+            .filter((one) => one.getBoundingClientRect().width > 0).length;
+        });
+      }
       console.log('  ' + one.name + ' blocks of the chat: ' + JSON.stringify(chat));
       if (!chat.heads) {
         note('the chat drew no header to put the pointer on');
@@ -238,7 +266,7 @@ async function main() {
           await sleep(70);
           const woke = await page.evaluate(() => {
             var one = document.querySelector('.turn .thead .svg');
-            return { woke: one.classList.contains('mark-in'), marks: document.querySelectorAll('.mark-in').length };
+            return { woke: !!one && one.hasAttribute('data-mk'), marks: document.querySelectorAll('svg[data-mk], .mark-in').length };
           });
           if (!woke.woke) { note('the header of the tool block did not animate its icon: ' + JSON.stringify(woke)); }
           await page.mouse.move(6, 6);
@@ -250,7 +278,7 @@ async function main() {
         if (!said.gone) {
           await page.mouse.move(said.x, said.y);
           await sleep(80);
-          const woken = await page.evaluate(() => document.querySelectorAll('.mark-in').length);
+          const woken = await page.evaluate(() => document.querySelectorAll('svg[data-mk], .mark-in').length);
           if (woken) { note('text of a block started ' + woken + ' icon animations'); }
           await page.mouse.move(6, 6);
           await sleep(400);
@@ -261,18 +289,17 @@ async function main() {
     // With reduced motion requested, neither animation runs.
     await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
     await sleep(60);
-    const quiet = await page.evaluate(() => {
-      var one = document.querySelector('#code .svg');
-      one.classList.add('mark-in');
-      var name = getComputedStyle(one).animationName;
-      one.classList.remove('mark-in');
-      one.classList.add('mark-out');
-      var out = getComputedStyle(one).animationName;
-      one.classList.remove('mark-out');
-      return { name: name, out: out };
-    });
-    if (quiet.name !== 'none' || quiet.out !== 'none') {
-      note('the icons still animate with reduced motion requested: ' + JSON.stringify(quiet));
+    for (const place of PLACES) {
+      const where = await page.evaluate((sel) => {
+        const box = document.querySelector(sel).getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }, place.sel);
+      await page.mouse.move(where.x, where.y);
+      await sleep(60);
+      const quiet = await page.evaluate((sel) => window.__look(sel), place.sel);
+      if (quiet.woke || quiet.parts || quiet.animation !== 'none') {
+        note(place.what + ' still moves with reduced motion requested');
+      }
     }
 
     if (faults.length) { note('page faults: ' + faults.slice(0, 2).join(' | ')); }

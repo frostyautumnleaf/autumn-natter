@@ -1,14 +1,25 @@
-// Every icon of the program animates when the pointer enters it and when the pointer leaves.
-// This check walks every icon that is visible on the page, moves a real pointer onto it, and
-// requires:
-//   * on entry the animation starts (class mark-in) and it is one of the eighteen movements the
-//     style carries, named mk-<movement>-in. Only the program icon answers with the movement the
-//     style names mark-in, which is the movement the leaf has always had;
-//   * no two kinds of icon answer with the same movement. The movement and its scaling are read off
-//     the icon itself and compared across every kind of icon the walk met;
-//   * on leave the settle animation starts (class mark-out) and the class is removed when the
-//     animation ends, so nothing is left on the element;
-//   * the control the icon stands in does not move or change size while the icon moves.
+// Every icon of the program acts out what it is a picture of when the pointer comes to it, and
+// comes to rest when the pointer goes. What each of them does is in the list MARK_ACTS of the two
+// pages. This check has two parts.
+//
+// The list itself:
+//   * the lines of the style and of the script that move the icons are the same in both pages;
+//   * every drawing in the sources of the two pages has an act of its own in the list. A drawing
+//     without one is only drawn over again (the name of that is 'redrawn'), and is named here with
+//     the place it stands in, so that it is given an act;
+//   * no two acts make the same movement;
+//   * an act moves the parts of the drawing. Nothing moves the icon itself, and no act is the whole
+//     drawing pushed about as one piece, but for those that are one piece in the world too (ONE);
+//   * an act comes to an end by itself, within MOST milliseconds, and when the pointer has gone the
+//     icon is, letter for letter, what it was before, with nothing running in it.
+//
+// The icons in the page, under a real pointer that goes onto each one that is visible:
+//   * the icon takes up its act when the pointer comes, and the parts move and the icon does not;
+//   * it is on its way back when the pointer has gone, and then is what it was;
+//   * the control the icon stands in does not move or change size meanwhile;
+//   * the program icon alone is moved by the style, by the movement named mark-in, which is the
+//     one the leaf has always had;
+//   * with reduced motion asked for, nothing moves.
 //
 // The markers that only indicate - the arrow of a field of choices, the caret of a badge, the caret
 // that turns a block - must start nothing at all, and they are asserted rather than skipped: the
@@ -27,6 +38,7 @@
 //   node icon-hover-check.js
 //   AN_PAGE=web/page.html AN_FETCH=1 node icon-hover-check.js
 'use strict';
+const fs = require('fs');
 const path = require('path');
 const puppeteer = require('puppeteer');
 
@@ -39,6 +51,149 @@ const PAGES = process.env.AN_PAGE
 
 const shell = process.env.AN_SHELL_BIN || '';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The longest an act may take, in milliseconds.
+const MOST = 1200;
+
+// The acts that do move the whole drawing as one piece, and why that is right for them.
+const ONE = {
+  gear: 'a gear is one piece, and turns'
+};
+
+// Drawings in the sources that are no icon a pointer comes to, by how they begin.
+const NO_ICON = [
+  ['M4 6.4 8 10.4', 'the arrow of a field of choices'],
+  ['M6 4l4 4-4 4', 'the caret of a waiting message'],
+  ['M6 9.5l6 6 6-6', 'the caret of a folder'],
+  ['M6 3.5 10.5 8', 'the caret of a task'],
+  ['M4 5h16v11H9l-5 4', 'a bubble that is drawn nowhere'],
+  ['M0 4Q8 0 16 4', 'a wave of the style'],
+  ['M0 3q3-3 6 0', 'a wave of the style'],
+  ['M6 4.6v6.8L11.6', 'the sign over a video, of the style'],
+  ['M13 3.1c-.7-1.5', 'the brain of a working block'],
+  ['M4.7 8.3l2.3 2.3', 'the tick of a box in a list, which is drawn with its box']
+];
+
+// The part of a page that moves the icons: its lines of the style and its lines of the script.
+function iconPart(text) {
+  const style = text.indexOf('- icon hover animation */');
+  const script = text.indexOf('- icons under the pointer');
+  const last = text.indexOf("document.addEventListener('animationend'", script);
+  if (style < 0 || script < 0 || last < 0) { return null; }
+  return text.slice(style, text.indexOf('- bar */', style)) + '\n'
+    + text.slice(script, text.indexOf('\n});', last));
+}
+
+// Every drawing of an icon in the sources: the svg elements that are written out, and the strings
+// that are the line of a path. Each comes with the place it stands in.
+function drawings() {
+  const root = path.join(__dirname, '..');
+  const scripts = fs.readdirSync(path.join(root, 'frontend')).filter((name) => /\.js$/.test(name));
+  const files = ['frontend/index.html', 'web/page.html'].concat(scripts.map((name) => 'frontend/' + name));
+  const found = new Map();
+  for (const file of files) {
+    // A string that goes on over several lines is put together, and the lines are still counted.
+    const text = fs.readFileSync(path.join(root, file), 'utf8')
+      .replace(/'\s*\n\s*\+\s*'/g, (gap) => '\u0001'.repeat(gap.split('\n').length - 1));
+    const add = (inner, at) => {
+      const one = inner.replace(/\u0001/g, '').replace(/\s*\n\s*/g, '').trim();
+      if (!one || one.indexOf("'") >= 0 || found.has(one)) { return; }
+      const line = (text.slice(0, at).match(/[\n\u0001]/g) || []).length + 1;
+      found.set(one, file + ':' + line);
+    };
+    for (const m of text.matchAll(/<svg[^>]*viewBox="0 0 (?:16 16|24 24)"[^>]*>(.*?)<\/svg>/gs)) {
+      add(m[1], m.index);
+    }
+    for (const m of text.matchAll(/'([Mm]\s?[0-9.][^'\n]{9,})'/g)) {
+      // The leaves of the ground are drawn in a square of 128, and are no icons.
+      if (/^M64 [0-9]+ [CL]/.test(m[1])) { continue; }
+      // A path of MARK_ACTS is a part of an act and not a drawing.
+      const acts = text.indexOf('var MARK_ACTS = {');
+      if (acts >= 0 && m.index > acts && m.index < text.indexOf('var MARK_EASE', acts)) { continue; }
+      if (/[A-Zb-df-z]{3}/.test(m[1])) { continue; }
+      add('<path d="' + m[1] + '"/>', m.index);
+    }
+  }
+  return Array.from(found, ([inner, where]) => ({ inner, where }))
+    .filter((one) => !NO_ICON.some(([start]) => one.inner.indexOf('d="' + start) >= 0
+      && one.inner.indexOf('<rect') < 0));
+}
+
+// The list of acts, asked in the page itself: every act is put on in an icon drawn for it.
+async function readActs(most, single, drawn) {
+  const faults = [];
+  const ground = document.createElement('div');
+  ground.style.cssText = 'position: fixed; left: 0; top: 0; z-index: 99999';
+  document.body.appendChild(ground);
+  const icon = (inner) => {
+    ground.innerHTML = '<svg class="svg" viewBox="0 0 16 16" aria-hidden="true">' + inner + '</svg>';
+    return ground.firstChild;
+  };
+  // The shapes of an act are written as markShape reads them, and are drawn from that again.
+  const drawing = (shape) => shape.split('|').map((one) => {
+    const said = one.split(' ');
+    if (said[0] === 'rect') {
+      return `<rect x="${said[1]}" y="${said[2]}" width="${said[3]}" height="${said[4]}"/>`;
+    }
+    if (said[0] === 'circle') { return `<circle cx="${said[1]}" cy="${said[2]}" r="${said[3]}"/>`; }
+    return `<path d="${one}"/>`;
+  }).join('');
+
+  for (const one of drawn) {
+    if (markName(icon(one.inner)) === 'redrawn') {
+      faults.push(one.where + ': this drawing has no act in MARK_ACTS: ' + one.inner.slice(0, 110));
+    }
+  }
+  const owners = new Map();
+  const moves = new Map();
+  let many = 0;
+  for (const name of Object.keys(MARK_ACTS)) {
+    const act = MARK_ACTS[name];
+    many = many + 1;
+    for (const shape of act.of) {
+      if (owners.has(shape)) { faults.push(name + ' and ' + owners.get(shape) + ' are for the same drawing'); }
+      owners.set(shape, name);
+    }
+    // A long outline is known by its beginning, and is taken from the sources.
+    const long = act.of[0].slice(-1) === '\u2026';
+    const source = long && drawn.find((one) => markName(icon(one.inner)) === name);
+    if (long && !source) { faults.push(name + ' is for a drawing that is nowhere in the sources'); continue; }
+    const el = icon(long ? source.inner : drawing(act.of[0]));
+    const before = el.outerHTML;
+    if (markName(el) !== name) { faults.push(name + ' is not found by its own drawing'); continue; }
+    markBegin(el);
+    const on = markActing.get(el);
+    if (el.getAnimations().length) { faults.push(name + ' moves the icon itself'); }
+    if (!on.moves.length) { faults.push(name + ' moves nothing'); }
+    for (const run of on.runs) {
+      if (!on.stage.contains(run.effect.target)) { faults.push(name + ' moves what is no part of the drawing'); }
+      const time = run.effect.getComputedTiming();
+      if (!(time.endTime <= most)) { faults.push(name + ' takes ' + time.endTime + ' ms, more than ' + most); }
+    }
+    // The whole drawing pushed about as one: a single part that moves, everything that is seen
+    // stands in it, and no stroke is drawn.
+    const seen = Array.from(on.stage.querySelectorAll('path, rect, circle'))
+      .filter((part) => !part.closest('clipPath'));
+    const first = on.moves[0];
+    if (on.moves.length === 1 && seen.every((part) => first.node.contains(part))
+        && !first.goes.some((place) => 'strokeDashoffset' in place) && !single[name]) {
+      faults.push(name + ' moves the whole drawing as one piece, and none of its parts');
+    }
+    // The same way gone at another pace is still the same movement.
+    const way = JSON.stringify(on.moves.map((move) => move.goes),
+      (key, value) => (key === 'easing' ? undefined : value));
+    if (moves.has(way)) { faults.push(name + ' makes the same movement as ' + moves.get(way)); }
+    moves.set(way, name);
+    on.runs.forEach((run) => run.finish());
+    markEnd(el);
+    el.getAnimations({ subtree: true }).forEach((run) => run.finish());
+    await new Promise((done) => setTimeout(done, 0));
+    if (el.outerHTML !== before) { faults.push(name + ' leaves something behind: ' + el.outerHTML.slice(0, 160)); }
+    if (el.getAnimations({ subtree: true }).length) { faults.push(name + ' is at rest and still has movements running'); }
+  }
+  ground.remove();
+  return { faults: faults, many: many, drawn: drawn.length };
+}
 
 // A chat with the parts that carry icons: an answer that thought, tool calls with their own
 // marks, a failed call, files handed over, a file offer, suggestions, the steps of a run, the
@@ -154,6 +309,14 @@ function stateOf() {
     sandbox_note: 'bubblewrap works. A command sees only the working directory of the chat, '
       + 'and it has no network.',
     tools: { groups: [] },
+    commands: [
+      { name: '/plan', words: 'All of it.', title: 'Plan', short: 'Agree on a plan before any work starts', hint: 'What should be planned?', find: 'think design', kind: 'text' },
+      { name: '/goal', words: 'All of it.', title: 'Goal', short: 'Keep working until something is done', hint: 'What has to be true at the end?', find: 'finish loop', kind: 'text' },
+      { name: '/orchestrate', words: 'All of it.', title: 'Orchestrate', short: 'Several chats work on it at the same time', hint: 'What should they do together?', find: 'players parallel team', kind: 'players' },
+      { name: '/evaluation', words: 'All of it.', title: 'Evaluation', short: 'Give the same answers every time', hint: 'Write a message, or press Enter to turn it on', find: 'repeat seed', kind: 'seed' },
+      { name: '/program', words: 'All of it.', title: 'Send when', short: 'Hold a message until an answer has certain words', hint: 'The message to send then', find: 'later wait', kind: 'match' },
+      { name: '/summarise', words: 'All of it.', title: 'Summarise', short: 'Shorten the chat for the model now', hint: 'Press Enter to summarise the chat now', find: 'compact', kind: 'now' },
+    ],
     status: 'ready', dark: false,
     data_dir: '/home/user/.local/share/autumn-natter',
     contexts_dir: '/home/user/.local/share/autumn-natter/contexts'
@@ -166,19 +329,31 @@ function stateOf() {
 // that what is checked is what the page does, and they tag the icons of the current DOM with an
 // index so a later call can name the same element.
 const HELPERS = `
-window.__ic = {};
+window.__ic = { seen: new WeakSet() };
 
 // The control an icon belongs to, for the report of what the icon may move.
 function controlOf(el) {
   return el.closest('button, summary, a[href], [role="button"], .thead, .shead, .row, .line');
 }
 
-// The animations running on an icon by name.
-function namesOf(el) {
-  var out = [];
-  var list = el.getAnimations ? el.getAnimations() : [];
-  for (var n = 0; n < list.length; n++) { out.push(String(list[n].animationName || '')); }
+// What moves in an icon: how many movements the icon itself has, and how many its parts.
+function movesOf(el) {
+  var out = { whole: el.getAnimations().length, parts: 0 };
+  el.getAnimations({ subtree: true }).forEach(function (run) {
+    var at = run.effect && run.effect.target;
+    if (at && at !== el && at.closest('.mk-act')) { out.parts = out.parts + 1; }
+  });
   return out;
+}
+
+// Whether an icon is acting or on its way back, and whether it is on its way back.
+function busy(el) {
+  return el.hasAttribute('data-mk') || el.classList.contains('mark-in') || el.classList.contains('mark-out');
+}
+function backing(el) {
+  if (el.matches('img.mark')) { return el.classList.contains('mark-out'); }
+  var on = markActing.get(el);
+  return !on || !!on.back;
 }
 
 // Describe one icon for the report: its own classes and the control it belongs to, with the
@@ -191,25 +366,16 @@ function describeIcon(el) {
   return tag + (cls ? '.' + cls : '') + (name ? ' in ' + String(name).split(' ')[0] : '');
 }
 
-// The movement an icon was given: the name the page assigned to it, the kind of icon it is, and the
-// point the movement turns about. This is what is compared between icons, so that a kind of icon
-// that answers as another kind does is a fault and not a matter of taste.
-function answerOf(el) {
-  return {
-    mk: el.getAttribute('data-mk') || '',
-    kind: markKind(el),
-    origin: getComputedStyle(el).transformOrigin
-  };
-}
-
-// Tag every icon that is in the page now, and return the count.
+// Tag every icon that is in the page now, and return the count. An icon that has had the pointer on
+// it in an earlier view is not gone through again.
 window.__ic.collect = function () {
+  document.querySelectorAll('[data-ic]').forEach(function (el) { el.removeAttribute('data-ic'); });
   var all = document.querySelectorAll(MARK_ICON);
   var kept = 0;
   for (var n = 0; n < all.length; n++) {
     var el = all[n];
     var box = el.getBoundingClientRect();
-    if (box.width <= 0 || box.height <= 0) { continue; }
+    if (box.width <= 0 || box.height <= 0 || window.__ic.seen.has(el)) { continue; }
     el.setAttribute('data-ic', String(kept));
     kept = kept + 1;
   }
@@ -232,6 +398,7 @@ window.__ic.at = function (index, block) {
   var x = box.left + box.width / 2;
   var y = box.top + box.height / 2;
   window.__ic.target = el;
+  window.__ic.was = { html: el.outerHTML, whole: el.getAnimations().length };
   // Strictly: the pointer must come to rest on the icon itself or on a part of it. The point
   // may answer with an ancestor of the icon when the icon is clipped away, as the line of
   // markers a message carries is until the message is hovered, and that is not the icon.
@@ -246,7 +413,6 @@ window.__ic.at = function (index, block) {
     silent: markSilent(el),
     disabled: !!(el.closest && el.closest('[disabled], [aria-disabled="true"]')),
     illustration: !isMark(el) && !markSilent(el),
-    rest: getComputedStyle(el).transform,
     controlWidth: (function () {
       var c = controlOf(el);
       if (!c) { return 0; }
@@ -292,6 +458,7 @@ window.__ic.opener = function (index) {
 window.__ic.silent = function (at) {
   var hit = document.elementFromPoint(at.x, at.y);
   var marks = hit ? markFind(hit) : [];
+  if (!marks.length) { window.__ic.seen.add(window.__ic.target); }
   return { found: marks.length, waking: window.__ic.waking() };
 };
 
@@ -372,29 +539,24 @@ window.__ic.enter = function (x, y) {
   if (!one) { return { found: false, marks: 0, waking: window.__ic.waking() }; }
   var c = controlOf(one);
   var box = c ? c.getBoundingClientRect() : null;
-  var answer = answerOf(one);
+  var moving = movesOf(one);
   return {
     found: true,
     marks: marks.length,
     named: marks.indexOf(target) >= 0,
     name: describeIcon(one),
-    in: one.classList.contains('mark-in'),
-    out: one.classList.contains('mark-out'),
+    image: one.matches('img.mark'),
+    in: busy(one) && !backing(one),
+    act: one.getAttribute('data-mk') || '',
+    known: Object.prototype.hasOwnProperty.call(MARK_ACTS, one.getAttribute('data-mk') || ''),
+    whole: moving.whole - (one === target ? window.__ic.was.whole : 0),
+    parts: moving.parts,
     transform: getComputedStyle(one).transform,
-    animations: namesOf(one),
-    mk: answer.mk,
-    kind: answer.kind,
-    origin: answer.origin,
+    animation: getComputedStyle(one).animationName,
     width: box ? Math.round(box.width) : 0,
     height: box ? Math.round(box.height) : 0
   };
 };
-
-// The icon held from the last hover: its classes, and whether it is still in the page.
-function held() {
-  var one = window.__ic.hold;
-  return one && one.isConnected ? one : null;
-}
 
 window.__ic.now = function () {
   var list = [];
@@ -403,18 +565,20 @@ window.__ic.now = function () {
     if (held[n] && held[n].isConnected) { list.push(held[n]); }
   }
   if (!list.length) { return { gone: true }; }
-  var ins = 0;
-  var outs = 0;
+  var acting = 0;
+  var back = 0;
   for (var k = 0; k < list.length; k++) {
-    if (list[k].classList.contains('mark-in')) { ins = ins + 1; }
-    if (list[k].classList.contains('mark-out')) { outs = outs + 1; }
+    if (busy(list[k])) { acting = acting + 1; }
+    if (backing(list[k])) { back = back + 1; }
   }
-  return {
-    count: list.length, in: ins, out: outs,
-    transform: getComputedStyle(list[0]).transform,
-    animations: namesOf(list[0]),
-    mk: list[0].getAttribute('data-mk') || ''
-  };
+  // The icon the pointer was on, next to what it was before the pointer came.
+  var target = window.__ic.target;
+  var same = true;
+  if (target && target.isConnected && list.indexOf(target) >= 0 && !busy(target)) {
+    same = target.outerHTML === window.__ic.was.html;
+  }
+  if (target && !busy(target)) { window.__ic.seen.add(target); }
+  return { count: list.length, acting: acting, back: back, same: same };
 };
 
 // A point over plain text, where the page must start no animation at all. An item is plain when
@@ -443,17 +607,30 @@ window.__ic.neutral = function () {
   return null;
 };
 
-// How many icons of the page are in one of the two animation classes. The sweep looks at this
-// after a hover over plain text: nothing may be animating.
+// How many icons of the page act or are on their way back. The sweep looks at this after a hover over
+// plain text: nothing may be animating.
 window.__ic.waking = function () {
-  return document.querySelectorAll('.mark-in, .mark-out').length;
+  return document.querySelectorAll('svg[data-mk], img.mark.mark-in, img.mark.mark-out').length;
+};
+
+// Waits until the icons of the last hover are at rest, for as long as that may take.
+window.__ic.settled = function () {
+  var held = window.__ic.hold || [];
+  var from = performance.now();
+  return new Promise(function (done) {
+    (function look() {
+      if (!held.some(function (one) { return one.isConnected && busy(one); })
+          || performance.now() - from > 700) { return done(window.__ic.now()); }
+      setTimeout(look, 20);
+    })();
+  });
 };
 `;
 
 // Walk the icons of one view. Each icon gets the pointer, and the pointer then goes to plain
 // text, so the entry and the leave of the animation are both seen. `counts` gathers what the
 // walk found, and `notes` collects what is wrong.
-async function sweep(page, label, neutral, notes, counts, answers) {
+async function sweep(page, label, neutral, notes, counts, acts) {
   const total = await page.evaluate(() => window.__ic.collect());
   for (let index = 0; index < total; index++) {
     const scroll = async (block) => page.evaluate((a) => window.__ic.at(a.i, a.block),
@@ -469,7 +646,7 @@ async function sweep(page, label, neutral, notes, counts, answers) {
       // against the marker, and then on the marker itself.
       if (at.covered) { counts.silentCovered++; continue; }
       if (neutral) { await page.mouse.move(neutral.x, neutral.y); }
-      await sleep(560);
+      await page.evaluate(() => window.__ic.settled());
       await page.mouse.move(at.x, at.y);
       await sleep(90);
       const still = await page.evaluate((q) => window.__ic.silent(q), at);
@@ -547,39 +724,21 @@ async function sweep(page, label, neutral, notes, counts, answers) {
       notes.push(label + ': ' + woke.name + ' at ' + point.x + ',' + point.y
         + ' does not start an animation on hover'
         + (woke.marks ? ' (' + woke.marks + ' marks answered)' : ''));
-    } else if (woke.mk === 'leaf' && woke.animations.indexOf('mark-in') < 0) {
-      notes.push(label + ': the program icon ' + woke.name + ' has the class but does not move ('
-        + woke.transform + ')');
-    } else if (woke.mk === 'leaf') {
-      counts.animated++;
-    } else {
-      // One of the eighteen movements of the style, named for the icon by the page itself. The
-      // movement of the program icon is not among the answers an ordinary icon may give.
-      const running = woke.animations.filter((n) => /^mk-[a-z]+-in$/.test(n));
-      if (!woke.mk) {
-        notes.push(label + ': ' + woke.name + ' animates but was given no movement of its own');
-      } else if (!running.length) {
-        notes.push(label + ': ' + woke.name + ' answers with ' + (woke.animations.join('+')
-          || 'nothing') + ' instead of the movement ' + woke.mk + ' it was given');
-      } else if (running[0] !== 'mk-' + woke.mk.split('#')[0] + '-in') {
-        notes.push(label + ': ' + woke.name + ' was given ' + woke.mk + ' but runs '
-          + running[0]);
-      } else if (woke.transform === at.rest) {
-        notes.push(label + ': ' + woke.name + ' has the movement but does not move ('
-          + woke.transform + ')');
-      } else {
-        counts.animated++;
-        // The same kind of icon must always answer with the same movement, and no two kinds of
-        // icon may answer with the same one. The map is kept across the views of one page.
-        const kind = woke.kind;
-        const had = answers.get(kind);
-        if (had && had.mk !== woke.mk) {
-          notes.push(label + ': ' + woke.name + ' answered twice with two movements, ' + had.mk
-            + ' and ' + woke.mk);
-        } else if (!had) {
-          answers.set(kind, { mk: woke.mk, name: woke.name });
-        }
+    } else if (woke.image) {
+      if (woke.animation !== 'mark-in' || woke.act) {
+        notes.push(label + ': the program icon is moved by ' + woke.animation + ' and ' + woke.act
+          + ' instead of its own movement');
       }
+      counts.animated++;
+    } else if (!woke.known) {
+      notes.push(label + ': ' + woke.name + ' has no act of its own (' + (woke.act || 'nothing') + ')');
+    } else if (woke.whole > 0) {
+      notes.push(label + ': ' + woke.name + ' moves itself and not its parts (' + woke.act + ')');
+    } else if (!woke.parts) {
+      notes.push(label + ': ' + woke.name + ' has the act ' + woke.act + ' but no part of it moves');
+    } else {
+      counts.animated++;
+      acts.add(woke.act);
     }
     // An icon may move itself, but it may not push the control it stands in: the width and the
     // height of that control are the same while the icon is hovered as at rest. Where the icon
@@ -591,24 +750,24 @@ async function sweep(page, label, neutral, notes, counts, answers) {
         + at.controlWidth + 'x' + at.controlHeight + ' -> ' + woke.width + 'x' + woke.height);
     }
 
-    // The pointer goes to plain text: the settle animation must start, and it must leave
-    // nothing behind when it ends.
+    // The pointer goes to plain text: the icon must go back, and nothing may be left behind when it
+    // is there.
     const away = await page.evaluate(() => window.__ic.neutral());
     if (!away) { notes.push(label + ': no place of plain text for ' + woke.name); continue; }
     await page.mouse.move(away.x, away.y);
     const settling = await page.evaluate(() => window.__ic.now());
     if (settling.gone) { continue; }
-    if (settling.out !== settling.count) {
-      notes.push(label + ': ' + woke.name + ' was left with ' + settling.out + ' of '
+    if (settling.back !== settling.count) {
+      notes.push(label + ': ' + woke.name + ' was left with ' + settling.back + ' of '
         + settling.count + ' marks settling');
     } else {
       counts.settled += settling.count;
     }
-    await sleep(560);
-    const rest = await page.evaluate(() => window.__ic.now());
-    if (!rest.gone && (rest.in || rest.out)) {
-      notes.push(label + ': ' + woke.name + ' kept ' + (rest.in ? 'mark-in' : 'mark-out')
-        + ' after the animation ended');
+    const rest = await page.evaluate(() => window.__ic.settled());
+    if (!rest.gone && rest.acting) {
+      notes.push(label + ': ' + woke.name + ' did not come to rest');
+    } else if (!rest.gone && !rest.same) {
+      notes.push(label + ': ' + woke.name + ' is not what it was before the pointer came');
     }
   }
 }
@@ -621,15 +780,24 @@ async function main() {
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu'],
   });
   const state = stateOf();
-  for (const one of PAGES) {
+  const drawn = drawings();
+  // The two pages must move their icons in the same way, and each holds the lines of its own.
+  const parts = PAGES.map((one) => iconPart(fs.readFileSync(one.file, 'utf8')));
+  if (parts.some((part) => !part)) { throw new Error('a page has no part that moves its icons'); }
+  if (parts.some((part) => part !== parts[0])) {
+    console.log('  ERROR: the part that moves the icons is not the same in the two pages');
+    trouble += 1;
+  }
+  // The pages are gone through side by side, each in a window of its own.
+  await Promise.all(PAGES.map(async (one) => {
     const notes = [];
     const counts = { animated: 0, settled: 0, skipped: 0, offscreen: 0, covered: 0,
       illustration: 0, disabled: 0, revealed: 0, silent: 0, silentCovered: 0 };
-    // The kinds of icon the walk met, and the movement each of them answered with. Kept across the
-    // views of one page, so that a kind seen in the chat and again in the settings is one kind.
-    const answers = new Map();
+    // The acts the walk met.
+    const acts = new Set();
     const faults = [];
-    const page = await browser.newPage();
+    const context = await browser.createBrowserContext();
+    const page = await context.newPage();
     await page.setViewport({ width: 1280, height: 900 });
     page.on('pageerror', (e) => faults.push(String(e)));
     await page.evaluateOnNewDocument((data) => {
@@ -665,6 +833,9 @@ async function main() {
     if (faults.length) { notes.push('page faults: ' + faults.join(' | ')); }
 
     await page.evaluate(HELPERS);
+    const list = await page.evaluate(readActs, MOST, ONE, drawn);
+    list.faults.forEach((fault) => notes.push(one.name + ' list: ' + fault));
+    console.log('  ' + one.name + ': ' + list.many + ' acts, ' + list.drawn + ' drawings in the sources');
     const neutral = await page.evaluate(() => window.__ic.neutral());
     if (!neutral) {
       notes.push('no place of plain text was found where no animation may start');
@@ -706,10 +877,36 @@ async function main() {
         await page.evaluate(() => document.getElementById('think').click());
         await sleep(300);
       }, close: async () => { await page.evaluate(() => document.body.click()); await sleep(250); } },
-      { name: 'mcp menu', open: async () => {
-        await page.evaluate(() => document.getElementById('mcp').click());
+      { name: 'command list', needs: 5, open: async () => {
+        await page.evaluate(() => { document.getElementById('draft').value = ''; });
+        await page.focus('#draft');
+        await page.keyboard.type('/');
         await sleep(300);
-      }, close: async () => { await page.evaluate(() => document.body.click()); await sleep(250); } },
+        const rows = await page.evaluate(() => document.querySelectorAll('#commands li svg').length);
+        if (!rows) { throw new Error('a slash in the message line opened no list of commands'); }
+      }, close: async () => { await page.keyboard.press('Backspace'); await sleep(250); } },
+      // A call of every tool there is, in blocks that are opened, for the icon of a tool stands in
+      // the head of its call and is folded away until its block of work is open.
+      { name: 'every tool', needs: 20, open: async () => {
+        await page.evaluate(() => {
+          cur.messages = [Object.assign({}, cur.messages[0], { id: 'every-0', role: 'You',
+            body: 'Use every tool there is.', attachments: [] })].concat(
+            Object.keys(TOOL_SHAPES).map((name, n) => Object.assign({}, cur.messages[0], {
+              id: 'every-' + (n + 1), role: 'Tool', body: 'a call of ' + name, tool_name: name,
+              tool: 'it is done', attachments: [], failed: false })));
+          drawThread(cur);
+        });
+        for (let round = 0; round < 4; round++) {
+          await sleep(120);
+          const shut = await page.evaluate(() => {
+            const heads = Array.from(document.querySelectorAll('.turn [aria-expanded="false"]'))
+              .filter((one) => one.matches('.work-turn-head, .whead'));
+            heads.forEach((one) => one.click());
+            return heads.length;
+          });
+          if (!shut) { break; }
+        }
+      } },
     ];
 
     for (const phase of phases) {
@@ -721,36 +918,46 @@ async function main() {
         continue;
       }
       const before = counts.animated;
-      await sweep(page, one.name + ' ' + phase.name, neutral, notes, counts, answers);
+      await sweep(page, one.name + ' ' + phase.name, neutral, notes, counts, acts);
       // The pointer goes to plain text: nothing may be animating there, and what animated must
       // settle back to the size it was drawn at.
       if (neutral) {
         await move(neutral.x, neutral.y);
-        await sleep(400);
+        await page.evaluate(() => window.__ic.settled());
         const waking = await page.evaluate(() => window.__ic.waking());
         if (waking) {
           notes.push(one.name + ' ' + phase.name + ': ' + waking
             + ' icons still animating over plain text');
         }
       }
+      // A view that shows no icon was not opened, whatever it says.
+      if (counts.animated - before < (phase.needs || 0)) {
+        notes.push(one.name + ' ' + phase.name + ': only ' + (counts.animated - before)
+          + ' icons answered, and ' + phase.needs + ' at least were expected');
+      }
       if (phase.close) { await phase.close(); }
       process.stdout.write('  ' + one.name + ' ' + phase.name + ': '
         + (counts.animated - before) + ' icons animated\n');
     }
 
-    // No two kinds of icon may answer with the same movement. The map is whole now, so a movement
-    // given to two kinds is seen here and not before.
-    const given = new Map();
-    answers.forEach((one, kind) => {
-      if (!one.mk || one.mk === 'leaf') { return; }
-      const had = given.get(one.mk);
-      if (had) {
-        notes.push(one.name + ': answers with ' + one.mk + ', which ' + had.name
-          + ' answers with too');
-      } else {
-        given.set(one.mk, one);
-      }
-    });
+    // With reduced motion asked for, no icon does anything, the program icon neither.
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+    await sleep(60);
+    for (const which of ['#themebtn .svg, #themebtn svg', '#code .svg', 'img.mark']) {
+      const at = await page.evaluate((sel) => {
+        const box = document.querySelector(sel).getBoundingClientRect();
+        return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      }, which);
+      await move(at.x, at.y);
+      const still = await page.evaluate((sel) => {
+        const el = document.querySelector(sel);
+        return el.getAnimations({ subtree: true }).length + (el.hasAttribute('data-mk') ? 1 : 0);
+      }, which);
+      if (still) { notes.push(one.name + ': ' + which + ' moves although reduced motion is asked for'); }
+    }
+    if (neutral) { await move(neutral.x, neutral.y); }
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+    await sleep(60);
 
     // The program image in the top bar is an icon of the program and must animate as one.
     const mark = await page.evaluate(() => {
@@ -767,13 +974,12 @@ async function main() {
       await move(mark.x, mark.y);
       const woke = await page.evaluate(() => {
         const one = document.querySelector('img.mark');
-        return { in: one.classList.contains('mark-in'), mk: one.getAttribute('data-mk') || '',
+        return { in: one.classList.contains('mark-in'), name: getComputedStyle(one).animationName,
           transform: getComputedStyle(one).transform };
       });
       if (!woke.in) { notes.push(one.name + ': the program image does not animate'); }
-      if (woke.mk !== 'leaf') {
-        notes.push(one.name + ': the program image was given a movement of the ordinary icons '
-          + '(it answers with "' + woke.mk + '")');
+      if (woke.name !== 'mark-in') {
+        notes.push(one.name + ': the program image is moved by ' + woke.name + ' and not by its own movement');
       }
       if (woke.transform === 'none') { notes.push(one.name + ': the program image does not move'); }
       if (neutral) {
@@ -784,10 +990,9 @@ async function main() {
       }
     }
 
-    await page.close();
+    await context.close();
     console.log('  ' + one.name + ': animated ' + counts.animated + ', settled ' + counts.settled
-      + ', markers left still ' + counts.silent + ', kinds of icon ' + answers.size
-      + ', movements used ' + given.size
+      + ', markers left still ' + counts.silent + ', acts seen ' + acts.size
       + ', disabled ' + counts.disabled + ', illustrations ' + counts.illustration
       + ', off screen ' + counts.offscreen + ', covered ' + counts.covered
       + ', markers covered ' + counts.silentCovered
@@ -798,11 +1003,11 @@ async function main() {
       if (notes.length > 60) { console.log('  ... ' + (notes.length - 60) + ' more'); }
       trouble += notes.length;
     }
-  }
+  }));
   await browser.close();
   if (trouble) { throw new Error(trouble + ' fault(s) across ' + PAGES.length + ' pages'); }
-  console.log('every icon of the program answers the pointer with a movement of its own, every '
-    + 'kind with another, and the markers that only indicate answer with nothing');
+  console.log('every icon of the program acts under the pointer in a way of its own, by the parts of '
+    + 'its drawing, and the markers that only indicate answer with nothing');
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

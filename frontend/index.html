@@ -260,29 +260,27 @@ textarea, input { font: inherit; color: inherit; }
 
 /* ------------------------------------------------- icon hover animation */
 /*
- * Every icon of the program answers the pointer when it arrives and when it leaves. The answer is
- * never the same movement twice: the style sheet carries eighteen movements, and script gives each
- * kind of icon the one it answers with, together with how far that movement reaches, how long it
- * takes, which way it goes and the point it turns about (see markAssign and markDress). The
- * movement is written into the custom properties --mk-in, --mk-out, --mk-din, --mk-dout, --mk-ein,
- * --mk-eout, --mk-o, --mk-k and --mk-dir, and the two rules below read them; an icon with no
- * properties of its own answers with mark-in and mark-out, which is how the program icon moves.
- * Only the icon moves, never the control around it, so no text shifts under the pointer and no row
- * changes width. The two classes are applied and removed in script (see markFind and markRest),
- * because CSS starts no animation at the moment the rule that requested it stops applying, and
- * leaving an icon has an animation of its own. Markers that only indicate - the arrow of a field of
- * choices, the caret of a badge, the caret that turns a block - answer with nothing at all, for
- * they already move of their own when the thing they indicate opens, and a marker that is part of
- * another marker's answer would read as two answers. */
-.svg, img.mark { transform-origin: var(--mk-o, 50% 55%); }
-.mark-in {
-  animation: var(--mk-in, mark-in) var(--mk-din, 420ms) var(--mk-ein, cubic-bezier(.2, .9, .3, 1.2)) both;
-}
-.mark-out {
-  animation: var(--mk-out, mark-out) var(--mk-dout, 320ms) var(--mk-eout, cubic-bezier(.4, 0, .2, 1)) both;
-}
+ * Every icon of the program answers the pointer when it arrives and when it leaves, by acting out
+ * what it is a picture of: the lamp lights, the folder opens, the bin lifts its lid. What each one
+ * does is written in the script, in MARK_ACTS, and played there: the parts of the drawing are put
+ * into the icon in place of the drawing (.mk-act) while the pointer is on it, and the drawing is
+ * back when it has come to rest. Only parts of the icon move, never the control around it, so no
+ * text shifts under the pointer and no row changes width. An icon at rest has nothing running.
+ *
+ * The program icon is the one icon the style itself moves: its two movements are the keyframes
+ * mark-in and mark-out, and the classes of the same names are put on and taken off in the script
+ * (see markFind and markRest), because CSS starts no animation at the moment the rule that asked
+ * for it stops applying. Markers that only indicate - the arrow of a field of choices, the caret of
+ * a badge, the caret that turns a block - answer with nothing at all, for they already move of their
+ * own when the thing they indicate opens. */
+.svg, img.mark { transform-origin: 50% 55%; }
+svg[data-mk] { overflow: visible; }
+svg[data-mk]:has(> .mk-act) > :not(.mk-act) { visibility: hidden; }
+.mk-act { pointer-events: none; }
+img.mark.mark-in { animation: mark-in 420ms cubic-bezier(.2, .9, .3, 1.2) both; }
+img.mark.mark-out { animation: mark-out 320ms cubic-bezier(.4, 0, .2, 1) both; }
 @media (prefers-reduced-motion: reduce) {
-  .mark-in, .mark-out { animation: none; }
+  img.mark.mark-in, img.mark.mark-out { animation: none; }
 }
 
 /* The movement of the program icon, which stays as it was: the leaf lifts, turns a little and
@@ -298,239 +296,6 @@ textarea, input { font: inherit; color: inherit; }
   0% { transform: translateY(-0.8px) scale(1.07); }
   40% { transform: translateY(1.3px) scale(0.9); }
   100% { transform: none; }
-}
-
-/*
- * The eighteen movements. A pair of keyframes each: one for the pointer arriving, which ends in the
- * state the icon is held in while the pointer rests on it, and one for the pointer leaving, which
- * begins from that state and returns the icon to where it was drawn. --mk-k is how far the movement
- * reaches, and --mk-dir turns it left for right, so a movement seen twice in a list of icons is not
- * the same movement. Each has a transform of its own kind - travel, turn, skew, squash, a turn in
- * three dimensions - and they are all small: the largest is a little under a third of the icon.
- */
-/* lift: travel up and settle above where it was drawn. */
-@keyframes mk-lift-in {
-  0% { transform: none; }
-  30% { transform: translateY(calc(-2.6px * var(--mk-k, 1))); }
-  55% { transform: translateY(calc(0.5px * var(--mk-k, 1))); }
-  78% { transform: translateY(calc(-0.9px * var(--mk-k, 1))); }
-  100% { transform: translateY(calc(-1.2px * var(--mk-k, 1))); }
-}
-@keyframes mk-lift-out {
-  0% { transform: translateY(calc(-1.2px * var(--mk-k, 1))); }
-  45% { transform: translateY(calc(1.5px * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* tilt: turn over to one side and come back, holding a lean. */
-@keyframes mk-tilt-in {
-  0% { transform: none; }
-  32% { transform: rotate(calc(var(--mk-dir, 1) * -7.5deg * var(--mk-k, 1))); }
-  58% { transform: rotate(calc(var(--mk-dir, 1) * 3.4deg * var(--mk-k, 1))); }
-  100% { transform: rotate(calc(var(--mk-dir, 1) * 2.2deg * var(--mk-k, 1))); }
-}
-@keyframes mk-tilt-out {
-  0% { transform: rotate(calc(var(--mk-dir, 1) * 2.2deg * var(--mk-k, 1))); }
-  45% { transform: rotate(calc(var(--mk-dir, 1) * -1.8deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* swing: hang from a corner and settle as a sign does. */
-@keyframes mk-swing-in {
-  0% { transform: none; }
-  30% { transform: rotate(calc(var(--mk-dir, 1) * 9deg * var(--mk-k, 1))); }
-  60% { transform: rotate(calc(var(--mk-dir, 1) * -4deg * var(--mk-k, 1))); }
-  82% { transform: rotate(calc(var(--mk-dir, 1) * 1.8deg * var(--mk-k, 1))); }
-  100% { transform: rotate(calc(var(--mk-dir, 1) * -2.6deg * var(--mk-k, 1))); }
-}
-@keyframes mk-swing-out {
-  0% { transform: rotate(calc(var(--mk-dir, 1) * -2.6deg * var(--mk-k, 1))); }
-  40% { transform: rotate(calc(var(--mk-dir, 1) * 2.2deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* bob: bounce twice without changing size. */
-@keyframes mk-bob-in {
-  0% { transform: none; }
-  22% { transform: translateY(calc(-2.3px * var(--mk-k, 1))); }
-  45% { transform: translateY(calc(0.6px * var(--mk-k, 1))); }
-  68% { transform: translateY(calc(-1.4px * var(--mk-k, 1))); }
-  86% { transform: translateY(calc(0.3px * var(--mk-k, 1))); }
-  100% { transform: translateY(calc(-0.7px * var(--mk-k, 1))); }
-}
-@keyframes mk-bob-out {
-  0% { transform: translateY(calc(-0.7px * var(--mk-k, 1))); }
-  50% { transform: translateY(calc(1px * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* nudge: step aside and come back past where it was drawn. */
-@keyframes mk-nudge-in {
-  0% { transform: none; }
-  30% { transform: translateX(calc(var(--mk-dir, 1) * 2.4px * var(--mk-k, 1))); }
-  55% { transform: translateX(calc(var(--mk-dir, 1) * -0.8px * var(--mk-k, 1))); }
-  100% { transform: translateX(calc(var(--mk-dir, 1) * 1.1px * var(--mk-k, 1))); }
-}
-@keyframes mk-nudge-out {
-  0% { transform: translateX(calc(var(--mk-dir, 1) * 1.1px * var(--mk-k, 1))); }
-  45% { transform: translateX(calc(var(--mk-dir, 1) * -1.2px * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* slide: go off along the diagonal, drawing in a little on the way. */
-@keyframes mk-slide-in {
-  0% { transform: none; }
-  35% { transform: translate(calc(var(--mk-dir, 1) * 1.8px * var(--mk-k, 1)), calc(-1.8px * var(--mk-k, 1))) scale(calc(1 - .07 * var(--mk-k, 1))); }
-  65% { transform: translate(calc(var(--mk-dir, 1) * -0.4px * var(--mk-k, 1)), calc(0.4px * var(--mk-k, 1))) scale(calc(1 + .03 * var(--mk-k, 1))); }
-  100% { transform: translate(calc(var(--mk-dir, 1) * 0.9px * var(--mk-k, 1)), calc(-0.9px * var(--mk-k, 1))); }
-}
-@keyframes mk-slide-out {
-  0% { transform: translate(calc(var(--mk-dir, 1) * 0.9px * var(--mk-k, 1)), calc(-0.9px * var(--mk-k, 1))); }
-  45% { transform: translate(calc(var(--mk-dir, 1) * -1px * var(--mk-k, 1)), calc(1px * var(--mk-k, 1))) scale(calc(1 - .04 * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* squash: press down on its base and spring back up. */
-@keyframes mk-squash-in {
-  0% { transform: none; }
-  28% { transform: scale(calc(1 + .16 * var(--mk-k, 1)), calc(1 - .16 * var(--mk-k, 1))); }
-  55% { transform: scale(calc(1 - .1 * var(--mk-k, 1)), calc(1 + .14 * var(--mk-k, 1))); }
-  78% { transform: scale(calc(1 + .06 * var(--mk-k, 1)), calc(1 - .04 * var(--mk-k, 1))); }
-  100% { transform: scale(calc(1 + .04 * var(--mk-k, 1)), calc(1 - .02 * var(--mk-k, 1))); }
-}
-@keyframes mk-squash-out {
-  0% { transform: scale(calc(1 + .04 * var(--mk-k, 1)), calc(1 - .02 * var(--mk-k, 1))); }
-  45% { transform: scale(calc(1 - .06 * var(--mk-k, 1)), calc(1 + .06 * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* flip: turn once about the vertical, in three dimensions. */
-@keyframes mk-flip-in {
-  0% { transform: perspective(320px) rotateY(0deg); }
-  45% { transform: perspective(320px) rotateY(calc(var(--mk-dir, 1) * 150deg)) scale(calc(1 + .05 * var(--mk-k, 1))); }
-  100% { transform: perspective(320px) rotateY(calc(var(--mk-dir, 1) * 360deg)); }
-}
-@keyframes mk-flip-out {
-  0% { transform: perspective(320px) rotateY(calc(var(--mk-dir, 1) * 360deg)); }
-  100% { transform: perspective(320px) rotateY(calc(var(--mk-dir, 1) * 720deg)); }
-}
-/* flick: flick the top over sideways and let it snap back straight. */
-@keyframes mk-flick-in {
-  0% { transform: none; }
-  30% { transform: skewX(calc(var(--mk-dir, 1) * 9deg * var(--mk-k, 1))) translateX(calc(var(--mk-dir, 1) * 0.6px * var(--mk-k, 1))); }
-  60% { transform: skewX(calc(var(--mk-dir, 1) * -4.5deg * var(--mk-k, 1))); }
-  100% { transform: skewX(calc(var(--mk-dir, 1) * 3deg * var(--mk-k, 1))); }
-}
-@keyframes mk-flick-out {
-  0% { transform: skewX(calc(var(--mk-dir, 1) * 3deg * var(--mk-k, 1))); }
-  40% { transform: skewX(calc(var(--mk-dir, 1) * -2.2deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* drift: float away up and to the side, turning a little, and stay there. */
-@keyframes mk-drift-in {
-  0% { transform: none; }
-  40% { transform: translate(calc(var(--mk-dir, 1) * -1.4px * var(--mk-k, 1)), calc(-1.7px * var(--mk-k, 1))) rotate(calc(var(--mk-dir, 1) * -2deg * var(--mk-k, 1))); }
-  100% { transform: translate(calc(var(--mk-dir, 1) * -0.8px * var(--mk-k, 1)), calc(-1px * var(--mk-k, 1))) rotate(calc(var(--mk-dir, 1) * -1.2deg * var(--mk-k, 1))); }
-}
-@keyframes mk-drift-out {
-  0% { transform: translate(calc(var(--mk-dir, 1) * -0.8px * var(--mk-k, 1)), calc(-1px * var(--mk-k, 1))) rotate(calc(var(--mk-dir, 1) * -1.2deg * var(--mk-k, 1))); }
-  55% { transform: translate(calc(var(--mk-dir, 1) * 0.9px * var(--mk-k, 1)), calc(1.1px * var(--mk-k, 1))) rotate(calc(var(--mk-dir, 1) * 0.8deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* pop: grow quickly past the size it holds, and spring back to it. */
-@keyframes mk-pop-in {
-  0% { transform: scale(1); }
-  18% { transform: scale(calc(1 + .3 * var(--mk-k, 1))); }
-  38% { transform: scale(calc(1 - .1 * var(--mk-k, 1))); }
-  60% { transform: scale(calc(1 + .12 * var(--mk-k, 1))); }
-  100% { transform: scale(calc(1 + .06 * var(--mk-k, 1))); }
-}
-@keyframes mk-pop-out {
-  0% { transform: scale(calc(1 + .06 * var(--mk-k, 1))); }
-  40% { transform: scale(calc(1 - .08 * var(--mk-k, 1))); }
-  100% { transform: scale(1); }
-}
-/* rock: rock on its foot, left, right, less and less. */
-@keyframes mk-rock-in {
-  0% { transform: none; }
-  25% { transform: rotate(calc(var(--mk-dir, 1) * 5.5deg * var(--mk-k, 1))); }
-  50% { transform: rotate(calc(var(--mk-dir, 1) * -3.5deg * var(--mk-k, 1))); }
-  72% { transform: rotate(calc(var(--mk-dir, 1) * 1.8deg * var(--mk-k, 1))); }
-  100% { transform: rotate(calc(var(--mk-dir, 1) * -1.1deg * var(--mk-k, 1))); }
-}
-@keyframes mk-rock-out {
-  0% { transform: rotate(calc(var(--mk-dir, 1) * -1.1deg * var(--mk-k, 1))); }
-  45% { transform: rotate(calc(var(--mk-dir, 1) * 1.4deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* nod: bow from the top edge, and hold the bow a little. */
-@keyframes mk-nod-in {
-  0% { transform: scale(1, 1); }
-  35% { transform: scale(calc(1 + .06 * var(--mk-k, 1)), calc(1 - .14 * var(--mk-k, 1))); }
-  65% { transform: scale(calc(1 + .02 * var(--mk-k, 1)), calc(1 + .04 * var(--mk-k, 1))); }
-  100% { transform: scale(calc(1 + .03 * var(--mk-k, 1)), calc(1 - .05 * var(--mk-k, 1))); }
-}
-@keyframes mk-nod-out {
-  0% { transform: scale(calc(1 + .03 * var(--mk-k, 1)), calc(1 - .05 * var(--mk-k, 1))); }
-  50% { transform: scale(calc(1 - .04 * var(--mk-k, 1)), calc(1 + .06 * var(--mk-k, 1))); }
-  100% { transform: scale(1, 1); }
-}
-/* wipe: draw out from the left edge as a line is drawn. */
-@keyframes mk-wipe-in {
-  0% { transform: scale(1, 1); }
-  40% { transform: scale(calc(1 + .2 * var(--mk-k, 1)), calc(1 - .06 * var(--mk-k, 1))); }
-  70% { transform: scale(calc(1 + .04 * var(--mk-k, 1)), calc(1 + .02 * var(--mk-k, 1))); }
-  100% { transform: scale(calc(1 + .09 * var(--mk-k, 1)), calc(1 - .03 * var(--mk-k, 1))); }
-}
-@keyframes mk-wipe-out {
-  0% { transform: scale(calc(1 + .09 * var(--mk-k, 1)), calc(1 - .03 * var(--mk-k, 1))); }
-  45% { transform: scale(calc(1 - .05 * var(--mk-k, 1)), calc(1 + .03 * var(--mk-k, 1))); }
-  100% { transform: scale(1, 1); }
-}
-/* peek: duck down and come up again, and rest above the line. */
-@keyframes mk-peek-in {
-  0% { transform: none; }
-  35% { transform: translateY(calc(1.6px * var(--mk-k, 1))) scale(1, calc(1 - .1 * var(--mk-k, 1))); }
-  60% { transform: translateY(calc(-1.2px * var(--mk-k, 1))) scale(1, calc(1 + .04 * var(--mk-k, 1))); }
-  100% { transform: translateY(calc(-0.6px * var(--mk-k, 1))) scale(1, calc(1 + .01 * var(--mk-k, 1))); }
-}
-@keyframes mk-peek-out {
-  0% { transform: translateY(calc(-0.6px * var(--mk-k, 1))) scale(1, calc(1 + .01 * var(--mk-k, 1))); }
-  45% { transform: translateY(calc(1px * var(--mk-k, 1))) scale(1, calc(1 - .05 * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* shiver: a fast shudder in both directions that settles off-centre. */
-@keyframes mk-shiver-in {
-  0% { transform: none; }
-  15% { transform: translate(calc(var(--mk-dir, 1) * 1.1px * var(--mk-k, 1)), calc(-0.9px * var(--mk-k, 1))); }
-  30% { transform: translate(calc(var(--mk-dir, 1) * -0.9px * var(--mk-k, 1)), calc(0.8px * var(--mk-k, 1))); }
-  45% { transform: translate(calc(var(--mk-dir, 1) * 0.7px * var(--mk-k, 1)), calc(-0.6px * var(--mk-k, 1))); }
-  60% { transform: translate(calc(var(--mk-dir, 1) * -0.5px * var(--mk-k, 1)), calc(0.4px * var(--mk-k, 1))); }
-  75% { transform: translate(calc(var(--mk-dir, 1) * 0.4px * var(--mk-k, 1)), calc(-0.3px * var(--mk-k, 1))); }
-  100% { transform: translate(calc(var(--mk-dir, 1) * 0.35px * var(--mk-k, 1)), calc(-0.35px * var(--mk-k, 1))); }
-}
-@keyframes mk-shiver-out {
-  0% { transform: translate(calc(var(--mk-dir, 1) * 0.35px * var(--mk-k, 1)), calc(-0.35px * var(--mk-k, 1))); }
-  40% { transform: translate(calc(var(--mk-dir, 1) * -0.5px * var(--mk-k, 1)), calc(0.5px * var(--mk-k, 1))); }
-  70% { transform: translate(calc(var(--mk-dir, 1) * 0.3px * var(--mk-k, 1)), calc(-0.3px * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* lean: throw itself against a corner, leaning on it. */
-@keyframes mk-lean-in {
-  0% { transform: none; }
-  35% { transform: rotate(calc(var(--mk-dir, 1) * 6deg * var(--mk-k, 1))) skewX(calc(var(--mk-dir, 1) * -2.4deg * var(--mk-k, 1))); }
-  70% { transform: rotate(calc(var(--mk-dir, 1) * 1.2deg * var(--mk-k, 1))); }
-  100% { transform: rotate(calc(var(--mk-dir, 1) * 2.6deg * var(--mk-k, 1))); }
-}
-@keyframes mk-lean-out {
-  0% { transform: rotate(calc(var(--mk-dir, 1) * 2.6deg * var(--mk-k, 1))); }
-  45% { transform: rotate(calc(var(--mk-dir, 1) * -1.4deg * var(--mk-k, 1))); }
-  100% { transform: none; }
-}
-/* unfurl: unroll downwards from the top edge and settle. */
-@keyframes mk-unfurl-in {
-  0% { transform: scale(1, 1); }
-  40% { transform: scale(calc(1 - .05 * var(--mk-k, 1)), calc(1 + .14 * var(--mk-k, 1))); }
-  72% { transform: scale(calc(1 + .02 * var(--mk-k, 1)), calc(1 - .03 * var(--mk-k, 1))); }
-  100% { transform: scale(calc(1 - .02 * var(--mk-k, 1)), calc(1 + .05 * var(--mk-k, 1))); }
-}
-@keyframes mk-unfurl-out {
-  0% { transform: scale(calc(1 - .02 * var(--mk-k, 1)), calc(1 + .05 * var(--mk-k, 1))); }
-  50% { transform: scale(calc(1 + .04 * var(--mk-k, 1)), calc(1 - .05 * var(--mk-k, 1))); }
-  100% { transform: scale(1, 1); }
 }
 
 /* ------------------------------------------------------------------ bar */
@@ -13898,16 +13663,21 @@ document.addEventListener('click', function () {
 
 // ------------------------------------------- icons under the pointer
 //
-// Every icon of the program animates when the pointer enters it and when the pointer leaves: the
-// classes mark-in and mark-out in the style carry the two movements, and these lines decide which
-// icons the pointer is over and which movement each icon answers with. When the pointer stands on an
+// Every icon of the program acts when the pointer enters it and returns to rest when the pointer
+// leaves. These lines decide which icons the pointer is over; MARK_ACTS below says what each of
+// them does, and the lines after it play that. When the pointer stands on an
 // icon, that icon answers. When it stands anywhere else on a control - the text of a badge, a field
 // of choices, the header of a tool block - every mark of that control answers together, so the marks
 // of one control read as one thing. The program icon in the top bar answers too. Plain text selects
 // nothing, so an icon never moves for a hover the user cannot see.
 //
-// The classes are applied here instead of by :hover because the leave movement is a separate
-// animation, and CSS starts no animation at the moment the rule that requested it stops applying.
+// An icon carries the name of its act in data-mk from the moment the pointer is on it until it is
+// back at rest. It is no class, because a block of work that is still being written compares the
+// classes of its icon with those of a new one, and would put a new one in at every word. The program
+// icon carries mark-in and then mark-out. With reduced motion asked for no icon does anything.
+//
+// This whole part, down to the event listeners at its end, and the rules of the style that belong to
+// it stand in both pages, the window and the page of the remote mode, and must be the same in both.
 var markUnder = [];
 
 // What counts as an icon: an svg element, an element carrying the svg class, or the program
@@ -13923,8 +13693,10 @@ var MARK_MAX = 28;
 // each of them already moves of its own when the thing it indicates opens. A hover over one of them
 // asks nothing of the program, so the hover of the control the marker stands in is asked of the
 // marks that are not markers: the head of a badge answers for the badge, its caret answers for
-// nothing.
-var MARK_SILENT = '.arrow, .down, .qcaret, .chev, .fold, .sarrow > .svg, .sarrow > svg';
+// nothing. The caret of a folder in the list of files, of a command in the list of commands, and of
+// a summary in the chat are markers of the same kind.
+var MARK_SILENT = '.arrow, .down, .qcaret, .chev, .fold, .sarrow > .svg, .sarrow > svg, .fp-chevron, '
+  + '.bt-title > svg, .turner > .svg';
 
 function markSilent(el) {
   return !!(el.matches && el.matches(MARK_SILENT));
@@ -13946,6 +13718,8 @@ function isMark(el) {
 function controlMarks(control) {
   var out = [];
   var n;
+  // The button of a field of choices is laid over the field, and the marks stand beside the button.
+  if (control.matches('.field-choice')) { control = control.parentElement; }
   for (n = 0; n < control.children.length; n++) {
     if (isMark(control.children[n])) { out.push(control.children[n]); }
   }
@@ -13990,165 +13764,960 @@ function sameMarks(one, two) {
   return true;
 }
 
-// The movements an icon may answer with. Each is a pair of keyframes in the style - mk-<name>-in
-// and mk-<name>-out - and each turns about its own point and arrives on its own curve, so a
-// pendulum swings and a thing that squashes lands on its base. The kind of an icon decides which
-// one it gets; see markAssign.
-var MARK_MOTIONS = {
-  lift: { ein: 'cubic-bezier(.2, .9, .3, 1.15)', eout: 'cubic-bezier(.4, 0, .2, 1)', o: '50% 60%' },
-  tilt: { ein: 'cubic-bezier(.34, 1.3, .64, 1)', eout: 'cubic-bezier(.5, 0, .3, 1)', o: '50% 55%' },
-  swing: { ein: 'cubic-bezier(.2, 1.1, .4, 1)', eout: 'cubic-bezier(.45, 0, .25, 1)', o: '12% 6%' },
-  bob: { ein: 'cubic-bezier(.3, .8, .3, 1.1)', eout: 'ease-in-out', o: '50% 50%' },
-  nudge: { ein: 'cubic-bezier(.2, 1.4, .5, 1)', eout: 'cubic-bezier(.4, .1, .2, 1)', o: '50% 50%' },
-  slide: { ein: 'cubic-bezier(.25, .9, .3, 1.05)', eout: 'cubic-bezier(.5, 0, .2, 1)', o: '50% 50%' },
-  squash: { ein: 'cubic-bezier(.3, 1, .4, 1.2)', eout: 'cubic-bezier(.4, 0, .2, 1.1)', o: '50% 94%' },
-  flip: { ein: 'cubic-bezier(.3, .8, .3, 1)', eout: 'cubic-bezier(.45, .05, .25, 1)', o: '50% 50%' },
-  flick: { ein: 'cubic-bezier(.15, 1.5, .5, 1)', eout: 'cubic-bezier(.4, 0, .3, 1)', o: '85% 85%' },
-  drift: { ein: 'cubic-bezier(.2, .8, .2, 1)', eout: 'ease-in-out', o: '50% 50%' },
-  pop: { ein: 'cubic-bezier(.1, 1.6, .4, 1)', eout: 'cubic-bezier(.35, 0, .2, 1)', o: '50% 50%' },
-  rock: { ein: 'cubic-bezier(.3, 1.1, .5, 1)', eout: 'cubic-bezier(.4, .05, .2, 1)', o: '50% 96%' },
-  nod: { ein: 'cubic-bezier(.4, 1.4, .6, 1)', eout: 'ease-in-out', o: '50% 4%' },
-  wipe: { ein: 'cubic-bezier(.2, 1.2, .35, 1)', eout: 'cubic-bezier(.5, 0, .3, 1)', o: '6% 50%' },
-  peek: { ein: 'cubic-bezier(.25, 1.35, .5, 1)', eout: 'cubic-bezier(.45, 0, .25, 1)', o: '50% 100%' },
-  shiver: { ein: 'linear', eout: 'cubic-bezier(.4, 0, .3, 1)', o: '50% 50%' },
-  lean: { ein: 'cubic-bezier(.2, 1.3, .45, 1)', eout: 'cubic-bezier(.4, .05, .25, 1)', o: '96% 96%' },
-  unfurl: { ein: 'cubic-bezier(.3, 1.15, .4, 1)', eout: 'ease-in-out', o: '50% 4%' }
+// What each icon does under the pointer. An icon acts out what it is a picture of: the lamp
+// lights, the folder opens and a sheet looks out, the bin lifts its lid. Every drawing of the
+// program has an entry of its own here, and no two entries move alike; tools/icon-hover-check.js
+// holds the page to both.
+//
+// `of` lists the drawings the entry is for, each written as markShape reads it. `ms` is how long
+// the act takes, and `do` is what moves, one line for each part:
+//   p     a piece of the drawing, by its number. The pieces are its shapes in order, and a path of
+//         several strokes is one piece for each. 2 is the third piece, [1, 2] are two that move as
+//         one, and '0.1' is the second straight line of the first piece.
+//   cut   the number of a piece that is drawn in other pieces while it moves: `d` is one of them.
+//   twin  a second copy of a piece, which is not seen at rest.
+//   d     without `cut`, a stroke that is no part of the drawing at rest, as the rays of the lamp.
+//   g     parts that move together; `clip` is the shape they are seen through.
+//   at    the point a part turns and grows about: 'x y', 'c' for the middle of the drawing, or
+//         'tip' for the corner between the first two lines of the piece.
+//   thin  the line keeps its width however far the part is stretched.
+//   w, c, fill, dash   the width of the stroke, its colour, a colour to fill with, and dashes.
+//   as    the class the part carries, where the style shows and hides pieces by class.
+//   i, o  the movement of the pointer arriving and of the pointer leaving, as places apart by
+//         spaces. A place holds x, y (travel), r (turn), k (slant), s, sx, sy (size), o (how much
+//         it is seen), d (how much of the stroke is drawn), b (the same, from its far end) and f
+//         (how far its dashes have run);
+//         what it leaves out stays as it was in the place before. '@40' puts a place at 40
+//         hundredths of the time, and '_' only waits. The last place of `i` is held while the
+//         pointer stays, and every part returns from it to rest when the pointer goes.
+//   under a part that lies beneath the drawing, and `o0` how much of a stroke is seen at rest.
+//   e     how it moves between two places: 'l' evenly, 'o' fast and then slower, 'j' in jumps.
+// `t` is the pace of the act as a whole, and `edge` says that the drawing reaches past the edge of
+// the icon and is cut off there while it moves, as it is at rest.
+var MARK_ACTS = {
+  // ---- the top bar and the window
+  panelLeft: { // the side bar slides in, and its rows arrive
+    of: ['rect 1.7 2.9 12.6 10.2|M6.1 2.9v10.2'], ms: 620, do: [
+      { p: 1, i: 'x-4.2@26 x.9@66 x0@84' },
+      { d: 'M3.4 5.7h1', w: 1.1, i: 'o0,x-2@0 o0@44 o1,x0@62' },
+      { d: 'M3.4 8h1', w: 1.1, i: 'o0,x-2@0 o0@56 o1,x0@74' },
+      { d: 'M3.4 10.3h1', w: 1.1, i: 'o0,x-2@0 o0@68 o1,x0@86' }] },
+  panelRight: { // the panel at the right opens wide, and light falls into it
+    of: ['rect 1.7 2.9 12.6 10.2|M10 2.9v10.2'], ms: 560, do: [
+      { p: 1, i: 'x4.2@24 x-2@64 x0' },
+      { d: 'M12.15 5.6v4.8', w: 2.2, at: '13.4 8', i: 'o0,sx.2@0 o0@30 o.75,sx1.7@64 o.5,sx1' }] },
+  panelClose: { // the panel is pushed shut against the edge
+    of: ['rect 2 2.8 12 10.4|M10 2.8v10.4'], ms: 460, do: [
+      { p: 1, i: 'x-1@22 x3.3@66 x2.5@84 x2.8' },
+      { d: 'M5.4 6l2 2-2 2', w: 1.3, i: 'o0,x-2.4@0 o0@24 o1,x1@70 x0' }] },
+  chip: { // current runs in at the pins, and the core lights
+    of: ['rect 4.2 4.2 7.6 7.6|M6.4 1.9v2.3M9.6 1.9v2.3M6.4 11.8v2.3M9.6 11.8v2.3M1.9 6.4h2.3M1.9 9.6h2.3M11.8 6.4h2.3M11.8 9.6h2.3'],
+    ms: 760, do: [
+      { p: 1, i: 'd0@6 d1@24' }, { p: 2, i: 'd0@9 d1@28' }, { p: 7, i: 'b0@14 b1@33' }, { p: 8, i: 'b0@18 b1@37' },
+      { p: 4, i: 'b0@23 b1@42' }, { p: 3, i: 'b0@27 b1@46' }, { p: 6, i: 'd0@32 d1@51' }, { p: 5, i: 'd0@36 d1@55' },
+      { d: 'M7.4 7.4h1.2v1.2H7.4z', w: 1.5, at: '8 8', i: 'o0,s.2@0 o0@48 o1,s1.5@64 o.4,s1@76 o1' }] },
+  unload: { // the ground opens like a trap door, and what was held drops out
+    of: ['M8 2.4v6.4M5.2 6 8 8.8 10.8 6M3.2 12.8h9.6'], ms: 780, do: [
+      { cut: 2, d: 'M3.2 12.8H8', at: '3.2 12.8', i: 'r52@22 r52@52 r-6@68 r0@78' },
+      { cut: 2, d: 'M8 12.8h4.8', at: '12.8 12.8', i: 'r-52@22 r-52@52 r6@68 r0@78' },
+      { p: [0, 1], i: 'y-1@20 y8,o1@44 y9,o0@50 y-5,o0@54 y1.6,o1@84 y1' }] },
+  folder: { // it opens towards you, and a sheet looks out at the back
+    of: ['M1.9 4.4c0-.6.4-1 1-1h3.3l1.4 1.8h5.5c.6 0 1 .4 1 1v5.3c0 .6-.4 1-1 1H2.9c-.6 0-1-.4-1-1z'],
+    ms: 620, do: [
+      { cut: 0, d: 'M2.9 12.5c-.6 0-1-.4-1-1V4.4c0-.6.4-1 1-1h3.3l1.4 1.8h5.5c.6 0 1 .4 1 1v1.2' },
+      { clip: 'M0-4h16v8.3H0z', g: [
+        { d: 'M8.6 6V1.5h3.9V6', w: 1.3, i: 'o0,y4.6@0 o1@4 y4.6@30 y-.7@70 y0' }] },
+      { at: '2.9 12.5', i: 'k-27,sy.78@42 k-17,sy.93@68 k-21,sy.88', g: [
+        { cut: 0, d: 'M14.1 7.4v4.1c0 .6-.4 1-1 1H2.9' },
+        { d: 'M2.9 12.5V7.4h11.2', i: 'o0@0 o1@26' }] }] },
+  gear: { // it turns tooth by tooth, and each tooth catches
+    of: ['M14.86 6.60L14.86 9.40L12.97 9.37…'], ms: 900, do: [
+      { p: 0, at: '8 8', i: 'r27@14 r22.5@22 r50@38 r45@46 r73@62 r67.5@70 r95@88 r90' }] },
+  palette: { // the brush goes round, and one colour after another is dabbed on
+    of: ['M8 1.33C4.33 1.33 1.33 4.33 1.33 8s2.99 6.67…'], ms: 820, do: [
+      { d: 'M4.3 8.1h.01', c: '#d9480f', w: 3.7, at: '4.3 8.1', i: 'o0,s.2@0 o0@6 o1,s1.45@20 s1@32' },
+      { d: 'M6.2 5.2h.01', c: '#eba417', w: 3.7, at: '6.2 5.2', i: 'o0,s.2@0 o0@24 o1,s1.45@38 s1@50' },
+      { d: 'M9.6 4.9h.01', c: '#7f9132', w: 3.7, at: '9.6 4.9', i: 'o0,s.2@0 o0@42 o1,s1.45@56 s1@68' },
+      { d: 'M11.8 7.3h.01', c: '#b23a48', w: 3.7, at: '11.8 7.3', i: 'o0,s.2@0 o0@60 o1,s1.45@74 s1@86' }] },
+  remote: { // the word goes round the cable, and the far screen wakes
+    of: ['rect 1.7 2.2 8.5 6.8|M4.4 12.1h3.1M5.95 9v3.1M10.8 5.2h1.4a2.1 2.1 0 0 1 2.1 2.1v1.1a2.1 2.1 0 0 1-2.1 2.1h-1.1M11.2 8.4l-1.7 2 1.7 2'],
+    ms: 820, do: [
+      { p: 3, i: 'd0@8 d1@50' },
+      { p: 4, i: 'o0@8 x3@36 o1,x-.7@58 x0@66' },
+      { d: 'M4.3 5.6h.8', w: 1.3, e: 'j', i: 'o0@0 o0@62 o1@72 o0@82 o1@90' }] },
+  minimise: { // a window is pressed down into the line it leaves behind
+    of: ['M3.5 8h9'], ms: 460, do: [
+      { p: 0, i: 'y4.6@30 y5.6@66 y4.6' },
+      { d: 'M3.5 12.6V3.4h9v9.2', at: '8 12.6', i: 'o0@0 o.9@22 sy1@30 sy.04@66 o0@70' }] },
+  fullscreen: { // the corners gather and spring apart, or draw in when the screen is full
+    of: ['M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3|M6 3v3H3M13 6h-3V3M10 13v-3h3M3 10h3v3'], ms: 480, do: [
+      { p: 0, i: 'x2.2,y2.2@36 x-1.1,y-1.1@72 x-.6,y-.6' }, { p: 1, i: 'x-2.2,y2.2@36 x1.1,y-1.1@72 x.6,y-.6' },
+      { p: 2, i: 'x-2.2,y-2.2@36 x1.1,y1.1@72 x.6,y.6' }, { p: 3, i: 'x2.2,y-2.2@36 x-1.1,y1.1@72 x-.6,y.6' },
+      { p: 4, i: 'x-1.4,y-1.4@36 x1.1,y1.1@72 x.6,y.6' }, { p: 5, i: 'x1.4,y-1.4@36 x-1.1,y1.1@72 x-.6,y.6' },
+      { p: 6, i: 'x1.4,y1.4@36 x-1.1,y-1.1@72 x-.6,y-.6' }, { p: 7, i: 'x-1.4,y1.4@36 x1.1,y-1.1@72 x.6,y-.6' }] },
+  widen: { // the two corners pull a line tight between them
+    of: ['M9.5 3.5h3v3M6.5 12.5h-3v-3'], ms: 520, do: [
+      { p: 0, i: 'x-3,y3@30 x1.1,y-1.1@72 x.5,y-.5' }, { p: 1, i: 'x3,y-3@30 x-1.1,y1.1@72 x-.5,y.5' },
+      { d: 'M8 8l4.6-4.6', w: 1.3, i: 'o0,d0@0 o0@30 o1@31 d1@74' },
+      { d: 'M8 8l-4.6 4.6', w: 1.3, i: 'o0,d0@0 o0@30 o1@31 d1@74' }] },
+  cross: { // a pair of scissors: two snips
+    of: ['M4 4l8 8M12 4l-8 8', 'M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2'], ms: 480, do: [
+      { p: 0, at: 'c', i: 'r24@20 r-6@42 r24@64 r0', o: 'r14@45' },
+      { p: 1, at: 'c', i: 'r-24@20 r6@42 r-24@64 r0', o: 'r-14@45' }] },
+  plus: { // one bar folds down on the other and springs up again
+    of: ['M12 5v14M5 12h14', 'M8 3.4v9.2M3.4 8h9.2', 'M8 3.6v8.8M3.6 8h8.8', 'M8 3v10M3 8h10'], ms: 560, do: [
+      { p: 0, at: 'c', i: 'r90@36 r90@46 r194@78 r180' }] },
+
+  // ---- the message line and its badges
+  send: { // a rocket: it leaves at the top and comes back from below on its flame. The square of
+    // the stop is gripped by two brakes
+    of: ['M8 12.4V3.6M4.4 7.2 8 3.6l3.6 3.6|rect 4 4 8 8'], ms: 760, do: [
+      { clip: 'M-1-1h18v18H-1z', g: [
+        { p: [0, 1], i: 'y1.5@16 y-14@40 y14@40 y-1@76 y0' }] },
+      { d: 'M5.4 11.6v2.2M10.6 11.6v2.2', w: 1.4, as: 'mark-send', at: '8 11', i: 'o0,sy.2@0 o0@60 o.9,sy1.5@74 sy.8@88 sy1.1', o: 'o0@40' },
+      { p: 2, at: '8 8', i: 's.8@34 s1.05@58 s1' },
+      { d: 'M1.6 5.4v5.2', w: 1.6, c: 'currentColor', as: 'mark-stop', i: 'o0,x-2@0 o1,x1.4@34 x0@60' },
+      { d: 'M14.4 5.4v5.2', w: 1.6, c: 'currentColor', as: 'mark-stop', i: 'o0,x2@0 o1,x-1.4@34 x0@60' }] },
+  wrench: { // it tightens a nut, a grip at a time
+    of: ['M9.8 4.2a0.67 0.67 0 0 0 0 0.94l1.07 1.07…'], ms: 900, do: [
+      { p: 0, at: '12.5 3.5', i: 'r20@14 r-18@34 r20@48 r-18@68 r12@82 r0' },
+      { d: 'M12.5 2.3l1.05.6v1.2l-1.05.6-1.05-.6V2.9z', w: 1, at: '12.5 3.5', i: 'o0@0 o1@12 r0@14 r-38@34 r-38@48 r-76@68 r-60' }] },
+  tray: { // it catches what falls into it, and gives under the weight
+    of: ['M8 2.4v6.6M5.1 5.9 8 8.8l2.9-2.9M2.7 11.3v1.3c0 0.4 0.3 0.7 0.7 0.7h9.2c0.4 0 0.7-0.3 0.7-0.7v-1.3'], ms: 620, do: [
+      { p: [0, 1], i: 'y-2.4@22 y2.9@48 y.7@66 y2@82 y1.5' }, { p: 2, at: '8 13.3', i: '_@44 y1.3,sx1.07@54 y-.4,sx.98@70 y0,sx1@82', o: 'y-.7@45' }] },
+  sources: { // the glass reads down the sheet, and what it finds stays on it
+    of: ['M3.6 2.9h4.9l2.2 2.2v2.3M3.6 13.1h5.2M3.6 2.9v10.2|circle 10.5 10.4 2.5|M12.4 12.3 14.1 14'], ms: 860, do: [
+      { d: 'M5.6 5.9h2.8', w: 1.2, i: 'o0,d0@0 o0@24 o1@25 d1@44' },
+      { d: 'M5.6 8.3h1.6', w: 1.2, i: 'o0,d0@0 o0@50 o1@51 d1@64' },
+      { p: [3, 4], i: 'x-4.4,y-4.6@22 x-1,y-4.4@44 x-4,y-1.8@64 x.4,y.3@88 x0,y0' }] },
+  shield: { // two halves close, and it is good
+    of: ['M8 1.9 13.3 4v4.3c0 3.1-2 5-5.3 5.9-3.3-.9-5.3-2.8-5.3-5.9V4z'], ms: 660, do: [
+      { cut: 0, d: 'M8 1.9 13.3 4v4.3c0 3.1-2 5-5.3 5.9', i: 'x2.4@28 x2.2@38 x-.4@56 x0@66' },
+      { cut: 0, d: 'M8 14.2c-3.3-.9-5.3-2.8-5.3-5.9V4L8 1.9', i: 'x-2.4@28 x-2.2@38 x.4@56 x0@66' },
+      { d: 'M5.8 8.1l1.6 1.6 2.9-3.2', w: 1.5, i: 'o0,d0@0 o0@58 o1@59 d1@92' }] },
+  lamp: { // it flickers, lights, and its rays go out
+    of: ['M8 2.2a4 4 0 0 1 2.4 7.2v1.3H5.6V9.4A4 4 0 0 1 8 2.2zM6.3 13.3h3.4'], ms: 700, do: [
+      { under: 1, d: 'M8 2.2a4 4 0 0 1 2.4 7.2v1.3H5.6V9.4A4 4 0 0 1 8 2.2z', fill: '#f5b335', e: 'l', i: 'o0@0 o.75@10 o.1@18 o.8@28 o.25@38 o.85@56' },
+      { d: 'M2.4 6.2H.9', w: 1.4, i: 'o0,x2.2@0 o0@34 o1,x-.4@66 x0' },
+      { d: 'M13.6 6.2h1.5', w: 1.4, i: 'o0,x-2.2@0 o0@34 o1,x.4@66 x0' },
+      { d: 'M4 2.2 2.9 1.1', w: 1.4, i: 'o0,x1.6,y1.6@0 o0@38 o1,x-.3,y-.3@70 x0,y0' },
+      { d: 'M12 2.2l1.1-1.1', w: 1.4, i: 'o0,x-1.6,y1.6@0 o0@38 o1,x.3,y-.3@70 x0,y0' },
+      { d: 'M3.8 10.1l-1 1', w: 1.4, i: 'o0,x1.4,y-1.4@0 o0@42 o1,x0,y0@74' },
+      { d: 'M12.2 10.1l1 1', w: 1.4, i: 'o0,x-1.4,y-1.4@0 o0@42 o1,x0,y0@74' }] },
+  target: { // the ring turns to take aim, and locks on
+    of: ['circle 8 8 5.7|circle 8 8 2.2|M8 1v2M8 13v2M1 8h2M13 8h2'], ms: 660, do: [
+      { p: [2, 3, 4, 5], at: '8 8', i: 'r-14@14 r98@62 r90@76' },
+      { p: 1, thin: 1, at: '8 8', i: 's1.4@30 s.6@66 s1@80' },
+      { d: 'M8 8h.01', w: 1.8, at: '8 8', i: 'o0,s.2@0 o0@62 o1,s1.7@76 s1' }] },
+  goal: { // an arrow flies in and stays in the middle
+    of: ['M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4'], ms: 620, do: [
+      { p: 0, at: '8 8', i: 's1@38 s1.1@52 s.97@68 s1' },
+      { p: 1, at: '8 8', i: 's1@34 s.6@44 s1.15@62 s1' },
+      { d: 'M14.6 1.4 8.2 7.8', w: 1.3, i: 'o0,x5,y-5@0 o1,x-.4,y.4@38 x0,y0@50' },
+      { d: 'M12.5 1.3v2.2h2.2', w: 1.1, i: 'o0,x5,y-5@0 o1,x-.4,y.4@38 x0,y0@50' }] },
+  program: { // the hand ticks on, and at the hour the bells ring
+    of: ['M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4'], ms: 900, do: [
+      { p: '1.1' }, { p: '1.0', at: '8 8', i: 'r32@10 r30@18 r62@28 r60@36 r92@46 r90@54' },
+      { d: 'M2 4.8A7 7 0 0 1 4.8 2', w: 1.4, at: '3 3', i: 'o0@0 o0@54 o1,r-14@62 r14@70 r-12@78 r10@86 r0' },
+      { d: 'M14 4.8A7 7 0 0 0 11.2 2', w: 1.4, at: '13 3', i: 'o0@0 o0@54 o1,r14@62 r-14@70 r12@78 r-10@86 r0' }] },
+  plan: { // the lines step aside, and each is ticked off with a point
+    of: ['M4 2.8h8v10.4H4zM6.2 6h3.6M6.2 8.6h3.6M6.2 11h2'], ms: 720, do: [
+      { p: 1, at: '9.8 6', i: 'sx.5@22' }, { d: 'M6.2 6h.01', at: '6.2 6', i: 'o0,s2.2@0 o0@14 o1,s1@30' },
+      { p: 2, at: '9.8 8.6', i: '_@24 sx.5@48' }, { d: 'M6.2 8.6h.01', at: '6.2 8.6', i: 'o0,s2.2@0 o0@40 o1,s1@56' },
+      { p: 3, i: '_@50 x1.9@74' }, { d: 'M6.2 11h.01', at: '6.2 11', i: 'o0,s2.2@0 o0@66 o1,s1@82' }] },
+  compare: { // the two change places
+    of: ['M2.8 6h9.6l-2.2-2.2M13.2 10H3.6l2.2 2.2'], ms: 600, do: [
+      { p: 0, thin: 1, at: '8 6', i: 'x2.6,y1.6,sy.4@32 x1.6,y4,sy-1@66 x0,y4' },
+      { p: 1, thin: 1, at: '8 10', i: 'x-2.6,y-1.6,sy.4@32 x-1.6,y-4,sy-1@66 x0,y-4' }] },
+  funnel: { // the lines run down, each into the shorter one under it
+    of: ['M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4'], ms: 760, e: 'l', t: 'ease-in-out', do: [
+      { p: 0, at: '8 3.5', i: 'y3.5,sx.64@50 y0,sx1@50 y3.5,sx.64@99 y0,sx1@99' },
+      { p: 1, at: '8 7', i: 'y3.5,sx.57@50 y0,sx1@50 y3.5,sx.57@99 y0,sx1@99' },
+      { p: 2, at: '8 10.5', i: 'y3,sx.35@50 y0,sx1@50 y3,sx.35@99 y0,sx1@99' },
+      { p: 3, at: '8 13.5', i: 'y2.4,sx.2,o0@50 y0,sx1,o1@50 y2.4,sx.2,o0@99 y0,sx1,o1@99' },
+      { twin: 0, at: '8 3.5', i: 'y-3.4,o0@0 y0,o1@50 y-3.4,o0@50 y0,o1@99 o0' }] },
+  slash: { // the key is struck, and the line waits for its word
+    of: ['M10.4 3 5.6 13'], ms: 760, do: [
+      { p: 0, i: 'd0@8 d1@34 x-1.6@50' },
+      { d: 'M9.6 13h3', w: 1.5, e: 'j', i: 'o0@0 o0@38 o1@50 o0@64 o1@78 o0@90 o1' }] },
+  question: { // it puts its head on one side
+    of: ['M6.1 5.5a1.95 1.95 0 1 1 2.7 1.8c-.7.3-1 .7-1 1.4M8 11.4v.5'], ms: 620, do: [
+      { p: 0, at: '7.8 8.7', i: 'r-24@26 r20@58 r12' },
+      { p: 1, i: 'y0@30 y-1.4@44 y.3@60 y0@72' }] },
+  wonder: { // it waits: the point becomes three, one after another
+    of: ['M8 13.2v.2M5.8 5.8a2.2 2.2 0 1 1 3.8 1.5c-.9.9-1.6 1.2-1.6 2.5'], ms: 880, do: [
+      { p: 1, i: 'y-.9@30 y-.5' },
+      { d: 'M4.8 13.2v.2', i: 'o0@0 o0@12 o1,y-1.6@24 y0@38' },
+      { p: 0, i: '_@32 y-1.6@46 y0@60' },
+      { d: 'M11.2 13.2v.2', i: 'o0@0 o0@52 o1,y-1.6@66 y0@80' }] },
+  askSend: { // the answer grows from the ground up
+    of: ['M8 12.6V3.4M4.2 7.2 8 3.4l3.8 3.8'], ms: 480, do: [
+      { p: 0, i: 'd0@14 d1@62' }, { p: 1, at: '8 3.4', i: 'y8.4,s.4@14 y0,s1@62 y-1.3@78 y-.6' }] },
+  attachment: { // a paper clip is pushed on, and the corner flicks
+    of: ['M9.3 2.2H4.6a1.4 1.4 0 0 0-1.4 1.4v8.8a1.4 1.4 0 0 0 1.4 1.4h6.8a1.4 1.4 0 0 0 1.4-1.4V5.6z|M9.2 2.2v3.4h3.6'], ms: 600, do: [
+      { p: 1, at: '11 3.9', i: 's1@34 s.35@50 s1.3@72 s1' },
+      { d: 'M5.6 5.2V1.9a.95.95 0 0 1 1.9 0v4.9a1.6 1.6 0 0 1-3.2 0', w: 1, i: 'o0,y-2.8@0 o1@16 y-2.4@20 y.9@48 y0@62' }] },
+  eyeBlink: { // it blinks twice
+    of: ['M1.9 8c1.6-2.9 3.6-4.3 6.1-4.3s4.5 1.4 6.1 4.3c-1.6 2.9-3.6 4.3-6.1 4.3S3.5 10.9 1.9 8zM8 9.8a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6z'], ms: 640, do: [
+      { p: 0, at: '8 8', i: 'sy.08@16 sy1@34 sy1@42 sy.08@56 sy1.08@80 sy1', o: 'sy.1@45' },
+      { p: 1, at: '8 8', i: 'sy.05,o0@16 sy1,o1@34 sy1@42 sy.05,o0@56 sy1.2,sx1.2,o1@80 s1.15', o: 'sy.05,o0@45' }] },
+  eyeLook: { // it looks one way, then the other
+    of: ['M1.7 8S3.9 3.9 8 3.9 14.3 8 14.3 8 12.1 12.1 8 12.1 1.7 8 1.7 8zM8 6.3a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4'], ms: 860, do: [
+      { p: 0, at: '8 8', i: 'sy1.14@14 sy1.14@74 sy1' },
+      { p: 1, i: 'x-2.8@18 x-2.8@34 x2.8@56 x2.8@72 x.5', o: 'x-1@55' }] },
+  grip: { // the two ridges rub against each other
+    of: ['M4 5.5h8M4 10.5h8'], ms: 520, do: [
+      { p: 0, i: 'x-2.2@24 x2@54 x-1' }, { p: 1, i: 'x2.2@24 x-2@54 x1' }] },
+  penClick: { // a ball pen: the end is pressed, and the point comes out
+    of: ['M3 12.6h2.2l6-6-2.2-2.2-6 6v2.2zM10 3.6l2.2 2.2'], ms: 560, do: [
+      { p: 1, i: 'x1,y-1@16 x-1.1,y1.1@34 x.5,y-.5@50 x-1.1,y1.1@66 x0,y0@82', o: 'x-1.1,y1.1@45' },
+      { d: 'M3.2 12.4l-1.9 1.9', w: 1.6, i: 'o0,x1.4,y-1.4@0 o0@26 o1,x0,y0@36 x.8,y-.8@50 x0,y0@66' }] },
+  penLine: { // it draws a line under what is meant
+    of: ['m10.9 2.6 2.5 2.5M3 13l2.7-.6 7.4-7.4a1.8 1.8 0 0 0-2.5-2.5l-7.4 7.4L3 13z'], ms: 720, do: [
+      { p: [0, 1], at: '3 13', i: 'x-1.6,y1,r-4@18 x4.4,y1,r4@72 x3.4,y-.4,r0' },
+      { d: 'M1.4 14.4h6.2', w: 1.2, i: 'o0,d0@0 o0@17 o1@18 d1@72' }] },
+  bars: { // the two bars rise and fall, and come to a stand
+    of: ['M5.2 3.2v9.6M10.8 3.2v9.6'], ms: 760, do: [
+      { p: 0, at: '5.2 12.8', i: 'sy.4@16 sy1.08@36 sy.55@54 sy1@80', o: 'sy.6@45' },
+      { p: 1, at: '10.8 12.8', i: 'sy1.08@12 sy.45@30 sy1.08@50 sy.7@66 sy1@84', o: 'sy.75@55' }] },
+  resume: { // it fills from the left as it starts to run
+    of: ['m5 3.1 7.3 4.9L5 12.9z'], ms: 480, do: [
+      { p: 0, i: 'x-.8@24 x1.2@64 x.5' },
+      { d: 'M6.9 6.4v3.2L9.3 8z', w: 2, at: '5.4 8', i: 'o0,sx.05@0 o0@20 o.85@30 sx1.1,x1@74 sx1,x.5' }] },
+  tick: { // it is written with one stroke of the pen
+    of: ['m3 8.2 3.1 3.1L13 4.4'], ms: 440, e: 'o', do: [{ p: 0, i: 'd0@12 d1@72', o: 'y-1.2@45' }] },
+  tickFold: { // its two arms close and open like a pair of tongs
+    of: ['M3.4 8.4 6.4 11.4 12.6 4.8'], ms: 460, do: [
+      { p: '0.0', at: 'tip', i: 'r44@34 r-9@68 r0', o: 'r16@45' }, { p: '0.1', at: 'tip', i: 'r-40@34 r8@68 r0', o: 'r-14@45' }] },
+
+  // ---- the side bar and the search
+  archive: { // the lid swings up, and a sheet goes in from the side
+    of: ['M3 6h18v4H3zM5 10v9h14v-9M10 14h4'], ms: 760, do: [
+      { p: 0, at: '3 10', i: 'r-36@26 r-36@62 r-15@80 r-18' },
+      { clip: 'M0-4h30v14H0z', g: [
+        { d: 'M11.6 2.6h5v6h-5z', w: 1.6, i: 'o0,x7,y-1@0 o0,x7@14 x5,o1@28 x1.4,y0@46 x0,y9@68 o0@69' }] }] },
+  bringBack: { // the door opens, and it walks out
+    of: ['M4 12h12M12 6l6 6-6 6M20 4v16'], ms: 620, do: [
+      { cut: 2, d: 'M20 4v8', i: 'y-4@34 y-3' }, { cut: 2, d: 'M20 12v8', i: 'y4@34 y3' },
+      { p: [0, 1], i: 'x-3@28 x5@70 x3.4' }] },
+  folderShut: { // the front falls wide open
+    of: ['M3 6h6l2 2h10v11H3V6z'], ms: 520, do: [
+      { cut: 0, d: 'M3 19V6h6l2 2h10v3' },
+      { at: '3 19', i: 'k-46,sy.5@48 k-34,sy.72@74 k-38,sy.66', g: [
+        { cut: 0, d: 'M21 11v8H3' }, { d: 'M3 19v-8h18', i: 'o0@0 o1@24' }] }] },
+  folderOpen: { // a sheet is dropped in, and the edge gives a little
+    of: ['M3 7v12h18V9H11L9 7H3z'], ms: 660, do: [
+      { cut: 0, d: 'M3 7v12h18V9' },
+      { cut: 0, d: 'M21 9H11L9 7H3', i: '_@52 y1.6@64 y-.5@80 y0', o: 'y1.2@45' },
+      { clip: 'M0-3.4h24V8H0z', g: [{ d: 'M12.6-1h5.6v7h-5.6z', i: 'o0,y-4@0 o1@18 y.6@34 y10@62 o0@63' }] }] },
+  dots: { // three beads on a string, plucked
+    of: ['M12 6.5a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2zm0 5.1a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2zm0 5.1a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2z'], ms: 640, do: [
+      { cut: 0, d: 'M12 6.5a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2z', i: 'x4@20 x-2.4@42 x1@62 x0,y-1.2' },
+      { cut: 0, d: 'M12 11.6a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2z', i: '_@8 x4.6@30 x-3@52 x1.2@72 x0' },
+      { cut: 0, d: 'M12 16.7a1.6 1.6 0 1 1 0-3.2 1.6 1.6 0 0 1 0 3.2z', i: '_@18 x4@40 x-2.4@62 x1@82 x0,y1.2' }] },
+  magnifier: { // it sweeps over the page, and its glass glints
+    of: ['M6.7 1.7a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM10.3 10.3l3.3 3.3'], ms: 800, do: [
+      { i: 'x1.8,y.6@22 x1.2,y1.9@44 x-.7,y1.1@66 x0,y0@86', g: [{ p: 0 }, { p: 1 },
+        { d: 'M4 6.6A2.7 2.7 0 0 1 6.6 4', w: 1.2, at: '6.7 6.7', i: 'o0,r-40@0 o0@24 o1,r0@44 r205@78 r180' }] }] },
+  filter: { // words run by under the glass
+    of: ['M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4zM10.1 10.1l3.1 3.1'], ms: 760, do: [
+      { p: 0, at: '10.1 10.1', i: 's1.1@24 s1.1@76 s1' },
+      { clip: 'M7 3.7a3.3 3.3 0 1 0 0 6.6 3.3 3.3 0 0 0 0-6.6z', g: [
+        { d: 'M4 7h2.4M9 7h4.4M16 7h1M19.6 7h2', w: 1.3, e: 'l', i: 'o0,x6@0 o1@8 x-13@92 x-12.6' }] }] },
+  up: { // a bird: the wings beat, and it climbs
+    of: ['M4.2 9.8 8 6l3.8 3.8', 'M4 10 8 6 12 10'], ms: 640, do: [
+      { p: '0.0', at: 'tip', i: 'r52,y.4@16 r-12,y-.8@34 r48,y-.8@52 r-10,y-2.4@72 r0,y-1.4' },
+      { p: '0.1', at: 'tip', i: 'r-52,y.4@16 r12,y-.8@34 r-48,y-.8@52 r10,y-2.4@72 r0,y-1.4' }] },
+  down: { // it drops, and spreads as it lands
+    of: ['M4.2 6.2 8 10l3.8-3.8', 'M4 6 8 10 12 6'], ms: 540, do: [
+      { p: '0.0', at: 'tip', i: 'y-2.6,r14@28 y2.4,r6@52 y2.4,r-34@62 y.6,r8@80 y1.3,r0' },
+      { p: '0.1', at: 'tip', i: 'y-2.6,r-14@28 y2.4,r-6@52 y2.4,r34@62 y.6,r-8@80 y1.3,r0' }] },
+  toEnd: { // it dives, and there is the ground
+    of: ['M8 3v10M3.8 8.8 8 13l4.2-4.2'], ms: 560, do: [
+      { p: 0, at: '8 13', i: 'y-5,sy.4@24 y.6,sy1.06@56 y-.9,sy1@74 y-.4' },
+      { p: 1, i: 'y-5@24 y.6@56 y-.9@74 y-.4' },
+      { d: 'M4 15.2h8', w: 1.5, at: '8 15.2', i: 'o0,sx.1@0 o0@36 o1,sx1.2@60 sx1' }] },
+  left: { // it bends back, and a second one follows
+    of: ['M10 3.6 5.6 8l4.4 4.4', 'M9.8 3.6 5.4 8l4.4 4.4'], ms: 500, do: [
+      { p: '0.0', at: 'tip', i: 'x1.6,r16@30 x-2,r-10@62 x-1.4,r0' }, { p: '0.1', at: 'tip', i: 'x1.6,r-16@30 x-2,r10@62 x-1.4,r0' },
+      { twin: 0, i: 'o0,x5@0 o0@36 o.55,x1.8@80' }] },
+  right: { // the same, the other way
+    of: ['M6 3.6 10.4 8 6 12.4', 'M6.2 3.6 10.6 8l-4.4 4.4'], ms: 500, do: [
+      { p: '0.0', at: 'tip', i: 'x-1.6,r-16@30 x2,r10@62 x1.4,r0' }, { p: '0.1', at: 'tip', i: 'x-1.6,r16@30 x2,r-10@62 x1.4,r0' },
+      { twin: 0, i: 'o0,x-5@0 o0@36 o.55,x-1.8@80' }] },
+
+  // ---- the tools of a chat
+  terminal: { // a word is typed, and the cursor blinks after it
+    of: ['M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2'], ms: 1000, do: [
+      { p: 1, i: 'x.9@8 x0@16' },
+      { p: 2, e: 'j', i: 'd0@8 d.34@18 d.67@28 d1@38 o0@52 o1@64 o0@76 o1@88', o: 'o0@50' }] },
+  penScribble: { // it scribbles from side to side
+    of: ['M10.9 2.7 13.3 5.1 6.1 12.3l-3.7 1 1-3.7zM9.3 4.3l2.2 2.2'], ms: 800, do: [
+      { p: [0, 1], i: 'x-1,y1.1@12 x.1,y-.5@24 x1,y1.1@36 x2.1,y-.5@48 x3,y1.1@60 x4.1,y-.5@72 x3.4,y-1@86' },
+      { d: 'M1.4 14.4l1.1-1.6 .9 1.6 1.1-1.6.9 1.6 1.1-1.6', w: 1.1, i: 'o0,d0@0 o0@11 o1@12 d1@72' }] },
+  penSign: { // it signs with a flourish
+    of: ['M11.5 2.4l2.1 2.1-8.2 8.2-2.9.8.8-2.9zM9.7 4.2l2.1 2.1'], ms: 780, do: [
+      { p: [0, 1], at: '2.5 13.5', i: 'x-1,y.6,r0@12 x.8,y-.9,r9@30 x1.8,y.9,r-7@46 x3.4,y-.6,r9@62 x4.6,y.6,r0@76 x3.4,y-1.4' },
+      { d: 'M1.5 14.2c.6-1.8 2-2 2.1-.9.1 1.3-1 1.3-.6.5.5-1 1.9-1.4 2.5-.4.4.7 1 .8 1.8.6', w: 1.1, i: 'o0,d0@0 o0@11 o1@12 d1@76' }] },
+  sheetWrite: { // its lines are written, one after another
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.5 7.1h4.2M6.5 9.1h4.2M6.5 11.1h2.4'], ms: 760, do: [
+      { p: 1, i: 'd0@8 d1@34' }, { p: 2, i: 'd0@8 d0@36 d1@62' }, { p: 3, i: 'd0@8 d0@64 d1@84' }] },
+  sheetNew: { // a sheet is drawn in the air, and the plus lands on it
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.7 8.4h3.6M8.5 6.6v3.6'], ms: 720, do: [
+      { p: 0, i: 'd0@8 d1@60' }, { p: [1, 2], at: '8.5 8.4', i: 's0,r-90,o0@8 s0,r-90@50 o1@51 s1.35,r8@78 s1,r0', o: 's1.3@40' }] },
+  notice: { // it knocks, and the ring sounds
+    of: ['M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM8 5.4v3.4M8 10.6v.8'], ms: 760, do: [
+      { p: 1, i: 'y-1.6@14 y.9@26 y-1@42 y.9@54 y0@68' }, { p: 2, i: '_@18 y.5@26 y0@36 y.5@54 y0@68' },
+      { twin: 0, at: '8 8', w: 1, i: 'o0,s1@0 o0@26 o.8@27 s1.28,o0@54 s1@54 o.8@55 s1.28,o0@92' }] },
+  settled: { // the ring closes, and the tick is set in it
+    of: ['M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM5.4 8.1 7.3 10l3.4-3.8'], ms: 660, do: [
+      { p: 0, i: 'd0@8 d1@58' }, { p: 1, at: '7.8 8.4', i: 's0,o0@8 s0@52 o1@53 s1.5@76 s1', o: 's.7@45' }] },
+  globe: { // it turns
+    of: ['M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6',
+      'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.4 3.2 2.4 8.4 0 11.6M8 2.2c-2.4 3.2-2.4 8.4 0 11.6'], ms: 1100, e: 'l', t: 'ease-in-out', do: [
+      { p: 2, thin: 1, at: '8 8', i: 'sx1.97@11 sx2.66@21 sx2.97@29 sx3.07@36 sx-3.07@36 sx-2.97@44 sx-2.66@52 sx-1.97@62 sx-1@73 sx-0@82 sx1@92' },
+      { p: 3, thin: 1, at: '8 8', i: 'sx-0@10 sx-1@19 sx-1.97@30 sx-2.66@40 sx-2.97@48 sx-3.07@56 sx3.07@56 sx2.97@63 sx2.66@71 sx1.97@81 sx1@92' },
+      { twin: 2, thin: 1, at: '8 8', i: 'o0,sx-3.05@0 o0,sx-3@4 o1,sx-2.94@8 sx-2.37@20 sx-1.49@31 sx-.52@41 sx0@46 sx.52@51 sx1.49@61 sx2.37@72 o1,sx2.94@84 o0,sx3.05@92' }] },
+  browser: { // the lamps of the window blink, and the page loads
+    of: ['M2 3.4h12v9.2H2zM2 6h12M4.2 4.7h.1M6.2 4.7h.1M5 8l2 1.5L5 11M8.5 11h2.2'], ms: 820, do: [
+      { p: 2, i: 'o.1@10 o1@22' }, { p: 3, i: '_@12 o.1@22 o1@34' },
+      { p: 1, i: 'd0@14 d.45@44 d.55@56 d1@76' },
+      { p: 4, i: 'o0,x-2@14 o0@66 o1,x0@86' }, { p: 5, i: 'd0@14 d0@78 d1' }] },
+  computer: { // the pointer wanders, comes to its place and clicks
+    of: ['M8 2a6 6 0 1 0 0 12 6 6 0 1 0 0-12zM5.5 8h5M8 5.5v5M2 4l2 1M14 4l-2 1M2 12l2-1M14 12l-2-1'], ms: 860, do: [
+      { p: [1, 2], at: '8 8', i: 'x-1.7,y-1.4@20 x1.8,y.5@44 x0,y0@60 s.55@70 s1@84' },
+      { twin: 0, at: '8 8', w: 1.2, i: 'o0,s.2@0 o0@68 o.8@69 s.92,o0@98' }] },
+  agents: { // a beetle: its legs run
+    of: ['M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1'], ms: 720, do: [
+      { p: [3, 6], at: '8 8', i: 'r15@14 r-11@30 r15@46 r-11@62 r8@78 r0' }, { p: [4, 5], at: '8 8', i: 'r-15@14 r11@30 r-15@46 r11@62 r-8@78 r0' },
+      { p: [1, 2], at: '8 8', i: 's.7@30 s1.25@62 s1', o: 's.7@45' }] },
+  studyGrid: { // the rulers are laid, and one square after another is studied
+    of: ['M2.6 2.6h10.8v10.8H2.6zM6.2 2.6v10.8M9.8 2.6v10.8M2.6 6.2h10.8M2.6 9.8h10.8'], ms: 900, do: [
+      { p: 1, i: 'd0@6 d1@24' }, { p: 2, i: 'd0@6 d0@12 d1@32' }, { p: 3, i: 'd0@6 d0@20 d1@40' }, { p: 4, i: 'd0@6 d0@28 d1@46' },
+      { d: 'M4.4 4.4h.01', w: 2, i: 'o0@0 o0@46 o1@52 x3.6@62 y3.6@72 x7.2@82 y7.2@92 y7.2' }] },
+  picture: { // the sun comes up behind the hills
+    of: ['M2.2 3h11.6v10H2.2zM4.4 10.6l2.2-2.8 1.8 2.2 1.6-2 1.6 2.6M11.2 5.2a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8'], ms: 760, do: [
+      { p: 2, i: 'x-6.4,y3.6,o0@6 x-6.2,y2.4,o1@20 x-3.8,y-.1@48 x-1,y-.6@76 x0,y0', o: 'y2.8,o0@50 y2.8@51' }] },
+  pageCode: { // the brackets part, and the stroke between them is drawn
+    of: ['M2.2 3h11.6v10H2.2zM2.2 5.8h11.6M6.6 7.6L5 9.3l1.6 1.7M9.4 7.6L11 9.3l-1.6 1.7'], ms: 520, do: [
+      { p: 2, i: 'x1.4@26 x-1.3@64 x-.7' }, { p: 3, i: 'x-1.4@26 x1.3@64 x.7' },
+      { d: 'M8.6 7.6 7.4 11', w: 1.2, i: 'o0,d0@0 o0@38 o1@39 d1@80' }] },
+  crop: { // the frame is drawn in round what matters
+    of: ['M4.5 1.8v9.7a1 1 0 0 0 1 1h8.7M1.8 4.5h9.7a1 1 0 0 1 1 1v8.7'], ms: 540, do: [
+      { p: 0, i: 'x-.9,y.9@24 x1.9,y-1.9@66 x1.3,y-1.3' }, { p: 1, i: 'x.9,y-.9@24 x-1.9,y1.9@66 x-1.3,y1.3' }] },
+  download: { // it goes in at the bottom, and the next one is already coming
+    of: ['M8 2.4v6.4M5.4 6.4 8 9l2.6-2.6M3.2 12.6h9.6'], ms: 640, do: [
+      { clip: 'M0-2h16v13.7H0z', g: [{ p: [0, 1], i: 'y-.8@12 y10@44 y-10@44 y1.1@80 y.4', o: 'y1.4@45' }] },
+      { p: 2, i: '_@34 y1.1@46 y0@64' }] },
+  showWindow: { // the blind goes up, and there is the page
+    of: ['M2.2 3h11.6v10H2.2zM2.2 6.2h11.6M4.8 8.8h6.4'], ms: 620, do: [
+      { p: 1, i: 'y6@16 y6@22 y-.4@62 y0@74' }, { p: 2, i: 'd0@14 d0@46 d1@76' },
+      { d: 'M4.8 10.9h3.6', w: 1.2, i: 'o0,d0@0 o0@66 o1@67 d1@94' }] },
+  signpost: { // the board swings round and points again
+    of: ['M8 2.4v11.2M8 3.6h4.4l1.6 1.6-1.6 1.6H8'], ms: 700, do: [
+      { p: 1, at: '8 5.2', i: 'sx-1@30 sx-.82@44 sx1.14@78 sx1', o: 'sx.4@50' }] },
+  naming: { // the pen goes to the short line and writes it
+    of: ['M3 3.4h10M3 7h6.4M3 10.6h4M10.6 13l.4-2 3.2-3.2 1.6 1.6L12.6 12.6z'], edge: 1, ms: 780, do: [
+      { p: 2, i: 'd0@16 d0@20 d1@62' }, { p: 3, i: 'x-7,y-2.2@18 x-5.8,y-2.8@34 x-4.2,y-2@48 x-3,y-2.4@62 x0,y0@90', o: 'y1.2@45' }] },
+  steps: { // each step moves up in its turn, and the last is ticked
+    of: ['M2.6 3.6h7.4M2.6 8h7.4M2.6 12.4h4.6M11.4 11.5l1.5 1.5 3-3.4'], edge: 1, ms: 760, do: [
+      { p: 0, i: 'x1.8@14 x0@28' }, { p: 1, i: '_@14 x1.8@28 x0@42' }, { p: 2, i: '_@28 x1.8@42 x0@56' },
+      { p: 3, i: 'd0@8 d0@52 d1@84', o: 'y-1.2@45' }] },
+  criterion: { // the middle line is written longer, and the tick is set again
+    of: ['M2.8 4.2h10.4M2.8 8h6.2M2.8 11.8h4M10.8 10.2l2.4 2.4 3-3.6'], edge: 1, ms: 700, do: [
+      { p: 1, at: '2.8 8', i: 'sx.05@24 sx1.75@62 sx1.6', o: 'sx.9@60' },
+      { p: 3, at: '13.2 12.6', i: 'r-70,o0@16 r-70@52 o1@53 r14@80 r0' }] },
+  verified: { // one tick, and then a second one to be sure
+    of: ['M2.8 8.2l3.2 3.2 7.2-7.2'], ms: 620, do: [
+      { p: 0, i: 'x-1.6@34' }, { twin: 0, i: 'o0,x2,d0@0 o0@38 o1@39 d1@86' }] },
+  compose: { // the picture and the line are set the other way round
+    of: ['M2.4 3h11.2v10H2.4zM2.4 6h11.2M5 8.4h2.6v2.6H5zM9.4 8.4h3'], ms: 620, do: [
+      { p: 2, i: 'x2,y-.5@36 x4.6,y0@72 x4.2' }, { p: 3, i: 'x-2.4,y2.2@36 x-5,y1.2@72 x-4.6' }] },
+  probe: { // the glass comes close to a picture
+    of: ['M2.4 3h11.2v10H2.4zM8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2M10 10.4l2.2 2.2'], ms: 720, do: [
+      { p: 1, thin: 1, at: '8 8', i: 'x-1.6,y-.6,s.7@24 s.7@36 x0,y0,s1.5@74 s1.4' }, { p: 2, i: 'x-2.4,y-1.4@24 x-2.4,y-1.4@36 x1.1,y1.1@74 x.9,y.9' },
+      { d: 'M6.2 9l1.2-1.8 1 1.1.5-.6.8 1.2', w: .8, i: 'o0,d0@0 o0@55 o1@56 d1@92' }] },
+  timeline: { // the needle runs over the clips, and they come to their places
+    of: ['M2.4 3.4h11.2v9.2H2.4zM2.4 8h11.2M6 3.4v9.2M10.4 3.4v9.2'], ms: 900, do: [
+      { p: 2, i: 'x1.7@24 x0@44' }, { p: 3, i: 'x-1.5@46 x0@72' },
+      { d: 'M3.2 2v12', w: 1.3, c: 'var(--accent)', e: 'l', i: 'o0@0 o1@8 x9.4@88 x9.4' }] },
+  captions: { // the words come up as they are spoken
+    of: ['M2.4 3.4h11.2v9.2H2.4zM4.6 9h2.6M8.4 9h3M4.6 11h4.2'], ms: 720, do: [
+      { p: 1, i: 'o0,y2@8 o0@12 o1,y-.8@28 y0@38' }, { p: 2, i: 'o0,y2@8 o0@34 o1,y-.8@50 y0@60' }, { p: 3, i: 'o0,y2@8 o0@56 o1,y-.8@72 y0@82' }] },
+  convert: { // each goes out at one side and comes in at the other
+    of: ['M2.6 5.4h8.2M8.6 3.2l2.2 2.2-2.2 2.2M13.4 10.6H5.2M7.4 8.4l-2.2 2.2 2.2 2.2'], ms: 680, do: [
+      { clip: 'M1 0h14v16H1z', g: [
+        { p: [0, 1], i: 'x-.8@8 x13@34 x-12@34 x.9@62 x.5@72' }, { p: [2, 3], i: '_@32 x.8@40 x-13@66 x12@66 x-.9@92 x-.5' }] }] },
+  layers: { // the topmost layer goes to the bottom
+    of: ['M2.4 3.4h11.2v9.2H2.4zM4.6 6h4.4M4.6 8.4h6.8M4.6 10.8h3.2'], ms: 620, do: [
+      { p: 1, i: 'x3.4,y1@30 x3,y4@58 x0,y4.8@82' }, { p: 2, i: '_@20 y-2.4@64' }, { p: 3, i: '_@28 y-2.4@72' }] },
+  cutout: { // the shears go round, and the figure steps out of the picture
+    of: ['M2.4 3h11.2v10H2.4zM8 5.2a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8M5.3 12.1c0-1.9 1.2-3.1 2.7-3.1s2.7 1.2 2.7 3.1'], ms: 860, do: [
+      { p: 0, i: 'o0@24' }, { twin: 0, w: 1.4, dash: '1.1 2.4', e: 'l', i: 'o0,f0@0 o1@20 f-10.5@90 f-10.5' },
+      { p: [1, 2], at: '8 12.4', i: '_@30 s1.3,y-1.6@70 s1.2,y-1' }] },
+  inspect: { // the edge is gone over once, and it passes
+    of: ['M2.4 3h11.2v10H2.4zM5 8.2l1.9 1.9 4-4.2'], ms: 700, do: [
+      { p: 0, i: 'd0@8 d1@64' }, { p: 1, i: 'd0@8 d0@56 d1@86', o: 'y-1@45' }] },
+  render: { // the film runs down at its edge, and the picture fills
+    of: ['M2.4 3.4h11.2v9.2H2.4zM4.8 3.4v9.2M11.2 3.4v9.2M12.4 6h.6M12.4 10h.6'], ms: 880, do: [
+      { clip: 'M11.4 4.2h3v7.6h-3z', g: [{ e: 'l', i: 'y12@86', o: 'y8@100', g: [{ p: 3 }, { p: 4 },
+        { d: 'M12.4 2h.6M12.4-2h.6M12.4-6h.6', o0: 1 }] }] },
+      { d: 'M8 10V6', w: 2.6, i: 'o0,d0@0 o.5@6 d1@84' }] },
+  searchSheet: { // a bar of light goes down the page
+    of: ['M3 2.8h7.2l2.8 2.8v7.6H3zM10.2 2.8v2.8H13M5.4 9h5.2M5.4 11.4h3.4'], ms: 780, do: [
+      { d: 'M2 4.6h12', w: 1.2, c: 'var(--accent)', i: 'o0@0 o1@8 y8@66 o1@70 o0@84' },
+      { p: 2, i: '_@34 x1.2@44 x0@58' }, { p: 3, i: '_@50 x1.2@60 x0@74' },
+      { d: 'M5.4 6.4h2.6', w: 1.3, i: 'o0,d0@0 o0@18 o1@19 d1@38' }] },
+  taskNew: { // the plus pushes room for one more
+    of: ['M2.8 3.2h6.8v9.6H2.8zM8 8h3.6M9.8 6.2v3.6M11.8 3.2h1.4v9.6h-1.4'], ms: 560, do: [
+      { p: 3, i: 'x-.6@20 x2.2@58 x1.4' }, { p: [1, 2], at: '9.8 8', i: 'r0@20 r100,x.9@60 r90,x.7' }, { p: 0, i: 'x0@20 x-1@58 x-.6' }] },
+  taskList: { // the rows come in one behind the other
+    of: ['M2.6 3.6h10.8M2.6 8h10.8M2.6 12.4h6.4'], ms: 620, do: [
+      { p: 0, i: 'x-5,o0@8 x.9,o1@36 x0@50', o: 'x1.2@30' }, { p: 1, i: 'x-5,o0@8 o0@20 x.9,o1@52 x0@66', o: '_@15 x1.2@45' }, { p: 2, i: 'x-5,o0@8 o0@36 x.9,o1@70 x0@84', o: '_@30 x1.2@60' }] },
+  taskEdit: { // the small pen puts a line on the sheet
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.1 10.7l3.7-3.7 1.5 1.5-3.7 3.7H6.1z'], ms: 720, do: [
+      { p: 1, at: '6.1 12.2', i: 'x-.2,y-4.6@22 x1.4,y-5@36 x2.4,y-4.6@52 x.4,y.3@82 x0,y0', o: 'y-1@45' },
+      { d: 'M6.2 6.7h2.6', w: 1.2, i: 'o0,d0@0 o0@21 o1@22 d1@52' }] },
+  taskAppend: { // the plus makes way, and a new line comes in above it
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.4 5.9h4.4M8.6 7.6v3.4M6.9 9.3h3.4'], ms: 620, do: [
+      { p: [2, 3], at: '8.6 9.3', i: 's.75,y1.3@34 s.66,y1.6' }, { d: 'M6.4 8.1h4.4', i: 'o0,d0@0 o0@38 o1@39 d1@80' }] },
+  taskDone: { // the tick is stamped on, and the sheet feels it
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM5.8 8.2 7.4 9.8 10.6 6.4'], ms: 560, do: [
+      { p: 1, at: '8.2 8.2', i: 's1,o0@6 s2.4@14 s2.4,o.7@24 s.85,o1@50 s1@66', o: 's1.3@40' },
+      { p: 0, at: '8.5 13.6', i: '_@46 y.9,sy.94@54 y0,sy1@72' }] },
+  taskCancel: { // it is struck out, one stroke and then the other
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.2 6.2l3.6 3.6M9.8 6.2l-3.6 3.6'], ms: 560, do: [
+      { p: 1, i: 'd0@10 d1@38', o: 'x-.8,y-.8@45' }, { p: 2, i: 'd0@10 d0@44 d1@72', o: 'x.8,y-.8@45' },
+      { p: 0, at: '8.5 13.6', i: '_@34 r4@42 r0@50 _@68 r-4@76 r0@86' }] },
+  taskBin: { // what is on the sheet falls off it
+    of: ['M4.2 2.4h5l3.6 3.6v7.6H4.2zM5.6 6.4h5.2M6.6 8v3.2M9.4 8v3.2'], ms: 640, do: [
+      { p: 1, at: '5.6 6.4', i: 'r-18,y-.6@30 r-12,y-.4' },
+      { clip: 'M4.8 7h7.4v6H4.8z', g: [{ p: 2, i: '_@24 y6@50 y-5@50 y0@84' }, { p: 3, i: '_@34 y6@60 y-5@60 y0@92' }] }] },
+  press: { // two plates press the text flat
+    of: ['M2.6 3.4h10.8M2.6 12.6h10.8M8 5.6v4.8M6.2 8.8 8 10.6l1.8-1.8'], ms: 600, do: [
+      { p: 0, i: 'y-.7@18 y2.6@52 y1.5' }, { p: 1, i: 'y.7@18 y-2.6@52 y-1.5' }, { p: [2, 3], at: '8 8', i: 'sy1.08@18 sy.3@52 sy.6' }] },
+  talk: { // one is speaking, and the other leans in
+    of: ['M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6'], ms: 820, do: [
+      { d: 'M4.5 5.8h.01', w: 1.5, i: 'o0,y1@0 o0@8 o1,y-.7@22 y0@32' }, { d: 'M6.2 5.8h.01', w: 1.5, i: 'o0,y1@0 o0@24 o1,y-.7@38 y0@48' },
+      { d: 'M7.9 5.8h.01', w: 1.5, i: 'o0,y1@0 o0@40 o1,y-.7@54 y0@64' }, { p: 1, at: '11.8 13.3', i: '_@56 r9,y-.8@72 r0,y-.8@86 y0' , o: 'r5@40' }] },
+  players: { // the one that leads gives the sign, and the three take it up
+    of: ['M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3'], ms: 860, do: [
+      { p: 0, at: '8 3.9', i: 's1.35@12 s1@24', o: 's.7@45' }, { p: 1, i: 'd0@10 d0@18 d1@42' },
+      { cut: 2, d: 'M8 8H3.2v2.4', i: 'd0@10 d0@26 d1@50' }, { cut: 2, d: 'M8 8h4.8v2.4', i: 'd0@10 d0@26 d1@50' },
+      { p: 4, at: '8 11.9', i: 's.3@10 s.3@40 s1.4@54 s1@66' }, { p: 3, at: '3.2 11.9', i: 's.3@10 s.3@50 s1.4@66 s1@80' }, { p: 5, at: '12.8 11.9', i: 's.3@10 s.3@58 s1.4@76 s1@92' }] },
+  book: { // a page is turned, and another
+    of: ['M8 4.75C6.45 3.35 4.35 2.95 1.75 3.5V12c2.6-.55 4.7-.15 6.25 1.25 1.55-1.4 3.65-1.8 6.25-1.25V3.5c-2.6-.55-4.7-.15-6.25 1.25zM8 4.75v8.5'], ms: 900, do: [
+      { d: 'M8 4.75c1.55-1.4 3.65-1.8 6.25-1.25V12c-2.6-.55-4.7-.15-6.25 1.25', w: 1.2, at: '8 8', i: 'o0,sx1@0 o1@6 sx-1@52 o0@56' },
+      { d: 'M8 4.75c1.55-1.4 3.65-1.8 6.25-1.25V12c-2.6-.55-4.7-.15-6.25 1.25', w: 1.2, at: '8 8', i: 'o0,sx1@0 o0@36 o1@40 sx.36@74 sx.5' }] },
+
+  // ---- the markers under a message, in its blocks and in the window over the chat
+  copy: { // a second sheet slides off the first
+    of: ['M5.8 5.8h6.6v6.6H5.8zM10.2 3.4H3.4v6.8'], ms: 520, do: [
+      { p: 0, i: 'x-2.4,y-2.4@24 x-2.4,y-2.4@36 x1.1,y1.1@74 x.6,y.6' }] },
+  retry: { // the arrow runs once round and draws its way behind it
+    of: ['M13.2 8a5.2 5.2 0 1 1-1.6-3.8M13.4 2.2v2.9h-2.9'], ms: 760, do: [
+      { p: 0, i: 'd0@8 d1@78' }, { p: 1, at: '8 8', i: 'r47@8 r-313@8 r0@78' }] },
+  bin: { // the lid goes up, a ball of paper goes in
+    of: ['M3.2 4.7h9.6M6.4 4.7V3.3h3.2v1.4M4.7 4.7l.7 8.1h5.2l.7-8.1'], ms: 760, do: [
+      { p: [0, 1], at: '3.2 4.7', i: 'r-34@24 r-27@38 r-27@70 r-20', o: 'r5@60' },
+      { d: 'M10.4 1.4h.01', w: 2.3, i: 'o0,x4,y-2.6@0 o0@24 o1,x3@30 x-1.2,y1.6@50 x-2.2,y8@70 o0@78' },
+      { p: 2, at: '8 12.8', i: '_@66 r-4@74 r3@84 r0' }] },
+  onward: { // it takes a run, with the wind behind it
+    of: ['M3.4 8h7.4M7.6 4.6 11 8l-3.4 3.4'], ms: 520, do: [
+      { p: 0, at: '3.4 8', i: 'x-.6,sx.55@28 x1,sx1.1@64 x1.4,sx1' }, { p: 1, i: 'x-4@28 x2.4@64 x1.4' },
+      { d: 'M1.2 5.2h2.6M1.8 10.8h2.2', w: 1.2, i: 'o0,x5@0 o0@34 o.8,x.4@66 o.55,x0' }] },
+  sheetSeal: { // a seal is pressed on the sheet
+    of: ['M4 2.2h5.2l2.8 2.8v8.8H4zM9.2 2.2v3.2H12'], ms: 540, do: [
+      { d: 'M8 8.2a1.6 1.6 0 1 0 0 3.2 1.6 1.6 0 0 0 0-3.2z', w: 1.3, at: '8 9.8', i: 'o0,s2.8,r-50@0 o0@10 o1,s.8,r0@52 s1@70' },
+      { p: [0, 1], i: '_@48 y.8@56 y0@72' }] },
+  sheetSign: { // the last line is signed
+    of: ['M4 2.2h5.2l2.8 2.8v8.8H4zM9.2 2.2v3.2H12M6 8.6h4M6 10.8h4'], ms: 720, do: [
+      { p: 2, i: 'd0@8 d1@32' }, { p: 3, i: 'o0@8' },
+      { d: 'M5.8 11.4c.5-1.8 1.3-1.7 1.2-.6-.1.9.7.8 1-.1.3-.8.9-.4.9.2s.6.5 1.3.1', w: 1.1, i: 'o0,d0@0 o0@36 o1@37 d1@86' }] },
+  webPage: { // the address is typed, and the page runs by
+    of: ['M2.4 3h11.2v10H2.4zM2.4 5.6h11.2M4.2 4.3h2.4'], ms: 820, do: [
+      { p: 2, i: 'd0@8 d1@30' },
+      { clip: 'M3.3 7h9.4v4.9H3.3z', g: [{ d: 'M4.8 8.4h6.2M4.8 10.6h4M4.8 12.8h5.4M4.8 15h3M4.8 17.2h6.2M4.8 19.4h4', w: 1.2, i: 'o0,y5@0 o0@28 o1@32 y-8.8@92' }] }] },
+  photo: { // it develops: first the hills, then the light
+    of: ['M2.4 3.4h11.2v9.2H2.4zM4.6 10.4l2.2-2.6 1.8 2.2 1.4-1.8 1.6 2.4M11.2 5.6a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8'], ms: 720, do: [
+      { p: 1, i: 'd0@8 d1@58' }, { p: 2, at: '11.2 6.5', i: 's0,o0@8 s0@50 o1@51 s1.8@74 s1', o: 's1.5@40' }] },
+  code: { // the brackets close on three points that are typed
+    of: ['M6.2 11.4 3 8l3.2-3.4M9.8 4.6 13 8l-3.2 3.4'], ms: 640, do: [
+      { p: 0, i: 'x-1.1@18 x.5@40 x0@52' }, { p: 1, i: 'x1.1@18 x-.5@40 x0@52' },
+      { d: 'M5.9 8h.01', w: 1.4, e: 'j', i: 'o0@0 o0@40 o1@52' }, { d: 'M8 8h.01', w: 1.4, e: 'j', i: 'o0@0 o0@54 o1@66' }, { d: 'M10.1 8h.01', w: 1.4, e: 'j', i: 'o0@0 o0@68 o1@80' }] },
+  table: { // a column is drawn wider, and the eye goes down the rows
+    of: ['M2.4 3h11.2v10H2.4zM2.4 6.4h11.2M2.4 9.6h11.2M6.4 3v10M10.2 3v10'], ms: 780, do: [
+      { p: 3, i: 'x-1.7@24 x1.6@56 x0@80' }, { p: 4, i: 'x1.3@32 x0@66' },
+      { d: 'M4.1 4.7h7.8', w: 1.5, i: 'o0@0 o.7@16 y3.3@48 y6.6@78 o.55' }] },
+  zip: { // too much is in it, and the lid jumps
+    of: ['M2.6 3h10.8v3H2.6zM3.8 6h8.4v7H3.8zM6.6 8.4h2.8'], ms: 700, do: [
+      { p: 0, at: '8 4.5', i: 'y-2.4,r-5@16 y0,r0@34 y-1.7,r5@52 y0,r0@70 y-.9@86 y-.7' }, { p: 2, at: '8 8.4', i: 'sx1.3@16 sx.6@34 sx1.3@52 sx1@70' }] },
+  sound: { // the cone beats, and the waves go out
+    of: ['M3 6.4h2.6L9 3.6v8.8L5.6 9.6H3zM11.2 6a2.8 2.8 0 0 1 0 4'], ms: 760, do: [
+      { p: 0, at: '3 8', i: 's.88@10 s1.1@22 s1@34 s1.1@52 s1@64' }, { p: 1, i: 'o0,x-2@10 o0@16 o1,x0@36' },
+      { d: 'M13 4.2a5.4 5.4 0 0 1 0 7.6', i: 'o0,x-2@0 o0@30 o1,x0@52 o.4@66 o1@82' }] },
+  film: { // the pictures run through
+    of: ['M2.4 4h11.2v8H2.4zM5.4 4v8M10.6 4v8M2.4 8h11.2'], ms: 760, do: [
+      { clip: 'M2.4 4.3h11.2v7.4H2.4z', g: [{ i: 'y-12@88', o: 'y-8@100', g: [{ p: 3 }, { d: 'M2.4 12h11.2M2.4 16h11.2M2.4 20h11.2', o0: 1 }] }] }] },
+  launch: { // it starts, runs out at the right and comes in at the left
+    of: ['M3 3h10v10H3zM6.4 6.2l3.6 1.8-3.6 1.8z'], ms: 620, do: [
+      { clip: 'M3.9 3.9h8.2v8.2H3.9z', g: [{ p: 1, i: 'x-1@16 x7.4@46 x-7.4@46 x.9@80 x.4' }] }] },
+  letter: { // the lines are ruled, and the bar comes down between them
+    of: ['M3.4 12.6 8 3.4l4.6 9.2M5.2 9.4h5.6'], ms: 680, do: [
+      { d: 'M1.4 14.6h13.2', w: 1, i: 'o0,d0@0 o1@1 d1@42' }, { d: 'M14.6 1.4H1.4', w: 1, i: 'o0,d0@0 o1@1 d1@42' },
+      { p: 1, at: '8 9.4', i: 'y-4.4,sx.1@26 y1.3,sx1.25@64 y-.4,sx.95@80 y0,sx1' }] },
+  offer: { // it runs up against the bar and knocks
+    of: ['M2.8 8h8.4M8.4 4.8 11.6 8l-3.2 3.2M13.6 3.2v9.6'], ms: 580, do: [
+      { p: [0, 1], i: 'x-2@22 x.9@44 x-1.2@60 x.9@74 x.2' }, { p: 2, at: '13.6 12.6', i: '_@38 x.7,r6@50 x0,r-1@62 _@68 x.7,r6@80 x.2,r1' }] },
+  inbox: { // a sheet comes in and lies down in the tray
+    of: ['M2.2 9.2h3.3l1.1 2h2.8l1.1-2h3.3M2.2 9.2 4.4 3.4h7.2l2.2 5.8v3.4a.8.8 0 0 1-.8.8H3a.8.8 0 0 1-.8-.8z'], ms: 640, do: [
+      { clip: 'M0-6h16v14.2H0z', g: [{ d: 'M6 5.9h4v5H6z', w: 1.2, i: 'o0,y-7@0 o1@16 y1.4@56 y.2@74 y.5' }] },
+      { p: 0, i: '_@48 y.9@58 y0@74' }] },
+  wordSheet: { // a letter is set on the sheet
+    of: ['M3.4 2.9h6.1l3.1 3.1v7.1H3.4zM9.2 3.2v3.1h2.9'], ms: 560, do: [
+      { d: 'M5.8 11.2 7.7 7l1.9 4.2', w: 1.2, i: 'o0,d0@0 o1@8 d1@56' }, { d: 'M6.6 9.9h2.2', w: 1.1, i: 'o0,d0@0 o0@58 o1@59 d1@84' }] },
+  sheetScroll: { // it is read from top to bottom
+    of: ['M3.4 2.9h6.1l3.1 3.1v7.1H3.4zM5.4 7.6h5.2M5.4 9.8h5.2'], ms: 720, do: [
+      { clip: 'M4.3 6.4h7.4v4.7H4.3z', g: [{ i: 'y-8.8@86', o: 'y-4.4@100', g: [{ p: 1 }, { p: 2 }, { d: 'M5.4 12h5.2M5.4 14.2h5.2M5.4 16.4h5.2M5.4 18.6h5.2', o0: 1 }] }] }] },
+  landscape: { // a bird goes over the hills
+    of: ['M2.6 3.4h10.8v9.2H2.6zM2.9 10.4l2.6-2.6 2.2 2.2 1.8-1.8 3.4 3.2'], ms: 900, do: [
+      { clip: 'M3.4 3.4h9.2v9.2H3.4z', g: [{ i: 'x-6,y1.6@0 x-2.6,y-.3@34 x.8,y.5@66 x2.4,y-.2', g: [
+        { d: 'M6.6 5.7q.9-.1 1.4.7', w: 1, at: '8 6.4', i: 'o0@0 o1@6 r40@16 r0@28 r40@40 r0@52 r40@64 r0@78' },
+        { d: 'M9.4 5.7q-.9-.1-1.4.7', w: 1, at: '8 6.4', i: 'o0@0 o1@6 r-40@16 r0@28 r-40@40 r0@52 r-40@64 r0@78' }] }] }] },
+  unknown: { // three points come up: who knows
+    of: ['M3.4 2.9h6.1l3.1 3.1v7.1H3.4z'], ms: 640, do: [
+      { d: 'M5.8 9h.01', w: 1.5, at: '5.8 9', i: 'o0,s0@0 o1,s1.6@22 s1@36' }, { d: 'M8 9h.01', w: 1.5, at: '8 9', i: 'o0,s0@0 s0@20 o1,s1.6@44 s1@58' },
+      { d: 'M10.2 9h.01', w: 1.5, at: '10.2 9', i: 'o0,s0@0 s0@42 o1,s1.6@66 s1@80' }] },
+  summary: { // it reads along: the point goes down, and each line makes room for it
+    of: ['M2.5 4h11M2.5 8h11M2.5 12h7'], ms: 820, do: [
+      { p: 0, at: '13.5 4', i: 'sx.74@14 sx.74@28 sx1@42' }, { p: 1, at: '13.5 8', i: '_@24 sx.74@42 sx.74@54 sx1@68' }, { p: 2, at: '9.5 12', i: '_@50 sx.6@70' },
+      { d: 'M2.5 4h.01', w: 2.4, i: 'o0@0 o1@14 y0@26 y4@44 y4@54 y8@72' }] },
+  todo: { // a faint tick: it could be done
+    of: ['rect 1.75 1.75 12.5 12.5'], ms: 520, do: [{ d: 'M4.7 8.3l2.3 2.3 4.4-4.9', i: 'o0,d0@0 o.45@10 d1@74' }] },
+  done: { // it is ticked once more, and the box takes it
+    of: ['rect 1.75 1.75 12.5 12.5|M4.7 8.3l2.3 2.3 4.4-4.9'], ms: 520, do: [
+      { p: 1, i: 'd0@14 d1@56', o: 'y-1@45' }, { p: 0, at: '8 8', i: '_@44 s.88@62 s1.04@80 s1' }] },
+
+  // ---- the panel at the side and the files in it
+  bgTasks: { // the one behind comes forward to be seen
+    of: ['M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4'], ms: 700, do: [
+      { p: 0, i: 'x1.7,y-1.6@34 x.9,y-.9@58 x1.1,y-1' }, { p: 2, i: 'x-1,o.2@24 x0,o1@46' }, { p: 3, i: 'd0@24 d0@50 d1@84', o: 'o.2@45' }] },
+  external: { // it flies off, and is back from the other corner with its shaft drawn after it
+    of: ['M4 12 12 4M6 4h6v6'], ms: 600, do: [
+      { clip: 'M1.6 1.6h12.8v12.8H1.6z', g: [
+        { p: 1, i: 'x-1,y1@14 x12,y-12@42 x-12,y12@42 x.9,y-.9@74 x.4,y-.4' },
+        { p: 0, i: 'x-1,y1@14 x12,y-12@46 x.4,y-.4,d0@47 d0@52 d1@84' }] }] },
+  popOut: { // the arrow leaps out of its box
+    of: ['M9 3h4v4M13 3 7.5 8.5M11.5 9.5v3.5H3V4.5h3.5'], ms: 560, do: [
+      { p: [0, 1], i: 'x-3,y3@28 x1.9,y-1.9@62 x.9,y-.9' }, { p: 2, at: '3 13', i: 's.92@28 s1.06@50 s1@70' }] },
+  fileTab: { // the corner is smoothed flat, and folds itself again
+    of: ['M4 2.2h5l3 3v8.6H4zM9 2.2v3h3'], ms: 640, do: [
+      { p: 1, at: '10.5 3.7', i: 'r180@34 r180@50 r-14@80 r0', o: 's.4@45' },
+      { d: 'M6.2 9.4h3.6', w: 1.3, i: 'o0,d0@0 o0@50 o1@51 d1@88' }] },
+  diff: { // what came in and what went out change places
+    of: ['M3 2.8h10v10.4H3zM8 5v3.4M6.3 6.7h3.4M6.3 10.8h3.4'], ms: 620, do: [
+      { p: [1, 2], i: 'x-1.7,y2@38 x0,y3.8@76 y3.5' }, { p: 3, i: 'x1.7,y-2.2@38 x0,y-4.8@76 y-4.5' }] },
+  findIn: { // the glass circles, and has it
+    of: ['M7.5 13.8H4V2.2h5l3 3v2M10.4 8.6a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4zM12 12.4l1.8 1.8'], ms: 860, do: [
+      { p: [1, 2], i: 'x-1.6,y-2.6@16 x-3.4,y-1.6@30 x-2.8,y.2@44 x-.8,y.5@58 x.5,y-.8@70 x0,y0@82' }, { d: 'M10.4 10.8h.01', w: 1.7, at: '10.4 10.8', i: 'o0,s0@0 o0@80 o1,s1.5@90 s1' }] },
+  fileTree: { // one folder comes out from behind the other
+    of: ['M2.5 5.5h4l1 1.2h4v6.5h-9zM5 5.5V3h4l1 1.2h3.5v6.3h-2'], ms: 560, do: [
+      { p: 1, i: 'x-1.6,y1.6@26 x1.5,y-1.5@64 x.8,y-.8' }, { p: 0, i: 'x.6,y-.6@26 x-.9,y.8@64 x-.5,y.4' }] },
+  reload: { // it is wound up, let go, and runs round
+    of: ['M12.8 8a4.8 4.8 0 1 1-1.5-3.5M12.8 2.6v2.6h-2.6'], ms: 820, do: [
+      { at: '8 8', i: 'r-70@30 r-76@40 r384@80 r360', g: [{ p: 0 }, { p: 1, at: '12.8 5.2', i: 'r22@30 r24@40 r-26@62 r0@84' }] }] },
+
+  // ---- the markers a server of the user may be known by
+  plug: { // it is pushed home, and there is a spark
+    of: ['M6.1 2v3.2M9.9 2v3.2M4.4 5.2h7.2v2.4a3.6 3.6 0 0 1-7.2 0zM8 11.2V14'], ms: 660, do: [
+      { clip: 'M0 1.6h16V16H0z', g: [{ p: [0, 1], i: 'y2@24 y-2.8@52 y-2.2' }] },
+      { p: 2, i: 'y2@24 y-2.8@52 y-2.2' }, { p: 3, at: '8 14', i: 'sy.3@24 sy1.95@52 sy1.75' },
+      { d: 'M3 .9h10', w: 1.4, i: 'o0@0 o1@22' },
+      { d: 'M2.8 3.4 1.4 4.6M13.2 3.4l1.4 1.2', w: 1.2, at: '8 2', i: 'o0,s.6@0 o0@48 o1,s1@58 o0,s1.2@84' }] },
+  bolt: { // a bolt head, driven home
+    of: ['M8 2.2 13 5v6L8 13.8 3 11V5zM8 6.6v2.8M6.6 8h2.8'], ms: 720, do: [
+      { p: 0, at: '8 8', i: 'r-12@12 r38@36 r30@46 r70@76 r60' }, { p: [1, 2], at: '8 8', i: 'r0@20 s.7@36 s1@46 s.7@76 s1' }] },
+  crate: { // the lid comes off
+    of: ['M2.6 5.4 8 2.6l5.4 2.8v5.2L8 13.4l-5.4-2.8zM8 8v5.4M2.6 5.4 8 8l5.4-2.6'], ms: 600, do: [
+      { cut: 0, d: 'M2.6 5.4v5.2L8 13.4l5.4-2.8V5.4' },
+      { at: '8 5.4', i: 'y-3.2,r-7@36 y-1.4,r4@64 y-2.2,r0', g: [{ cut: 0, d: 'M2.6 5.4 8 2.6l5.4 2.8' }, { d: 'M2.6 5.4 8 8l5.4-2.6', o0: 1 }] }] },
+  typeKey: { // the letter moves on, and the cursor waits behind it
+    of: ['M3.4 3.4h9.2v9.2H3.4zM6 6h4M8 6v4'], ms: 860, do: [
+      { p: [1, 2], i: 'x-1.3@24' }, { d: 'M10.6 5.8v4.4', w: 1.2, e: 'j', i: 'o0@0 o0@20 o1@32 o0@48 o1@62 o0@76 o1@88' }] },
+  hourglass: { // it is turned over, and the sand runs down
+    of: ['M4.3 2.4h7.4M4.3 13.6h7.4M5.3 2.4v2.3L8 8l2.7-3.3V2.4M5.3 13.6v-2.3L8 8l2.7 3.3v2.3'], ms: 1100, do: [
+      { at: '8 8', i: 'r-8@8 r190@34 r180@42', o: 'r180@99', g: [
+        { p: [0, 1, 2, 3] },
+        { d: 'M7.1 11.9h1.8L8 10.9z', w: .9, fill: 'currentColor', at: '8 12.4', i: 'o0@0 o1@6 o1@44 s0,o0@92' }] },
+      { d: 'M8 8.4v4', w: .8, i: 'o0,d0@0 o0@43 o1@44 d1@54 o1@88 o0@94' },
+      { d: 'M6.5 12.8h3L8 11.2z', w: .9, fill: 'currentColor', at: '8 12.8', i: 'o0,s.1@0 o0@50 o1@56 s1@94' }] },
+  clock: { // the hands go once round
+    of: ['M8 2.4a5.6 5.6 0 1 0 0 11.2 5.6 5.6 0 0 0 0-11.2zM8 4.8V8l2.4 1.6'], ms: 820, do: [
+      { p: '1.0', at: '8 8', i: 'r372@86 r360' }, { p: '1.1', at: '8 8', i: 'r30@86' }] },
+  notes: { // the empty sheet is filled in
+    of: ['M4.2 12.4V4.6a2 2 0 0 1 2-2h3.2l2.4 2.4v7.4zM9.4 2.6v2.4h2.4'], ms: 680, do: [
+      { d: 'M6.2 7.4h3.6', w: 1.3, i: 'o0,d0@0 o1@6 d1@42' }, { d: 'M9.8 10h-3.6', w: 1.3, i: 'o0,d0@0 o0@44 o1@45 d1@82' }] },
+  star: { // it is drawn in one line, and it twinkles
+    of: ['M8 2.6l1.7 3.5 3.9.5-2.8 2.7.7 3.8L8 11.4l-3.5 1.7.7-3.8-2.8-2.7 3.9-.5z'], ms: 860, do: [
+      { p: 0, i: 'd0@6 d1@62', o: 'y-1@45' },
+      { d: 'M2.6 1.7v2M1.6 2.7h2', w: 1, at: '2.6 2.7', i: 'o0,s0,r-45@0 o0@54 o1,s1.3,r0@72 s.7@86 s1' },
+      { d: 'M13.4 12.3v2M12.4 13.3h2', w: 1, at: '13.4 13.3', i: 'o0,s0,r-45@0 o0@66 o1,s1.3,r0@84 s.8' }] },
+  prism: { // light goes in, and its colours come out
+    of: ['M3 12.6 8 3.4l5 9.2zM5.6 10h4.8'], ms: 760, do: [
+      { d: 'M0 9.6 5 8.6', w: 1.1, i: 'o0,d0@0 o1@4 d1@34' },
+      { d: 'M11 8 15.8 6.4', w: 1.2, c: '#d9480f', i: 'o0,d0@0 o0@48 o1@49 d1@74' }, { d: 'M11.6 9 15.9 8.8', w: 1.2, c: '#eba417', i: 'o0,d0@0 o0@54 o1@55 d1@80' },
+      { d: 'M12.2 10.1 15.8 11.2', w: 1.2, c: '#7f9132', i: 'o0,d0@0 o0@60 o1@61 d1@86' }, { p: 1, at: '5.6 10', i: 'sx.1@30 sx1@52' }] },
+  reticle: { // the four lines close in and hold
+    of: ['M2.6 8h4.2M9.2 8h4.2M8 2.6v4.2M8 9.2v4.2'], ms: 600, do: [
+      { p: 0, i: 'x-1.6@26 x1@60 x.3' }, { p: 1, i: 'x1.6@26 x-1@60 x-.3' }, { p: 2, i: 'y-1.6@26 y1@60 y.3' }, { p: 3, i: 'y1.6@26 y-1@60 y-.3' },
+      { d: 'M8 3.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4z', w: 1, at: '8 8', i: 'o0,s1.7@0 o0@20 o.9,s.9@64 s1' }] },
+  pin: { // the pin drops on the map, and stands
+    of: ['M5.4 6.2a2.6 2.6 0 1 1 4.4 1.9L8 10l-1.8-1.9zM10 9.6l2.6 2.6'], ms: 640, do: [
+      { p: 0, at: '8 10', i: 'y-3.6@24 y.3,sy.8@50 sy1.1,y0@66 sy1' },
+      { d: 'M5.2 11a2.8 1.1 0 1 0 5.6 0 2.8 1.1 0 1 0-5.6 0', w: 1, at: '8 11', i: 'o0,s.1@0 o0@46 o.9@48 s1.2,o.2@84 s1,o.7' }, { p: 1, i: 'd0@14 d0@52 d1@84' }] },
+  calendar: { // a leaf is turned up, and the days are filled in
+    of: ['M3.4 4h9.2v8H3.4zM5.6 4V2.4M10.4 4V2.4M3.4 6.8h9.2'], ms: 760, do: [
+      { p: 1, i: 'y-1@14 y0@28' }, { p: 2, i: '_@8 y-1@22 y0@36' }, { p: 3, i: 'y5.2@6 y5.2@10 y0@44' },
+      { d: 'M5.8 9.4h.01', w: 1.5, i: 'o0@0 o0@46 o1@54' }, { d: 'M8 9.4h.01', w: 1.5, i: 'o0@0 o0@58 o1@66' }, { d: 'M10.2 9.4h.01', w: 1.5, c: 'var(--accent)', at: '10.2 9.4', i: 'o0,s1@0 o0@70 o1,s1.8@82 s1.2' }] },
+  flame: { // it is lit, and flickers
+    of: ['M8 2.4c1.6 2 2.4 3.6 2.4 5.2a2.4 2.4 0 1 1-4.8 0c0-1.6.8-3.2 2.4-5.2zM6.4 12.4h3.2'], ms: 900, do: [
+      { at: '8 10', i: 'sx.72,sy1.12,k7@16 sx1.12,sy.86,k-6@32 sx.86,sy1.12,k5@50 sx1.08,sy.92,k-4@66 sx.95,sy1.06,k2@82 s1,k0', o: 'sx.8,sy1.1,k-5@40', g: [
+        { under: 1, d: 'M8 2.4c1.6 2 2.4 3.6 2.4 5.2a2.4 2.4 0 1 1-4.8 0c0-1.6.8-3.2 2.4-5.2z', fill: '#f08a24', i: 'o0@0 o.9@16 o.6@32 o.9@50 o.7@66 o.85@82' }, { p: 0 }] }] },
+  gem: { // its edges come up, and it catches the light
+    of: ['M4 3.2h8l1.6 4.4a3.6 3.6 0 0 1-3.2 5.6L8 14.4l-2.4-1.2a3.6 3.6 0 0 1-3.2-5.6z'], ms: 820, do: [
+      { d: 'M3 7.2h10', w: .9, i: 'o0,d0@0 o.9@4 d1@32' }, { d: 'M6.4 3.4 5.4 7.2 8 13.6l2.6-6.4-1-3.8', w: .9, i: 'o0,d0@0 o0@20 o.9@21 d1@62' },
+      { clip: 'M4 3.2h8l1.6 4.4a3.6 3.6 0 0 1-3.2 5.6L8 14.4l-2.4-1.2a3.6 3.6 0 0 1-3.2-5.6z', g: [{ d: 'M3-2-3 18', w: 2.4, i: 'o0,x-3@0 o0@44 o.7@50 x17@92 o0@94' }] }] },
+  mixer: { // three sliders are set
+    of: ['M2.8 6.4h10.4M2.8 9.6h10.4M5.2 3.2h5.6'], ms: 720, do: [
+      { d: 'M7 3.2h.01', w: 2.7, i: 'o0,x-1.4@0 o1@10 x2.8@52 x2' }, { d: 'M11 6.4h.01', w: 2.7, i: 'o0,x1.6@0 o0@8 o1@18 x-6@62 x-5' }, { d: 'M5 9.6h.01', w: 2.7, i: 'o0,x-1.6@0 o0@16 o1@26 x5@72 x4' }] },
+  comet: { // it shoots, and leaves its trail
+    of: ['M8 2.6 9.9 6l3.5.5-2.5 2.5.6 3.5-3.5-1.8-3.5 1.8.6-3.5L4.6 6.5 8.1 6z'], ms: 700, do: [
+      { p: 0, at: '8.4 7.9', i: 'x-2.6,y2.6,r-60@22 x1.6,y-1.6,r14@66 x1,y-1,r0' },
+      { d: 'M5.2 10.8 2 14M3.4 8.8 1.2 11M7.6 12.6l-2.2 2.2', w: 1.1, i: 'o0,x3,y-3@0 o0@34 o1,x-.3,y.3@72 x0,y0' }] }
 };
-var MARK_MOTION_NAMES = Object.keys(MARK_MOTIONS);
-// How a movement is scaled: how long it comes and goes, how far it reaches, and which way it
-// turns. Two icons that would otherwise answer with the same movement answer differently when their
-// kind asks for another of these.
-var MARK_VARIANTS = [
-  [380, 300, 1, 1], [300, 240, .8, -1], [460, 360, 1.22, 1], [340, 420, .9, -1],
-  [520, 280, 1.1, 1], [260, 340, .7, -1], [420, 500, 1.16, 1], [320, 360, .86, -1]
-];
 
-// The sum of a string, used to choose the movement of a kind of icon. FNV-1a: it is short, and it
-// spreads unlike strings over its whole range.
-function markHash(text) {
-  var h = 2166136261;
-  for (var n = 0; n < text.length; n++) {
-    h ^= text.charCodeAt(n);
-    h = (h * 16777619) >>> 0;
-  }
-  return h >>> 0;
-}
+var MARK_EASE = { i: 'ease-in-out', l: 'linear', o: 'cubic-bezier(.15, .7, .3, 1)', j: 'steps(1, end)' };
+var MARK_BACK = 300;   // how long an icon takes to come back to rest
+var MARK_NS = 'http://www.w3.org/2000/svg';
 
-// What an icon's own drawing is: the lines and shapes it is made of, in the words they are written
-// with. Two icons that are drawn the same way are the same icon, and two that are not, are not -
-// which is what decides that they answer differently.
+// What an icon's own drawing is: the shapes it is made of, one line for a path with the paths that
+// follow one another joined, and the numbers of a shape that is no path. Two icons that are drawn
+// the same way are the same icon wherever they stand, and do the same.
 function markShape(el) {
-  var parts = el.querySelectorAll('path, line, circle, rect, polyline, polygon, ellipse');
-  var out = '';
-  for (var n = 0; n < parts.length && out.length < 42; n++) {
-    var one = parts[n];
-    out += one.tagName.charAt(0) + (one.getAttribute('d')
-      || (one.getAttribute('cx') || '') + (one.getAttribute('cy') || '')
-        + (one.getAttribute('r') || '')
-      || (one.getAttribute('x1') || '') + (one.getAttribute('y1') || '')
-        + (one.getAttribute('x2') || '') + (one.getAttribute('y2') || '')
-      || (one.getAttribute('x') || '') + (one.getAttribute('y') || '') || 'x');
-  }
-  return out || el.tagName.toLowerCase();
-}
-
-// The kind of an icon: what it is drawn as, what it stands in, and where within that. Two copies of
-// the same mark in the same kind of place are one kind, and answer alike; a mark of another shape,
-// or the same shape in the service of another control, is another kind. The words of the control
-// are taken from its title when it has one and from its first word otherwise, so the head of a tool
-// block of one command is told from the head of a block of another.
-function markKind(el) {
-  var ctl = el.closest ? el.closest(MARK_CONTROL) : null;
-  var where = ctl ? ctl.tagName.toLowerCase() + (ctl.id ? '#' + ctl.id : '')
-    + (String(ctl.getAttribute('class') || '').split(' ')[0]
-      ? '.' + String(ctl.getAttribute('class') || '').split(' ')[0] : '') : '';
-  if (ctl) {
-    var said = (ctl.getAttribute('title') || ctl.getAttribute('aria-label')
-      || String(ctl.textContent || '').replace(/\s+/g, ' ')).replace(/\s+/g, ' ');
-    where += '[' + said.slice(0, 18) + ']';
-  } else {
-    where = String(el.parentElement ? el.parentElement.tagName : '?').toLowerCase();
-  }
-  var at = 0;
-  var kids = el.parentElement ? el.parentElement.children : [];
-  for (var n = 0; n < kids.length; n++) {
-    if (kids[n] === el) { break; }
-    if (kids[n].tagName === el.tagName) { at = at + 1; }
-  }
-  return el.tagName.toLowerCase() + '|' + String(el.getAttribute('class') || '') + '|'
-    + markShape(el) + '|' + where + '|' + at;
-}
-
-var markKinds = Object.create(null);   // the kind of an icon -> the movement it answers with
-var markTaken = Object.create(null);   // a movement, scaled -> the kind that took it
-
-// The movement a kind of icon answers with, chosen once for that kind. The kind is summed and the
-// sum points at one of the movements with its scaling; where another kind has already taken that
-// one, the next free is taken instead, so no two kinds of icon of the program answer alike. There
-// are movements and scalings enough for every icon of the program with room to spare; should they
-// ever all be taken, kinds share out from the beginning again.
-function markAssign(kind) {
-  if (markKinds[kind]) { return markKinds[kind]; }
-  var total = MARK_MOTION_NAMES.length * MARK_VARIANTS.length;
-  var start = markHash(kind) % total;
-  for (var n = 0; n < total; n++) {
-    var sum = (start + n) % total;
-    var key = MARK_MOTION_NAMES[Math.floor(sum / MARK_VARIANTS.length)]
-      + '#' + (sum % MARK_VARIANTS.length);
-    if (!markTaken[key]) {
-      markTaken[key] = kind;
-      markKinds[kind] = key;
-      return key;
+  var out = [];
+  for (var n = 0; n < el.children.length; n++) {
+    var one = el.children[n];
+    if (one.classList.contains('mk-act')) { continue; }
+    var name = one.tagName.toLowerCase();
+    if (name === 'path') {
+      out.push(String(one.getAttribute('d') || '').trim().replace(/\s+/g, ' ').replace(/ M/g, 'M'));
+    } else {
+      out.push(name + ['x', 'y', 'width', 'height', 'cx', 'cy', 'r'].map(function (part) {
+        return one.hasAttribute(part) ? ' ' + one.getAttribute(part) : '';
+      }).join(''));
     }
   }
-  markKinds[kind] = MARK_MOTION_NAMES[start % MARK_MOTION_NAMES.length] + '#0';
-  return markKinds[kind];
+  return out.join('|');
 }
 
-// The movement an icon answers with, put on the icon itself: the style reads it out of the custom
-// properties the animation is written with. It is asked for the first time a pointer comes near,
-// and asked once: the name it was answered with stays on the icon as a mark of the answer, and the
-// program icon is left with none, for its movement is the one the style carries as it stands.
-function markDress(el) {
-  if (el.getAttribute('data-mk')) { return; }
-  if (el.matches('img.mark')) { el.setAttribute('data-mk', 'leaf'); return; }
-  var key = markAssign(markKind(el));
-  var cut = key.split('#');
-  var motion = MARK_MOTIONS[cut[0]];
-  var variant = MARK_VARIANTS[Number(cut[1])];
-  el.style.setProperty('--mk-in', 'mk-' + cut[0] + '-in');
-  el.style.setProperty('--mk-out', 'mk-' + cut[0] + '-out');
-  el.style.setProperty('--mk-ein', motion.ein);
-  el.style.setProperty('--mk-eout', motion.eout);
-  el.style.setProperty('--mk-o', motion.o);
-  el.style.setProperty('--mk-din', variant[0] + 'ms');
-  el.style.setProperty('--mk-dout', variant[1] + 'ms');
-  el.style.setProperty('--mk-k', String(variant[2]));
-  el.style.setProperty('--mk-dir', String(variant[3]));
-  el.setAttribute('data-mk', key);
+// The name of the act an icon has, found by its drawing. A drawing of the list that ends in three
+// points is known by its beginning, for the outline of a gear is long. A drawing that is not on
+// the list is drawn over again, stroke by stroke, which is what an icon of a later day does until
+// it is given an act of its own.
+var markNames = null;
+var markLong = [];
+function markName(el) {
+  var name;
+  if (!markNames) {
+    markNames = Object.create(null);
+    for (name in MARK_ACTS) {
+      MARK_ACTS[name].of.forEach(function (shape) {
+        if (shape.slice(-1) === '\u2026') { markLong.push([shape.slice(0, -1), name]); }
+        else { markNames[shape] = name; }
+      });
+    }
+  }
+  var shape = markShape(el);
+  if (markNames[shape]) { return markNames[shape]; }
+  for (var n = 0; n < markLong.length; n++) {
+    if (shape.indexOf(markLong[n][0]) === 0) { return markLong[n][1]; }
+  }
+  return 'redrawn';
 }
 
-// The pointer has left the marks: they settle, and mark-out is removed when the settling ends,
-// so nothing is left on the elements.
+// The pieces of a drawing: every stroke of its paths, and its other shapes whole. Each piece is a
+// copy of the shape it comes from, so it is drawn with what that shape is drawn with.
+function markPieces(el) {
+  var out = [];
+  for (var n = 0; n < el.children.length; n++) {
+    var one = el.children[n];
+    if (one.classList.contains('mk-act') || one.tagName === 'defs') { continue; }
+    var strokes = one.tagName.toLowerCase() === 'path'
+      ? String(one.getAttribute('d') || '').trim().split(/(?=M)/) : [null];
+    for (var k = 0; k < strokes.length; k++) {
+      var piece = one.cloneNode(false);
+      if (strokes[k] !== null) { piece.setAttribute('d', strokes[k].trim()); }
+      out.push(piece);
+    }
+  }
+  return out;
+}
+
+// The corners of a stroke of straight lines, for an act that moves its lines apart.
+function markCorners(d) {
+  var at = [0, 0];
+  var out = [];
+  (String(d).match(/[MmLlHhVv][^A-Za-z]*/g) || []).forEach(function (step) {
+    var kind = step.charAt(0);
+    var by = (step.slice(1).match(/-?(?:\d+\.?\d*|\.\d+)/g) || []).map(Number);
+    var far = kind === kind.toLowerCase() && out.length ? at : [0, 0];
+    while (by.length) {
+      if (kind === 'H' || kind === 'h') { at = [far[0] + by.shift(), at[1]]; }
+      else if (kind === 'V' || kind === 'v') { at = [at[0], far[1] + by.shift()]; }
+      else { at = [far[0] + by.shift(), far[1] + by.shift()]; }
+      if (kind === kind.toLowerCase()) { far = at; }
+      out.push(at);
+    }
+  });
+  return out;
+}
+
+// The places of a movement, read from the words they are written in, as keyframes. `rest` is where
+// the part stands with no movement on it. A movement back is given the place it ends in as well,
+// which is rest.
+function markFrames(text, rest, ease, back) {
+  var now = {};
+  var used = {};
+  var name;
+  for (name in rest) { now[name] = rest[name]; }
+  var places = text.split(' ').map(function (word) {
+    var cut = word.split('@');
+    if (cut[0] !== '_') {
+      cut[0].split(',').forEach(function (one) {
+        var said = /^([a-z]+)(-?[\d.]+)$/.exec(one);
+        if (said[1] === 's') { now.sx = now.sy = Number(said[2]); used.s = 1; return; }
+        now[said[1]] = Number(said[2]);
+        used[said[1]] = 1;
+      });
+    }
+    var place = { at: cut.length > 1 ? Number(cut[1]) / 100 : null };
+    for (name in now) { place[name] = now[name]; }
+    return place;
+  });
+  if (back) { places.push(Object.assign({}, rest, { at: 1 })); }
+  var last = places[places.length - 1];
+  if (last.at === null) { last.at = 1; }
+  if (last.at < 1) { places.push(Object.assign({}, last, { at: 1 })); }
+  var from = 0;
+  for (var n = 0; n < places.length; n++) {
+    if (places[n].at !== null) { from = places[n].at; continue; }
+    var to = n;
+    while (places[to].at === null) { to++; }
+    places[n].at = from += (places[to].at - from) / (to - n + 1);
+  }
+  return { used: used, places: places, frames: places.map(function (one) { return markFrame(one, used, ease); }) };
+}
+
+// One place as a keyframe that names only what the movement uses. The parts of a transform are
+// always written in the same order, so the browser moves between two of them part by part.
+function markFrame(one, used, ease) {
+  var out = { offset: one.at, easing: MARK_EASE[ease] };
+  if (used.x || used.y || used.r || used.k || used.s || used.sx || used.sy) {
+    out.transform = 'translate(' + one.x + 'px, ' + one.y + 'px) rotate(' + one.r + 'deg) skewX(' + one.k
+      + 'deg) scale(' + one.sx + ', ' + one.sy + ')';
+  }
+  if (used.o) { out.opacity = one.o; }
+  // A stroke of which nothing is drawn is put a little further off, for its round end would show.
+  if (used.d) { out.strokeDashoffset = String(one.d > 0 ? 1 - one.d : 1.05); }
+  if (used.b) { out.strokeDashoffset = String(one.b > 0 ? one.b - 1 : -1.05); }
+  if (used.f) { out.strokeDashoffset = String(one.f); }
+  return out;
+}
+
+// The parts of an act, put into the icon in place of its drawing. The drawing itself stays in the
+// page, unseen, and is seen again when the act is over: at rest an icon is what it always was.
+var markClips = 0;
+function markSet(el, act) {
+  var stage = document.createElementNS(MARK_NS, 'g');
+  stage.setAttribute('class', 'mk-act');
+  var pieces = markPieces(el);
+  var box = el.viewBox && el.viewBox.baseVal;
+  var middle = box && box.width ? [box.x + box.width / 2, box.y + box.height / 2] : [8, 8];
+  // How wide the icon's lines are, and how large a unit of its drawing is on the screen.
+  var wide = parseFloat(getComputedStyle(el).strokeWidth);
+  var scale = box && box.width ? el.getBoundingClientRect().width / box.width : 1;
+  var taken = {};
+  var moves = [];
+  var beneath = document.createElementNS(MARK_NS, 'g');
+  function stroke(d) {
+    var one = document.createElementNS(MARK_NS, 'path');
+    one.setAttribute('d', d);
+    return one;
+  }
+  function piece(which) {
+    var cut = String(which).split('.');
+    var from = pieces[cut[0]];
+    if (!from) { return stroke('M0 0'); }
+    var one = from.cloneNode(false);
+    taken[cut[0]] = 1;
+    if (cut.length > 1) {
+      var corners = markCorners(from.getAttribute('d'));
+      one.setAttribute('d', 'M' + corners[Number(cut[1])].join(' ') + 'L' + corners[Number(cut[1]) + 1].join(' '));
+    }
+    return one;
+  }
+  function clip(node, shape, into) {
+    var by = document.createElementNS(MARK_NS, 'clipPath');
+    by.id = 'mkClip' + (++markClips);
+    by.appendChild(stroke(shape));
+    into.appendChild(by);
+    node.setAttribute('clip-path', 'url(#' + by.id + ')');
+  }
+  function add(part, into) {
+    var node;
+    var extra = part.d !== undefined && part.cut === undefined;
+    if (part.g || Array.isArray(part.p)) {
+      node = document.createElementNS(MARK_NS, 'g');
+      if (part.g) { part.g.forEach(function (one) { add(one, node); }); }
+      else { part.p.forEach(function (one) { node.appendChild(piece(one)); }); }
+    } else if (part.twin !== undefined) {
+      node = pieces[part.twin].cloneNode(false);
+      extra = true;
+    } else if (part.p !== undefined) {
+      node = piece(part.p);
+    } else {
+      node = stroke(part.d);
+      if (part.cut !== undefined) {
+        node = pieces[part.cut].cloneNode(false);
+        node.setAttribute('d', part.d);
+        taken[part.cut] = 1;
+      }
+    }
+    if (part.as) { node.setAttribute('class', part.as); }
+    if (part.w) { node.style.strokeWidth = part.w; }
+    if (part.thin) {
+      node.style.vectorEffect = 'non-scaling-stroke';
+      node.style.strokeWidth = (part.w || wide) * scale + 'px';
+    }
+    if (part.c) { node.style.stroke = part.c; }
+    if (part.fill) { node.style.fill = part.fill; node.style.stroke = 'none'; }
+    if (part.dash) { node.style.strokeDasharray = part.dash; }
+    var rest = { x: 0, y: 0, r: 0, k: 0, sx: 1, sy: 1, o: extra && !part.o0 ? 0 : 1, d: 1, b: 1, f: 0 };
+    if (!rest.o) { node.style.opacity = '0'; }
+    if (part.at) {
+      var at = part.at.split(' ');
+      if (part.at === 'c') { at = middle; }
+      if (part.at === 'tip') { at = markCorners(pieces[String(part.p).split('.')[0]].getAttribute('d'))[1]; }
+      node.style.transformOrigin = at[0] + 'px ' + at[1] + 'px';
+    }
+    if (part.clip) { clip(node, part.clip, into); }
+    if (part.i) {
+      var ease = part.e || act.e || 'i';
+      var goes = markFrames(part.i, rest, ease);
+      var comes = part.o && markFrames(part.o, rest, 'i', true);
+      if (goes.used.d || goes.used.b) {
+        node.setAttribute('pathLength', '1');
+        node.style.strokeDasharray = '1 3';
+      }
+      // Rest is the first place and the last, unless the movement begins somewhere else.
+      var used = Object.assign({}, goes.used, comes ? comes.used : null);
+      var still = markFrame(Object.assign({ at: 0 }, rest), used, ease);
+      var held = markFrame(Object.assign({}, goes.places[goes.places.length - 1], { at: 0 }), used, 'i');
+      moves.push({ node: node, goes: goes.frames, still: still, held: held, comes: comes ? comes.frames : [],
+        rest: Object.assign({}, still, { offset: 1 }) });
+    }
+    (part.under ? beneath : into).appendChild(node);
+  }
+  act.do.forEach(function (part) { add(part, stage); });
+  // What no part has taken stands as it is, under what moves.
+  for (var n = pieces.length - 1; n >= 0; n--) {
+    if (!taken[n]) { stage.insertBefore(pieces[n], stage.firstChild); }
+  }
+  stage.insertBefore(beneath, stage.firstChild);
+  if (act.edge && box) {
+    clip(stage, 'M' + box.x + ' ' + box.y + 'h' + box.width + 'v' + box.height + 'h-' + box.width + 'z', stage);
+  }
+  return { stage: stage, moves: moves };
+}
+
+// An icon that is drawn over again: what a drawing does that has no act of its own.
+function markRedrawn(el) {
+  var many = markPieces(el).length;
+  var part = [];
+  for (var n = 0; n < many; n++) {
+    part.push({ p: n, i: 'd0@10 d0@' + Math.round(10 + 60 * n / many) + ' d1@' + Math.round(10 + 60 * n / many + 30) });
+  }
+  return { ms: 640, do: part };
+}
+
+var markActing = new WeakMap();   // an icon -> the act that is on in it
+var markTurns = 0;                // counts the ways back, so that each knows itself
+
+// The pointer has come: the parts are put in and begin to move. An icon that is still on its way
+// back goes on from where it is.
+function markBegin(el) {
+  var on = markActing.get(el);
+  var going = !!on && on.stage.parentNode === el;
+  if (!going) {
+    // A copy of an icon that was taken while it moved still carries the parts.
+    el.querySelectorAll('.mk-act').forEach(function (old) { old.remove(); });
+    var name = markName(el);
+    var act = MARK_ACTS[name] || markRedrawn(el);
+    on = markSet(el, act);
+    on.act = act;
+    on.name = name;
+    el.appendChild(on.stage);
+    markActing.set(el, on);
+  }
+  el.setAttribute('data-mk', on.name);
+  on.back = 0;
+  on.runs = on.moves.map(function (move) {
+    var frames = move.goes[0].offset > 0 && !going ? [move.still].concat(move.goes) : move.goes;
+    return move.node.animate(frames, { duration: on.act.ms, easing: on.act.t || 'linear', fill: 'both' });
+  });
+}
+
+// The pointer has gone: every part returns to rest from where it is, and the drawing takes its
+// place again when the last of them is there.
+function markEnd(el) {
+  var on = markActing.get(el);
+  if (!on || on.back) { return; }
+  var turn = on.back = ++markTurns;
+  // A pointer that came again in the meantime has begun the act anew, and this return is no more.
+  var done = function () {
+    if (on.back !== turn) { return; }
+    markActing.delete(el);
+    on.stage.remove();
+    el.removeAttribute('data-mk');
+  };
+  var ends = on.moves.map(function (move, n) {
+    var over = on.runs[n].playState === 'finished';
+    var frames = (over ? [move.held] : []).concat(move.comes.length ? move.comes : [move.rest]);
+    return move.node.animate(frames, { duration: MARK_BACK, easing: 'linear', fill: 'both' }).finished;
+  });
+  Promise.all(ends).then(done, done);
+}
+
+// The pointer has left the marks: they settle, and nothing is left on them when that is over.
 function markRest() {
   var gone = markUnder;
   markUnder = [];
   for (var n = 0; n < gone.length; n++) {
-    if (gone[n].classList.contains('mark-in')) {
-      gone[n].classList.remove('mark-in');
-      gone[n].classList.add('mark-out');
-    }
+    if (!gone[n].matches('img.mark')) { markEnd(gone[n]); continue; }
+    gone[n].classList.remove('mark-in');
+    gone[n].classList.add('mark-out');
   }
 }
 
 document.addEventListener('pointerover', function (event) {
-  var marks = markFind(event.target);
+  var marks = reduce ? [] : markFind(event.target);
   if (sameMarks(marks, markUnder)) { return; }
   markRest();
   if (!marks.length) { return; }
   markUnder = marks;
   for (var n = 0; n < marks.length; n++) {
-    markDress(marks[n]);
+    if (marks[n].matches('svg')) { markBegin(marks[n]); }
+    if (!marks[n].matches('img.mark')) { continue; }
     marks[n].classList.remove('mark-out');
     marks[n].classList.add('mark-in');
   }
@@ -14159,9 +14728,10 @@ document.addEventListener('pointerout', function (event) {
   if (markUnder.length && !event.relatedTarget) { markRest(); }
 });
 window.addEventListener('blur', markRest);
+// The program icon is moved by the style, and says itself when it has settled.
 document.addEventListener('animationend', function (event) {
   var at = event.target;
-  if (at && at.classList && at.classList.contains('mark-out')) { at.classList.remove('mark-out'); }
+  if (at && at.matches && at.matches('img.mark.mark-out')) { at.classList.remove('mark-out'); }
 });
 
 var remoteConnectAttempt = 0;
