@@ -337,7 +337,8 @@ pub struct ModelSettings {
     // layers of the model then run twice for every word. Empty runs the model as it is.
     #[serde(default)]
     pub loop_adapter: String,
-    // The engine the model runs on: empty for llama.cpp, "strata" for Strata. See engines.rs.
+    // The engine the model runs on: empty for llama.cpp, "strata" for Strata, "autumn" for Autumn
+    // Engine. See engines.rs and autumn.rs.
     #[serde(default)]
     pub engine: String,
     // Whether the n-gram or lookup table some models have is read from the disk as it is needed
@@ -447,6 +448,12 @@ pub struct Config {
     // Where Strata keeps what it prepares from a model. Empty means its own folder.
     #[serde(default)]
     pub strata_data_dir: String,
+    // A clone of the Autumn Engine repository (github.com/frostyautumnleaf/autumn-engine), which
+    // the engine is compiled from. The repository is private, so the program never fetches it:
+    // the user clones it and names the folder here. Offered only when the program is started
+    // with --autumnengine (see autumn.rs). Empty names none.
+    #[serde(default)]
+    pub autumn_engine_dir: String,
     // Directory that holds the model files.
     pub models_dir: String,
     // The embedding model that counts the words of the sources of retrieval, and its
@@ -1097,6 +1104,7 @@ impl Default for Config {
             llama_auto_update: true,
             default_ctx_size: 0,
             strata_data_dir: String::new(),
+            autumn_engine_dir: String::new(),
             models_dir: paths().models.display().to_string(),
             embedding_model: default_embedding_model(),
             embedding_quant: default_embedding_quant(),

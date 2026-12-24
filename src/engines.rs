@@ -133,7 +133,7 @@ fn cancelled() -> Result<(), String> {
     Ok(())
 }
 
-fn phase(words: &str) {
+pub(crate) fn phase(words: &str) {
     with_job(|job| {
         job.phase = words.to_string();
         job.done = 0;
@@ -141,7 +141,7 @@ fn phase(words: &str) {
     });
 }
 
-fn say(line: &str) {
+pub(crate) fn say(line: &str) {
     with_job(|job| {
         job.lines.push_back(line.chars().take(400).collect());
         while job.lines.len() > 60 {
@@ -153,7 +153,7 @@ fn say(line: &str) {
 // Run one tool of an installation, quietly: it is given nothing to read, runs behind the other
 // programs of the computer, and its lines are kept for the settings. A cancel ends it and all
 // it started.
-fn step(mut command: Command, what: &str) -> Result<Vec<String>, String> {
+pub(crate) fn step(mut command: Command, what: &str) -> Result<Vec<String>, String> {
     cancelled()?;
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
@@ -752,7 +752,7 @@ pub fn strata_unsupported() -> Option<&'static str> {
     None
 }
 
-fn on_path(program: &str) -> bool {
+pub(crate) fn on_path(program: &str) -> bool {
     std::env::var_os("PATH")
         .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
@@ -1162,6 +1162,7 @@ pub fn status(cfg: &Config) -> Value {
             "repository": STRATA_REPO,
             "data": strata_data(cfg).display().to_string(),
         },
+        "autumn": crate::autumn::status(cfg),
         "job": job(),
     })
 }

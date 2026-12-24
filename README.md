@@ -51,6 +51,7 @@ is a setting you can change later.
 | `./autumn-natter --remote` | no window, a page for your network, settings included |
 | `./autumn-natter --remote --port 9000` | the same on another port (8723 by default) |
 | `./autumn-natter --data-dir <folder>` | keep chats and settings in another folder |
+| `./autumn-natter --autumnengine` | offer [Autumn Engine](#autumn-engine) as an engine (with `--remote` too) |
 | `./autumn-natter --version`, `--help` | the version, and every argument |
 | `cargo test -p autumn-natter-core` | the rules of the chats, with no display needed |
 
@@ -154,6 +155,26 @@ the file named in **Draft model file**, or `-mtp` in the extra arguments.
 Strata is installed without a model and without any benchmark or tuning, and a start of it that would fetch a
 file goes on without that file instead. The program never downloads a chat model for you: you point it at your
 own files.
+
+### Autumn Engine
+
+Autumn Engine is a CUDA engine for Qwen4-35B-A3B on three cards, kept in a private repository, so the program
+cannot fetch it. It is offered only when the program is started with `--autumnengine`; without the flag nothing
+of it shows, and a model already set to it shows the choice greyed out and is not started.
+
+With the flag, **Program** in the settings holds the folder of your own clone of the repository and a **Build**
+button. The build runs `make` in that folder for the oldest card of this computer (`ARCH=sm_XY`, with the `nvcc`
+on the PATH, or else the newest under `/usr/local/cuda*` and `/opt/cuda*`) and keeps the binary under
+`engines/autumn` in the data folder, with a note of the commit it was built from. Pull the clone and press
+**Build again** to update it; the Program tab, and the start of the engine, say when the sources changed since the
+build. Linux x86_64, an NVIDIA card, `make` and the CUDA toolkit are needed.
+
+Choose **Autumn Engine** under **Engine** in the Model tab. The context size, drafting (`--draft`, or `--no-mtp`
+and `--ngram`), the loop adapter, the picture reader (`mmproj*.gguf` beside the model, and the picture token
+limits), the thinking budget and the cards that are switched on are told to it in its own words, and the sampling
+goes with every request. The KV cache type, batch sizes, load mode and a chat template of your own have nothing
+like them there and are greyed out. Extra arguments the engine knows, such as `--lora`, pass as they are; ones
+written for llama.cpp, such as `-t` or `-dev`, are left out, and the command line in the Model tab names them.
 
 ## MCP servers
 

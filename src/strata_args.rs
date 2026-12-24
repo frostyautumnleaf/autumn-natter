@@ -252,23 +252,7 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
         }
     }
 
-    let request = &mut made.request;
-    request.insert("temperature".into(), json!(settings.temperature));
-    request.insert("top_p".into(), json!(settings.top_p));
-    request.insert("top_k".into(), json!(settings.top_k));
-    request.insert("min_p".into(), json!(settings.min_p));
-    request.insert("repeat_penalty".into(), json!(settings.repeat_penalty));
-    request.insert("presence_penalty".into(), json!(settings.presence_penalty));
-    if settings.seed >= 0 {
-        request.insert("seed".into(), json!(settings.seed));
-    }
-    if settings.max_tokens > 0 {
-        request.insert("max_tokens".into(), json!(settings.max_tokens));
-    }
-    // 0 stops the thinking at once in llama.cpp and means no limit in Strata.
-    if settings.reasoning_budget >= 0 {
-        request.insert("reasoning_budget_tokens".into(), json!(settings.reasoning_budget.max(1)));
-    }
+    made.request = request_fields(settings);
 
     let first = ModelSettings::default();
     let mut missing = Vec::new();
@@ -301,6 +285,29 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
         made.notes.push(format!("Strata has nothing like these, so they are not applied: {}", missing.join(", ")));
     }
     made
+}
+
+/// The fields every chat request carries to a server that is told the sampling with each request
+/// and not at its start: Strata, and Autumn Engine.
+pub fn request_fields(settings: &ModelSettings) -> Map<String, Value> {
+    let mut request = Map::new();
+    request.insert("temperature".into(), json!(settings.temperature));
+    request.insert("top_p".into(), json!(settings.top_p));
+    request.insert("top_k".into(), json!(settings.top_k));
+    request.insert("min_p".into(), json!(settings.min_p));
+    request.insert("repeat_penalty".into(), json!(settings.repeat_penalty));
+    request.insert("presence_penalty".into(), json!(settings.presence_penalty));
+    if settings.seed >= 0 {
+        request.insert("seed".into(), json!(settings.seed));
+    }
+    if settings.max_tokens > 0 {
+        request.insert("max_tokens".into(), json!(settings.max_tokens));
+    }
+    // 0 stops the thinking at once in llama.cpp and means no limit in Strata and Autumn Engine.
+    if settings.reasoning_budget >= 0 {
+        request.insert("reasoning_budget_tokens".into(), json!(settings.reasoning_budget.max(1)));
+    }
+    request
 }
 
 /// A request with the fields of the settings it does not carry itself.

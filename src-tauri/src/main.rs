@@ -23,6 +23,8 @@ struct Args {
     port: Option<u16>,
     // Another place for the program data.
     data_dir: Option<PathBuf>,
+    // Offer Autumn Engine as an engine of the models (autumn.rs of the core).
+    autumn_engine: bool,
     help: bool,
     version: bool,
 }
@@ -61,6 +63,9 @@ fn run() -> Result<(), String> {
     if let Some(dir) = args.data_dir {
         config::set_data_dir(dir);
     }
+    if args.autumn_engine {
+        autumn_natter_core::autumn::offer();
+    }
     config::ensure_dirs().map_err(|e| format!("cannot create the data folder: {}", e))?;
 
     let mut cfg = config::load();
@@ -81,6 +86,7 @@ fn parse_args() -> Result<Args, String> {
         remote: false,
         port: None,
         data_dir: None,
+        autumn_engine: false,
         help: false,
         version: false,
     };
@@ -91,6 +97,7 @@ fn parse_args() -> Result<Args, String> {
         index += 1;
         match item.as_str() {
             "--remote" | "-r" => args.remote = true,
+            autumn_natter_core::autumn::FLAG => args.autumn_engine = true,
             "--help" | "-h" => args.help = true,
             "--version" | "-V" => args.version = true,
             "--port" | "-p" => {
@@ -136,6 +143,9 @@ Arguments:
                       port when this is not given.
       --data-dir DIR  Keep the program data in another folder, over the
                       folder chosen in the settings.
+      --autumnengine  Offer Autumn Engine as the engine of a model. It is
+                      compiled from a clone of its private repository that
+                      you name under Program in the settings.
   -h, --help          Show this text.
   -V, --version       Show the version.
 

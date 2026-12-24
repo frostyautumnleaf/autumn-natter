@@ -3978,6 +3978,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Strata model data folder</span>
           <span class="sub">Where Strata keeps what it prepares from a model. Leave it empty for its own folder. A folder of another Strata lets its prepared files be used.</span>
           <div class="ctl"><input class="txt" id="fStrataData" type="text" placeholder="the usual place"></div></div>
+        <div class="fld wide hidden autumn-only"><span class="lbl">Autumn Engine</span>
+          <span class="sub">Compiled on this computer from your clone of github.com/frostyautumnleaf/autumn-engine. The repository is private, so Autumn Natter never downloads it: clone it, name its folder below and press Build. The clone is only read; the engine is compiled into the engines folder. Choose it for a model under Engine in the Model tab.</span>
+          <span class="sub" id="autumnState" aria-live="polite"></span>
+          <div class="ctl"><button class="btn" id="autumnBuild" type="button">Build</button></div></div>
+        <div class="fld hidden autumn-only"><span class="lbl">Autumn Engine repository folder</span>
+          <span class="sub">The folder of your clone of autumn-engine, with its Makefile and src folder.</span>
+          <div class="ctl"><input class="txt" id="fAutumnDir" type="text" placeholder="the folder of your clone" spellcheck="false"></div></div>
         <div class="fld wide hidden" id="engineJob"><span class="lbl" id="engineJobName">Installing</span>
           <span class="sub" id="engineJobState" aria-live="polite"></span>
           <details id="engineJobMore"><summary>Details</summary><pre id="engineJobLines"></pre></details>
@@ -4654,7 +4661,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=7"></script>
-<script src="engines-panel.js?v=4"></script>
+<script src="engines-panel.js?v=5"></script>
 <script src="welcome.js?v=1"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -16990,6 +16997,8 @@ function fillModelForm(given) {
   }
   if (mdl) { mdl.settings = s; }
   byId('mCtx').value = s.ctx_size;
+  // Autumn Engine is a choice only when the program was started with --autumnengine.
+  window.autumnEngines.offer(!!(cur && cur.autumn_engine_offered), s.engine);
   byId('mEngine').value = s.engine || '';
   window.autumnEngines.table(s);
   setChoices('mKv', (mdl && mdl.kinds) || [], s.kv_index);
@@ -17201,22 +17210,39 @@ function chatWidthOf(value) {
 }
 
 // Read the command line again, but not on every keystroke.
-// The settings of the tab Strata is never given, greyed out while it is the engine chosen.
-// The same names are in the notes of `strata_args.rs`.
+// The settings of the tab an engine is never given, greyed out while it is the engine chosen.
+// The same names are in the notes of `strata_args.rs` and `autumn.rs`.
+var STRATA_HAS_NONE = ['mLoad', 'mNoShift', 'mNgramMin', 'mUbatch', 'mReasonMsg'];
+var AUTUMN_HAS_NONE = ['mKv', 'mLoad', 'mTable', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
+  'mNgramMatch', 'mNgramMin', 'mParallel', 'mBatch', 'mUbatch', 'mReasonMsg', 'mMmprojCpu', 'mVram', 'mTemplate',
+  'mSplitMode'];
+// The tooltip of a row: the page keeps tooltips in `data-tip` (see tipTake), so a tooltip that is
+// taken away is taken from there too, or the row would keep saying it after the engine changed.
+function rowTip(row, words) {
+  if (words) { row.setAttribute('data-tip', words); row.removeAttribute('title'); }
+  else { row.removeAttribute('data-tip'); row.title = ''; }
+}
 function dimForEngine() {
-  var strata = byId('mEngine').value === 'strata';
-  ['mLoad', 'mNoShift', 'mNgramMin', 'mUbatch', 'mReasonMsg'].forEach(function (id) {
+  var engine = byId('mEngine').value;
+  var strata = engine === 'strata';
+  var autumn = engine === 'autumn';
+  STRATA_HAS_NONE.concat(AUTUMN_HAS_NONE).forEach(function (id) {
     var node = byId(id);
+    if (!node) { return; }
+    var off = (strata && STRATA_HAS_NONE.indexOf(id) >= 0) || (autumn && AUTUMN_HAS_NONE.indexOf(id) >= 0);
     var row = node.closest('.fld');
-    node.disabled = strata;
-    row.classList.toggle('dim', strata);
-    row.title = strata ? 'Strata has nothing like this setting' : '';
+    node.disabled = off;
+    row.classList.toggle('dim', off);
+    rowTip(row, off ? (strata ? 'Strata' : 'Autumn Engine') + ' has nothing like this setting' : '');
   });
-  // The reverse: only Strata runs a loop adapter.
+  // The reverse: only Strata, and Autumn Engine where it is offered, run a loop adapter.
+  var runs = strata || autumn;
   var loop = byId('mLoop');
-  loop.disabled = !strata;
-  loop.closest('.fld').classList.toggle('dim', !strata);
-  loop.closest('.fld').title = strata ? '' : 'Only Strata runs a loop adapter: choose it as the engine first';
+  loop.disabled = !runs;
+  loop.closest('.fld').classList.toggle('dim', !runs);
+  rowTip(loop.closest('.fld'), runs ? '' : (window.autumnEngines.offered()
+    ? 'Only Strata and Autumn Engine run a loop adapter: choose one as the engine first'
+    : 'Only Strata runs a loop adapter: choose it as the engine first'));
 }
 
 function refreshPreview() {

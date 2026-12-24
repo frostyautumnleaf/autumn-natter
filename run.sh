@@ -52,6 +52,7 @@ Runtime flags (passed on to the program)
     -r, --remote             no window, serve a page for the LAN
     -p, --port PORT          port for the remote page
     --data-dir DIR           keep the program data somewhere else
+    --autumnengine           offer Autumn Engine (from a clone you name in the settings)
     --with-llama             clone and build llama.cpp into ./.local/llama.cpp
     --llama-dir DIR          use an existing llama-server build
 

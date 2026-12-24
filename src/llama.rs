@@ -391,8 +391,8 @@ fn without_table_argument(args: &mut Vec<String>) {
     }
 }
 
-// llama-server is told the sampling and the like as it starts. A server of Strata is told them
-// with every request, so they are kept here for the address of the one that runs.
+// llama-server is told the sampling and the like as it starts. A server of Strata or Autumn Engine
+// is told them with every request, so they are kept here for the address of the one that runs.
 static STRATA_FIELDS: std::sync::Mutex<Option<(String, serde_json::Map<String, Value>)>> =
     std::sync::Mutex::new(None);
 
@@ -430,6 +430,9 @@ pub struct Server {
     pub notes: Vec<String>,
     // True when the model runs on Strata, whose process owns a server it must stop itself.
     pub strata: bool,
+    // True when the model runs on Autumn Engine (autumn.rs), which is asked to end so it can keep
+    // where it put the experts of the model.
+    pub autumn: bool,
     // True when a request may give the server more tools to read calls with than its chat
     // template writes into the prompt, as `chat_template_kwargs.tools` names them.
     pub splits_tools: bool,
@@ -445,6 +448,10 @@ impl Server {
     pub fn stop(&mut self) {
         if self.strata {
             self.stop_strata();
+            return;
+        }
+        if self.autumn {
+            self.stop_autumn();
             return;
         }
         if let Some(child) = self.child.as_mut() {
@@ -463,6 +470,7 @@ impl Server {
             model_id,
             notes,
             strata: false,
+            autumn: false,
             splits_tools,
             evaluation: None,
             video,
@@ -487,6 +495,100 @@ impl Server {
         let _ = child.wait();
         keep_strata_fields(None);
         STRATA_RUNNING.store(false, Ordering::SeqCst);
+    }
+
+    // Autumn Engine is asked to end, which writes where it put the experts for the next start, and given
+    // twenty seconds for it.
+    fn stop_autumn(&mut self) {
+        let Some(child) = self.child.as_mut() else { return };
+        #[cfg(unix)]
+        if matches!(child.try_wait(), Ok(None)) {
+            // SAFETY: the child has not been waited for, so the number is still its own.
+            unsafe {
+                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        keep_strata_fields(None);
+    }
+
+    // Start a model on Autumn Engine and wait until it answers. `ask` is what autumn.rs made of the
+    // settings of the model.
+    pub fn start_autumn(
+        binary: &Path,
+        model: &ModelInfo,
+        ask: &crate::autumn::Ask,
+        context: u32,
+        evaluation: Option<i64>,
+        cancel: Option<&AtomicBool>,
+    ) -> Result<Server, String> {
+        let port = ask
+            .args
+            .iter()
+            .position(|arg| arg == "--port")
+            .and_then(|at| ask.args.get(at + 1))
+            .cloned()
+            .unwrap_or_default();
+        let log_place = crate::logs::start(crate::logs::Kind::Server);
+        let mut command = Command::new(binary);
+        command.args(&ask.args).envs(ask.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
+        match open_log(log_place.as_deref()).and_then(|file| file.try_clone().ok().map(|copy| (file, copy))) {
+            Some((file, copy)) => {
+                command.stdout(Stdio::from(file)).stderr(Stdio::from(copy));
+            }
+            None => {
+                command.stdout(Stdio::null()).stderr(Stdio::null());
+            }
+        }
+        let child = command.spawn().map_err(|problem| format!("Cannot start Autumn Engine: {problem}"))?;
+        let mut server = Server {
+            child: Some(child),
+            url: format!("http://127.0.0.1:{port}"),
+            ctx_total: context as u64,
+            model_id: model.id(),
+            notes: ask.notes.clone(),
+            strata: false,
+            autumn: true,
+            splits_tools: false,
+            evaluation,
+            video: false,
+        };
+        // A first read of a big model from the disk takes minutes; the engine answers 503 until it is in.
+        let deadline = Instant::now() + Duration::from_secs(1800);
+        loop {
+            let failed = if load_stopped(cancel) {
+                Some(STOPPED_LOAD_WORDS.to_string())
+            } else if !server.alive() {
+                Some(format!("Autumn Engine stopped before it was ready\n{}", read_tail(log_place.as_deref(), 1600)))
+            } else if Instant::now() > deadline {
+                Some(format!("Autumn Engine did not become ready in time\n{}", read_tail(log_place.as_deref(), 1600)))
+            } else {
+                None
+            };
+            if let Some(words) = failed {
+                server.stop();
+                return Err(words);
+            }
+            if let Ok(health) = get_json(&format!("{}/health", server.url)) {
+                if health["status"] == "ok" {
+                    let props = get_json(&format!("{}/props", server.url)).unwrap_or(json!({}));
+                    let told = props["n_ctx"]
+                        .as_u64()
+                        .or_else(|| props["default_generation_settings"]["n_ctx"].as_u64());
+                    if let Some(context) = told.filter(|n| *n > 0) {
+                        server.ctx_total = context;
+                    }
+                    keep_strata_fields(Some((server.url.clone(), ask.request.clone())));
+                    return Ok(server);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     // Start a model on Strata and wait until it answers. `ask` says what is wanted of it.
@@ -517,6 +619,7 @@ impl Server {
             model_id: model.id(),
             notes: start.notes,
             strata: true,
+            autumn: false,
             splits_tools: false,
             evaluation: None,
             video: false,
@@ -698,6 +801,7 @@ impl Server {
                 model_id: model.id(),
                 notes: notes.clone(),
                 strata: false,
+                autumn: false,
                 splits_tools: true,
                 evaluation: settings.evaluation,
                 video: false,

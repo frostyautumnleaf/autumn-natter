@@ -24,6 +24,7 @@ pub mod askuser;
 pub mod blender_mcp;
 pub mod chat_title;
 pub mod attach;
+pub mod autumn;
 pub mod command_words;
 pub mod config;
 pub mod contexts;

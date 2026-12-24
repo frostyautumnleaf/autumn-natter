@@ -1,5 +1,6 @@
 // The engine controls of the Program tab: which llama.cpp is run, installing and updating it and
-// Strata, and how an installation goes. Both pages hold the same markup and share this script.
+// Strata, building Autumn Engine where it is offered (--autumnengine), and how an installation
+// goes. Both pages hold the same markup and share this script.
 (function () {
   'use strict';
   var native = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
@@ -9,16 +10,17 @@
   var held = null;        // the settings the fields were filled from
   var seen = null;        // what the program last said of the engines
   var chosen = false;     // the user picked which llama.cpp to run
-  var refusal = { llama: '', strata: '' };
+  var refusal = { llama: '', strata: '', autumn: '' };
   var timer = 0;
   var looked = 0;         // when the newest versions were last asked for
+  var autumnOffered = false;
 
   function ask() {
     return native ? native('get_engines')
       : window.fetch('/api/engines', { cache: 'no-store' }).then(function (r) { return r.json(); });
   }
-  function tell(op, backend) {
-    var body = { op: op, backend: backend };
+  function tell(op, backend, dir) {
+    var body = { op: op, backend: backend, dir: dir || '' };
     return native ? native('action', { path: '/api/engines', body: body })
       : window.fetch('/api/engines', { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify(body) }).then(function (r) { return r.json(); });
@@ -27,7 +29,8 @@
   // Ask for one thing, and show why when it is refused.
   function act(engine, op) {
     refusal[engine] = '';
-    Promise.resolve(tell(op, byId('fLlamaBackend').value)).then(function (answer) {
+    var dir = byId('fAutumnDir') ? byId('fAutumnDir').value : '';
+    Promise.resolve(tell(op, byId('fLlamaBackend').value, dir)).then(function (answer) {
       if (answer && answer.ok === false) { refusal[engine] = answer.status || 'That could not be done'; }
       refresh();
     }, function (problem) { refusal[engine] = String(problem); draw(); });
@@ -93,10 +96,13 @@
     byId('strataRemove').classList.toggle('hidden', !there);
     byId('strataRemove').disabled = job.running;
 
+    drawAutumn(seen.autumn || { offered: false }, job);
+
     var failed = !job.running && !!job.error;
     byId('engineJob').classList.toggle('hidden', !job.engine || !(job.running || failed));
-    byId('engineJobName').textContent = (job.engine === 'strata' ? 'Strata' : 'llama.cpp')
-      + (failed ? ' was not installed' : ' is being installed');
+    byId('engineJobName').textContent = job.engine === 'autumn'
+      ? 'Autumn Engine' + (failed ? ' was not built' : ' is being built')
+      : (job.engine === 'strata' ? 'Strata' : 'llama.cpp') + (failed ? ' was not installed' : ' is being installed');
     byId('engineJobState').textContent = failed ? job.error
       : job.phase + (job.total ? ': ' + size(job.done) + ' of ' + size(job.total) : '');
     var lines = byId('engineJobLines');
@@ -106,7 +112,31 @@
     byId('engineJobCancel').classList.toggle('hidden', !job.running);
   }
 
+  // Autumn Engine: shown only when the program offers it.
+  function drawAutumn(autumn, job) {
+    var offered = !!autumn.offered;
+    document.querySelectorAll('.autumn-only').forEach(function (row) { row.classList.toggle('hidden', !offered); });
+    if (!offered) { return; }
+    var made = autumn.built;
+    var typed = byId('fAutumnDir').value.trim();
+    byId('autumnState').textContent = words([
+      made ? 'Built from ' + made.repo + ' at ' + made.commit + ' for ' + made.arch + '.' : 'Not built.',
+      made && autumn.behind ? autumn.behind + '.' : '',
+      autumn.needs ? autumn.needs + '.' : '',
+      !typed ? 'Name the folder of your clone first.' : '',
+      typed && typed === autumn.dir && autumn.problem ? autumn.problem + '.' : '',
+      refusal.autumn
+    ]);
+    var build = byId('autumnBuild');
+    build.textContent = made ? 'Build again' : 'Build';
+    build.disabled = job.running || !!autumn.needs || !typed;
+  }
+
   byId('fLlamaSource').addEventListener('change', function () { chosen = true; draw(); });
+  if (byId('autumnBuild')) {
+    byId('autumnBuild').addEventListener('click', function () { act('autumn', 'build_autumn'); });
+    byId('fAutumnDir').addEventListener('input', function () { refusal.autumn = ''; draw(); });
+  }
   byId('llamaInstall').addEventListener('click', function () { act('llama', 'install_llama'); });
   byId('llamaRestore').addEventListener('click', function () { act('llama', 'restore_llama'); });
   byId('strataInstall').addEventListener('click', function () { act('strata', 'install_strata'); });
@@ -328,11 +358,12 @@
     load: function (cfg) {
       held = cfg;
       chosen = false;
-      refusal = { llama: '', strata: '' };
+      refusal = { llama: '', strata: '', autumn: '' };
       byId('fLlamaSource').value = cfg.llama_source || (seen && !seen.llama.managed ? 'custom' : 'managed');
       byId('fLlamaBackend').value = cfg.llama_backend === 'auto' ? '' : (cfg.llama_backend || '');
       byId('fLlamaAuto').checked = cfg.llama_auto_update !== false;
       byId('fStrataData').value = cfg.strata_data_dir || '';
+      byId('fAutumnDir').value = cfg.autumn_engine_dir || '';
       draw();
       refresh().then(function () {
         // The newest versions are asked for now and then, not at every look.
@@ -349,7 +380,28 @@
       cfg.llama_backend = byId('fLlamaBackend').value;
       cfg.llama_auto_update = byId('fLlamaAuto').checked;
       cfg.strata_data_dir = byId('fStrataData').value;
+      cfg.autumn_engine_dir = byId('fAutumnDir').value.trim();
     },
+    // The choice of Autumn Engine under Engine in the Model tab: there when the program offers it. A
+    // model that is set to it while it is not offered shows it greyed out, so saving the tab does not
+    // move the model to another engine unasked.
+    offer: function (offered, engine) {
+      autumnOffered = offered;
+      var field = byId('mEngine');
+      var option = field.querySelector('option[value="autumn"]');
+      if (!offered && engine !== 'autumn') {
+        if (option) { option.remove(); }
+        return;
+      }
+      if (!option) {
+        option = document.createElement('option');
+        option.value = 'autumn';
+        field.appendChild(option);
+      }
+      option.disabled = !offered;
+      option.textContent = offered ? 'Autumn Engine' : 'Autumn Engine (start Natter with --autumnengine)';
+    },
+    offered: function () { return autumnOffered; },
     // The folder llama.cpp is run from, in words.
     where: function (cfg) {
       if (seen && seen.llama.managed) {

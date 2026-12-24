@@ -723,6 +723,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         },
         // The program directory data. The window of settings reads it out.
         "data_dir": snap.data_dir,
+        // Autumn Engine is a choice of the pages only when the program was started with --autumnengine.
+        "autumn_engine_offered": crate::autumn::offered(),
         // The folder the contexts the model has processed are in.
         "contexts_dir": snap.contexts_dir,
     })
@@ -1037,6 +1039,15 @@ pub fn preview_line(engine: &crate::engine::Engine, id: &str, settings: Value) -
         let (_, devices) = engine.model_settings(id);
         let cards = crate::gpu::selected(&devices, &held.gpu_enabled);
         return Value::String(strata_preview(engine, model, &held, &cards));
+    }
+    if held.engine == crate::autumn::ENGINE {
+        let (_, devices) = engine.model_settings(id);
+        let mut text = crate::autumn::preview(&crate::engine::autumn_ask(model, &held, &devices, 0));
+        if let Some(why) = crate::autumn::not_ready() {
+            text.push('\n');
+            text.push_str(why);
+        }
+        return Value::String(text);
     }
     // The switches of the form win over the switches the model was saved with.
     let (_, devices) = engine.model_settings(id);
@@ -1844,7 +1855,7 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         // functions above.
         // Install, remove or look for the engines; `engines_value` says how it goes.
         "/api/engines" | "engines" => match engine
-            .engines_action(&text_field(&value, "op"), &text_field(&value, "backend"))
+            .engines_action(&text_field(&value, "op"), &text_field(&value, "backend"), &text_field(&value, "dir"))
         {
             Ok(()) => done(),
             Err(problem) => refused(&problem),

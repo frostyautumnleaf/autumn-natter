@@ -2770,7 +2770,13 @@ impl State {
     fn server_wears(running: &Server) -> ServerWants {
         ServerWants {
             model_id: running.model_id.clone(),
-            engine: if running.strata { engines::STRATA.to_string() } else { String::new() },
+            engine: if running.strata {
+                engines::STRATA.to_string()
+            } else if running.autumn {
+                crate::autumn::ENGINE.to_string()
+            } else {
+                String::new()
+            },
             evaluation: running.evaluation,
         }
     }
@@ -4209,6 +4215,8 @@ impl State {
             "vision is off for this model, or no projector file (mmproj) is beside it"
         } else if self.model_of(chat).is_some_and(|model| self.settings_for(&model).engine == engines::STRATA) {
             "this Strata is older than its video input and drops a video without a word: update it"
+        } else if self.model_of(chat).is_some_and(|model| self.settings_for(&model).engine == crate::autumn::ENGINE) {
+            "Autumn Engine reads pictures, not video"
         } else if !self.video_input {
             "the projector of this model does not read video"
         } else {
@@ -5018,6 +5026,13 @@ impl State {
             return engines::installed_strata()
                 .is_none()
                 .then_some("Strata is not installed. Install it under Program in the settings");
+        }
+        if self.model_settings_of(&id).engine == crate::autumn::ENGINE {
+            let job = engines::job();
+            if job.running && job.engine == crate::autumn::ENGINE && crate::autumn::built().is_none() {
+                return Some("Autumn Engine is still being built. Send the message again when it is done");
+            }
+            return crate::autumn::not_ready();
         }
         if self.server_binary().is_some() {
             return None;
@@ -8589,7 +8604,7 @@ impl Engine {
 
     // What the settings ask of the engines. Installations run in the background and report
     // through `engines_value`.
-    pub fn engines_action(&self, op: &str, backend: &str) -> Result<(), String> {
+    pub fn engines_action(&self, op: &str, backend: &str, dir: &str) -> Result<(), String> {
         // Its files are not to be changed under a model that is loading or loaded on it.
         let strata_busy = || llama::STRATA_RUNNING.load(Ordering::SeqCst);
         match op {
@@ -8620,6 +8635,22 @@ impl Engine {
                     return Err("Unload the model first".into());
                 }
                 engines::remove_strata()
+            }
+            "build_autumn" => {
+                if !crate::autumn::offered() {
+                    return Err(format!("Autumn Engine is offered only when Natter is started with {}", crate::autumn::FLAG));
+                }
+                // The folder in the field, saved with the settings so the build and the settings name the same one.
+                let mut cfg = self.config();
+                let dir = if dir.trim().is_empty() { cfg.autumn_engine_dir.clone() } else { dir.trim().to_string() };
+                if let Some(why) = crate::autumn::repo_problem(&dir) {
+                    return Err(why);
+                }
+                if cfg.autumn_engine_dir != dir {
+                    cfg.autumn_engine_dir = dir.clone();
+                    self.save_settings(cfg);
+                }
+                self.install_in_background(crate::autumn::ENGINE, false, move || crate::autumn::build(dir))
             }
             "cancel" => {
                 engines::cancel();
@@ -10023,8 +10054,11 @@ fn context_claim(
         if chat.is_empty() {
             return None;
         }
-        // Strata does not write conversations out the way llama-server does.
-        if guard.model_of(chat).is_some_and(|m| guard.settings_for_chat(chat, &m).engine == engines::STRATA) {
+        // Strata and Autumn Engine do not write conversations out the way llama-server does.
+        if guard.model_of(chat).is_some_and(|m| {
+            let engine = guard.settings_for_chat(chat, &m).engine;
+            engine == engines::STRATA || engine == crate::autumn::ENGINE
+        }) {
             return None;
         }
         let chat_id = String::from(chat);
@@ -16287,7 +16321,7 @@ fn load_server(
         let Ok(state) = state.lock() else {
             return Err("The program state is removed".to_string());
         };
-        let binary = (settings.engine != engines::STRATA)
+        let binary = (settings.engine != engines::STRATA && settings.engine != crate::autumn::ENGINE)
             .then(|| {
                 state
                     .server_binary()
@@ -16360,6 +16394,7 @@ fn load_server(
         Some(binary) => {
             llama::Server::start(binary, model, settings, &gpus, keeping.as_deref(), Some(cancel))
         }
+        None if settings.engine == crate::autumn::ENGINE => start_on_autumn(state, model, settings, &gpus, cancel),
         None => start_on_strata(state, model, settings, &gpus, strata_data, cancel),
     };
     match begun {
@@ -16643,6 +16678,48 @@ fn start_on_strata(
     let mut server = llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))?;
     server.evaluation = settings.evaluation;
     Ok(server)
+}
+
+// A start of the model on Autumn Engine, the build of the engines folder. It is refused when the
+// program was not started with --autumnengine or nothing is built yet.
+fn start_on_autumn(
+    state: &Arc<Mutex<State>>,
+    model: &ModelInfo,
+    settings: &ModelSettings,
+    gpus: &[Gpu],
+    cancel: &Arc<AtomicBool>,
+) -> Result<Server, String> {
+    if let Some(why) = crate::autumn::not_ready() {
+        return Err(why.to_string());
+    }
+    let behind = match state.lock() {
+        Ok(mut guard) => {
+            guard.set_status("Starting Autumn Engine. A first read of a model takes longer");
+            crate::autumn::built().and_then(|made| crate::autumn::behind(&guard.cfg, &made))
+        }
+        Err(_) => return Err("The program state is removed".to_string()),
+    };
+    let ask = autumn_ask(model, settings, gpus, crate::util::free_port().ok_or("No free port on this machine")?);
+    let mut server = llama::Server::start_autumn(
+        &crate::autumn::binary(),
+        model,
+        &ask,
+        settings.ctx_size,
+        settings.evaluation,
+        Some(cancel),
+    )?;
+    if let Some(why) = behind {
+        server.notes.push(format!("Autumn Engine: {why}, under Program in the settings."));
+    }
+    Ok(server)
+}
+
+// What Autumn Engine is asked to run for a model with its settings. `gpus` are the cards found, the
+// choices of the settings not applied yet.
+pub fn autumn_ask(model: &ModelInfo, settings: &ModelSettings, gpus: &[Gpu], port: u16) -> crate::autumn::Ask {
+    let cards = crate::gpu::selected(gpus, &settings.gpu_enabled);
+    let projector = settings.vision.then(|| llama::find_mmproj(&model.path)).flatten();
+    crate::autumn::ask(&model.path, settings, &cards, projector.as_deref(), port)
 }
 
 // What Strata is asked to run for a model with its settings. `cards` carry the choices of the
