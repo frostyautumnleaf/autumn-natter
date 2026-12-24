@@ -1775,6 +1775,16 @@ if __name__ == "__main__":
 mod tests {
     use super::*;
 
+    // The checks that run a server for real take turns, in a directory that stays. The first check
+    // that names a data directory names it for all of them, so one that took it away at its end took
+    // the text of a server from under another.
+    fn setup() -> std::sync::MutexGuard<'static, ()> {
+        let turn = config::test_turn();
+        config::set_data_dir(PathBuf::from("uidata/mcp-tests"));
+        let _ = config::ensure_dirs();
+        turn
+    }
+
     #[test]
     fn the_name_of_a_tool_names_its_server() {
         assert_eq!(tool_name("bookshop", "search_books"), "mcp__bookshop__search_books");
@@ -2032,10 +2042,7 @@ mod tests {
     // proposes, the form of their parts, and the three ways a tool answers.
     #[test]
     fn the_template_of_a_server_is_run_for_real() {
-        let root = std::env::temp_dir().join("an-mcp-template-check");
-        let held = root.join("settings");
-        std::fs::create_dir_all(&held).expect("the place of the check is created");
-        config::set_data_dir(held);
+        let _turn = setup();
         let server = Server {
             id: String::from("templatecheck"),
             name: String::from("Template"),
@@ -2075,8 +2082,7 @@ mod tests {
         assert!(counted.output.contains("one two"));
         let empty = run(&server, "word_count", r#"{"text":"   "}"#);
         assert!(!empty.ok, "an error in a tool was taken for an answer");
-        assert!(empty.output.contains("nothing to count"));
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(empty.output.contains("nothing to count"), "{}", empty.output);
     }
 
     // A server is only reached when the one item its type needs is in the settings panel, and
@@ -2174,11 +2180,7 @@ mod tests {
     // an internal server takes to the model, run for real.
     #[test]
     fn a_server_of_the_program_itself_is_run_for_real() {
-        let root = std::env::temp_dir().join("an-mcp-runner-check");
-        let _ = std::fs::remove_dir_all(&root);
-        let held = root.join("settings");
-        std::fs::create_dir_all(&held).expect("the place of the check is created");
-        config::set_data_dir(held);
+        let _turn = setup();
         let server = Server {
             id: String::from("runnercheck"),
             name: String::from("Runner"),
@@ -2248,17 +2250,13 @@ def helper(x):
         let bad = run(&server, "nope", "{}");
         assert!(!bad.ok);
         assert!(bad.output.contains("no tool") || bad.output.contains("No tool"));
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // The same type of server again, and one of its tools run for real: the two pointers, the
     // call, and the text the model is to read.
     #[test]
     fn a_tool_of_a_server_of_the_program_itself_runs_for_real() {
-        let root = std::env::temp_dir().join("an-mcp-run-check");
-        let held = root.join("settings");
-        std::fs::create_dir_all(&held).expect("the place of the check is created");
-        config::set_data_dir(held);
+        let _turn = setup();
         let server = Server {
             id: String::from("runchannel"),
             name: String::from("Run"),
