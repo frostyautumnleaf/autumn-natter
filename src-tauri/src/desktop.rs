@@ -5,8 +5,12 @@
 // commands.rs. The page requests the state with a short poll, so the window and the browser
 // page of the remote mode read the same engine and show the same.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
 use autumn_natter_core::config::Config;
 use autumn_natter_core::engine::Engine;
+use autumn_natter_core::util;
 use tauri::{Manager, RunEvent};
 
 use crate::commands;
@@ -94,19 +98,54 @@ pub fn run(cfg: Config) -> Result<(), String> {
         .build(tauri::tauri_build_context!())
         .map_err(|problem| format!("The window could not be opened: {}", problem))?;
 
-    app.run(|app_handle, event| {
-        // The window is going away, so the model must leave the memory with it. A llama-server
-        // left behind would hold the model in the computer.
-        match event {
-            RunEvent::Exit | RunEvent::ExitRequested { .. } => {
-                if let Some(engine) = app_handle.try_state::<Engine>() {
-                    engine.shutdown();
-                }
-            }
-            _ => {}
+    // Ctrl-C, SIGTERM and the closing of the terminal close the program the way its window does.
+    util::watch_for_end();
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        while !util::end_asked() {
+            std::thread::sleep(Duration::from_millis(250));
         }
+        handle.exit(0);
+    });
+
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, .. } if !CLOSED.load(Ordering::SeqCst) => {
+            api.prevent_exit();
+            close(app_handle);
+        }
+        // An end that could not be put off waits here instead.
+        RunEvent::Exit => shut_the_engine(app_handle),
+        _ => {}
     });
     Ok(())
+}
+
+// Set once the engine is shut, which is when the program may end.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+// The window is going away, so the model must leave the memory with it. A llama-server left behind
+// would hold the model in the computer. Writing the conversations out may take seconds, so the
+// windows go first and the engine is shut on a thread of its own: no window stands there frozen.
+fn close(app: &tauri::AppHandle) {
+    static BEGUN: AtomicBool = AtomicBool::new(false);
+    if BEGUN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    for window in app.windows().values() {
+        let _ = window.hide();
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        shut_the_engine(&app);
+        CLOSED.store(true, Ordering::SeqCst);
+        app.exit(0);
+    });
+}
+
+fn shut_the_engine(app: &tauri::AppHandle) {
+    if let Some(engine) = app.try_state::<Engine>() {
+        engine.shutdown();
+    }
 }
 
 // WebKitGTK draws the page with the GPU and shares the buffers with the compositor. With the

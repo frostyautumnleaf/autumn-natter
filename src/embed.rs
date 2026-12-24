@@ -26,6 +26,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -687,16 +688,27 @@ struct Holder {
     last: Instant,
 }
 
+const CLOSING_WORDS: &str = "The embedding server is not started: the program is closing";
+
 static RUNNER: OnceLock<Mutex<Option<Holder>>> = OnceLock::new();
 
 fn runner_slot() -> &'static Mutex<Option<Holder>> {
     RUNNER.get_or_init(|| Mutex::new(None))
 }
 
-// Stop the embedding server. Nothing happens when none runs. The program calls this when it is
-// asked to let go of the model, and a run that ends in another way leaves the child with the
-// process it came from.
+// Set while no embedding server may be started, because the program closes.
+static CLOSED: AtomicBool = AtomicBool::new(false);
+
+// Let the embedding server be started again. The engine that starts calls this.
+pub fn open() {
+    CLOSED.store(false, Ordering::SeqCst);
+}
+
+// Stop the embedding server, and start none until `open`. Nothing happens when none runs. The
+// program calls this when it closes. A server that is being started holds the lock, and gives up
+// at the word above.
 pub fn stop() {
+    CLOSED.store(true, Ordering::SeqCst);
     let mut held = runner_slot().lock().unwrap_or_else(|gone| gone.into_inner());
     if let Some(one) = held.as_mut() {
         util::kill_pid(one.child.id());
@@ -747,6 +759,9 @@ fn server_for(
     run: &Run,
 ) -> Result<String, String> {
     let mut held = runner_slot().lock().unwrap_or_else(|gone| gone.into_inner());
+    if CLOSED.load(Ordering::SeqCst) {
+        return Err(CLOSING_WORDS.to_string());
+    }
     let key = key_of(model_id, quant, chosen_mmproj, run);
     if let Some(one) = held.as_mut() {
         let idle = one.last.elapsed() > Duration::from_secs(IDLE_SECS);
@@ -834,6 +849,9 @@ fn start(
 fn wait_ready(holder: &mut Holder, log_place: &Path) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(300);
     loop {
+        if CLOSED.load(Ordering::SeqCst) {
+            return Err(CLOSING_WORDS.to_string());
+        }
         if let Ok(Some(_)) = holder.child.try_wait() {
             return Err(format!(
                 "The embedding server stopped before it was ready. Read {}",

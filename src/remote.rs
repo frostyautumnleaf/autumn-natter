@@ -14,6 +14,7 @@
 // reaches. The page has no password. A browser that is new to this program is shown a code, and
 // the user types that code here, in the terminal of the program (see `access.rs`).
 
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,11 +32,8 @@ use crate::upnp;
 use crate::util;
 use crate::web;
 
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, Ordering};
-
-// How long one wait for a request lasts. After every wait the loop checks the stop flag, so
-// Ctrl-C ends the run in an orderly way.
+// How long one wait for a request lasts. After every wait the loop checks whether the program was
+// asked to end, so Ctrl-C, SIGTERM and the closing of the terminal end the run in an orderly way.
 const WAIT: Duration = Duration::from_millis(200);
 
 // The page, and the icon of the program, which the page requests once. The same file is the
@@ -43,10 +41,6 @@ const WAIT: Duration = Duration::from_millis(200);
 // read that requests `/favicon.ico` on its own. The file is a marker of lines, so one file
 // serves every size of tab.
 const ICON: &[u8] = include_bytes!("../assets/icons/autumn-natter.svg");
-
-// Set by Ctrl-C. A signal handler may only write to a value like this.
-#[cfg(unix)]
-static STOPPED: AtomicBool = AtomicBool::new(false);
 
 // Serve the page until the program is asked to stop.
 pub fn start(cfg: Config) -> Result<(), String> {
@@ -98,10 +92,12 @@ pub fn start(cfg: Config) -> Result<(), String> {
         None
     };
 
-    watch_ctrl_c();
+    // What asks the program to end leaves the loop below, so the model is taken out of the memory and the router
+    // removes the mapping. A router drops a mapping by itself when the program does not answer.
+    util::watch_for_end();
 
     loop {
-        if stop_asked() {
+        if util::end_asked() {
             break;
         }
         match server.recv_timeout(WAIT) {
@@ -129,7 +125,8 @@ pub fn start(cfg: Config) -> Result<(), String> {
         }
     }
 
-    println!("autumn-natter: the page is closed, the model is leaving the memory");
+    // The terminal may be what was closed, and `println` ends the program when it cannot write.
+    let _ = writeln!(std::io::stdout(), "autumn-natter: the page is closed, the model is leaving the memory");
     engine.shutdown();
     // Dropping the guard asks the router to take the mapping away again.
     drop(mapping);
@@ -638,34 +635,4 @@ fn content_type(value: &str) -> Header {
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes())
         .unwrap_or_else(|_| Header::from_bytes("content-type", "text/plain").unwrap())
-}
-
-// Ctrl-C sets the flag instead of ending the run at once. The loop then takes the model out of
-// the memory and asks the router to remove the mapping.
-#[cfg(unix)]
-fn watch_ctrl_c() {
-    // SAFETY: the handler only writes to a stop flag.
-    unsafe {
-        libc::signal(libc::SIGINT, on_ctrl_c as *const () as libc::sighandler_t);
-    }
-}
-
-#[cfg(unix)]
-extern "C" fn on_ctrl_c(_signal: libc::c_int) {
-    STOPPED.store(true, Ordering::Relaxed);
-}
-
-#[cfg(unix)]
-fn stop_asked() -> bool {
-    STOPPED.load(Ordering::Relaxed)
-}
-
-// Windows has no signal handler here. Closing the window of the console ends the run, and the
-// router drops a mapping when the program does not answer.
-#[cfg(not(unix))]
-fn watch_ctrl_c() {}
-
-#[cfg(not(unix))]
-fn stop_asked() -> bool {
-    false
 }

@@ -458,6 +458,108 @@ pub fn kill_pid(pid: u32) {
     }
 }
 
+// Stop one program and everything below it, whatever groups its children made for themselves. It is
+// for a program that would leave what it started behind: the caller must not have waited for it yet.
+pub fn stop_tree(pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        // It is halted first, so it starts nothing more, and what ends below it is still its own.
+        // SAFETY: a signal to a process of this program.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGSTOP);
+        }
+        // A child of a child that ended may come up under it, so it is looked at again.
+        for _ in 0..50 {
+            let below = processes_below(pid);
+            if below.is_empty() {
+                break;
+            }
+            below.into_iter().for_each(kill_pid);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(not(windows))]
+    kill_pid(pid);
+}
+
+// Every live process below one, as the system lists them now.
+#[cfg(target_os = "linux")]
+fn processes_below(pid: u32) -> Vec<u32> {
+    let Ok(listed) = std::fs::read_dir("/proc") else { return Vec::new() };
+    let mut parents: Vec<(u32, u32)> = listed
+        .flatten()
+        .filter_map(|one| one.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|one| {
+            let stat = std::fs::read_to_string(format!("/proc/{one}/stat")).ok()?;
+            // The name of the program is in brackets and may hold anything, brackets as well.
+            let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+            let live = fields.next()? != "Z";
+            live.then_some((one, fields.next()?.parse().ok()?))
+        })
+        .collect();
+    let (mut found, mut wave) = (Vec::new(), vec![pid]);
+    while !wave.is_empty() {
+        let (next, rest): (Vec<_>, Vec<_>) = parents.into_iter().partition(|(_, parent)| wave.contains(parent));
+        parents = rest;
+        wave = next.into_iter().map(|(one, _)| one).collect();
+        found.extend(&wave);
+    }
+    found
+}
+
+// Set when the system asks the program to end. A signal handler may only write to a value like this.
+static END_ASKED: AtomicBool = AtomicBool::new(false);
+// Set once the program closes in order when it is asked to end.
+static END_WATCHED: AtomicBool = AtomicBool::new(false);
+
+// Everything a terminal ends a program with (Ctrl-C, Ctrl-\, and the closing of the terminal), and
+// the request to end that `kill` and a service manager send, set the word instead of ending the
+// program at once, so the program can stop the server of the model on its way out.
+#[cfg(unix)]
+pub fn watch_for_end() {
+    extern "C" fn asked(_signal: libc::c_int) {
+        END_ASKED.store(true, Ordering::Relaxed);
+    }
+    // SAFETY: the first call only reads, and the handler only writes to the word above.
+    unsafe {
+        let mut hangup: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut hangup);
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGQUIT, libc::SIGHUP] {
+            // A program started with `nohup` is meant to go on without its terminal.
+            if signal == libc::SIGHUP && hangup.sa_sigaction == libc::SIG_IGN {
+                continue;
+            }
+            libc::signal(signal, asked as *const () as libc::sighandler_t);
+        }
+    }
+    END_WATCHED.store(true, Ordering::SeqCst);
+}
+
+// Windows has no signal handler here. Closing the window of the console ends the run.
+#[cfg(not(unix))]
+pub fn watch_for_end() {}
+
+pub fn end_asked() -> bool {
+    END_ASKED.load(Ordering::Relaxed)
+}
+
+// Start a program where the terminal does not reach it. A terminal sends Ctrl-C to every program of
+// the group in front, so a server of that group is gone before its conversations are written out.
+// Only a program that watches for its own end may do this: with any other, nothing would end it.
+pub fn out_of_reach_of_the_terminal(command: &mut Command) {
+    if END_WATCHED.load(Ordering::SeqCst) {
+        in_its_own_group(command);
+    }
+}
+
 // Split one argument string into parts, like a shell does. Quotes keep parts together. This is
 // used for the extra arguments of llama.cpp.
 pub fn split_args(text: &str) -> Vec<String> {
@@ -929,6 +1031,66 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // What a terminal sends goes to every program of the group in front. The program is asked to end by
+    // it, and what it started out of the reach of the terminal still runs then, for the program to end.
+    // The test starts itself as that program, in a group of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_terminal_ends_the_program_and_leaves_its_server_to_it() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        const NAME: &str = "util::tests::the_terminal_ends_the_program_and_leaves_its_server_to_it";
+        if std::env::var_os("NATTER_TERMINAL_TEST").is_some() {
+            watch_for_end();
+            let mut server = Command::new("sleep");
+            server.arg("60");
+            out_of_reach_of_the_terminal(&mut server);
+            let mut server = server.spawn().unwrap();
+            println!("\nREADY");
+            let until = Instant::now() + Duration::from_secs(2);
+            while !end_asked() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // The signal reached the whole group at once: a server of the group ends about now.
+            std::thread::sleep(Duration::from_millis(200));
+            println!("\nSAID asked {} server {}", end_asked(), matches!(server.try_wait(), Ok(None)));
+            let _ = server.kill();
+            let _ = server.wait();
+            return;
+        }
+        // Whether the hang-up is ignored from the start, as `nohup` does, and whether it ends the program.
+        for (signal, nohup, ends) in [
+            (libc::SIGINT, false, true),
+            (libc::SIGQUIT, false, true),
+            (libc::SIGHUP, false, true),
+            (libc::SIGTERM, false, true),
+            (libc::SIGHUP, true, false),
+        ] {
+            let mut program = Command::new(std::env::current_exe().unwrap());
+            program.args(["--exact", NAME, "--nocapture"]).env("NATTER_TERMINAL_TEST", "1");
+            program.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0);
+            if nohup {
+                // SAFETY: only a signal is set between the fork and the start.
+                unsafe {
+                    program.pre_exec(|| {
+                        libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                        Ok(())
+                    });
+                }
+            }
+            let mut program = program.spawn().unwrap();
+            let mut lines = std::io::BufReader::new(program.stdout.take().unwrap()).lines().map_while(Result::ok);
+            assert!(lines.any(|line| line == "READY"));
+            // SAFETY: the program was not waited for, so the group is still its own.
+            unsafe {
+                libc::kill(-(program.id() as libc::pid_t), signal);
+            }
+            let said = lines.find(|line| line.starts_with("SAID"));
+            let _ = program.wait();
+            assert_eq!(said.as_deref(), Some(format!("SAID asked {ends} server true").as_str()), "signal {signal}, nohup {nohup}");
+        }
+    }
 
     // Bytes turned into base64, of the forms a run of three bytes can arrive. The text of an
     // image that goes to the model is created this way, so the table and the markers at the end

@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering, AtomicU8};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::config::ModelSettings;
@@ -416,11 +417,95 @@ fn strata_takes_video(health: &Value) -> bool {
     health["video"] == true
 }
 
+// The process of a server. The `Server` has it, and so has the `Hold` of the program.
+type Process = Arc<Mutex<Child>>;
+
+fn child_of(process: &Process) -> MutexGuard<'_, Child> {
+    process.lock().unwrap_or_else(|held| held.into_inner())
+}
+
+fn ended(process: &Process) -> bool {
+    !matches!(child_of(process).try_wait(), Ok(None))
+}
+
+// End a process at once, with everything it started, and wait until it is gone. The process is let
+// go of between two looks at it, so a wait here never holds up the closing of the program.
+fn end_now(process: &Process) {
+    {
+        let mut child = child_of(process);
+        // Only a child that was not waited for still has its number.
+        if matches!(child.try_wait(), Ok(None)) {
+            util::stop_tree(child.id());
+        }
+    }
+    while !ended(process) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+// The hold the program has on the server it runs. The turn that loads a model, and the unload that
+// writes the conversations out, keep the `Server` to themselves for minutes; the program that
+// closes ends the process through this, whatever they wait for. Every server is started through it,
+// so none is started once the program has closed.
+#[derive(Clone, Default)]
+pub struct Hold(Arc<Mutex<Held>>);
+
+#[derive(Default)]
+struct Held {
+    closed: bool,
+    process: Option<Process>,
+}
+
+// How long a process that was ended by force is waited for. It is gone at once, unless a driver
+// still has it.
+const FORCED_WAIT: Duration = Duration::from_secs(5);
+
+impl Hold {
+    fn held(&self) -> MutexGuard<'_, Held> {
+        self.0.lock().unwrap_or_else(|held| held.into_inner())
+    }
+
+    fn spawn(&self, command: &mut Command) -> std::io::Result<Process> {
+        // The lock is kept over the start, so `close` finds either the process or no start at all.
+        let mut held = self.held();
+        if held.closed {
+            return Err(std::io::Error::other("Autumn Natter is closing"));
+        }
+        util::out_of_reach_of_the_terminal(command);
+        let process = Arc::new(Mutex::new(command.spawn()?));
+        held.process = Some(process.clone());
+        Ok(process)
+    }
+
+    // End the server that still runs, and start no other from here on. True when there was one.
+    pub fn close(&self) -> bool {
+        let process = {
+            let mut held = self.held();
+            held.closed = true;
+            held.process.take()
+        };
+        let Some(process) = process.filter(|one| !ended(one)) else { return false };
+        let (done, gone) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            end_now(&process);
+            let _ = done.send(());
+        });
+        let _ = gone.recv_timeout(FORCED_WAIT);
+        true
+    }
+
+    // The number of the process of the server that runs.
+    #[cfg(test)]
+    pub fn pid(&self) -> Option<u32> {
+        self.held().process.as_ref().filter(|one| !ended(one)).map(|one| child_of(one).id())
+    }
+}
+
 // The running llama-server process.
 pub struct Server {
     // The process. None for a server that is on another computer and reached through the link, which
     // this program never started and never stops.
-    child: Option<Child>,
+    child: Option<Process>,
     // Address of the health and chat endpoints of this run.
     pub url: String,
     // Tokens the current chat can hold.
@@ -456,10 +541,7 @@ impl Server {
             self.stop_autumn();
             return;
         }
-        if let Some(child) = self.child.as_mut() {
-            util::kill_pid(child.id());
-            let _ = child.wait();
-        }
+        self.stop_now();
     }
 
     // A server of another computer, reached through the local bridge of the link. Nothing here
@@ -482,20 +564,7 @@ impl Server {
 
     // Strata is asked to end, so it can stop the server it started, and given a minute for it.
     fn stop_strata(&mut self) {
-        let Some(child) = self.child.as_mut() else { return };
-        #[cfg(unix)]
-        if matches!(child.try_wait(), Ok(None)) {
-            // SAFETY: the child has not been waited for, so the number is still its own.
-            unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
-            }
-            let until = Instant::now() + Duration::from_secs(60);
-            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
+        self.ask_to_end(Duration::from_secs(60));
         keep_strata_fields(None);
         STRATA_RUNNING.store(false, Ordering::SeqCst);
     }
@@ -503,21 +572,30 @@ impl Server {
     // Autumn Engine is asked to end, which writes where it put the experts for the next start, and given
     // twenty seconds for it.
     fn stop_autumn(&mut self) {
-        let Some(child) = self.child.as_mut() else { return };
+        self.ask_to_end(Duration::from_secs(20));
+        keep_strata_fields(None);
+    }
+
+    // Ask the process to end, and end it when it did not within the time given.
+    #[cfg_attr(not(unix), allow(unused_variables))]
+    fn ask_to_end(&mut self, given: Duration) {
+        let Some(process) = self.child.as_ref() else { return };
         #[cfg(unix)]
-        if matches!(child.try_wait(), Ok(None)) {
-            // SAFETY: the child has not been waited for, so the number is still its own.
-            unsafe {
-                libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+        {
+            let mut child = child_of(process);
+            if matches!(child.try_wait(), Ok(None)) {
+                // SAFETY: the child has not been waited for, so the number is still its own.
+                unsafe {
+                    libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
+                }
             }
-            let until = Instant::now() + Duration::from_secs(20);
-            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+            drop(child);
+            let until = Instant::now() + given;
+            while Instant::now() < until && !ended(process) {
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
-        let _ = child.kill();
-        let _ = child.wait();
-        keep_strata_fields(None);
+        end_now(process);
     }
 
     // Start a model on Autumn Engine and wait until it answers. `ask` is what autumn.rs made of the
@@ -529,6 +607,7 @@ impl Server {
         context: u32,
         evaluation: Option<i64>,
         cancel: Option<&AtomicBool>,
+        hold: &Hold,
     ) -> Result<Server, String> {
         let port = ask
             .args
@@ -548,7 +627,7 @@ impl Server {
                 command.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
-        let child = command.spawn().map_err(|problem| format!("Cannot start Autumn Engine: {problem}"))?;
+        let child = hold.spawn(&mut command).map_err(|problem| format!("Cannot start Autumn Engine: {problem}"))?;
         let mut server = Server {
             child: Some(child),
             url: format!("http://127.0.0.1:{port}"),
@@ -601,6 +680,7 @@ impl Server {
         ask: &crate::engines::StrataAsk,
         context: u32,
         cancel: Option<&AtomicBool>,
+        hold: &Hold,
     ) -> Result<Server, String> {
         let start = crate::engines::strata_start(ask, cancel)?;
         let mut command = start.command;
@@ -614,7 +694,7 @@ impl Server {
                 command.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
-        let child = command.spawn().map_err(|problem| format!("Cannot start Strata: {problem}"))?;
+        let child = hold.spawn(&mut command).map_err(|problem| format!("Cannot start Strata: {problem}"))?;
         STRATA_RUNNING.store(true, Ordering::SeqCst);
         let mut server = Server {
             child: Some(child),
@@ -666,16 +746,12 @@ impl Server {
 
     // True while the process is still running.
     pub fn alive(&mut self) -> bool {
-        let Some(child) = self.child.as_mut() else {
+        let Some(process) = self.child.as_ref() else {
             // A server of another computer is alive while it answers the health call.
             return get_json(&format!("{}/health", self.url)).is_ok();
         };
-        match child.try_wait() {
-            Ok(None) => true,
-            Ok(Some(_)) => false,
-            // The handle is removed, so treat the server as dead.
-            Err(_) => false,
-        }
+        // A process whose handle is removed is treated as dead.
+        !ended(process)
     }
 
 
@@ -696,7 +772,7 @@ impl Server {
     // - the load with it - so the flag is looked at again every round of the wait below. A child
     // that is stopped this way is stopped where it stands and nothing is tried again: a second
     // load would be a load the user asked for a second time. No flag is given where nothing of a
-    // load may be stopped.
+    // load may be stopped. `hold` is what the program keeps of the process.
     pub fn start(
         binary: &Path,
         model: &ModelInfo,
@@ -704,6 +780,7 @@ impl Server {
         gpus: &[Gpu],
         keep_talks: Option<&Path>,
         cancel: Option<&AtomicBool>,
+        hold: &Hold,
     ) -> Result<Server, String> {
         let port = util::free_port().ok_or("No free port on this machine")?;
         let gpus = crate::gpu::selected(gpus, &settings.gpu_enabled);
@@ -795,7 +872,7 @@ impl Server {
                     command.stderr(Stdio::null());
                 }
             }
-            let child = match command.spawn() {
+            let child = match hold.spawn(&mut command) {
                 Ok(child) => child,
                 Err(e) => return Err(format!("Cannot start {}: {}", binary.display(), e)),
             };
@@ -883,9 +960,8 @@ impl Server {
     }
 
     fn stop_now(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            util::kill_pid(child.id());
-            let _ = child.wait();
+        if let Some(process) = self.child.as_ref() {
+            end_now(process);
         }
     }
 
@@ -913,7 +989,7 @@ impl Server {
                 });
             }
             // A child that left early never becomes ready.
-            if let Some(Ok(Some(_))) = self.child.as_mut().map(|child| child.try_wait()) {
+            if self.child.as_ref().is_some_and(ended) {
                 return Err(Fail {
                     text: "llama-server stopped before it was ready".to_string(),
                     output: read_tail(log_place, 1200),
@@ -2100,7 +2176,9 @@ fn stream_chat_wait(
         }
         Err(other) => {
             let said = format!("{}", other);
-            answer.error = Some(if waited_for(&said, wait) {
+            // An answer that was stopped, whose server ended before it said a word, is a stopped one.
+            answer.stopped = cancel.load(Ordering::Relaxed);
+            answer.error = (!answer.stopped).then(|| if waited_for(&said, wait) {
                 waited_words(wait)
             } else {
                 format!("Cannot reach the model: {}", other)
@@ -2123,7 +2201,10 @@ fn stream_chat_wait(
             break;
         }
         match stream.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => {
+                answer.stopped = cancel.load(Ordering::Relaxed);
+                break;
+            }
             Ok(n) => {
                 pending.extend_from_slice(&chunk[..n]);
                 while let Some(position) = pending.iter().position(|b| *b == b'\n') {
@@ -2158,6 +2239,8 @@ fn stream_chat_wait(
                 }
             }
             Err(e) => {
+                // A server that ended under a stopped answer broke nothing off.
+                answer.stopped = cancel.load(Ordering::Relaxed);
                 if !answer.stopped {
                     let said = format!("{}", e);
                     answer.error = Some(if waited_for(&said, wait) {
@@ -2371,6 +2454,36 @@ fn server_message(code: u16, body: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    // A server that will not end when it is asked, and whose own server is in a session of its own, as
+    // the one of Strata is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hold_that_closes_ends_a_server_with_all_it_started() {
+        let hold = super::Hold::default();
+        let place = std::env::temp_dir().join(format!("natter-hold-{}", std::process::id()));
+        let script = format!("trap '' TERM; setsid sh -c 'echo $$ > {0}.made; mv {0}.made {0}; sleep 300; :' & while :; do sleep 300; done", place.display());
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", &script]);
+        let process = hold.spawn(&mut command).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !place.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let below: u32 = std::fs::read_to_string(&place).unwrap().trim().parse().unwrap();
+        let _ = std::fs::remove_file(&place);
+        // A process nobody waited for yet is still listed, with the letter of the dead.
+        let runs = |pid: u32| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .is_ok_and(|stat| !stat.rsplit_once(')').unwrap().1.trim_start().starts_with('Z'))
+        };
+        let own = super::child_of(&process).id();
+        assert!(runs(own) && runs(below));
+        assert!(hold.close());
+        assert!(!runs(own) && !runs(below));
+        assert!(!hold.close(), "nothing runs any more");
+        assert!(hold.spawn(&mut std::process::Command::new("true")).is_err(), "and nothing is started");
+    }
+
     #[test]
     fn the_table_is_offloaded_unless_the_settings_say_otherwise() {
         let model = super::ModelInfo { path: "/m.gguf".into(), name: "m".into(), kind: "GGUF" };

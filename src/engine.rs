@@ -2130,6 +2130,10 @@ pub struct State {
     // answer, and no other, so the flag is beside the live state of the chat rather than in
     // front of the whole program.
     turn_cancel: std::collections::BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    // Set when the program closes: from then on no turn is begun and no model is loaded.
+    closing: Arc<AtomicBool>,
+    // What the program keeps of the process of the server, to end it whatever a turn waits for.
+    hold: llama::Hold,
 }
 
 // Whether the conversation that is sent ends on the text of the model with text of its own and
@@ -6289,8 +6293,10 @@ impl State {
 // The flag one turn of one chat answers to when the user requests it to stop. A flag is created
 // new for every turn, so a stop requested after an answer came to its end does not carry over
 // to the answer after it, and two chats are never stopped by the same word.
+//
+// A turn that is begun in the moment the program closes is stopped from its start.
 fn begin_turn_cancel(state: &mut State, chat: &str) -> Arc<AtomicBool> {
-    let flag = Arc::new(AtomicBool::new(false));
+    let flag = Arc::new(AtomicBool::new(state.closing.load(Ordering::SeqCst)));
     state.turn_cancel.insert(chat.to_string(), flag.clone());
     flag
 }
@@ -6515,6 +6521,10 @@ pub struct Engine {
     #[cfg(not(any(test, feature = "live-driver")))]
     state: Arc<Mutex<State>>,
     jobs: Sender<Job>,
+    // The thread of the worker. It comes to its end once it stopped the server.
+    worker: std::thread::JoinHandle<()>,
+    // The same hold on the server as the state has, reached without the lock of the state.
+    hold: llama::Hold,
 }
 
 impl Engine {
@@ -6548,6 +6558,8 @@ impl Engine {
             Err(problem) => problem,
         };
         let sandbox_available = tools::jail_check().is_ok();
+        embed::open();
+        let hold = llama::Hold::default();
         let mut state = State {
             cfg,
             store,
@@ -6561,6 +6573,8 @@ impl Engine {
             // a chat is prepared when its first turn begins.
             live: std::collections::BTreeMap::new(),
             turn_cancel: std::collections::BTreeMap::new(),
+            closing: Arc::new(AtomicBool::new(false)),
+            hold: hold.clone(),
             queues: Vec::new(),
             busy: false,
             // Nothing has been loaded yet: the first message starts the run.
@@ -6636,12 +6650,14 @@ impl Engine {
         let (sender, receiver) = channel::<Job>();
         let worker_state = state.clone();
         let worker_sender = sender.clone();
-        std::thread::spawn(move || worker(worker_state, receiver, worker_sender));
+        let worker = std::thread::spawn(move || worker(worker_state, receiver, worker_sender));
         Self::watch_models(&state);
 
         Engine {
             state,
             jobs: sender,
+            worker,
+            hold,
         }
     }
 
@@ -9654,14 +9670,23 @@ impl Engine {
         }
     }
 
-    // Ask the worker to stop, so the model is unloaded. Every chat that is being answered is
-    // set to stop first, so its turn gives up the run it holds.
+    // Close the engine: every answer is stopped, what it came to is kept, the conversations are
+    // written out, and the server of the model is ended. The server is gone when this returns, which
+    // is within `CLOSE_WAIT` and a few seconds: one that is not done by then is ended by force. A
+    // second call waits for the first.
     pub fn shutdown(&self) {
+        let until = Instant::now() + CLOSE_WAIT;
         if let Ok(state) = self.state.lock() {
+            state.closing.store(true, Ordering::SeqCst);
             for flag in state.turn_cancel.values() {
                 flag.store(true, Ordering::SeqCst);
             }
+            // A call of a tool may run for longer than the closing waits.
+            for running in state.live.values().filter_map(|one| one.running.as_ref()) {
+                running.watch.stop_now();
+            }
         }
+        let _ = self.jobs.send(Job::Shutdown);
         #[cfg(target_os = "linux")]
         {
             crate::agent_pointer::close();
@@ -9673,11 +9698,26 @@ impl Engine {
         embed::stop();
         // An installation would go on after the program, so it is ended with it.
         engines::cancel();
-        let until = Instant::now() + Duration::from_secs(2);
-        while engines::job().running && Instant::now() < until {
+        let installed = Instant::now() + Duration::from_secs(2);
+        while engines::job().running && Instant::now() < installed {
             std::thread::sleep(Duration::from_millis(50));
         }
-        let _ = self.jobs.send(Job::Shutdown);
+        self.worker_over(until);
+        if self.hold.close() {
+            proglog::note(
+                proglog::START,
+                "the server of the model was ended by force: it was not done when the program had to close",
+            );
+        }
+        // The turns that waited for the server end with it, and put down what they have.
+        self.worker_over(Instant::now() + LAST_WORDS);
+    }
+
+    // Wait for the worker to come to its end, which is after it stopped the server.
+    fn worker_over(&self, until: Instant) {
+        while !self.worker.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     // ------------------------------------------------------------------ the link
@@ -10588,7 +10628,8 @@ fn dispatch(
     busy: &mut std::collections::BTreeSet<String>,
     pending: &mut Vec<(Job, String)>,
 ) {
-    let mut asked = true;
+    // Nothing is begun while the program closes. A message that waits stays in its list.
+    let mut asked = !state.lock().is_ok_and(|guard| guard.closing.load(Ordering::SeqCst));
     while asked {
         asked = false;
         // The model the run carries, read again for every pass: the first turn of a run loads
@@ -10762,6 +10803,15 @@ fn worker(
     }
 }
 
+// How long the program waits, when it closes, for the turns to end, the conversations to be written
+// out and the server to stop. The server is ended by force after it. The tests wait for less.
+const CLOSE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 30 });
+// The part of it that the turns are given. A stopped turn ends at the next word of the server, and a
+// server that works through a long prompt may say none for minutes.
+const TURN_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
+// What a turn is given to keep what it has, once the server it waited for is gone.
+const LAST_WORDS: Duration = Duration::from_secs(3);
+
 // The run is let go of: the turns that are on their way are let come to their end, so the text
 // of an answer is not lost between the server and the chat it was writing into, and the
 // conversations are written out before the process stops.
@@ -10771,23 +10821,45 @@ fn idle_out(
     jobs: &Receiver<Job>,
     busy: &mut std::collections::BTreeSet<String>,
 ) {
-    // The wait is bounded: a turn is bounded by its own clocks, and a process that is leaving
-    // does not wait on a server that has stopped answering.
-    let mut tries = 0usize;
-    while !busy.is_empty() && tries < 600 {
-        tries += 1;
-        // Only the word that a turn is over matters here. The process is leaving, so any other
-        // job that arrives during the wait is dropped, as it was before.
-        if let Ok(Job::Done(chat)) = jobs.recv_timeout(QUEUE_POLL) {
-            busy.remove(chat.as_str());
-            if let Ok(mut guard) = state.lock() {
-                end_turn_cancel(&mut guard, &chat);
-            }
+    turns_over(state, jobs, busy, TURN_WAIT);
+    if !busy.is_empty() {
+        // The server writes a conversation out only when its slot is free, so one that is still
+        // worked on would hold up all the others.
+        let url = server_url(server);
+        let held: Vec<usize> = state.lock().map(|guard| guard.context_holds.keys().copied().collect()).unwrap_or_default();
+        let working: Vec<usize> = held.into_iter().filter(|slot| llama::slot_working(&url, *slot) == Some(true)).collect();
+        if let Ok(mut guard) = state.lock() {
+            guard.context_holds.retain(|slot, _| !working.contains(slot));
         }
     }
     stop_server(state, server);
+    turns_over(state, jobs, busy, LAST_WORDS);
 }
 
+// Wait for the turns that are on their way to come to their end, for as long as is given.
+fn turns_over(
+    state: &Arc<Mutex<State>>,
+    jobs: &Receiver<Job>,
+    busy: &mut std::collections::BTreeSet<String>,
+    given: Duration,
+) {
+    let until = Instant::now() + given;
+    while !busy.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        // Only the word that a turn is over matters here. The process is leaving, so any other
+        // job that arrives during the wait is dropped, as it was before.
+        match jobs.recv_timeout(left) {
+            Ok(Job::Done(chat)) => {
+                busy.remove(chat.as_str());
+                if let Ok(mut guard) = state.lock() {
+                    end_turn_cancel(&mut guard, &chat);
+                }
+            }
+            Ok(_) => {}
+            Err(_) => return,
+        }
+    }
+}
 
 // The name of the file that the worked-through conversation of one chat is in, inside the
 // program directory. The server takes the name and searches for it in that folder and in no
@@ -17298,7 +17370,7 @@ fn load_server(
     if let Some((wire, token, bridge)) = linked {
         return ensure_linked(state, server, model, chat, &wire, &token, &bridge);
     }
-    let (binary, gpus, wants, keeping) = {
+    let (binary, gpus, wants, keeping, hold) = {
         let Ok(state) = state.lock() else {
             return Err("The program state is removed".to_string());
         };
@@ -17318,7 +17390,7 @@ fn load_server(
             .cfg
             .chat_context_files
             .then(|| config::contexts_dir(&state.cfg));
-        (binary, state.gpus.clone(), wants, keeping)
+        (binary, state.gpus.clone(), wants, keeping, state.hold.clone())
     };
     let strata_data = match state.lock() {
         Ok(state) => engines::strata_data(&state.cfg),
@@ -17373,10 +17445,10 @@ fn load_server(
     // than leave it loading a model no answer is waiting for.
     let begun = match &binary {
         Some(binary) => {
-            llama::Server::start(binary, model, settings, &gpus, keeping.as_deref(), Some(cancel))
+            llama::Server::start(binary, model, settings, &gpus, keeping.as_deref(), Some(cancel), &hold)
         }
-        None if settings.engine == crate::autumn::ENGINE => start_on_autumn(state, model, settings, &gpus, cancel),
-        None => start_on_strata(state, model, settings, &gpus, strata_data, cancel),
+        None if settings.engine == crate::autumn::ENGINE => start_on_autumn(state, model, settings, &gpus, cancel, &hold),
+        None => start_on_strata(state, model, settings, &gpus, strata_data, cancel, &hold),
     };
     match begun {
         Ok(started) => {
@@ -17513,7 +17585,8 @@ fn link_open(wire: &link::Wire, showing: &dyn Fn(&str)) -> Result<(String, Vec<l
 // The host loads the model a computer of the link asked for. Another model than the one that is up is not loaded
 // while a chat of the host is being answered on it.
 fn link_serve(state: &Arc<Mutex<State>>, server: &ServerSlot, id: &str) -> Result<link::Served, String> {
-    let (model, settings) = {
+    // The worker itself loads this model, so only the closing of the program stops the load.
+    let (model, settings, cancel) = {
         let mut guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
         let model = guard.models.iter().find(|one| one.id() == id).cloned().ok_or_else(|| String::from("The host has no such model"))?;
         // The run of an evaluation or an orchestration has the model on it and is still not one to share.
@@ -17527,9 +17600,8 @@ fn link_serve(state: &Arc<Mutex<State>>, server: &ServerSlot, id: &str) -> Resul
         guard.cfg.model_id = id.to_string();
         guard.touch();
         let settings = guard.settings_for(&model);
-        (model, settings)
+        (model, settings, guard.closing.clone())
     };
-    let cancel = Arc::new(AtomicBool::new(false));
     let total = ensure_server(state, server, &model, &settings, &cancel, "")?;
     let guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
     Ok(link::Served { ctx_total: total, video: guard.video_input, splits_tools: guard.splits_tools, notes: Vec::new() })
@@ -17647,6 +17719,7 @@ fn start_on_strata(
     gpus: &[Gpu],
     data: PathBuf,
     cancel: &Arc<AtomicBool>,
+    hold: &llama::Hold,
 ) -> Result<Server, String> {
     if let Ok(mut state) = state.lock() {
         state.set_status("Starting Strata. A first run of a model takes longer");
@@ -17660,7 +17733,7 @@ fn start_on_strata(
     );
     // Strata takes the seed and the sampling with every request, so the run is the evaluation run
     // of the chat all the same: it is marked as one, and no other chat is answered by it.
-    let mut server = llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))?;
+    let mut server = llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel), hold)?;
     server.evaluation = settings.evaluation;
     server.orchestra = settings.orchestra.clone();
     Ok(server)
@@ -17674,6 +17747,7 @@ fn start_on_autumn(
     settings: &ModelSettings,
     gpus: &[Gpu],
     cancel: &Arc<AtomicBool>,
+    hold: &llama::Hold,
 ) -> Result<Server, String> {
     if let Some(why) = crate::autumn::not_ready() {
         return Err(why.to_string());
@@ -17693,6 +17767,7 @@ fn start_on_autumn(
         settings.ctx_size,
         settings.evaluation,
         Some(cancel),
+        hold,
     )?;
     if let Some(why) = behind {
         server.notes.push(format!("Autumn Engine: {why}, under Program in the settings."));
@@ -29584,5 +29659,218 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                 assert!(tools[0].tool.contains("set_goal_criteria"), "{name}");
             }
         }
+    }
+
+    // A server for the closing of the program. The message says how it answers: `short` ends at once,
+    // `long` never ends, and `silent` is taken and never answered, as a long prompt is for minutes.
+    // The file `loading` keeps it from ever being ready, and `stuck` keeps it from ever writing a
+    // conversation out. As llama-server does, it writes one out only when its slot is free.
+    #[cfg(unix)]
+    const CLOSING_SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+parent = os.getppid()
+def watch():
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+HERE = os.path.dirname(os.path.abspath(__file__))
+has = lambda name: os.path.exists(os.path.join(HERE, name))
+working = set()
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def give(self, value, code=200):
+        body = json.dumps(value).encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/slots':
+            self.give([{'id': n, 'is_processing': n in working} for n in range(8)])
+        elif has('loading'):
+            self.give({'error': {'message': 'Loading model'}}, 503)
+        else:
+            self.give({'status': 'ok'})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'] or 0)) or b'{}')
+        if self.path == '/tokenize':
+            return self.give({'tokens': [1]})
+        if 'action=save' in self.path:
+            slot = int(self.path.split('/')[2].split('?')[0])
+            while has('stuck') or slot in working:
+                time.sleep(0.05)
+            with open(os.path.join(HERE, 'saved.jsonl'), 'a') as log:
+                log.write(json.dumps({'slot': slot}) + '\n')
+            return self.give({'n_bytes': 1})
+        if self.path != '/v1/chat/completions':
+            return self.give({}, 404)
+        slot = asked.get('id_slot', 0)
+        how = str(asked['messages'][-1]['content'])
+        working.add(slot)
+        try:
+            if 'silent' in how:
+                with open(os.path.join(HERE, 'silent'), 'w'): pass
+                time.sleep(600)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.end_headers()
+            n = 0
+            while n < 3 or 'long' in how:
+                self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'content': 'word%d ' % n}}]}) + '\n\n').encode())
+                self.wfile.flush()
+                time.sleep(0.03)
+                n += 1
+            self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]}) + '\n\ndata: [DONE]\n\n').encode())
+        except OSError:
+            pass
+        finally:
+            working.discard(slot)
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
+"#;
+
+    #[cfg(unix)]
+    fn closing_engine(name: &str, file: Option<&str>) -> Option<(Engine, PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return None;
+        }
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-closing").join(name);
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, CLOSING_SERVER).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        if let Some(file) = file {
+            std::fs::write(room.join(file), b"").unwrap();
+        }
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        engine.new_chat();
+        Some((engine, room))
+    }
+
+    // Close the engine, and check that the process of its server went with it. The time it took is
+    // given back.
+    #[cfg(unix)]
+    fn closes_with_its_server(engine: &Engine) -> Duration {
+        let pid = engine.hold.pid().expect("a server runs");
+        let began = Instant::now();
+        engine.shutdown();
+        let took = began.elapsed();
+        // SAFETY: signal 0 only asks whether the process is there.
+        let there = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        assert!(!there, "the server {pid} outlived the engine");
+        assert!(engine.worker.is_finished());
+        took
+    }
+
+    // The chat as the disk has it.
+    #[cfg(unix)]
+    fn kept_chat(engine: &Engine) -> Chat {
+        let id = engine.snapshot().chat_id;
+        engine.state.lock().unwrap().store.load_chat(&id).expect("the chat is on the disk")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_an_idle_server_after_its_conversation_is_written_out() {
+        let _guard = config::test_turn();
+        let Some((engine, room)) = closing_engine("idle", None) else { return };
+        engine.prompt(String::from("short"), Vec::new());
+        assert!(wait_until(30, || {
+            let snap = engine.snapshot();
+            !snap.busy && snap.messages.iter().any(|one| one.body.contains("word2"))
+        }));
+        let took = closes_with_its_server(&engine);
+        assert!(took < CLOSE_WAIT, "{took:?}");
+        assert_eq!(lines_of(&room.join("saved.jsonl")), vec![json!({ "slot": 0 })]);
+        // A second closing has nothing to do, and nothing is started any more.
+        let began = Instant::now();
+        engine.shutdown();
+        assert!(began.elapsed() < Duration::from_secs(1));
+        engine.prompt(String::from("short"), Vec::new());
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(engine.hold.pid(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_in_the_middle_of_an_answer_keeps_the_answer_and_ends_the_server() {
+        let _guard = config::test_turn();
+        let Some((engine, room)) = closing_engine("answering", None) else { return };
+        engine.prompt(String::from("long"), Vec::new());
+        assert!(wait_until(30, || engine.snapshot().live_text.contains("word9")));
+        // A message that waits is not sent on the way out, and is still in its list.
+        engine.queue_add(String::from("short, later"), Vec::new()).unwrap();
+        let took = closes_with_its_server(&engine);
+        assert!(took < CLOSE_WAIT, "{took:?}");
+        let chat = kept_chat(&engine);
+        let bodies: Vec<&str> = chat.messages.iter().map(|one| one.body.as_str()).collect();
+        assert_eq!(bodies.len(), 2, "{bodies:?}");
+        assert!(bodies[1].contains("word9") && chat.messages[1].stopped, "{bodies:?}");
+        assert!(!lines_of(&room.join("saved.jsonl")).is_empty());
+        assert_eq!(engine.snapshot().queue.map(|one| one.items.len()), Some(1));
+    }
+
+    // The server says nothing to the turn, so the turn cannot see that it was stopped. The closing goes
+    // on without it, and does not wait for a conversation that is still worked on.
+    #[cfg(unix)]
+    #[test]
+    fn closing_does_not_wait_for_a_server_that_says_nothing() {
+        let _guard = config::test_turn();
+        let Some((engine, room)) = closing_engine("silent", None) else { return };
+        engine.prompt(String::from("silent"), Vec::new());
+        assert!(wait_until(30, || room.join("silent").exists()));
+        let took = closes_with_its_server(&engine);
+        assert!(took >= TURN_WAIT && took < CLOSE_WAIT, "{took:?}");
+        let chat = kept_chat(&engine);
+        assert_eq!(chat.messages[0].body, "silent");
+        assert!(!chat.messages.iter().any(|one| one.failed || one.body.contains("Cannot reach")), "{:?}", chat.messages);
+    }
+
+    // An orchestrator waits for players that write at the same time: all of them are stopped.
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_the_server_under_an_orchestration() {
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, _)) = players_engine("closing", true) else { return };
+        engine.prompt(String::from("/orchestrate 3 32768 Compare the three"), Vec::new());
+        assert!(wait_until(60, || engine.snapshot().players.iter().filter(|one| one.doing == "Thinking").count() == 3));
+        let took = closes_with_its_server(&engine);
+        assert!(took < CLOSE_WAIT, "{took:?}");
+        assert!(engine.snapshot().players.iter().all(|one| one.phase == crate::orchestra::Phase::Stopped));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_a_server_that_still_loads_its_model() {
+        let _guard = config::test_turn();
+        let Some((engine, _)) = closing_engine("loading", Some("loading")) else { return };
+        engine.prompt(String::from("short"), Vec::new());
+        assert!(wait_until(30, || engine.hold.pid().is_some()));
+        let took = closes_with_its_server(&engine);
+        assert!(took < CLOSE_WAIT, "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closing_ends_a_server_that_hangs_by_force() {
+        let _guard = config::test_turn();
+        let Some((engine, room)) = closing_engine("stuck", Some("stuck")) else { return };
+        engine.prompt(String::from("short"), Vec::new());
+        assert!(wait_until(30, || !engine.snapshot().busy && engine.hold.pid().is_some()));
+        let took = closes_with_its_server(&engine);
+        assert!(took >= CLOSE_WAIT && took < CLOSE_WAIT + LAST_WORDS, "{took:?}");
+        assert!(lines_of(&room.join("saved.jsonl")).is_empty());
     }
 }

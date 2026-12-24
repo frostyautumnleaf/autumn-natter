@@ -114,7 +114,7 @@ http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
             split_mode: mode,
             ..Default::default()
         };
-        let mut server = Server::start(&binary, &model, &settings, &devices, None, None).unwrap();
+        let mut server = Server::start(&binary, &model, &settings, &devices, None, None, &Default::default()).unwrap();
         let args: Vec<String> =
             serde_json::from_slice(&std::fs::read(binary.with_extension("json")).unwrap()).unwrap();
         let device = args.iter().position(|arg| arg == "--device").unwrap();
