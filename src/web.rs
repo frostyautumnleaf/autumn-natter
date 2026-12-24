@@ -32,6 +32,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/subchat-panel.js"),
+            include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
             include_str!("../frontend/link-panel.js"),
             include_str!("../frontend/image-tools.js"),
@@ -426,6 +427,13 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             "planned": snap.planned,
             // The seed of an evaluation chat, and the words of the banner over it.
             "evaluation": snap.evaluation.map(|seed| json!({ "seed": seed, "words": crate::evaluation::banner_words(seed) })),
+            // What the chat leads when it is an orchestrator.
+            "orchestra": snap.orchestra.as_ref().map(|set| json!({
+                "players": set.players,
+                "context": set.context,
+                "assigned": set.assigned,
+                "words": set.words(),
+            })),
             "goal": snap.goal.as_ref().map(|request| {
                 let elapsed = if snap.goal_started > 0 {
                     (store::now_secs() - snap.goal_started).max(0)
@@ -467,6 +475,35 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "context": link.context,
                 "question": link.question,
                 "state": state(sub, None),
+            })
+        }),
+        // The players of the open chat when it is an orchestrator: a line for each, and the one the
+        // side bar shows with its part and its conversation, as the subchat is given.
+        "players": (!snap.players.is_empty()).then(|| {
+            let shown = snap.player.as_ref().map(|one| {
+                let part = one.player_link.clone().unwrap_or_default();
+                json!({
+                    "id": one.chat_id,
+                    "role": part.role,
+                    "rules": part.rules,
+                    "shared": part.shared,
+                    "context": part.context,
+                    "task": part.task,
+                    "state": state(one, None),
+                })
+            });
+            json!({
+                "list": snap.players.iter().map(|one| json!({
+                    "id": one.id,
+                    "name": one.name,
+                    "role": one.role,
+                    "phase": one.phase,
+                    "unread": one.unread,
+                    "doing": one.doing,
+                    "used": one.used,
+                })).collect::<Vec<_>>(),
+                "size": snap.orchestra.as_ref().map_or(0, |set| set.context),
+                "shown": shown,
             })
         }),
         // The summarisations of the open chat, oldest first. The line at the right of the chat
@@ -1418,6 +1455,13 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             Ok(()) => done(),
             Err(problem) => refused(&problem),
         },
+        "/api/player_show" | "player_show" => {
+            if engine.show_player(&text_field(&value, "id")) {
+                done()
+            } else {
+                refused("That player is not in this chat any more")
+            }
+        }
         "/api/goal" | "goal" => match text_field(&value, "op").as_str() {
             "clear" => {
                 if engine.clear_goal() {

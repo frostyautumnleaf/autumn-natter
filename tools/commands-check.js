@@ -5,7 +5,7 @@
 // or by writing it out, stands in the line with the field it needs, and goes with a backspace or its cross; a message
 // goes out with the command in front of it, and is held back when something is missing from it; what the user had written
 // stays; a message that waits posts queue_plan with its words; what is on stands in tags over the box, whose cross stops
-// it; planning and a goal are not begun beside one another; the waiting list holds the ordinary messages only; and on a
+// it; planning, a goal and an orchestration are not begun beside one another; the waiting list holds the ordinary messages only; and on a
 // phone nothing scrolls sideways.
 //
 //   node commands-check.js        AN_PAGE=web/page.html node commands-check.js        AN_OUT=<folder> keeps pictures
@@ -37,6 +37,7 @@ function stateOf(theme) {
     commands: [
       { name: '/plan', words: 'All of it.', title: 'Plan', short: 'Agree on a plan before any work starts', hint: 'What should be planned?', find: 'think design', kind: 'text' },
       { name: '/goal', words: 'All of it.', title: 'Goal', short: 'Keep working until something is done', hint: 'What has to be true at the end?', find: 'finish loop', kind: 'text' },
+      { name: '/orchestrate', words: 'All of it.', title: 'Orchestrate', short: 'Several chats work on it at the same time', hint: 'What should they do together?', find: 'players parallel team', kind: 'players' },
       { name: '/evaluation', words: 'All of it.', title: 'Evaluation', short: 'Give the same answers every time', hint: 'Write a message, or press Enter to turn it on', find: 'repeat seed', kind: 'seed' },
       { name: '/program', words: 'All of it.', title: 'Send when', short: 'Hold a message until an answer has certain words', hint: 'The message to send then', find: 'later wait', kind: 'match' },
       { name: '/summarise', words: 'All of it.', title: 'Summarise', short: 'Shorten the chat for the model now', hint: 'Press Enter to summarise the chat now', find: 'compact', kind: 'now' },
@@ -127,7 +128,7 @@ async function main() {
 
     // The list.
     await clear(); await k.type('/'); s = await see();
-    is(s.list === 'plan,goal,evaluation,program,summarise' && s.names === 'Plan|Goal|Evaluation|Send when|Summarise', 'the list', s); await picture('list');
+    is(s.list === 'plan,goal,orchestrate,evaluation,program,summarise' && s.names === 'Plan|Goal|Orchestrate|Evaluation|Send when|Summarise', 'the list', s); await picture('list');
     await k.type('repeat'); s = await see(); is(s.list === 'evaluation', 'found by what it is about', s.list);
     await clear(); await k.type('/zzz'); s = await see(); is(s.open && !s.list && /No command/.test(s.says), 'nothing found', s);
     await k.press('Enter'); s = await see(); is(s.sent.join() === 'send {"text":"/zzz"}' && !s.open, 'and it is sent as it is', s.sent);
@@ -154,6 +155,18 @@ async function main() {
     await clear(); await k.type('/eval'); await k.press('Enter'); await k.press('Enter'); s = await see(); is(s.sent.join() === 'send {"text":"/evaluation 0"}', 'with nothing but Enter', s.sent);
     await clear(); await k.type('/evaluation abc'); await k.press('Enter'); s = await see(); is(!s.sent.length && s.field === 'abc', 'a seed that is no number is held back', s);
 
+    // An orchestration: how many players, and how large each is.
+    const pair = () => page.evaluate(() => [...document.querySelectorAll('.cm-tok input')].map((n) => n.value).join());
+    await clear(); await k.type('/orch'); await k.press('Enter'); s = await see(); is(await pair() === '3,32768' && s.focus === 'players' && s.tok === 'Orchestrateplayers,tokens each', 'the two numbers', s); await picture('players');
+    await k.press('Enter'); s = await see(); is(s.focus === 'context', 'Enter goes on to the context', s.focus);
+    await k.press('Enter'); await k.press('Enter'); s = await see(); is(s.focus === 'draft cm-miss' || s.focus === 'draft', 'and on to the message', s.focus); is(!s.sent.length && s.tok, 'held back without a message', s);
+    await k.type('Compare them'); await k.press('Enter'); s = await see(); is(s.sent.join() === 'send {"text":"/orchestrate 3 32768 Compare them"}' && !s.tok && !s.draft, 'an orchestration', s);
+    await clear(); await k.type('/orchestrate 5 16k Read it all'); s = await see(); is(await pair() === '5,16k' && s.draft === 'Read it all', 'written out from the first letter to the last', [await pair(), s]);
+    await k.press('Enter'); s = await see(); is(s.sent.join() === 'send {"text":"/orchestrate 5 16k Read it all"}', 'and sent', s.sent);
+    await clear(); await page.evaluate(() => { el.draft.value = '/orchestrate 4 8192 Pasted'; el.draft.selectionStart = el.draft.value.length; el.draft.dispatchEvent(new Event('input')); }); s = await see(); is(await pair() === '4,8192' && s.draft === 'Pasted', 'pasted', [await pair(), s]);
+    await clear(); await k.type('/orchestrate many '); await k.press('Enter'); await k.type('Go'); await k.press('Enter'); s = await see(); is(!s.sent.length && s.focus.indexOf('players') === 0, 'a number that is none is held back', s);
+    await clear(); await k.type('/orchestrate '); await k.press('Backspace'); await k.press('Backspace'); s = await see(); is(!s.tok && s.focus === 'draft', 'two backspaces take it away', s);
+
     // A message that waits.
     await clear(); await k.type('/later'); await k.press('Enter'); s = await see(); is(/Send when/.test(s.tok) && s.focus === 'match', 'the words to wait for', s);
     await k.press('Enter'); await k.type('say it'); await k.press('Enter'); s = await see(); is(!s.sent.length && s.focus.indexOf('match') === 0 && s.draft === 'say it', 'held back with no words', s);
@@ -170,7 +183,7 @@ async function main() {
       queue: { chat: 'c1', items: [{ id: 3, text: 'the plain one', files: [], matches: '' }], planned: [{ id: 4, text: 'the held one', files: [], matches: 'All done' }], held: false } });
     s = await see(); is(s.tags.join('|') === 'Goal Every test passes|Evaluation seed 7|Waits for \u201cAll done\u201d the held one', 'the tags', s.tags); await picture('tags');
     is(await page.evaluate(() => document.getElementById('queuecount').textContent) === '1', 'the waiting list holds the plain one alone', '');
-    await k.type('/'); s = await see(); is(/Stop goal\|Stop evaluation/.test(s.names) && /Stop the goal first/.test(s.says), 'the list stops what is on', s); await picture('stop');
+    await k.type('/'); s = await see(); is(/Stop goal\|Orchestrate\|Stop evaluation/.test(s.names) && /Stop the goal first/.test(s.says), 'the list stops what is on', s); await picture('stop');
     await k.press('ArrowUp'); await k.press('Enter'); s = await see(); is(s.open && !s.tok && !s.sent.length, 'a plan is not begun beside a goal', s);
     await k.press('ArrowDown'); await k.press('Enter'); s = await see(); is(s.sent.join() === 'goal {"op":"clear"}' && !s.draft, 'the goal stopped from the list', s);
     await clear(); await k.type('/plan now'); await k.press('Enter'); s = await see(); is(!s.sent.length || s.open, 'nor when it is written out', s);
@@ -182,6 +195,14 @@ async function main() {
     await set({ generating: false, queue: null, chat: { goal: null, evaluation: null, planning: true } }); s = await see(); is(s.tags.join() === 'Planning' && await page.evaluate(() => document.querySelector('.cm-tag').textContent) === 'PlanningRead the plan', 'planning', s.tags);
     await clear(); await page.click('.cm-tag .cm-x'); s = await see(); is(s.sent.join() === 'command_stop {"name":"/plan"}', 'planning stopped', s.sent);
 
+    // An orchestration that is on: none of the others beside it, and its cross ends it, also in the middle of an answer.
+    await set({ generating: true, chat: { planning: false, orchestra: { players: 3, context: 32768, assigned: false, words: '3 players, 32,768 tokens each' } } });
+    s = await see(); is(s.tags.join() === 'Orchestrating 3 players, 32,768 tokens each', 'the tag of an orchestration', s.tags); await picture('orchestrating');
+    await clear(); await k.type('/'); s = await see(); is(/Stop orchestration/.test(s.names) && (s.says.match(/Stop the orchestration first/g) || []).length === 3, 'the others wait for its end', s);
+    await clear(); await page.click('.cm-tag .cm-x'); s = await see(); is(s.sent.join() === 'command_stop {"name":"/orchestrate"}', 'an orchestration stopped', s.sent);
+    await set({ generating: false, chat: { orchestra: null, goal: { request: 'x', elapsed: 1, paused: false, criteria: [] } } }); await clear(); await k.type('/orch'); s = await see(); is(/Stop the goal first/.test(s.says), 'not beside a goal', s);
+    await set({ chat: { goal: null } });
+
     // Another chat has nothing of this one.
     await clear(); await k.type('/plan'); await k.press('Enter'); await set({ chat: { id: 'c2', planning: false } }); s = await see(); is(!s.tok && !s.tags.length, 'another chat', s);
 
@@ -190,7 +211,9 @@ async function main() {
     await sleep(700); await page.evaluate(() => { if (document.body.classList.contains('sideopen')) { document.getElementById('sidebtn').click(); } }); await sleep(600);
     await set({ chat: { goal: { request: 'Every test passes twice in a row on both machines', elapsed: 75, paused: true, criteria: [] }, evaluation: { seed: 7, words: '' } }, queue: { chat: 'c2', items: [], planned: [{ id: 4, text: 'a held message that is rather long for a phone', files: [], matches: 'All done' }], held: false } });
     await clear(); await k.type('/'); s = await see(); is(s.wide <= 0, 'the list on a phone', s.wide); await picture('phone-list');
-    await k.type('later'); await k.press('Enter'); s = await see(); is(s.wide <= 0 && await page.evaluate(() => { const r = document.querySelector('.cm-tok').getBoundingClientRect(); return r.right <= innerWidth && document.getElementById('draft').offsetWidth > 150; }), 'the line on a phone', s.wide); await picture('phone');
+    await k.type('orch'); s = await see(); is(/Stop the goal first/.test(s.says), 'not beside a goal on a phone', s);
+    await set({ chat: { goal: null, evaluation: null, orchestra: null } }); await clear(); await k.type('/orch'); await k.press('Enter'); s = await see(); is(s.wide <= 0 && await page.evaluate(() => document.querySelector('.cm-tok').getBoundingClientRect().right <= innerWidth && document.getElementById('draft').offsetWidth > 150), 'the two numbers on a phone', s.wide); await picture('phone-players');
+    await clear(); await k.type('/later'); await k.press('Enter'); s = await see(); is(s.wide <= 0 && await page.evaluate(() => { const r = document.querySelector('.cm-tok').getBoundingClientRect(); return r.right <= innerWidth && document.getElementById('draft').offsetWidth > 150; }), 'the line on a phone', s.wide); await picture('phone');
     await page.close();
   }));
   await browser.close();

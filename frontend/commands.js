@@ -1,8 +1,8 @@
-// The commands of the chat composer: planning, a goal, an evaluation chat, a message that waits for the words of an
+// The commands of the chat composer: planning, a goal, an orchestration, an evaluation chat, a message that waits for the words of an
 // answer, and a summary now. A slash at the start of the message, or the slash button, opens a list with a line for each,
 // found by its name or by what it does. The one that is picked stands in the line of the message as a block, with the
 // field it needs in it. What is on in the chat stands in tags over the box, each with its way to stop it: the plan, the
-// evaluation and the messages that wait are made here, and the goal, whose row is in the page, stands among them.
+// orchestration, the evaluation and the messages that wait are made here, and the goal, whose row is in the page, stands among them.
 //
 // The commands and their words come from the engine (planning::list). Both pages load this script. It calls the page's
 // own `el`, `cur`, `make`, `mark`, `post`, `grow`, `sendLook`, `chatIdOf`, `messageBody`, `heldFiles`, `drawParts`,
@@ -12,6 +12,7 @@
   var MARKS = {
     '/plan': 'M4 2.8h8v10.4H4zM6.2 6h3.6M6.2 8.6h3.6M6.2 11h2',
     '/goal': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
+    '/orchestrate': 'M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3',
     '/evaluation': 'M2.8 6h9.6l-2.2-2.2M13.2 10H3.6l2.2 2.2',
     '/program': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4',
     '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
@@ -53,6 +54,8 @@
       + ' color: var(--text); font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1.4; outline: none; }'
       + '.cm-tok input:focus { border-color: var(--accent); }'
       + '.cm-tok input.seed { flex-basis: 84px; font-variant-numeric: tabular-nums; }'
+      + '.cm-tok input.players { flex: 0 0 38px; min-width: 38px; } .cm-tok input.context { flex: 0 1 78px; min-width: 62px; font-variant-numeric: tabular-nums; }'
+      + '.cm-tok .unit { font-weight: 400; }'
       + '.cm-tok input::placeholder { color: var(--faint); }'
       + '.cm-x { flex: 0 0 auto; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }'
       + '.cm-x:hover { background: var(--hover); } .cm-x:disabled { opacity: .4; cursor: default; }'
@@ -66,7 +69,7 @@
       + ' border: 1px solid var(--line-strong); border-radius: 15px; background: var(--surface); box-shadow: none; color: var(--dim); font-size: 12.5px; }'
       + '.cm-tag > .svg { flex: 0 0 auto; width: 14px; height: 14px; stroke: currentColor; color: var(--accent); }'
       + '.cm-tag b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }'
-      + '.cm-tag > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }'
+      + '.cm-tag > span { flex: 0 40 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }'
       + '.cm-tag.held { border-color: var(--ink-fail); }'
       + '.cm-tag .word { flex: 0 0 auto; padding: 0 4px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }'
       + '.cm-tag .word:hover { text-decoration: underline; }'
@@ -90,7 +93,8 @@
       + 'body.silver .cm-tok, body.silver .cm-tag > .svg, body.silver .cm-tags .goalmark, body.silver .cm-tag .word, body.silver .commands li.on .svg { color: var(--text); }'
       + 'body.pixel .cm-tag, body.pixel .cm-tags .goalbar { border-radius: 0; }'
       + '@media (max-width: 600px) { .commands kbd { display: none; } .commands li { gap: 9px; }'
-      + ' .cm-tok { order: -1; } .cm-tok.wide { flex: 1 0 calc(100% - 6px); max-width: none; } .cm-tok:not(.wide) { margin-right: calc(100% - 270px); }'
+      + ' .cm-tok { order: -1; } .cm-tok.wide { flex: 1 0 calc(100% - 6px); max-width: none; } .cm-tok:not(.wide):not(.duo) { margin-right: calc(100% - 270px); }'
+      + ' .cm-tok.duo { flex: 1 0 calc(100% - 6px); gap: 5px; font-size: 12px; } .cm-tok.duo > .svg, .cm-tok.duo .each { display: none; } .cm-tok.duo .cm-x { margin-left: auto; }'
       + ' .cm-tags .goaltime { display: none; } }'
       + '@media (prefers-reduced-motion: reduce) { .cm-miss { animation: none; } }';
     document.head.appendChild(style);
@@ -146,12 +150,18 @@
     var chat = chatNow();
     if (name === '/plan' && chat.planning) { return 'It is on in this chat'; }
     if (name === '/goal' && chat.goal) { return chat.goal.request || 'It is on in this chat'; }
+    if (name === '/orchestrate' && chat.orchestra) { return 'It leads ' + chat.orchestra.words; }
     if (name === '/evaluation' && chat.evaluation) { return 'It is on, with the seed ' + chat.evaluation.seed; }
     return '';
   }
 
-  // What keeps a command from being used now: planning and a goal are never on together.
+  // What keeps a command from being used now: planning and a goal are never on together, and an orchestration is on with
+  // none of the others.
   function barred(name) {
+    if (name === '/orchestrate' && !running(name)) {
+      return running('/goal') ? 'Stop the goal first' : running('/plan') ? 'Stop the plan first' : running('/evaluation') ? 'Stop the evaluation first' : '';
+    }
+    if (/^\/(plan|goal|evaluation)$/.test(name) && !running(name) && running('/orchestrate')) { return 'Stop the orchestration first'; }
     if (name === '/plan' && running('/goal')) { return 'Stop the goal first'; }
     if (name === '/goal' && running('/plan')) { return 'Stop the plan first'; }
     if (name === '/evaluation' && running(name) && cur.generating) { return 'Wait for the answer to end, then stop it'; }
@@ -203,7 +213,7 @@
       row.setAttribute('role', 'option');
       if (no) { row.setAttribute('aria-disabled', 'true'); }
       var name = make('span', 'cmd'), said = make('span', 'cdesc');
-      name.textContent = going ? 'Stop ' + String(one.title).toLowerCase() : one.title || one.name;
+      name.textContent = going ? 'Stop ' + (one.name === '/orchestrate' ? 'orchestration' : String(one.title).toLowerCase()) : one.title || one.name;
       said.textContent = no || going || one.short || one.words || '';
       row.append(mark(MARKS[one.name] || 'M10.4 3 5.6 13'), name, said);
       if (!touch && !no) { var key = make('kbd'); key.textContent = 'Enter'; row.appendChild(key); }
@@ -276,7 +286,7 @@
 
   function drop() {
     if (parts && parts.tok) { parts.tok.remove(); }
-    if (parts) { parts.tok = null; parts.field = null; }
+    if (parts) { parts.tok = null; parts.field = null; parts.context = null; }
     picked = null;
     sendLook();
   }
@@ -285,10 +295,11 @@
     drop();
     picked = one;
     home = chatIdOf(cur);
-    var tok = parts.tok = make('span', 'cm-tok' + (one.kind === 'match' ? ' wide' : ''));
+    var tok = parts.tok = make('span', 'cm-tok' + (one.kind === 'match' ? ' wide' : one.kind === 'players' ? ' duo' : ''));
     var name = make('span');
     name.textContent = one.kind === 'match' ? 'Send when an answer has' : one.kind === 'seed' ? one.title + ', seed' : one.title;
     tok.append(mark(MARKS[one.name] || 'M10.4 3 5.6 13'), name);
+    if (one.kind === 'players') { players(tok); }
     if (one.kind === 'match' || one.kind === 'seed') {
       var field = parts.field = make('input', one.kind);
       field.type = 'text';
@@ -329,6 +340,45 @@
     parts.row.insertBefore(tok, el.draft);
     grow();
     if (parts.field) { parts.field.focus(); parts.field.select(); } else { el.draft.focus(); }
+  }
+
+  // How many players an orchestration has, and how large the context of each is. The two are filled in with what is usual,
+  // or with the numbers that were written before the command was picked, and a space goes on from one to the next, so
+  // the command can be written out from its first letter to its last.
+  function players(tok) {
+    var given = /^(\d+)(?:\s+(\d[\d,._]*k?))?(\s+|$)/i.exec(el.draft.value);
+    if (given) { el.draft.value = el.draft.value.slice(given[0].length); }
+    [['field', 'players', 'How many players', given ? given[1] : '3', 'players,'],
+      ['context', 'context', 'Tokens of context for each player', given && given[2] || '32768', 'tokens']].forEach(function (one) {
+      var field = parts[one[0]] = make('input', one[1]);
+      field.type = 'text';
+      field.inputMode = one[0] === 'field' ? 'numeric' : 'text';
+      field.spellcheck = false;
+      field.autocomplete = 'off';
+      field.value = one[3];
+      field.setAttribute('aria-label', one[2]);
+      field.addEventListener('focus', function () { field.select(); });
+      field.addEventListener('input', function () { field.classList.remove('cm-miss'); });
+      field.addEventListener('keydown', function (event) {
+        var first = field === parts.field;
+        if (event.key === 'Enter' || event.key === ' ' || event.key === 'Tab' && !event.shiftKey) {
+          event.preventDefault();
+          (first ? parts.context : el.draft).focus();
+        } else if (event.key === 'Backspace' && !field.value && !first) {
+          event.preventDefault();
+          parts.field.focus();
+        } else if (event.key === 'Backspace' && !field.value || event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          drop();
+          el.draft.focus();
+        }
+      });
+      var unit = make('span', 'unit');
+      unit.textContent = one[4];
+      if (one[0] === 'context') { var each = make('span', 'each'); each.textContent = ' each'; unit.appendChild(each); }
+      tok.append(field, unit);
+    });
   }
 
   function miss(node) {
@@ -388,6 +438,13 @@
       if (!/^(\d{1,10}|off)$/i.test(seed) || Number(seed) > 4294967295) { return miss(parts.field); }
       word += ' ' + seed;
     }
+    if (picked.kind === 'players') {
+      var many = parts.field.value.trim(), size = parts.context.value.trim();
+      if (!/^\d{1,2}$/.test(many) || !Number(many)) { return miss(parts.field); }
+      if (!/^\d[\d,._]*k?$/i.test(size)) { return miss(parts.context); }
+      if (!text && !heldFiles.length) { return miss(el.draft); }
+      word += ' ' + many + ' ' + size;
+    }
     // A goal is nothing without its words, but one that is on goes on with none.
     if (word === '/goal' && !text && !running(word)) { return miss(el.draft); }
     drop();
@@ -430,7 +487,7 @@
     if (!setUp()) { return; }
     var chat = chatNow();
     var waiting = cur && !cur.home ? queuePlanned : [];
-    var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, !!(cur && cur.generating), queueHeld,
+    var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, chat.orchestra, !!(cur && cur.players), !!(cur && cur.generating), queueHeld,
       waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; })]);
     // A message that is being written again keeps its tag until it is done.
     if (made !== tagMark && !el.cmtags.querySelector('.qedit-box')) {
@@ -446,6 +503,18 @@
         plan.appendChild(read);
         if (chat.planning) { plan.appendChild(button('cm-x', CROSS, 'Stop planning. What is written of the plan is kept.', function () { stop('/plan'); })); }
         el.cmtags.appendChild(plan);
+      }
+      if (chat.orchestra) {
+        var lead = tag(MARKS['/orchestrate'], 'Orchestrating', chat.orchestra.words, 'This chat leads several chats that work at the same time');
+        if (cur.players && window.autumnPlayers) {
+          var watch = make('button', 'word');
+          watch.type = 'button';
+          watch.textContent = 'Show players';
+          watch.addEventListener('click', function () { window.autumnPlayers.show(); });
+          lead.appendChild(watch);
+        }
+        lead.appendChild(button('cm-x', CROSS, 'Stop the players and make this an ordinary chat again', function () { stop('/orchestrate'); }));
+        el.cmtags.appendChild(lead);
       }
       if (chat.evaluation) {
         var test = tag(MARKS['/evaluation'], 'Evaluation', 'seed ' + chat.evaluation.seed, chat.evaluation.words);

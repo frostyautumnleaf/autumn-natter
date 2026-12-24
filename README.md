@@ -18,7 +18,7 @@ conversation leaves the machine unless you give the model a tool that reaches th
 ## Features
 
 - <img src="assets/readme/chat.svg" width="20" height="20" alt="" /> **Chats kept per repository.** Each repository has its own list of chats and its own working folder. A side bar lists repositories and chats, with pinning, renaming and an archive.
-- <img src="assets/readme/terminal.svg" width="20" height="20" alt="" /> **Tools a model can really use.** Terminal commands, file edits, web search, a browser, subchats, a task list, goals, a planning mode, MCP servers, and a suite for editing video and making infographics. [All of them are listed below](#the-tools-menu), and each one is a switch.
+- <img src="assets/readme/terminal.svg" width="20" height="20" alt="" /> **Tools a model can really use.** Terminal commands, file edits, web search, a browser, subchats, players that work at the same time, a task list, goals, a planning mode, MCP servers, and a suite for editing video and making infographics. [All of them are listed below](#the-tools-menu), and each one is a switch.
 - <img src="assets/readme/shield.svg" width="20" height="20" alt="" /> **A sandbox for commands.** With bubblewrap a command sees only the working folder of the chat: no home folder, no network. File edits are made by the program itself and reach the same files whether the sandbox is on or off.
 - <img src="assets/readme/think.svg" width="20" height="20" alt="" /> **Reasoning shown as it arrives.** In its own block, foldable, growing with its words, with the tools it led to inside it if you like. Or pick the **corporate** display, where the work folds into one activity card between the model's messages.
 - <img src="assets/readme/plus.svg" width="20" height="20" alt="" /> **Pictures, videos, documents and files in a message.** Drop, paste or choose them. Pictures and videos go to a model that can see them; text files of any kind are sent in full; PDF and RTF documents have their text read out.
@@ -65,6 +65,7 @@ field it needs. What is on in a chat stands in tags over the chat composer, and 
 | :-- | :-- | :-- |
 | **Plan** | `/plan <text>` | Planning mode. The chat becomes a drawing board: the model writes a plan of the whole piece of work into the plan of the chat, asks you questions through a questionnaire, and changes the plan as you answer. When you release it, the plan becomes the first message of a fresh chat. |
 | **Goal** | `/goal <text>` | A goal that belongs to the chat. The model sets acceptance criteria first, keeps working, and ends only by verifying completion or pausing. |
+| **Orchestrate** | `/orchestrate <players> <context> <text>` | Make the chat the orchestrator of several chats that work at the same time. `/orchestrate 3 32768 Compare these libraries` gives it three players with 32,768 tokens each. The model splits the work and gives every player a name, a role, rules, context and a first task in one call. The players then generate concurrently, each in a slot of its own, and write back and forth with the orchestrator until it has what it needs to answer you. The Players tab of the side bar shows each of them at work. |
 | **Evaluation** | `/evaluation <seed>` | Make the chat a deterministic evaluation chat: the model is loaded for it alone with temperature 0 and that seed, one answer at a time and no reuse of earlier work, so the same messages are answered the same way. |
 | **Send when** | `/program` | Hold a message until an answer of the chat has the words you name, and send it then. |
 | **Summarise** | `/summarise` | Write a handoff summary now, and go on from it. |
@@ -114,6 +115,7 @@ setting decides how.
 
 - `Off` leaves the chat alone until the context window is full.
 - `Handoff summary`, the default, asks the model between two answers for a summary of the conversation. It starts either at a share of the context window (85 per cent by default) or when the space left falls below a number of tokens (10240 by default). Both are in the settings, and the welcome flow asks which you prefer.
+- The players of an orchestration (`/orchestrate`) have a limit of their own, a share of their context or a number of tokens, which is set beside the others.
 - The first message you sent is never dropped, so the server keeps the cached prompt for it and for its files.
 - The request for a summary is limited on purpose. It is given only the space left in the window, between 512 and 4096 tokens, images become text, and no tool is offered, because a model that answers a conversation full of tool calls with a tool call of its own makes the server fail where the summary should have been written.
 - A summary that never arrived leaves its marker empty, and the marker offers `Write the summary again`. Nothing of the conversation is thrown away.

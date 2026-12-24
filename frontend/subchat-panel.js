@@ -115,8 +115,10 @@
 
   // The chat is drawn by the same drawing the main chat is: its globals are put over the subchat for
   // the length of the call and given back after it. The live answer is drawn as a message like any
-  // other, for the writing of a live answer belongs to one chat at a time.
-  function drawThread(inner) {
+  // other, for the writing of a live answer belongs to one chat at a time. `into` is where it is drawn:
+  // the column, the thread around it and whether that is held at its end. The players of an
+  // orchestration are drawn by it too (players-panel.js).
+  function drawThread(into, inner) {
     var items = (inner.messages || []).slice();
     if (inner.live || inner.reasoning || (inner.live_work || []).length || inner.generating) {
       var held = liveMessage(inner);
@@ -141,10 +143,10 @@
     var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw, ink: ink };
     var shown = inner.generating;
     try {
-      el.col = view.col;
-      el.thread = view.thread;
+      el.col = into.col;
+      el.thread = into.thread;
       cur = inner;
-      stick = view.stick;
+      stick = into.stick;
       newMarks.draw = function () {};
       // The writer of the live answer is one for the whole page, and the drawing resets it when no
       // live answer is in the items. It is given a blank of its own here so that the chat that is
@@ -152,7 +154,7 @@
       ink = blankInk();
       if (items.length) { keepSelection(function () { drawWorkingThread(inner, items); }); }
     } finally {
-      view.stick = stick;
+      into.stick = stick;
       el.col = saved.col;
       el.thread = saved.thread;
       cur = saved.cur;
@@ -180,8 +182,10 @@
         view.task.appendChild(document.createTextNode(part[1] || ''));
       });
     }
-    if (sidebar.active() && sidebar.active().id === view.record.id) { drawThread(sub.state || {}); }
+    if (sidebar.active() && sidebar.active().id === view.record.id) { drawThread(view, sub.state || {}); }
   }
+
+  window.autumnSideThread = drawThread;
 
   window.addEventListener('autumn-agentic-state', function (event) {
     var s = event.detail || {};

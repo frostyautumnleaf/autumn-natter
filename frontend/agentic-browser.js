@@ -196,7 +196,9 @@
     // Two terminal windows, one at work behind the other.
     tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',
     // Two speech bubbles, one inside the reach of the other.
-    subchat: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6'
+    subchat: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6',
+    // One that leads, and the three it leads.
+    players: 'M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3'
   };
   function iconOf(name) {
     var svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

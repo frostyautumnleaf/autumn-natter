@@ -438,6 +438,8 @@ pub struct Server {
     pub splits_tools: bool,
     // The seed of the evaluation chat this run was started for, or nothing for an ordinary run.
     pub evaluation: Option<i64>,
+    // The orchestration this run was started for, as `ModelSettings::orchestra` names it.
+    pub orchestra: Option<String>,
     // True when the server said it takes video: the projector reads it, which `/props` names
     // under `modalities`. Strata reads pictures only, so a run of it is never one.
     pub video: bool,
@@ -473,6 +475,7 @@ impl Server {
             autumn: false,
             splits_tools,
             evaluation: None,
+            orchestra: None,
             video,
         }
     }
@@ -556,6 +559,7 @@ impl Server {
             autumn: true,
             splits_tools: false,
             evaluation,
+            orchestra: None,
             video: false,
         };
         // A first read of a big model from the disk takes minutes; the engine answers 503 until it is in.
@@ -622,6 +626,7 @@ impl Server {
             autumn: false,
             splits_tools: false,
             evaluation: None,
+            orchestra: None,
             video: false,
         };
         // Strata prepares a model before its first run, which can take far longer than a load.
@@ -804,6 +809,7 @@ impl Server {
                 autumn: false,
                 splits_tools: true,
                 evaluation: settings.evaluation,
+                orchestra: settings.orchestra.clone(),
                 video: false,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {

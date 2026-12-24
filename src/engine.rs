@@ -171,7 +171,7 @@ enum Turn {
 
 // What an answer of the model came to, so the worker knows whether the work may be continued
 // after the space was freed.
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Ended {
     // The model finished of its own answer.
     Done,
@@ -212,6 +212,9 @@ enum Job {
     McpLook(String),
     // A computer that was let in asks this one, the host, to have a model loaded for it. The answer goes back on the channel.
     LinkServe(String, Sender<Result<link::Served, String>>),
+    // A player of an orchestration has something to read. The number is the turn it was set to work
+    // for, so a player that was stopped before its turn began is left alone. See `run_player`.
+    Player { chat: String, turn: u64 },
     // A turn of this chat finished: the chat is free again and a place at the model is left
     // open.
     Done(String),
@@ -258,13 +261,17 @@ struct ServerWants {
     // The seed of the evaluation chat the run is for. A run for one is shared with no other chat, and
     // an evaluation chat is answered by no other run: its sampling is set when the model is loaded.
     evaluation: Option<i64>,
+    // The orchestration the run is for, whose chats are the only ones it answers: it has a slot for
+    // each of them and is as large as the user made them.
+    orchestra: Option<String>,
 }
 
 // What names the run a chat is answered by, for the worker to tell whether the chats at work share it.
-fn run_key(model_id: &str, evaluation: Option<i64>) -> String {
-    match evaluation {
-        Some(seed) => format!("{model_id}\u{1}evaluation:{seed}"),
-        None => model_id.to_string(),
+fn run_key(model_id: &str, evaluation: Option<i64>, orchestra: Option<&str>) -> String {
+    match (evaluation, orchestra) {
+        (_, Some(mark)) => format!("{model_id}\u{1}orchestra:{mark}"),
+        (Some(seed), None) => format!("{model_id}\u{1}evaluation:{seed}"),
+        (None, None) => model_id.to_string(),
     }
 }
 
@@ -277,7 +284,10 @@ impl ServerWants {
     // chat template will not be, is no reason to start it again: the second start has the same
     // trouble, and the user was informed of it once already (see `Server::start`).
     fn covers(run: &ServerWants, wants: &ServerWants) -> bool {
-        run.model_id == wants.model_id && run.engine == wants.engine && run.evaluation == wants.evaluation
+        run.model_id == wants.model_id
+            && run.engine == wants.engine
+            && run.evaluation == wants.evaluation
+            && run.orchestra == wants.orchestra
     }
 }
 
@@ -488,6 +498,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(crate::chat_title::partial_words(raw), "the chat"),
+        ),
+        name if crate::orchestra::is_tool(name) => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(crate::orchestra::partial_words(name, raw), "the players"),
         ),
         // A look about the web is named by the text to search for, or by the address that is
         // being read.
@@ -1222,7 +1237,7 @@ fn real_carry_start(state: &Arc<Mutex<State>>, chat: &str, marker: &str, summary
         }
         let one = guard.chat_of(chat)?;
         let place = one.messages.iter().position(|m| m.id == marker)?;
-        let (skip, thinking) = (guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking());
+        let (skip, thinking) = (guard.cfg.chat_compact_carry_skip_results, guard.kept_thinking(chat));
         // How far back the part could reach at the most: until the characters alone, at one token to eight of them, pass the limit.
         let mut earliest = place;
         let mut lower = 0u64;
@@ -1820,10 +1835,30 @@ pub struct Snap {
     // The seed of the chat when it is an evaluation chat.
     pub evaluation: Option<i64>,
     pub subchat_link: Option<crate::subchat::Link>,
+    // What the chat leads when it is an orchestrator, its players, and the one of them the side bar
+    // shows, drawn as a chat of its own with its part beside it.
+    pub orchestra: Option<crate::orchestra::Orchestra>,
+    pub players: Vec<PlayerSnap>,
+    pub player: Option<Box<Snap>>,
+    pub player_link: Option<crate::orchestra::Player>,
     // Goes up when a message changes, so the window redraws them.
     pub rev: u64,
     // Goes up when a list changes, so the window rebuilds it.
     pub structure_rev: u64,
+}
+
+// One player of an orchestration, as the list of them in the side bar shows it.
+#[derive(Clone, Debug, Default)]
+pub struct PlayerSnap {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+    pub phase: crate::orchestra::Phase,
+    // Its last message is waiting for the orchestrator.
+    pub unread: bool,
+    // What it is doing at this moment, while it is at work.
+    pub doing: String,
+    pub used: u64,
 }
 
 // What one chat holds while it answers. Every field here belongs to a single chat: the text
@@ -2075,7 +2110,13 @@ pub struct State {
     pub context_holds: std::collections::BTreeMap<usize, String>,
     // The subchats that are open, which are chats in the memory and nowhere else: they have no
     // file, are not in the list of chats, and go when they finish. See `crate::subchat`.
+    // The players of an orchestration are here too: they are no chats of the user's either, but they
+    // are kept in the database for as long as the orchestration is on. See `crate::orchestra`.
     pub subchats: Vec<Chat>,
+    // Which player of an orchestration the side bar shows, by the id of the orchestrator.
+    pub player_shown: std::collections::BTreeMap<String, String>,
+    // The way to the worker, for a player to be set to work from the turn of its orchestrator.
+    jobs: Option<Sender<Job>>,
     // What each chat holds while it answers, by the id of the chat: the text arriving from the
     // model, the context meter, the question the model is waiting on, the call that is running,
     // and whether the chat is being answered. A chat that is not answering has no entry of its
@@ -2317,6 +2358,453 @@ impl State {
         let dir = config::contexts_dir(&self.cfg);
         contexts::drop_of_chat(&dir, &context_prefix(sub));
         self.touch();
+    }
+
+    // ------------------------------------------------------------ an orchestration
+
+    // The orchestration a chat belongs to, whether it leads it or is a player of it: the chat that
+    // leads, and how many players of what size there are.
+    fn orchestra_of(&self, chat: &str) -> Option<(String, crate::orchestra::Orchestra)> {
+        let meta = &self.chat_of(chat)?.meta;
+        let owner = meta.player.as_ref().map_or(chat, |player| player.parent.as_str());
+        let set = self.chat_of(owner)?.meta.orchestra.clone()?;
+        Some((owner.to_string(), set))
+    }
+
+    // The mark of the run such a chat is answered by, the same as `orchestra::apply` gives it.
+    fn orchestra_mark(&self, chat: &str) -> Option<String> {
+        let (owner, set) = self.orchestra_of(chat)?;
+        let mut settings = ModelSettings::default();
+        crate::orchestra::apply(&mut settings, &owner, &set);
+        settings.orchestra
+    }
+
+    fn is_player(&self, chat: &str) -> bool {
+        self.chat_of(chat).is_some_and(|one| one.meta.player.is_some())
+    }
+
+    // Whether the replies of a chat are to end with the marker of the program. Those of a player are
+    // not: each is a message to its orchestrator, which reads it and writes back when something is
+    // missing, and a reply asked for again would put a few closing words in the place of the result.
+    fn asks_end_marker(&self, chat: &str) -> bool {
+        self.cfg.chat_end_marker && !self.is_player(chat)
+    }
+
+    fn player(&self, chat: &str) -> Option<&crate::orchestra::Player> {
+        self.chat_of(chat)?.meta.player.as_ref()
+    }
+
+    fn player_mut(&mut self, chat: &str) -> Option<&mut crate::orchestra::Player> {
+        self.chat_of_mut(chat)?.meta.player.as_mut()
+    }
+
+    // The players of a chat with their names, in the order they were given their parts. One that is
+    // only still there because its turn has not ended is not among them.
+    fn players_of(&self, parent: &str) -> Vec<(String, String)> {
+        let mut found: Vec<(u32, String, String)> = self
+            .subchats
+            .iter()
+            .filter_map(|one| {
+                let player = one.meta.player.as_ref()?;
+                (player.parent == parent && !player.leaving)
+                    .then(|| (player.number, one.meta.id.clone(), player.name.clone()))
+            })
+            .collect();
+        found.sort();
+        found.into_iter().map(|(_, id, name)| (id, name)).collect()
+    }
+
+    // The names of the players that are where `wanted` says.
+    fn players_that(&self, parent: &str, wanted: impl Fn(&crate::orchestra::Player) -> bool) -> Vec<String> {
+        self.players_of(parent)
+            .into_iter()
+            .filter(|(id, _)| self.player(id).is_some_and(&wanted))
+            .map(|(_, name)| name)
+            .collect()
+    }
+
+    // What the settings make the limit of the summarisation for one chat: a player has its own.
+    fn room_limit_in(&self, chat: &str) -> u64 {
+        config::compaction_room_of(&self.cfg, self.ctx_total, self.is_player(chat))
+    }
+
+    fn past_limit_in(&self, chat: &str, used: u64) -> bool {
+        self.ctx_total != 0 && used >= self.room_limit_in(chat)
+    }
+
+    // Why this chat cannot lead players with a context of that size, or nothing when it can.
+    fn why_no_orchestra(&self, chat: &str, settings: &ModelSettings, context: u32) -> Option<String> {
+        let meta = &self.chat_of(chat)?.meta;
+        let words = if self.link.is_some() {
+            "The model is on another computer, which decides how many chats it answers at once. Choose a model of this computer first"
+        } else if settings.engine == crate::autumn::ENGINE {
+            "Autumn Engine answers one chat at a time. Choose llama.cpp or Strata as the engine of this model first"
+        } else if !settings.send_default_args {
+            "The default arguments of this model are off, so it cannot be started with room for several chats. Turn them on in the Model tab first"
+        } else if meta.goal.is_some() {
+            "Stop the goal before starting an orchestration"
+        } else if meta.planning {
+            "Stop the plan before starting an orchestration"
+        } else if meta.evaluation.is_some() {
+            "Stop the evaluation before starting an orchestration"
+        } else {
+            // The instructions and the tools go with every request, so a context that hardly holds
+            // them has no room for any work. Three and a half characters are about one token here.
+            let offered = self.offered_now_in(chat);
+            let tokens = |head: usize, tools: &[Value]| {
+                ((head + serde_json::to_string(tools).map_or(0, |text| text.len())) * 2 / 7) as u32
+            };
+            let need = tokens(self.chat_of(chat).map_or(0, |one| self.system_head(one).len()), &offered);
+            // The orchestrator has a context of the same size, and its own two tools on top.
+            let room = need + 3_072;
+            let limit = config::compaction_room_of(&self.cfg, u64::from(context), true);
+            if u64::from(context) * 95 / 100 < u64::from(room) {
+                return Some(format!(
+                    "{} tokens are too few here: the instructions and the tools of this chat take about {}. Give each player at least {} tokens, or switch off the tools the work does not need",
+                    crate::orchestra::grouped(context),
+                    crate::orchestra::grouped(need),
+                    crate::orchestra::grouped((room * 100 / 85).next_multiple_of(1_024)),
+                ));
+            }
+            // The summary has to leave a player room for work too: one that comes to its limit with
+            // every file it reads does nothing but write summaries. It has fewer tools.
+            let mut one = Chat { meta: self.chat_of(chat).map(|one| one.meta.clone()).unwrap_or_default(), messages: Vec::new() };
+            one.meta.tool_base = None;
+            for part in crate::orchestra::NOT_FOR_PLAYERS {
+                one.meta.tools.set(part, false);
+            }
+            let own: Vec<Value> = offered
+                .into_iter()
+                .filter(|tool| group_of(crate::toolnotes::name_of(tool)).is_none_or(|part| !crate::orchestra::NOT_FOR_PLAYERS.contains(&part)))
+                .collect();
+            let need = tokens(self.system_head(&one).len(), &own);
+            let room = need + 2_048;
+            if limit >= u64::from(room) {
+                return None;
+            }
+            let least = if config::sanitize_compact_by(&self.cfg.chat_players_compact_by) == config::COMPACT_BY_TOKENS {
+                format!("{} tokens", crate::orchestra::grouped(room))
+            } else {
+                format!("{}%", (u64::from(room) * 100).div_ceil(u64::from(context)))
+            };
+            return Some(format!(
+                "Players are summarised at {} tokens, and the instructions and the tools of a player alone take about {}. Set the limit of the players to at least {} under Compaction in the Program settings, or give each player more context",
+                crate::orchestra::grouped(limit as u32),
+                crate::orchestra::grouped(need),
+                least,
+            ));
+        };
+        Some(words.to_string())
+    }
+
+    // Make the chat an ordinary one again. Its players go with what they know.
+    fn end_orchestra_in(&mut self, chat: &str) {
+        self.drop_players(chat);
+        if let Some(one) = self.chat_of_mut(chat) {
+            one.meta.orchestra = None;
+            one.meta.updated = store::now_secs();
+        }
+    }
+
+    // Give the players their parts and set them to work. This is what the one call of
+    // `assign_players` does. A player has the settings of the chat that leads it and none of its
+    // conversation. True when the orchestrator waits for all of them.
+    fn assign_players(&mut self, parent: &str, raw: &str) -> Result<bool, String> {
+        use crate::orchestra::{self, Phase, Player};
+        let Some(from) = self.chat_of(parent).map(|one| one.meta.clone()) else {
+            return Err(String::from("Nothing ran: the chat is gone."));
+        };
+        let Some(set) = from.orchestra.clone() else {
+            return Err(String::from("Nothing ran: this chat leads no players."));
+        };
+        if set.assigned {
+            let names: Vec<String> = self.players_of(parent).into_iter().map(|(_, name)| name).collect();
+            return Err(format!(
+                "Nothing ran: the players have their parts, which are given only once. Write to them with {}: {}.",
+                orchestra::MESSAGE_NAME,
+                names.join(", ")
+            ));
+        }
+        let made = orchestra::assign_args(raw, set.players)?;
+        self.drop_players(parent);
+        let lines: Vec<String> = made
+            .parts
+            .iter()
+            .map(|part| if part.role.is_empty() { part.name.clone() } else { format!("{}: {}", part.name, first_line(&part.role)) })
+            .collect();
+        let mut ids = Vec::new();
+        for (at, part) in made.parts.iter().enumerate() {
+            let mut meta = from.clone();
+            meta.id = store::new_id();
+            meta.title = part.name.clone();
+            meta.created = store::now_secs();
+            meta.updated = meta.created;
+            meta.pinned = false;
+            meta.archived = false;
+            meta.planned = false;
+            meta.plan_file = String::new();
+            meta.goal_started = 0;
+            meta.goal_criteria = Vec::new();
+            meta.goal_closed = None;
+            meta.context_used = 0;
+            meta.orchestra = None;
+            // Its head is its own, and is settled with its first request.
+            meta.tool_base = None;
+            for part in crate::orchestra::NOT_FOR_PLAYERS {
+                meta.tools.set(part, false);
+            }
+            meta.player = Some(Player {
+                parent: parent.to_string(),
+                number: at as u32 + 1,
+                name: part.name.clone(),
+                role: part.role.clone(),
+                rules: part.rules.clone(),
+                context: part.context.clone(),
+                shared: made.shared.clone(),
+                task: part.task.clone(),
+                others: lines.iter().enumerate().filter(|(other, _)| *other != at).map(|(_, line)| line.clone()).collect(),
+                phase: Phase::Resting,
+                ..Default::default()
+            });
+            ids.push((meta.id.clone(), part.task.clone()));
+            self.subchats.push(Chat { meta, messages: Vec::new() });
+        }
+        if let Some(set) = self.chat_of_mut(parent).and_then(|one| one.meta.orchestra.as_mut()) {
+            set.assigned = true;
+        }
+        self.persist_in(parent);
+        for (id, task) in &ids {
+            // A player with no task yet waits for the result of another one.
+            if task.is_empty() {
+                self.persist_in(id);
+            } else {
+                self.write_to_player(id, task);
+            }
+        }
+        Ok(made.all)
+    }
+
+    // Send what one call of `message_players` holds. Nothing is sent when one of its names means no
+    // player, so the orchestrator never has to work out which half of a call was carried out.
+    fn message_players(&mut self, parent: &str, raw: &str) -> Result<bool, String> {
+        use crate::orchestra;
+        let Some(set) = self.chat_of(parent).and_then(|one| one.meta.orchestra.clone()) else {
+            return Err(String::from("Nothing was sent: this chat leads no players."));
+        };
+        if !set.assigned {
+            return Err(format!("Nothing was sent: the players have no parts yet. Call {} first.", orchestra::ASSIGN_NAME));
+        }
+        let made = orchestra::message_args(raw)?;
+        let names = self.players_of(parent);
+        let open = self.players_that(parent, |one| one.phase == orchestra::Phase::Working || !one.letters.is_empty());
+        if made.messages.is_empty() && made.stop.is_empty() && open.is_empty() {
+            return Err(String::from(
+                "Nothing to wait for: no player is at work, and you have read everything they wrote. Give a player more work with message_players, or write your answer to the user.",
+            ));
+        }
+        let unknown = |who: &str| {
+            let all: Vec<&str> = names.iter().map(|(_, name)| name.as_str()).collect();
+            format!("Nothing was sent: there is no player called {who}. The players are: {}.", all.join(", "))
+        };
+        let mut stop = Vec::new();
+        for who in &made.stop {
+            stop.push(orchestra::find(&names, who).ok_or_else(|| unknown(who))?.to_string());
+        }
+        let mut mail = Vec::new();
+        for (to, text) in &made.messages {
+            if to.eq_ignore_ascii_case("all") {
+                mail.extend(names.iter().map(|(id, _)| (id.clone(), text.clone())));
+            } else {
+                mail.push((orchestra::find(&names, to).ok_or_else(|| unknown(to))?.to_string(), text.clone()));
+            }
+        }
+        for id in &stop {
+            self.stop_player(id);
+        }
+        for (id, text) in &mail {
+            self.write_to_player(id, text);
+        }
+        Ok(made.all)
+    }
+
+    // Leave a message for a player. One that rests is set to work, and one that is at work reads it
+    // when its turn has ended.
+    fn write_to_player(&mut self, id: &str, text: &str) {
+        let Some(player) = self.player_mut(id) else { return };
+        player.mail.push(text.to_string());
+        if player.phase != crate::orchestra::Phase::Working {
+            player.phase = crate::orchestra::Phase::Working;
+            player.turn += 1;
+            let job = Job::Player { chat: id.to_string(), turn: player.turn };
+            if let Some(jobs) = &self.jobs {
+                let _ = jobs.send(job);
+            }
+        }
+        self.persist_in(id);
+        self.touch();
+    }
+
+    // Stop a player where it is. What it wrote before and was not read yet is kept.
+    fn stop_player(&mut self, id: &str) {
+        let Some(player) = self.player_mut(id) else { return };
+        player.mail.clear();
+        if player.phase != crate::orchestra::Phase::Working {
+            return;
+        }
+        player.phase = crate::orchestra::Phase::Stopped;
+        if let Some(flag) = self.turn_cancel.get(id) {
+            flag.store(true, Ordering::SeqCst);
+        }
+        if let Some(running) = self.live_of(id).and_then(|one| one.running.as_ref()) {
+            running.watch.stop_now();
+        }
+        self.persist_in(id);
+        self.touch();
+    }
+
+    fn stop_players(&mut self, parent: &str) {
+        for (id, _) in self.players_of(parent) {
+            self.stop_player(&id);
+        }
+    }
+
+    // Take the players of a chat away, with their conversations. One whose turn is still ending is
+    // stopped and goes when the turn is over (`sweep_players`), for the turn writes into it.
+    fn drop_players(&mut self, parent: &str) {
+        self.wake_players(parent);
+        for (id, _) in self.players_of(parent) {
+            self.stop_player(&id);
+            self.store.delete_player(parent, &id);
+            if let Some(player) = self.player_mut(&id) {
+                player.leaving = true;
+            }
+        }
+        // Rows of a chat that is not in the memory, such as one of a repository that is removed.
+        for one in self.store.list_players(parent) {
+            self.store.delete_player(parent, &one.meta.id);
+            contexts::drop_of_chat(&config::contexts_dir(&self.cfg), &context_prefix(&one.meta.id));
+        }
+        self.player_shown.remove(parent);
+        self.sweep_players();
+    }
+
+    fn sweep_players(&mut self) {
+        let gone: Vec<String> = self
+            .subchats
+            .iter()
+            .filter(|one| one.meta.player.as_ref().is_some_and(|player| player.leaving))
+            .map(|one| one.meta.id.clone())
+            .filter(|id| !self.turn_cancel.contains_key(id))
+            .collect();
+        for id in &gone {
+            self.drop_subchat(id);
+        }
+    }
+
+    // Read the players of a chat back out of the database, after the program was started again.
+    // What was at work then was stopped with the program.
+    fn wake_players(&mut self, parent: &str) {
+        let assigned = self
+            .chat_of(parent)
+            .and_then(|one| one.meta.orchestra.as_ref())
+            .is_some_and(|set| set.assigned);
+        if !assigned || self.subchats.iter().any(|one| one.meta.player.as_ref().is_some_and(|player| player.parent == parent)) {
+            return;
+        }
+        for mut chat in self.store.list_players(parent) {
+            if let Some(player) = chat.meta.player.as_mut() {
+                if player.phase == crate::orchestra::Phase::Working {
+                    player.phase = crate::orchestra::Phase::Stopped;
+                    player.mail.clear();
+                }
+            }
+            self.subchats.push(chat);
+        }
+    }
+
+    // The conversation of an orchestrator was cut back. When the call that gave the players their
+    // parts went with the cut, the parts are to be given anew.
+    fn unassign_after_cut(&mut self, chat: &str) {
+        let Some(one) = self.chat_of(chat) else { return };
+        let assigned = one.meta.orchestra.as_ref().is_some_and(|set| set.assigned);
+        let given = one.messages.iter().any(|m| m.tool_name == crate::orchestra::ASSIGN_NAME && !m.failed);
+        if !assigned || given {
+            return;
+        }
+        self.drop_players(chat);
+        if let Some(set) = self.chat_of_mut(chat).and_then(|one| one.meta.orchestra.as_mut()) {
+            set.assigned = false;
+        }
+    }
+
+    // What the players wrote and the orchestrator has not read, with where everyone is. Nothing while
+    // there is something to wait for: the first message, or with `all` the last one.
+    fn letters_for(&mut self, parent: &str, all: bool) -> Option<String> {
+        use crate::orchestra::Phase;
+        let working = self.players_that(parent, |one| one.phase == Phase::Working);
+        let unread = !self.players_that(parent, |one| !one.letters.is_empty()).is_empty();
+        if !working.is_empty() && (all || !unread) {
+            self.say_status(&format!("Waiting for {}", working.join(", ")));
+            return None;
+        }
+        let mut letters = Vec::new();
+        for (id, name) in self.players_of(parent) {
+            let Some(player) = self.player_mut(&id) else { continue };
+            let taken = std::mem::take(&mut player.letters);
+            if !taken.is_empty() {
+                letters.push((name, taken.join("\n\n")));
+                self.persist_in(&id);
+            }
+        }
+        let resting = self.players_that(parent, |one| one.phase == Phase::Resting);
+        let stopped = self.players_that(parent, |one| one.phase == Phase::Stopped);
+        Some(crate::orchestra::report(&letters, &working, &resting, &stopped))
+    }
+
+    // What the players of a chat are, for the side bar.
+    fn players_snap(&self, parent: &str) -> Vec<PlayerSnap> {
+        self.players_of(parent)
+            .into_iter()
+            .filter_map(|(id, name)| {
+                let live = self.live_ref(&id);
+                let chat = self.chat_of(&id)?;
+                let player = chat.meta.player.as_ref()?;
+                let doing = if player.phase != crate::orchestra::Phase::Working {
+                    ""
+                } else if live.summarising || live.making_room {
+                    "Shortening its context"
+                } else if live.loading_model {
+                    "Waiting for the model"
+                } else if live.running.is_some() || !live.live_tools.is_empty() {
+                    "Using a tool"
+                } else if !live.live_text.is_empty() {
+                    "Writing"
+                } else if !live.live_reasoning.is_empty() {
+                    "Thinking"
+                } else {
+                    "Reading"
+                };
+                Some(PlayerSnap {
+                    id,
+                    name,
+                    role: player.role.clone(),
+                    phase: player.phase,
+                    unread: !player.letters.is_empty(),
+                    doing: doing.to_string(),
+                    used: live.ctx_used.max(chat.meta.context_used),
+                })
+            })
+            .collect()
+    }
+
+    // The line of state as one chat shows it. While players are at work each of them would write what
+    // it is doing over the others, so the line of their orchestrator says who is at work instead.
+    fn status_for(&self, chat: &str) -> String {
+        let working = self.players_that(chat, |one| one.phase == crate::orchestra::Phase::Working);
+        if working.is_empty() || !self.live_ref(chat).generating {
+            return self.status.clone();
+        }
+        format!("At work: {}", working.join(", "))
     }
 
     // The chat a caller works on when it names none: the chat the side bar has open. The empty
@@ -2752,7 +3240,7 @@ impl State {
         let model_id = self.current_model_id();
         let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat().and_then(|one| one.meta.evaluation);
-        ServerWants { model_id, engine, evaluation }
+        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(&self.open_id()) }
     }
 
     // What the chat named asks the server to be: the model of that chat. A turn that runs in
@@ -2762,7 +3250,7 @@ impl State {
         let model_id = self.current_model_id_of(chat);
         let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat_of(chat).and_then(|one| one.meta.evaluation);
-        ServerWants { model_id, engine, evaluation }
+        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(chat) }
     }
 
     // The model the running server is on, in the same format as the one a chat requests, so the
@@ -2778,6 +3266,7 @@ impl State {
                 String::new()
             },
             evaluation: running.evaluation,
+            orchestra: running.orchestra.clone(),
         }
     }
 
@@ -2786,11 +3275,16 @@ impl State {
     // template can keep the thinking of the turns before the last answer -- the same rule that
     // put those two words on the command line of the server before, when a change of either
     // cost the user the loading of the model over again.
-    fn thinking_ask(&self) -> Value {
-        llama::thinking_kwargs(
-            self.thinking_of_open().as_str(),
-            self.thinking.has_preserve.then(|| self.preserve_of_open()),
-        )
+    //
+    // It is the word of the chat that is asked about, which is not always the one that is open: a
+    // chat that works in the background keeps its own while the user reads another.
+    fn thinking_ask(&self, chat: &str) -> Value {
+        let mode = self.chat_of(chat).map_or_else(|| self.thinking_of_open(), |one| one.meta.thinking_mode.clone());
+        llama::thinking_kwargs(mode.as_str(), self.thinking.has_preserve.then(|| self.preserve_of(chat)))
+    }
+
+    fn preserve_of(&self, chat: &str) -> bool {
+        self.chat_of(chat).map_or_else(|| self.preserve_of_open(), |one| one.meta.preserve_thinking)
     }
 
     // Every server of the user's own, in the order the user put them, with what the program
@@ -2894,8 +3388,8 @@ impl State {
     // answer and out of nowhere else. So a chat that keeps them is not enough: the thinking of
     // an answer has to travel with it, and a model whose template cannot keep any does not get
     // the text either.
-    fn kept_thinking(&self) -> bool {
-        self.thinking.has_preserve && self.preserve_of_open()
+    fn kept_thinking(&self, chat: &str) -> bool {
+        self.thinking.has_preserve && self.preserve_of(chat)
     }
 
     fn set_status(&mut self, text: &str) {
@@ -3125,6 +3619,15 @@ impl State {
     // Write one chat to disk, by its id. An answer that is arriving in the background writes
     // its own chat, which is not the one the side bar has open.
     fn persist_in(&mut self, chat: &str) {
+        // A player is kept apart from the chats of the user, for as long as its orchestration is on.
+        if let Some(player) = self.player(chat) {
+            if !player.leaving {
+                if let Some(Err(problem)) = self.chat_of(chat).map(|one| self.store.save_player(one)) {
+                    self.note_write_problem(&problem);
+                }
+            }
+            return;
+        }
         // A subchat is not kept: it has no file, and its text is gone when it finishes.
         if self.is_subchat(chat) {
             return;
@@ -3847,7 +4350,7 @@ impl State {
     // another day; the blocks themselves are at the end of the answer, and only once the model
     // has stopped writing. See `gifts_till` for the proposal of a turn.
     fn finish_gifts_in(&mut self, chat_id: &str, id: &str, output: &str, ok: bool, gifts: Vec<download::Gift>) {
-        let text = self.with_stopped_head(output);
+        let text = self.with_stopped_head(chat_id, output);
         if let Some(chat) = self.chat_of_mut(chat_id) {
             if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
                 message.tool = text.clone();
@@ -3872,7 +4375,7 @@ impl State {
         ok: bool,
         asks: Vec<crate::suggest::Suggestion>,
     ) {
-        let text = self.with_stopped_head(output);
+        let text = self.with_stopped_head(chat_id, output);
         let standing = !asks.is_empty();
         if let Some(chat) = self.chat_of_mut(chat_id) {
             for message in chat.messages.iter_mut() {
@@ -3901,7 +4404,7 @@ impl State {
         ok: bool,
         plan: Option<crate::steps::Plan>,
     ) {
-        let text = self.with_stopped_head(output);
+        let text = self.with_stopped_head(chat_id, output);
         let standing = plan.is_some();
         if let Some(chat) = self.chat_of_mut(chat_id) {
             let mut reached = false;
@@ -3932,7 +4435,7 @@ impl State {
         ok: bool,
         pictures: Vec<Attachment>,
     ) {
-        let text = self.with_stopped_head(output);
+        let text = self.with_stopped_head(chat_id, output);
         let took = self
             .live_ref(chat_id)
             .running
@@ -4088,16 +4591,10 @@ impl State {
         ))
     }
 
-    // The same work for the chat the side bar has open, which is what the window and the page
-    // request when they name no chat.
-    fn stopped_head(&self, gave_something: bool) -> Option<String> {
-        self.stopped_head_in(self.open_id().as_str(), gave_something)
-    }
-
     // The output of a call, with the text of a stopped call in front of it when the call was
     // stopped.
-    fn with_stopped_head(&self, output: &str) -> String {
-        match self.stopped_head(!output.trim().is_empty()) {
+    fn with_stopped_head(&self, chat_id: &str, output: &str) -> String {
+        match self.stopped_head_in(chat_id, !output.trim().is_empty()) {
             None => output.to_string(),
             Some(head) if output.trim().is_empty() => head,
             Some(head) => format!("{}\n{}", head, output),
@@ -4109,8 +4606,11 @@ impl State {
     // the text the user watched being written, and all of it rides on the message, so the
     // model can be informed what it had been put to when it is asked again after the space was
     // freed.
-    fn push_cancelled(&mut self, call: &ToolCall, thinking: &str, thinking_ms: u64, bound: usize) {
-        self.push_stopped_call(call, thinking, thinking_ms, bound, false);
+    //
+    // The chat is named by the caller, here and below: the call belongs to the chat whose answer was
+    // stopped, which is not always the one the side bar has open.
+    fn push_cancelled(&mut self, chat: &str, call: &ToolCall, thinking: &str, thinking_ms: u64, bound: usize) {
+        self.push_stopped_call(chat, call, thinking, thinking_ms, bound, false);
     }
 
     // A tool call the user stopped manually, while the model was still writing it. The block of
@@ -4119,18 +4619,20 @@ impl State {
     // had thrown it away.
     fn push_stopped_by_user(
         &mut self,
+        chat: &str,
         call: &ToolCall,
         thinking: &str,
         thinking_ms: u64,
         bound: usize,
     ) {
-        self.push_stopped_call(call, thinking, thinking_ms, bound, true);
+        self.push_stopped_call(chat, call, thinking, thinking_ms, bound, true);
     }
 
     // The two paths above meet here. `by_user` reports the call the user stopped from the call
     // the context window filled under, in the chat and in what goes back to the model.
     fn push_stopped_call(
         &mut self,
+        chat: &str,
         call: &ToolCall,
         thinking: &str,
         thinking_ms: u64,
@@ -4150,7 +4652,7 @@ impl State {
         } else {
             shown
         };
-        if let Some(chat) = self.chat_mut() {
+        if let Some(chat) = self.chat_of_mut(chat) {
             chat.messages.push(Message {
                 id: store::new_id(),
                 role: "Tool".to_string(),
@@ -4173,7 +4675,7 @@ impl State {
                 ..Default::default()
             });
         }
-        self.persist();
+        self.persist_in(chat);
         self.touch();
     }
 
@@ -4260,6 +4762,12 @@ impl State {
         if chat.meta.planning {
             last.push(planning::system_prompt(&chat.meta.plan_file).to_string());
         }
+        if let Some(set) = &chat.meta.orchestra {
+            last.push(crate::orchestra::main_prompt(set));
+        }
+        if let Some(player) = &chat.meta.player {
+            last.push(crate::orchestra::player_prompt(player, chat.meta.code_enabled));
+        }
         (header, last)
     }
 
@@ -4311,6 +4819,12 @@ impl State {
         if held.is_some_and(|c| c.meta.subchat.is_some()) {
             list.retain(|one| !crate::subchat::is_main_tool(crate::toolnotes::name_of(one)));
             list.extend(crate::subchat::sub_definitions());
+        }
+        // An orchestrator hands work to its players, so the tools of subchats, which do the same one
+        // at a time, are left out while it leads them.
+        if let Some(set) = held.and_then(|c| c.meta.orchestra.as_ref()) {
+            list.retain(|one| !crate::subchat::is_tool(crate::toolnotes::name_of(one)));
+            list.extend(crate::orchestra::definitions(set));
         }
         list
     }
@@ -4424,7 +4938,7 @@ impl State {
                 tasks: chat.meta.tools.tasks,
                 title: chat.meta.tools.title && chat.meta.subchat.is_none(),
                 media: chat.meta.tools.media,
-                subchats: chat.meta.tools.subchats,
+                subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none(),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
                 goal: goal_in_prompt(chat),
                 mark,
@@ -4522,7 +5036,7 @@ impl State {
         if base.map_or(chat.meta.tools.media, |base| base.media) {
             header.push(media::system_prompt().to_string());
         }
-        if base.map_or(chat.meta.tools.subchats, |base| base.subchats) {
+        if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none(), |base| base.subchats) {
             header.push(crate::subchat::main_prompt());
         }
         // A model never told the folder of sources exists does not think to search it. What is
@@ -4535,7 +5049,7 @@ impl State {
         };
         header.extend(sources);
         header.extend(last);
-        if self.cfg.chat_end_marker {
+        if self.asks_end_marker(&chat.meta.id) {
             header.push(end_marker_prompt());
         }
         // An active goal is independent of the visible transcript, so it is injected on every
@@ -4613,7 +5127,7 @@ impl State {
         // so that is where their text and images are searched for.
         let shelf = self.attach_place_for(chat);
         // The thoughts that may go back with the answers of the chat.
-        let keep_thinking = self.kept_thinking();
+        let keep_thinking = self.kept_thinking(chat_id);
         // Where the newest handoff summary that was really written is among the messages. The
         // messages before it are the text that summary means, and they are left out here: that
         // is all of the compaction. The first message of the user keeps its place whatever the
@@ -4711,7 +5225,7 @@ impl State {
                     };
                     // A reply that ended with the marker goes back with it, so the model sees its own habit in the history.
                     let said = match said {
-                        Value::String(text) if self.cfg.chat_end_marker && message.concluded && !text.trim().is_empty() => {
+                        Value::String(text) if self.asks_end_marker(&chat.meta.id) && message.concluded && !text.trim().is_empty() => {
                             json!(format!("{text}\n\n{END_MARKER}"))
                         }
                         other => other,
@@ -4891,6 +5405,15 @@ impl State {
         }
         if self.current.is_none() {
             self.live_write().ctx_used = 0;
+        }
+        let leading: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|one| one.meta.orchestra.is_some())
+            .map(|one| one.meta.id.clone())
+            .collect();
+        for id in &leading {
+            self.wake_players(id);
         }
         // A chat that is being answered in the background is kept in the memory even when it is
         // not a chat of the place that was just read again. The turn writes its messages into
@@ -5113,13 +5636,20 @@ impl State {
         if let Some(seed) = self.chat_of(chat).and_then(|one| one.meta.evaluation) {
             evaluation::apply(&mut settings, seed);
         }
+        if let Some((owner, set)) = self.orchestra_of(chat) {
+            crate::orchestra::apply(&mut settings, &owner, &set);
+        }
         settings
     }
 
     // The name of the run the chat is answered by, whichever run that is.
     fn run_key_of(&self, chat: &str) -> Option<String> {
         let model = self.model_of(chat)?;
-        Some(run_key(&model.id(), self.chat_of(chat).and_then(|one| one.meta.evaluation)))
+        Some(run_key(
+            &model.id(),
+            self.chat_of(chat).and_then(|one| one.meta.evaluation),
+            self.orchestra_mark(chat).as_deref(),
+        ))
     }
 
     // The settings of a model: those of the host while the models are the host's, and the ones kept here
@@ -5157,6 +5687,7 @@ impl State {
     // there is nothing left to summarise and no answer can start.
     fn measure_cut_chat(&mut self) {
         let chat = self.open_id();
+        self.unassign_after_cut(&chat);
         let made = estimate_tokens(&self.build_history_in(&chat));
         let live = self.live_mut(&chat);
         live.ctx_used = made;
@@ -5269,7 +5800,12 @@ impl State {
         }
         // A subchat works in the folder of the chat that made it: the files its task is about are
         // there, and what it writes is for the main chat to find.
-        let owner = chat.meta.subchat.as_ref().map_or(chat.meta.id.as_str(), |link| link.parent.as_str());
+        // So does a player, in the folder of its orchestrator.
+        let owner = match (&chat.meta.subchat, &chat.meta.player) {
+            (Some(link), _) => link.parent.as_str(),
+            (None, Some(player)) => player.parent.as_str(),
+            (None, None) => chat.meta.id.as_str(),
+        };
         let dir = config::paths().data.join("work").join(owner);
         let _ = std::fs::create_dir_all(&dir);
         dir
@@ -5528,6 +6064,14 @@ impl State {
             inner.subchat_link = sub.meta.subchat.clone();
             one.subchat = Some(Box::new(inner));
         }
+        // The players of the open chat, and the one of them the side bar shows.
+        one.players = self.players_snap(&open);
+        let shown = self.player_shown.get(&open).filter(|id| one.players.iter().any(|player| player.id == **id)).cloned();
+        if let Some(id) = shown.or_else(|| one.players.first().map(|player| player.id.clone())) {
+            let mut inner = self.snap_of(&id);
+            inner.player_link = self.player(&id).cloned();
+            one.player = Some(Box::new(inner));
+        }
         one
     }
 
@@ -5544,6 +6088,8 @@ impl State {
             .unwrap_or_default();
         let context_total = if self.ctx_total > 0 {
             self.ctx_total
+        } else if let Some((_, set)) = self.orchestra_of(open) {
+            u64::from(set.context)
         } else if let Some(model) = &model {
             self.model_settings_of(&model.id()).ctx_size as u64
         } else {
@@ -5560,6 +6106,7 @@ impl State {
             planning: chat.map(|c| c.meta.planning).unwrap_or(false),
             planned: chat.map(|c| c.meta.planned).unwrap_or(false),
             evaluation: chat.and_then(|c| c.meta.evaluation),
+            orchestra: chat.and_then(|c| c.meta.orchestra.clone()),
             goal: chat.and_then(|c| c.meta.goal.clone()),
             goal_started: chat
                 .map(|c| {
@@ -5583,7 +6130,7 @@ impl State {
                 .unwrap_or_else(|| String::from("No chat")),
             context_used: live.ctx_used,
             context_total,
-            context_cut: config::compaction_mark(&self.cfg, context_total).unwrap_or(0),
+            context_cut: config::compaction_mark(&self.cfg, context_total, self.is_player(open)).unwrap_or(0),
             generating: live.generating,
             working: self.generating_chats(),
             summarising: live.summarising,
@@ -5616,7 +6163,7 @@ impl State {
             thinking_modes: self.thinking.modes().iter().map(|m| m.to_string()).collect(),
             thinking_preserve: self.preserve_of_open(),
             thinking_preserve_available: self.thinking.has_preserve,
-            status: self.status.clone(),
+            status: self.status_for(open),
             dark_mode: self.cfg.dark_mode,
             theme: config::theme_word(&self.cfg.theme, self.cfg.dark_mode),
             theme_pixel: self.cfg.theme_pixel,
@@ -5727,6 +6274,9 @@ impl State {
             structure_rev: self.structure_rev,
             subchat: None,
             subchat_link: None,
+            players: Vec::new(),
+            player: None,
+            player_link: None,
         }
     }
 }
@@ -6043,6 +6593,8 @@ impl Engine {
             context_slot: std::collections::BTreeMap::new(),
             context_holds: std::collections::BTreeMap::new(),
             subchats: Vec::new(),
+            player_shown: std::collections::BTreeMap::new(),
+            jobs: None,
             new_thinking: String::from("off"),
             // llama.cpp keeps the thinking of the earlier turns on its own, so the program
             // requests the same and lets the user turn it off for a model that proposes the
@@ -6233,6 +6785,10 @@ impl Engine {
                     }
                     "This chat is an ordinary chat again"
                 }
+                crate::orchestra::COMMAND_WORD if meta.orchestra.is_some() => {
+                    state.end_orchestra_in(&chat);
+                    "The players are gone, and this chat is an ordinary chat again"
+                }
                 _ => return Err(String::from("That is not on in this chat")),
             };
             if let Some(one) = state.chat_of_mut(&chat) {
@@ -6247,6 +6803,18 @@ impl Engine {
             self.cancel_chat(&chat);
         }
         Ok(())
+    }
+
+    // Show another player of the open chat in the side bar.
+    pub fn show_player(&self, id: &str) -> bool {
+        let Ok(mut state) = self.state.lock() else { return false };
+        let open = state.open_id();
+        if !state.players_of(&open).iter().any(|(one, _)| one == id) {
+            return false;
+        }
+        state.player_shown.insert(open, id.to_string());
+        state.touch();
+        true
     }
 
     // Replace the active objective, reset its criteria and clock, and continue from the new
@@ -6454,6 +7022,10 @@ impl Engine {
                     state.report_problem_in(chat, "Stop the goal before starting planning mode");
                     return None;
                 }
+                if state.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()) {
+                    state.report_problem_in(chat, "Stop the orchestration before starting planning mode");
+                    return None;
+                }
                 if state.start_planning_in(chat) {
                     state.set_status(
                         "Planning mode is on. The plan of this chat is kept in the chats database",
@@ -6470,6 +7042,10 @@ impl Engine {
             Some(planning::Command::Goal) => {
                 if state.planning_open_in(chat) {
                     state.report_problem_in(chat, "Stop the plan before starting a goal");
+                    return None;
+                }
+                if state.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()) {
+                    state.report_problem_in(chat, "Stop the orchestration before starting a goal");
                     return None;
                 }
                 let objective = rest.trim();
@@ -6505,6 +7081,10 @@ impl Engine {
                     evaluation::Request::On(seed) => Some(seed),
                     evaluation::Request::Off => None,
                 };
+                if seed.is_some() && state.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()) {
+                    state.report_problem_in(chat, "Stop the orchestration before starting an evaluation");
+                    return None;
+                }
                 if let Some(one) = state.chat_of_mut(chat) {
                     one.meta.evaluation = seed;
                     one.meta.updated = store::now_secs();
@@ -6515,6 +7095,59 @@ impl Engine {
                     Some(seed) => format!("This is an evaluation chat with the seed {seed}. The model loads for it alone, with sampling that repeats"),
                     None => String::from("This chat is an ordinary chat again"),
                 });
+                if message.trim().is_empty() && files.is_empty() {
+                    return None;
+                }
+                message
+            }
+            Some(planning::Command::Orchestrate) => {
+                use crate::orchestra::{self, Orchestra, Request};
+                let Some(model) = state.model_of(chat) else {
+                    state.report_problem_in(chat, "Choose a model in the top bar first");
+                    return None;
+                };
+                let settings = state.settings_for(&model);
+                let (request, message) = match orchestra::parse(&rest, orchestra::most_players(&settings.engine)) {
+                    Ok(read) => read,
+                    Err(why) => {
+                        state.report_problem_in(chat, &why);
+                        return None;
+                    }
+                };
+                match request {
+                    Request::On { players, context } => {
+                        if let Some(why) = state.why_no_orchestra(chat, &settings, context) {
+                            state.report_problem_in(chat, &why);
+                            return None;
+                        }
+                        // The players of an orchestration before this one had their parts in other work.
+                        state.end_orchestra_in(chat);
+                        // Nor does a subchat go on beside the players: the chat has no tool to answer it with.
+                        let subs: Vec<String> = state
+                            .subchats
+                            .iter()
+                            .filter(|one| one.meta.subchat.as_ref().is_some_and(|link| link.parent == chat))
+                            .map(|one| one.meta.id.clone())
+                            .collect();
+                        for sub in &subs {
+                            state.drop_subchat(sub);
+                        }
+                        let set = Orchestra { players, context, assigned: false };
+                        state.set_status(&format!(
+                            "This chat leads {}. The model loads again with a place for each of them",
+                            set.words()
+                        ));
+                        if let Some(one) = state.chat_of_mut(chat) {
+                            one.meta.orchestra = Some(set);
+                        }
+                    }
+                    Request::Off => {
+                        state.end_orchestra_in(chat);
+                        state.set_status("This chat is an ordinary chat again");
+                    }
+                }
+                state.persist_in(chat);
+                state.touch_structure();
                 if message.trim().is_empty() && files.is_empty() {
                     return None;
                 }
@@ -8053,6 +8686,7 @@ impl Engine {
             return;
         }
         crate::agentic::close_computer_workspace(&id);
+        state.drop_players(&id);
         state.store.delete_chat(&chat.meta.repo_id, &id);
         // The waiting list of the chat goes with it: the messages of a chat that is removed
         // have no answer left to wait for.
@@ -8094,6 +8728,7 @@ impl Engine {
         }
         for id in &mine {
             crate::agentic::close_computer_workspace(id);
+            state.drop_players(id);
             state.store.delete_chat("", id);
             state.queue_drop(id);
             state.live_drop(id);
@@ -8165,6 +8800,7 @@ impl Engine {
         if empty {
             let Some(chat) = state.chat() else { return };
             let (repo, chat_id) = (chat.meta.repo_id.clone(), chat.meta.id.clone());
+            state.drop_players(&chat_id);
             state.store.delete_chat(&repo, &chat_id);
             state.chats.retain(|one| one.meta.id != chat_id);
             state.open_home();
@@ -8533,6 +9169,7 @@ impl Engine {
         for one in &mine {
             contexts += contexts::drop_of_chat(&talks, &context_prefix(one));
             state.queue_drop(one);
+            state.drop_players(one);
             state.chats.retain(|c| c.meta.id != *one);
             state.store.delete_chat(&id, one);
             chats += 1;
@@ -8796,6 +9433,9 @@ impl Engine {
         cfg.chat_compact_reserve = config::sanitize_compact_reserve(cfg.chat_compact_reserve as i64);
         cfg.chat_compact_carry_percent = config::sanitize_carry_percent(cfg.chat_compact_carry_percent as i64);
         cfg.chat_compact_carry_tokens = config::sanitize_carry_tokens(cfg.chat_compact_carry_tokens as i64);
+        cfg.chat_players_compact_by = config::sanitize_compact_by(&cfg.chat_players_compact_by);
+        cfg.chat_players_compact_percent = config::sanitize_compact_percent(cfg.chat_players_compact_percent as i64);
+        cfg.chat_players_compact_tokens = config::sanitize_players_tokens(cfg.chat_players_compact_tokens as i64);
         cfg.chat_truncation = config::sanitize_truncation(&cfg.chat_truncation);
         cfg.chat_truncation_chars = config::sanitize_truncation_chars(cfg.chat_truncation_chars as i64);
         cfg.chat_compact_prompt = config::sanitize_handoff_prompt(&cfg.chat_compact_prompt);
@@ -9274,6 +9914,7 @@ impl Snap {
             planning: false,
             planned: false,
             evaluation: None,
+            orchestra: None,
             goal: None,
             goal_started: 0,
             goal_paused: false,
@@ -9284,6 +9925,9 @@ impl Snap {
             structure_rev: 0,
             subchat: None,
             subchat_link: None,
+            players: Vec::new(),
+            player: None,
+            player_link: None,
         }
     }
 }
@@ -9322,8 +9966,10 @@ fn run_send(
     // How many times the model has been asked to go on with its work after a handoff summary of
     // this one send.
     let mut goings_on = 0usize;
+    let mut last;
     loop {
         let ended = run_turn(state, server, cancel, turn, chat);
+        last = ended;
         // A subchat that asked its question or finished has nothing more to do here.
         if subchat_settled(state, chat) {
             return;
@@ -9365,6 +10011,7 @@ fn run_send(
         goings_on += 1;
         turn = Turn::Continue;
     }
+    lead_on(state, server, cancel, last, chat);
     // The model let its plan go. The planning is closed whole, and the plan itself is sent as
     // the first message of a fresh conversation, with the prompts and the tools the chat had
     // before planning mode and with none of the two tools of planning. The turn above ended on
@@ -9399,6 +10046,155 @@ fn run_send(
     // an end. A message whose text the model has just written is sent with the next turn of the
     // chat, ahead of the messages that were only put in the list.
     note_answer(state, chat);
+}
+
+// Whether a player still has to begin the turn it was set to work for.
+fn player_wanted(state: &Arc<Mutex<State>>, chat: &str, turn: u64) -> bool {
+    state.lock().is_ok_and(|guard| {
+        guard.player(chat).is_some_and(|one| {
+            one.turn == turn && one.phase == crate::orchestra::Phase::Working && !one.leaving
+        })
+    })
+}
+
+// The work of a player from the moment the orchestrator wrote to it until it has written back. What
+// the player ends its turn with is its message. When the orchestrator wrote again in the meantime,
+// the player goes on with that; otherwise it rests.
+fn run_player(
+    state: &Arc<Mutex<State>>,
+    server: &ServerSlot,
+    cancel: &Arc<AtomicBool>,
+    chat: &str,
+    turn: u64,
+) {
+    use crate::orchestra::Phase;
+    while player_wanted(state, chat, turn) && !cancel.load(Ordering::Relaxed) {
+        // A conversation that came to its limit with the last message is shortened now that there is
+        // more to do. After that message it would have been work for nothing if nothing followed.
+        let (begun, owed) = {
+            let Ok(mut guard) = state.lock() else { return };
+            guard.live_mut(chat).room_spent = false;
+            guard.live_mut(chat).generating = false;
+            guard.live_mut(chat).making_room = true;
+            (
+                guard.chat_of(chat).is_some_and(|one| !one.messages.is_empty()),
+                guard.handoff_owed_in(chat),
+            )
+        };
+        {
+            let _making = MakingRoom::held(state, chat);
+            if owed {
+                run_handoff(state, server, cancel, chat);
+            } else if begun {
+                maybe_compact(state, server, cancel, Weigh::Talk, chat);
+            }
+        }
+        let text = {
+            let Ok(mut guard) = state.lock() else { return };
+            guard.live_mut(chat).generating = true;
+            guard.busy = true;
+            let Some(player) = guard.player_mut(chat) else { break };
+            crate::orchestra::mail_words(&std::mem::take(&mut player.mail))
+        };
+        let sent = SentMessage { text, files: Vec::new(), summarise: false, queued: None };
+        let mut ended = run_turn(state, server, cancel, Turn::Sent(sent), chat);
+        // An answer that was ended by its full context goes on once there is a summary in its place.
+        if ended == Ended::Halted
+            && !cancel.load(Ordering::Relaxed)
+            && maybe_compact(state, server, cancel, Weigh::Talk, chat)
+        {
+            ended = run_turn(state, server, cancel, Turn::Continue, chat);
+        }
+        let Ok(mut guard) = state.lock() else { return };
+        // Stopped, or stopped and set to work again: what this turn came to is nobody's message.
+        if cancel.load(Ordering::Relaxed) || !guard.player(chat).is_some_and(|one| one.turn == turn && one.phase == Phase::Working) {
+            break;
+        }
+        let answer = guard.last_answer_in(chat).filter(|_| ended == Ended::Done);
+        let letter = answer.unwrap_or_else(|| {
+            let why = guard
+                .chat_of(chat)
+                .and_then(|one| one.messages.iter().rev().find(|m| m.role == "Note" && m.failed))
+                .map(|m| m.body.clone())
+                .unwrap_or_default();
+            crate::orchestra::no_answer(&why)
+        });
+        if let Some(player) = guard.player_mut(chat) {
+            player.letters.push(letter);
+            if player.mail.is_empty() {
+                player.phase = Phase::Resting;
+            }
+        }
+        guard.persist_in(chat);
+        guard.touch();
+    }
+    if let Ok(mut guard) = state.lock() {
+        guard.finish_answer(chat);
+        guard.touch();
+    }
+}
+
+fn leads(state: &Arc<Mutex<State>>, chat: &str) -> bool {
+    state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()))
+}
+
+// What an orchestrator that ended its turn has left open, as the words that send it back to work, or
+// nothing when it is done or leads nobody.
+fn orchestra_left(state: &Arc<Mutex<State>>, chat: &str) -> Option<String> {
+    let guard = state.lock().ok()?;
+    let set = guard.chat_of(chat)?.meta.orchestra.as_ref()?;
+    if !set.assigned {
+        return Some(crate::orchestra::assign_reminder(set));
+    }
+    let working = guard.players_that(chat, |one| one.phase == crate::orchestra::Phase::Working);
+    let unread = guard.players_that(chat, |one| !one.letters.is_empty());
+    (!working.is_empty() || !unread.is_empty()).then(|| crate::orchestra::open_reminder(&working, &unread))
+}
+
+// Keep an orchestrator at its work after a turn that ended, until its players have their parts and
+// everything they wrote is read. One that does nothing about it when it is told so a few times in a
+// row is left where it is. No player works on when nobody waits for it, so whatever ends this ends
+// them too.
+fn lead_on(
+    state: &Arc<Mutex<State>>,
+    server: &ServerSlot,
+    cancel: &Arc<AtomicBool>,
+    mut ended: Ended,
+    chat: &str,
+) {
+    // The calls that were carried out say whether a reminder was of any use.
+    let calls = || {
+        state.lock().ok().and_then(|guard| {
+            guard.chat_of(chat).map(|one| {
+                one.messages.iter().filter(|m| crate::orchestra::is_tool(&m.tool_name) && !m.failed).count()
+            })
+        })
+    };
+    let mut before = calls();
+    let mut reminders = 0usize;
+    while ended == Ended::Done && !cancel.load(Ordering::Relaxed) && orchestra_left(state, chat).is_some() {
+        if calls() != before {
+            before = calls();
+            reminders = 0;
+        }
+        if reminders >= crate::orchestra::MOST_REMINDERS {
+            if let Ok(mut guard) = state.lock() {
+                let assigned = guard.chat_of(chat).and_then(|one| one.meta.orchestra.as_ref()).is_some_and(|set| set.assigned);
+                guard.report_problem_in(chat, if assigned {
+                    "The orchestrator ended its answer without reading what its players are doing, so they were stopped"
+                } else {
+                    "The orchestrator gave its players no parts, so nothing was worked on at the same time. Send the request again, or try a larger model"
+                });
+            }
+            break;
+        }
+        reminders += 1;
+        ended = run_turn(state, server, cancel, Turn::Continue, chat);
+        maybe_compact(state, server, cancel, Weigh::Talk, chat);
+    }
+    if let Ok(mut guard) = state.lock() {
+        guard.stop_players(chat);
+    }
 }
 
 // The durable goal state of the chat, read after each model round and compaction.
@@ -9561,6 +10357,8 @@ enum Turn2 {
     Resume(String),
     // Write the handoff summary the chat owes, and go on after it.
     Handoff,
+    // A player of an orchestration reads what was written to it and works on it.
+    Player(u64),
 }
 
 // The chat a job works in, when it works in one at all.
@@ -9568,7 +10366,7 @@ fn job_chat(job: &Job) -> Option<String> {
     match job {
         Job::Prompt { chat, .. } => Some(chat.clone()),
         Job::Handoff(chat) | Job::Retry(chat) => Some(chat.clone()),
-        Job::Resume { chat, .. } => Some(chat.clone()),
+        Job::Resume { chat, .. } | Job::Player { chat, .. } => Some(chat.clone()),
         _ => None,
     }
 }
@@ -9706,6 +10504,7 @@ fn run_retry(
             || goings_on >= CONTINUE_ROOF
             || cancel.load(Ordering::Relaxed)
         {
+            lead_on(state, server, cancel, ended, chat);
             break;
         }
         goings_on += 1;
@@ -9750,8 +10549,9 @@ fn spawn_turn(
                 // is the conversation as it is now and the model writes on from them. No second
                 // ask follows: an answer without a command is an answer at its end, and the
                 // size of the context is weighed afterwards as it is after every other answer.
-                run_turn(&st, &srv, &cancel, Turn::Resume(id), &chat);
+                let ended = run_turn(&st, &srv, &cancel, Turn::Resume(id), &chat);
                 let _ = maybe_compact(&st, &srv, &cancel, Weigh::Talk, &chat);
+                lead_on(&st, &srv, &cancel, ended, &chat);
                 // The text that came after the stopping is the answer of the chat, so they are
                 // what a programmed message checks.
                 note_answer(&st, &chat);
@@ -9762,9 +10562,11 @@ fn spawn_turn(
                 // written for, and the chat was left remaining at the marker of it.
                 let made = run_handoff(&st, &srv, &cancel, &chat);
                 if made && !cancel.load(Ordering::Relaxed) {
-                    run_turn(&st, &srv, &cancel, Turn::Continue, &chat);
+                    let ended = run_turn(&st, &srv, &cancel, Turn::Continue, &chat);
+                    lead_on(&st, &srv, &cancel, ended, &chat);
                 }
             }
+            Turn2::Player(turn) => run_player(&st, &srv, &cancel, &chat, turn),
         }
         let _ = tx.send(Job::Done(chat));
     });
@@ -9786,11 +10588,17 @@ fn dispatch(
         // its model in the middle of a pass, and the chats that come after it are judged
         // against the model that remains by then.
         let worn = server.lock().ok().and_then(|held| {
-            held.as_ref().map(|one| run_key(&one.model_id, one.evaluation))
+            held.as_ref().map(|one| run_key(&one.model_id, one.evaluation, one.orchestra.as_deref()))
         });
         let mut at = 0;
         while at < pending.len() {
             let chat = pending[at].1.clone();
+            if let Job::Player { turn, .. } = &pending[at].0 {
+                if !player_wanted(state, &chat, *turn) {
+                    pending.remove(at);
+                    continue;
+                }
+            }
             if busy.contains(chat.as_str()) || !room_for(state, worn.as_deref(), busy, &chat) {
                 at += 1;
                 continue;
@@ -9801,6 +10609,7 @@ fn dispatch(
                 Job::Retry(_) => Some(Turn2::Retry),
                 Job::Resume { id, .. } => Some(Turn2::Resume(id)),
                 Job::Handoff(_) => Some(Turn2::Handoff),
+                Job::Player { turn, .. } => Some(Turn2::Player(turn)),
                 _ => None,
             };
             let Some(what) = what else { continue };
@@ -9843,6 +10652,7 @@ fn worker(
     let server = empty_server();
     if let Ok(mut guard) = state.lock() {
         guard.server_slot = Some(server.clone());
+        guard.jobs = Some(sender.clone());
     }
     let mut busy: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut pending: Vec<(Job, String)> = Vec::new();
@@ -9924,6 +10734,7 @@ fn worker(
                 busy.remove(chat.as_str());
                 if let Ok(mut guard) = state.lock() {
                     end_turn_cancel(&mut guard, &chat);
+                    guard.sweep_players();
                     let idle = !guard.any_generating();
                     drop(guard);
                     if idle && replace_run {
@@ -10101,9 +10912,16 @@ fn context_claim(
     model_id: &str,
     chat: &str,
 ) -> Option<usize> {
-    let (chat_id, slots, parents_slot) = {
+    let (chat_id, slots, parents_slot, fixed) = {
         let Ok(guard) = state.lock() else { return None };
-        if !guard.cfg.chat_context_files {
+        // The chats of an orchestration each have a slot that is theirs from the start: the first is
+        // the orchestrator's, and every player has the one of its number. They are begun at the same
+        // moment, so a search for a free slot would give several of them the same one, and a server
+        // left to choose takes the slot whose text begins the same way, which all of theirs do.
+        let fixed = guard
+            .orchestra_of(chat)
+            .map(|_| guard.player(chat).map_or(0, |player| player.number as usize));
+        if !guard.cfg.chat_context_files && fixed.is_none() {
             return None;
         }
         // A chat that is not there has no sends requests to keep, and no id to name its file by.
@@ -10133,7 +10951,12 @@ fn context_claim(
             .chat_of(chat)
             .and_then(|one| one.meta.subchat.as_ref())
             .and_then(|link| guard.context_slot.get(&link.parent).copied());
-        (chat_id, slots, parents_slot)
+        // With the keeping of conversations off, the slot is all there is to say: nothing is written
+        // to a file and nothing is read from one.
+        if !guard.cfg.chat_context_files {
+            return fixed;
+        }
+        (chat_id, slots, parents_slot, fixed)
     };
     // Whether this chat had a slot before, and whether that slot still means it. Both true is
     // the common case: every turn of one chat after the first comes here, and goes straight
@@ -10158,6 +10981,7 @@ fn context_claim(
     // started with fewer paths than the one before has fewer slots, and a slot of the older
     // server is simply not there.
     let slot = match had {
+        _ if fixed.is_some() => fixed.unwrap_or_default(),
         Some(slot) if slot < slots => slot,
         _ if parents_slot.is_some_and(|slot| slot < slots) => parents_slot.unwrap_or_default(),
         _ => {
@@ -10682,7 +11506,7 @@ fn summary_body(state: &Arc<Mutex<State>>, history: &Value, prompt: &str, tools:
     // The thinking of the chat rides on this ask as it rides on an answer. The server was never informed the mode of the chat,
     // so a request without this text would be a summary written with the thinking of the model's own choosing.
     if let Ok(guard) = state.lock() {
-        let thought = guard.thinking_ask();
+        let thought = guard.thinking_ask(chat);
         if !thought.is_null() {
             body["chat_template_kwargs"] = thought;
         }
@@ -11484,7 +12308,7 @@ fn shorten_new_results(state: &Arc<Mutex<State>>, chat: &str, base_url: &str) {
         let spare = RESULT_HANDOFF_RESERVE + (total / 50).clamp(256, 2048);
         let mut limit = total.saturating_sub(spare);
         if guard.compaction_on() {
-            let edge = config::compaction_room(&guard.cfg, total);
+            let edge = guard.room_limit_in(chat);
             limit = limit.min(edge.saturating_sub((edge / 100).clamp(64, 512)));
         }
         let used = if live.ctx_before_results > 0 { live.ctx_before_results } else { live.ctx_used };
@@ -11697,7 +12521,7 @@ fn ask_fold_part(
     // The thinking of the chat rides on this ask as it rides on the summary, so that the same
     // template is at work over the parts of one conversation as over the whole of it.
     if let Ok(guard) = state.lock() {
-        let thought = guard.thinking_ask();
+        let thought = guard.thinking_ask(chat);
         if !thought.is_null() {
             body["chat_template_kwargs"] = thought;
         }
@@ -12056,6 +12880,9 @@ fn run_handoff(
             prompt = crate::goal::handoff_prompt(&prompt, &active.0, &active.1, active.2);
             short = crate::goal::handoff_prompt(&short, &active.0, &active.1, active.2);
         }
+        let players: Vec<String> = guard.players_of(chat).into_iter().map(|(_, name)| name).collect();
+        prompt = crate::orchestra::handoff_prompt(&prompt, &players);
+        short = crate::orchestra::handoff_prompt(&short, &players);
         let before = guard.live_ref(chat).ctx_used;
         // The conversation as it is now is what the summary is written of. `build_history`
         // already leaves out the text that the newest written summary means, and it sends no
@@ -12176,7 +13003,7 @@ fn run_handoff(
     // See `fold_history_for_handoff`.
     let (room, threshold) = state
         .lock()
-        .map(|guard| (guard.ctx_total, config::compaction_room(&guard.cfg, guard.ctx_total)))
+        .map(|guard| (guard.ctx_total, guard.room_limit_in(chat)))
         .unwrap_or((0, u64::MAX));
     // With the summaries switched off nothing is set aside by the user, and the most one can use is kept.
     let set_aside = if threshold == u64::MAX { u64::MAX } else { room.saturating_sub(threshold) };
@@ -12438,7 +13265,7 @@ fn run_handoff(
     );
     // A summary that leaves almost no room for more work should not trigger a second
     // summary of the same conversation.
-    let room_left = config::compaction_room(&guard.cfg, guard.ctx_total);
+    let room_left = guard.room_limit_in(chat);
     guard.live_mut(chat).room_spent = made.saturating_add(1_024) > room_left;
     proglog::note(
         proglog::ROOM,
@@ -12810,7 +13637,9 @@ fn maybe_compact(
     let _making = MakingRoom::new(state, chat);
     let wanted = {
         let Ok(guard) = state.lock() else { return false };
-        if guard.live_ref(chat).generating || guard.busy || guard.chat_of(chat).is_none() {
+        // Only the answer of this very chat stands in the way. The other chats at work have slots of
+        // their own, and while the players of an orchestration are at work there is always one.
+        if guard.live_ref(chat).generating || guard.chat_of(chat).is_none() {
             false
         } else if guard.handoff_owed_in(chat) {
             // A summary is wanted and never came. The user is asked to start it again: the
@@ -12862,7 +13691,7 @@ fn maybe_compact(
                     }
                 }
             };
-            let wants = config::compaction_wanted(&guard.cfg, used, guard.ctx_total)
+            let wants = guard.past_limit_in(chat, used)
                 || (matches!(weigh, Weigh::Talk)
                     && guard.compaction_on()
                     && guard.live_ref(chat).tool_result_shortened);
@@ -12880,7 +13709,7 @@ fn maybe_compact(
                         Weigh::Talk => "on the conversation as it is now, with the description of a stopped call left out of it",
                     },
                     guard.ctx_total,
-                    config::compaction_room(&guard.cfg, guard.ctx_total),
+                    guard.room_limit_in(chat),
                     if wants { "wanted" } else { "not wanted" }
                 ),
             );
@@ -12910,7 +13739,7 @@ fn room_past_the_limit(state: &Arc<Mutex<State>>, history: &Value, chat: &str) -
     // will not come under the limit again the work is too big for the space and the answer
     // is ended under the word that records it.
     let used = used_after(guard.live_ref(chat).ctx_used, history);
-    let past = config::compaction_wanted(&guard.cfg, used, guard.ctx_total);
+    let past = guard.past_limit_in(chat, used);
     // The request is weighed on the text that go out with it, which is a different conversation
     // from the one that is in the chat: the report of a call that was stopped rides with it.
     // The number of the server is weighed with it too, and the larger of the two is what the
@@ -12921,7 +13750,7 @@ fn room_past_the_limit(state: &Arc<Mutex<State>>, history: &Value, chat: &str) -
             "the request is measured before it is sent as {}, the larger of the conversation as it is now and the number the server reported: the context window of the model is {}, the limit set for the summarisation is {}; the request measures {}",
             used,
             guard.ctx_total,
-            config::compaction_room(&guard.cfg, guard.ctx_total),
+            guard.room_limit_in(chat),
             if past {
                 "held back, for the space is freed first"
             } else {
@@ -12983,7 +13812,7 @@ fn make_room(
     } else {
         told.max(guard.live_ref(chat).ctx_used)
     };
-    !config::compaction_wanted(&guard.cfg, used, guard.ctx_total)
+    !guard.past_limit_in(chat, used)
 }
 
 // The most the model is asked to go on with its work after a handoff summary of one send of the
@@ -13597,7 +14426,10 @@ fn run_turn(
         // stopped at. Both mean a call the server would else owe an answer to.
         let mut carried_prompt: String = match carried.take() {
             Some(word) => word,
-            None if going_on => {
+            // An orchestrator that was sent back to work is told so once. After that its conversation
+            // ends on what its players wrote, and words about the last run would only stand between.
+            None if going_on && steps > 1 && leads(state, chat) => String::new(),
+            None if going_on => orchestra_left(state, chat).unwrap_or_else(|| {
                 let sub = state
                     .lock()
                     .is_ok_and(|guard| guard.is_subchat(chat));
@@ -13611,7 +14443,7 @@ fn run_turn(
                         }
                     })
                     .unwrap_or_else(|| String::from(CONTINUE_PROMPT))
-            }
+            }),
             None => String::new(),
         };
         // The step before this one may have left a turn of the model with nothing in it, which
@@ -13662,7 +14494,7 @@ fn run_turn(
             }
             (
                 go_on_words(&guard, chat, carried_prompt),
-                guard.thinking_ask(),
+                guard.thinking_ask(chat),
                 guard.compaction_on(),
                 guard.tool_fields(chat),
                 !guard.unheard_tools(chat).is_empty(),
@@ -13709,7 +14541,7 @@ fn run_turn(
         let (total, threshold, llama_dir) = {
             let Ok(guard) = state.lock() else { return Ended::Halted };
             let total = guard.ctx_total;
-            (total, config::compaction_room(&guard.cfg, total), engines::llama_dir(&guard.cfg))
+            (total, guard.room_limit_in(chat), engines::llama_dir(&guard.cfg))
         };
         crate::agentic::note_server(&base_url, total);
         crate::tokens::note_request(&body);
@@ -14039,7 +14871,7 @@ fn run_turn(
                     let wrote = !guard.live_ref(chat).live_text.is_empty()
                         || !guard.live_ref(chat).live_reasoning.is_empty()
                         || !guard.live_ref(chat).live_tools.is_empty();
-                    if wrote && config::compaction_wanted(&guard.cfg, spoken, guard.ctx_total) {
+                    if wrote && guard.past_limit_in(chat, spoken) {
                         // The number the server spoke on this piece goes into the meter with
                         // the stop. The meter is paced, and a number turned away by the pace
                         // leaves the meter behind the space that was meant to be freed: the
@@ -14062,7 +14894,7 @@ fn run_turn(
                                     "the writing is stopped at {} of {}, because the limit set for the summarisation is {}; the model was writing {}",
                                     spoken,
                                     guard.ctx_total,
-                                    config::compaction_room(&guard.cfg, guard.ctx_total),
+                                    guard.room_limit_in(chat),
                                     if guard.live_ref(chat).live_tools.is_empty() {
                                         "words of its answer"
                                     } else {
@@ -14140,7 +14972,7 @@ fn run_turn(
             }
         }
         // The end marker is for the program: it is taken out of the words before they are kept or shown.
-        let marker_on = guard.cfg.chat_end_marker;
+        let marker_on = guard.asks_end_marker(chat);
         let concluded = has_end_marker(&answer_text);
         if concluded {
             answer_text = strip_end_marker(&answer_text);
@@ -14205,7 +15037,7 @@ fn run_turn(
             // kept, for the report no longer has to fit in the space a summarisation left
             // over.
             for call in cut.iter() {
-                guard.push_cancelled(call, &thoughts, thought_ms, GREATEST_CUT_ARGS);
+                guard.push_cancelled(chat, call, &thoughts, thought_ms, GREATEST_CUT_ARGS);
                 thoughts = String::new();
             }
             if !thoughts.trim().is_empty() {
@@ -14346,7 +15178,7 @@ fn run_turn(
                         "the summary was not kept"
                     },
                     made,
-                    config::compaction_room(&guard.cfg, guard.ctx_total)
+                    guard.room_limit_in(chat)
                 ),
             );
             // The context meter is written to the chat, for the user reads it from there. The
@@ -14379,7 +15211,7 @@ fn run_turn(
             // limit: the model is writing something no space will hold, and the user has to
             // hear so rather than watch the same space be made and spent for ever.
             let room_asked = carrying_the_cut(&guard.build_history_in(chat));
-            let still_full = config::compaction_wanted(&guard.cfg, room_asked, guard.ctx_total);
+            let still_full = guard.past_limit_in(chat, room_asked);
             // The space the next ask carries, weighing out the report of a call that never ran.
             // A summarisation that will not bring this number under the number the conversation
             // had come to when the writing stopped won no space: the conversation is then the
@@ -14430,7 +15262,7 @@ fn run_turn(
                         ask_now,
                         asked_room,
                         room_asked,
-                        config::compaction_room(&guard.cfg, guard.ctx_total),
+                        guard.room_limit_in(chat),
                         guard.ctx_total
                     ),
                 );
@@ -14642,7 +15474,7 @@ fn run_turn(
         for call in stopped_runs.iter() {
             // The thinking of the turn is with the first block, as it does with a run.
             let thinking = std::mem::take(&mut stopped_thoughts);
-            guard.push_stopped_by_user(call, &thinking, thought_ms, GREATEST_CUT_ARGS);
+            guard.push_stopped_by_user(chat, call, &thinking, thought_ms, GREATEST_CUT_ARGS);
         }
 
         // Tokens for the context meter. The number the server gave at the end of this ask is
@@ -14915,6 +15747,12 @@ fn run_turn(
                 }
                 continue;
             }
+            // The two tools of an orchestrator write to its players and wait for what comes back.
+            if crate::orchestra::is_tool(&call.name) {
+                let thinking = std::mem::take(&mut thoughts);
+                run_orchestra_tool(call, &thinking, thought_ms, state, cancel, chat);
+                continue;
+            }
             // The space for commands has expired. The call is still answered, so the model
             // hears why and can go on with its conversation instead of asking again for a
             // command that never runs.
@@ -15110,7 +15948,11 @@ fn tool_allowed_in(state: &Arc<Mutex<State>>, chat: &str, name: &str) -> bool {
             .chat_of(chat)
             .map(|one| one.meta.subchat.as_ref().map_or(one.meta.id.clone(), |link| link.parent.clone()))
             .unwrap_or_default();
-        return guard.chat_of(&owner).is_some_and(|one| one.meta.tools.subchats);
+        // An orchestrator hands its work to players instead.
+        return guard.chat_of(&owner).is_some_and(|one| one.meta.tools.subchats && one.meta.orchestra.is_none());
+    }
+    if crate::orchestra::is_tool(name) {
+        return state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()));
     }
     let Some(part) = group_of(name) else { return true };
     let Ok(guard) = state.lock() else { return false };
@@ -15549,6 +16391,56 @@ fn run_subchat_main_tool(
     guard.live_mut(chat).generating = true;
     guard.busy = true;
     guard.set_status("The model is reading the tool result");
+}
+
+// The orchestrator gives its players their parts, or writes to them, and waits for what they write
+// back. The players work on threads of their own, set going by the worker, so all this turn does is
+// wait: for the first message, or for all of them when the call asks for that.
+fn run_orchestra_tool(
+    call: &ToolCall,
+    thinking: &str,
+    thought_ms: u64,
+    state: &Arc<Mutex<State>>,
+    cancel: &Arc<AtomicBool>,
+    chat: &str,
+) {
+    let shown = crate::orchestra::shown(&call.name, &call.arguments);
+    let (id, all) = {
+        let Ok(mut guard) = state.lock() else { return };
+        let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
+        let made = if call.name == crate::orchestra::ASSIGN_NAME {
+            guard.assign_players(chat, &call.arguments)
+        } else {
+            // To wait is to write to nobody.
+            match call.name.as_str() {
+                crate::orchestra::WAIT_NAME => crate::orchestra::wait_args(&call.arguments)
+                    .and_then(|all| guard.message_players(chat, "{}").map(|_| all)),
+                _ => guard.message_players(chat, &call.arguments),
+            }
+        };
+        match made {
+            Ok(all) => (id, all),
+            Err(note) => {
+                guard.finish_tool_in(chat, &id, &note, false);
+                return;
+            }
+        }
+    };
+    let said = loop {
+        let Ok(mut guard) = state.lock() else { return };
+        if cancel.load(Ordering::Relaxed) {
+            guard.stop_players(chat);
+            break String::from("The user stopped the work, and the players with it. Write to a player to have it go on.");
+        }
+        if let Some(said) = guard.letters_for(chat, all) {
+            break said;
+        }
+        drop(guard);
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let Ok(mut guard) = state.lock() else { return };
+    guard.finish_tool_in(chat, &id, &said, true);
+    guard.set_status("The model is reading what the players wrote");
 }
 
 // A subchat asks the main chat a question or ends with its result. True when the call took: the
@@ -16591,7 +17483,11 @@ fn link_serve(state: &Arc<Mutex<State>>, server: &ServerSlot, id: &str) -> Resul
     let (model, settings) = {
         let mut guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
         let model = guard.models.iter().find(|one| one.id() == id).cloned().ok_or_else(|| String::from("The host has no such model"))?;
-        let on_now = server_held(server).map(|(_, model_id)| model_id == id).unwrap_or(false);
+        // The run of an evaluation or an orchestration has the model on it and is still not one to share.
+        let shared = server.lock().is_ok_and(|held| {
+            held.as_ref().is_some_and(|one| one.evaluation.is_none() && one.orchestra.is_none())
+        });
+        let on_now = shared && server_held(server).map(|(_, model_id)| model_id == id).unwrap_or(false);
         if !on_now && guard.any_generating() {
             return Err(String::from("The host is answering a chat on another model. Try again in a moment"));
         }
@@ -16733,6 +17629,7 @@ fn start_on_strata(
     // of the chat all the same: it is marked as one, and no other chat is answered by it.
     let mut server = llama::Server::start_strata(model, &ask, settings.ctx_size, Some(cancel))?;
     server.evaluation = settings.evaluation;
+    server.orchestra = settings.orchestra.clone();
     Ok(server)
 }
 
@@ -18012,11 +18909,13 @@ mod tests {
             model_id: String::from("one"),
             engine: String::new(),
             evaluation: None,
+            orchestra: None,
         };
         let wants = ServerWants {
             model_id: String::from("one"),
             engine: String::new(),
             evaluation: None,
+            orchestra: None,
         };
         // The chat the server was started for sits on it, of course.
         assert!(ServerWants::covers(&running, &wants));
@@ -18025,6 +18924,7 @@ mod tests {
             model_id: String::from("two"),
             engine: String::new(),
             evaluation: None,
+            orchestra: None,
         };
         assert!(!ServerWants::covers(&running, &second));
     }
@@ -18054,7 +18954,7 @@ mod tests {
         engine.set_sandbox(true);
         let before = {
             let state = engine.state.lock().unwrap();
-            (state.server_wants(), state.thinking_ask())
+            (state.server_wants(), state.thinking_ask(&state.open_id()))
         };
         assert_eq!(before.1["enable_thinking"], json!(true));
         assert_eq!(before.1["reasoning_effort"], json!("medium"));
@@ -18067,7 +18967,7 @@ mod tests {
         engine.set_sandbox(false);
         let state = engine.state.lock().unwrap();
         assert_eq!(state.server_wants(), before.0);
-        let now = state.thinking_ask();
+        let now = state.thinking_ask(&state.open_id());
         assert_eq!(now["reasoning_effort"], json!("low"));
         assert_eq!(now["preserve_reasoning"], json!(false));
         assert_eq!(now["clear_thinking"], json!(true));
@@ -18086,11 +18986,11 @@ mod tests {
             state.thinking = markdown::ThinkingOptions::default();
             state.start_chat();
             state.chat_mut().unwrap().meta.thinking_mode = String::from("auto");
-            assert!(state.thinking_ask().is_null());
+            assert!(state.thinking_ask(&state.open_id()).is_null());
             // The mode of a model that has no thinking is `off`, and `off` is still stated: a
             // template that can switch its thinking is set to.
             state.chat_mut().unwrap().meta.thinking_mode = String::from("off");
-            assert_eq!(state.thinking_ask()["enable_thinking"], json!(false));
+            assert_eq!(state.thinking_ask(&state.open_id())["enable_thinking"], json!(false));
         }
     }
 
@@ -18886,7 +19786,7 @@ mod tests {
         assert_eq!(chat.meta.thinking_mode, "off");
         // The request of this chat reports the same word as the badge, for the badge and the
         // request are read from the one place.
-        assert_eq!(state.thinking_ask()["enable_thinking"], json!(false));
+        assert_eq!(state.thinking_ask(&state.open_id())["enable_thinking"], json!(false));
         drop(state);
         // Back to the levels: off is a mode both models propose, so it remains, and nothing
         // moves on its own.
@@ -22151,7 +23051,8 @@ mod tests {
         state.start_chat();
         add_message(&mut state, "You", "the first prompt");
         let cut = cut_call(editfile::EDIT_NAME, "{\"path\":\"notes.md\"");
-        state.push_cancelled(&cut, "", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &cut, "", 0, GREATEST_CUT_ARGS);
         let items = undated(&state.build_history());
         // The report remains last, as the text of the turn it was in, and it carries no call
         // the server could read the arguments of.
@@ -22590,7 +23491,7 @@ mod tests {
         for message in state.chat_of_mut(&chat_id).unwrap().messages.iter_mut().filter(|m| m.role == "Assistant") {
             message.reasoning = "thought ".repeat(500);
         }
-        if state.kept_thinking() {
+        if state.kept_thinking(&state.open_id()) {
             assert!(carried(&state) < at_one, "the thinking was not counted");
         }
     }
@@ -23796,7 +24697,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             editfile::EDIT_NAME,
             "{\"path\":\"notes.md\",\"edits\":[{\"old_string\":\"the pl",
         );
-        state.push_cancelled(&cut, "the thinking of the turn", 120, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &cut, "the thinking of the turn", 120, GREATEST_CUT_ARGS);
         // The line of the day and the clock time is not one of the messages here.
         let items = undated(&state.build_history());
         // The call goes back as the text of the turn it was in. A server set to read arguments
@@ -23850,7 +24752,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             editfile::EDIT_NAME,
             "{\"path\":\"notes.md\",\"edits\":[{\"old_string\":\"the pl",
         );
-        state.push_stopped_by_user(&stopped, "the thinking of the turn", 120, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_stopped_by_user(&open, &stopped, "the thinking of the turn", 120, GREATEST_CUT_ARGS);
         let history = state.build_history();
         // The line of the day and the clock time is at the header of the conversation, so the
         // text of the conversation is counted without it.
@@ -23888,7 +24791,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // nor in what goes back to the model.
         let mut state = engine.state.lock().unwrap();
         let room = cut_call(tools::TOOL_NAME, "{\"command\":\"ls -");
-        state.push_cancelled(&room, "", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &room, "", 0, GREATEST_CUT_ARGS);
         drop(state);
         let snap = engine.snapshot();
         let last = snap.messages.last().expect("a message stands last");
@@ -24136,7 +25040,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
         assert!(arguments.chars().count() > GREATEST_CUT_ARGS * 2);
         let long = cut_call(editfile::CREATE_NAME, &arguments);
-        state.push_cancelled(&long, "", 0, 600);
+        let open = state.open_id();
+        state.push_cancelled(&open, &long, "", 0, 600);
         let history = state.build_history();
         drop(state);
         let snap = engine.snapshot();
@@ -24193,7 +25098,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             arguments.push_str(&"y".repeat(391));
         }
         let long = cut_call(editfile::CREATE_NAME, &arguments);
-        state.push_cancelled(&long, "", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &long, "", 0, GREATEST_CUT_ARGS);
         let whole = estimate_tokens(&state.build_history());
         let asked = carrying_the_cut(&state.build_history());
         // The report is out of the text the next summary ask carries. The report is in the
@@ -24236,7 +25142,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let cut = cut_call(
             editfile::EDIT_NAME,
             "{\"path\":\"notes/zzz-keep.md\",\"edits\":[{\"old_string\":\"zzz-old");
-        state.push_cancelled(&cut, "", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &cut, "", 0, GREATEST_CUT_ARGS);
         // The marker holds no text yet, so it cuts nothing off: the conversation the summary is
         // written of still holds the report of the call, and the model that writes the summary
         // reads what it was put to. The header of the call names the work it was, and the text
@@ -24298,7 +25205,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // request and the cut was created before the marker was put in.
         add_message(&mut state, "Assistant", "the words of the cut answer");
         let cut = cut_call(tools::TOOL_NAME, "{\"command\":\"ls");
-        state.push_cancelled(&cut, "the thinking of the turn", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &cut, "the thinking of the turn", 0, GREATEST_CUT_ARGS);
         let mark = state.begin_summary();
         state.finish_summary(&mark, "Done: the parser. Next: the bar.", 7000, 88, "");
         // The marker is before the text of the cut turn, so the user sees the cut where it was
@@ -24466,7 +25374,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             arguments.push_str(&"y".repeat(391));
         }
         let long = cut_call(editfile::CREATE_NAME, &arguments);
-        state.push_cancelled(&long, "", 0, GREATEST_CUT_ARGS);
+        let open = state.open_id();
+        state.push_cancelled(&open, &long, "", 0, GREATEST_CUT_ARGS);
         // The report of the call is kept to the header of it, for the header is the work the
         // call was, and the text of the call is the work the summary already means. The header
         // of a call that writes a file is the file, and the file is the part worth the
@@ -27230,6 +28139,449 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
     }
 
+    // A server that plays an orchestrator and its players. The orchestrator first answers without
+    // its tool, then gives three players their parts, sends back the first draft of each, and answers
+    // when all three have revised. Every request is written down with its slot and its time.
+    #[cfg(unix)]
+    const PLAYERS_SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+parent = os.getppid()
+def watch():
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = os.path.join(HERE, 'asked.jsonl')
+SLOW = os.path.exists(os.path.join(HERE, 'slow'))
+EARLY = os.path.exists(os.path.join(HERE, 'early'))
+lock = threading.Lock()
+def arg(name):
+    return int(sys.argv[sys.argv.index(name) + 1])
+with open(os.path.join(HERE, 'started.jsonl'), 'a') as log:
+    log.write(json.dumps({'c': arg('-c'), 'np': arg('-np')}) + '\n')
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def give(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/props':
+            self.give({'default_generation_settings': {'n_ctx': arg('-c') // arg('-np')}, 'total_slots': arg('-np')})
+        elif self.path == '/slots':
+            self.give([])
+        else:
+            self.give({'status': 'ok'})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'] or 0)) or b'{}')
+        if self.path == '/tokenize':
+            return self.give({'tokens': list(range(len(str(asked.get('content', ''))) // 4))})
+        if self.path == '/apply-template':
+            return self.give({'prompt': json.dumps(asked.get('messages', []))})
+        if self.path != '/v1/chat/completions':
+            return self.give({})
+        begun = time.time()
+        messages = asked.get('messages', [])
+        system = str(messages[0].get('content', ''))
+        everything = json.dumps(messages)
+        last = messages[-1]
+        text = json.dumps(last.get('content', ''))
+        who = 'lead'
+        if 'PLAYER ' in system and 'You are ' in system:
+            who = system.split('You are ')[1].split('.')[0]
+        call = None
+        words = ''
+        if who == 'lead':
+            finals = sum(everything.count('FINAL-' + one) > 0 for one in ('Ada', 'Ben', 'Cleo'))
+            if 'assign_players' not in json.dumps([one.get('tool_calls') for one in messages]):
+                if 'have no parts yet' in text:
+                    call = ('assign_players', {'shared_context': 'SHARED', 'players': [
+                        {'name': one, 'role': 'role of ' + one, 'rules': 'be brief', 'context': 'only ' + one, 'task': 'Draft it, ' + one}
+                        for one in ('Ada', 'Ben', 'Cleo')]})
+                else:
+                    words = 'I will think about it.'
+            elif EARLY:
+                if 'work is not finished' in text and 'wait_for_players' in text:
+                    call = ('wait_for_players', {'wait_for': 'all'})
+                else:
+                    words = 'ANSWER with ' + str(sum(everything.count('DRAFT-' + one) > 0 for one in ('Ada', 'Ben', 'Cleo')))
+            elif finals == 3:
+                words = 'All three agree: RESULT.'
+            else:
+                drafts = [one for one in ('Ada', 'Ben', 'Cleo') if 'DRAFT-' + one in text]
+                call = ('message_players', {'messages': [{'to': one, 'message': 'REVISE it'} for one in drafts]})
+        else:
+            words = ('FINAL-' if 'REVISE' in text else 'DRAFT-') + who
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        try:
+            if who != 'lead':
+                for n in range(600 if SLOW else 35 if EARLY and who == 'Cleo' else 25 if EARLY and who == 'Ben' else 8):
+                    self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'reasoning_content': '.'}}]}) + '\n\n').encode())
+                    self.wfile.flush()
+                    time.sleep(0.1)
+            delta = {'content': words}
+            if call:
+                delta = {'tool_calls': [{'index': 0, 'id': 'c' + str(int(time.time() * 1000000)), 'type': 'function',
+                         'function': {'name': call[0], 'arguments': json.dumps(call[1])}}]}
+            for piece in [{'choices': [{'index': 0, 'delta': delta}]},
+                          {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'tool_calls' if call else 'stop'}]},
+                          {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
+                self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
+            self.wfile.write(b'data: [DONE]\n\n')
+        except OSError:
+            words = 'stopped'
+        with lock, open(LOG, 'a') as log:
+            log.write(json.dumps({'who': who, 'slot': asked.get('id_slot'), 'begun': begun, 'ended': time.time(), 'said': words,
+                'call': call and call[0], 'last': text[:400], 'system': system,
+                'tools': [one['function']['name'] for one in asked.get('tools', [])]}) + '\n')
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
+"#;
+
+    #[cfg(unix)]
+    fn players_engine(name: &str, slow: bool) -> Option<(Engine, PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return None;
+        }
+        let room = std::env::current_dir().unwrap().join("uidata/fake-players").join(name);
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, PLAYERS_SERVER).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        if slow {
+            std::fs::write(room.join("slow"), b"").unwrap();
+        }
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        engine.new_chat();
+        engine.set_code(true);
+        Some((engine, room))
+    }
+
+    fn wait_until(seconds: u64, done: impl Fn() -> bool) -> bool {
+        let until = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < until {
+            if done() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+
+    fn lines_of(path: &Path) -> Vec<Value> {
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .collect()
+    }
+
+    // The whole of an orchestration: the orchestrator is held to its first step, three players work at
+    // the same time in slots of their own, each writes twice, and the answer comes after all of it.
+    #[cfg(unix)]
+    #[test]
+    fn an_orchestrator_leads_three_players_that_work_at_the_same_time() {
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = players_engine("three", false) else { return };
+        engine.prompt(String::from("/orchestrate 3 32768 Compare the three"), Vec::new());
+        let ended = wait_until(60, || {
+            let snap = engine.snapshot();
+            !snap.generating && snap.messages.last().is_some_and(|one| one.body.contains("RESULT"))
+        });
+        let snap = engine.snapshot();
+        let asked = lines_of(&room.join("asked.jsonl"));
+        let said: Vec<String> = snap
+            .messages
+            .iter()
+            .map(|one| format!("{} [{}] {} => {}", one.role, one.tool_name, one.body, one.tool))
+            .collect();
+        assert!(ended, "{said:#?} {}", snap.status);
+        // The request is the message, without the command.
+        assert_eq!(snap.messages[0].body, "Compare the three");
+        // One run, with a slot for each of the four chats and the context the user gave each.
+        let started = lines_of(&room.join("started.jsonl"));
+        assert_eq!(started, vec![json!({ "c": 4 * 32768, "np": 4 })]);
+        assert_eq!(snap.context_total, 32768);
+        // Every chat keeps the slot it had, and no two share one.
+        let mut slots: std::collections::BTreeMap<String, std::collections::BTreeSet<u64>> = Default::default();
+        for one in &asked {
+            slots.entry(one["who"].as_str().unwrap().to_string()).or_default().insert(one["slot"].as_u64().expect("a slot is named"));
+        }
+        assert_eq!(slots.keys().collect::<Vec<_>>(), ["Ada", "Ben", "Cleo", "lead"]);
+        assert!(slots.values().all(|held| held.len() == 1), "{slots:?}");
+        assert_eq!(slots.values().flatten().collect::<std::collections::BTreeSet<_>>().len(), 4, "{slots:?}");
+        // All three players are answered at the same time, and never more than the user asked for,
+        // the orchestrator counted.
+        let time = |one: &Value, key: &str| one[key].as_f64().unwrap();
+        let at_once = |moment: f64| asked.iter().filter(|one| time(one, "begun") <= moment && time(one, "ended") > moment).count();
+        let most = asked.iter().map(|one| at_once(time(one, "begun") + 0.01)).max().unwrap();
+        assert_eq!(most, 3);
+        // Each wrote a draft, was sent back, and wrote again.
+        for name in ["Ada", "Ben", "Cleo"] {
+            let own: Vec<&str> = asked.iter().filter(|one| one["who"] == name).map(|one| one["said"].as_str().unwrap()).collect();
+            assert_eq!(own, [format!("DRAFT-{name}"), format!("FINAL-{name}")]);
+            let head = asked.iter().find(|one| one["who"] == name).unwrap()["system"].as_str().unwrap();
+            assert!(head.contains(&format!("role of {name}")) && head.contains("SHARED") && head.contains(&format!("only {name}")));
+            assert!(!head.contains("Compare the three"), "a player knows only what it was told");
+        }
+        // The tools of each side.
+        let tools = |who: &str| -> Vec<String> {
+            let one = asked.iter().find(|one| one["who"] == who).unwrap();
+            one["tools"].as_array().unwrap().iter().map(|one| one.as_str().unwrap().to_string()).collect()
+        };
+        assert!(tools("lead").contains(&String::from("assign_players")) && tools("lead").contains(&String::from("message_players")));
+        assert!(tools("lead").contains(&String::from("wait_for_players")));
+        for not in ["assign_players", "message_players", "wait_for_players", "ask_user", "subchat_create"] {
+            assert!(!tools("Ada").contains(&not.to_string()), "{not}");
+        }
+        // The check of the limit counts the tools of a player by their parts, and those are the ones it has.
+        {
+            let guard = engine.state.lock().unwrap();
+            let names = |id: &str| -> Vec<String> {
+                guard.offered_now_in(id).iter().map(|one| crate::toolnotes::name_of(one).to_string()).collect()
+            };
+            let counted: Vec<String> = names(&snap.chat_id)
+                .into_iter()
+                .filter(|name| !crate::orchestra::is_tool(name))
+                .filter(|name| group_of(name).is_none_or(|part| !crate::orchestra::NOT_FOR_PLAYERS.contains(&part)))
+                .collect();
+            assert_eq!(counted, names(&snap.players[0].id));
+        }
+        // The side bar has the three with the first of them shown, and its conversation.
+        let names: Vec<&str> = snap.players.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(names, ["Ada", "Ben", "Cleo"]);
+        assert!(snap.players.iter().all(|one| one.phase == crate::orchestra::Phase::Resting && !one.unread));
+        assert!(snap.player.as_ref().unwrap().messages.iter().any(|one| one.body == "FINAL-Ada"));
+        assert!(engine.show_player(&snap.players[2].id));
+        assert!(!engine.show_player("nobody"));
+        let page = crate::web::state(&engine.snapshot(), None);
+        assert_eq!(page["players"]["shown"]["role"], "role of Cleo");
+        assert_eq!(page["players"]["list"].as_array().unwrap().len(), 3);
+        assert_eq!(page["chat"]["orchestra"]["words"], "3 players, 32,768 tokens each");
+        // The parts are given once.
+        let chat = snap.chat_id.clone();
+        {
+            let mut guard = engine.state.lock().unwrap();
+            let again = guard.assign_players(&chat, r#"{"players":[{"name":"X","task":"y"}]}"#).unwrap_err();
+            assert!(again.contains("given only once") && again.contains("Ada, Ben, Cleo"), "{again}");
+            let wrong = guard.message_players(&chat, r#"{"messages":[{"to":"Ada","message":"a"},{"to":"Dan","message":"b"}]}"#).unwrap_err();
+            assert!(wrong.contains("no player called Dan"), "{wrong}");
+            assert!(guard.player(&snap.players[0].id).unwrap().mail.is_empty(), "nothing of a refused call is sent");
+            let idle = guard.message_players(&chat, "{}").unwrap_err();
+            assert!(idle.contains("Nothing to wait for"), "{idle}");
+        }
+        // They are kept, and are in no list of chats. Another start of the program finds them.
+        {
+            let mut guard = engine.state.lock().unwrap();
+            assert_eq!(guard.store.list_players(&chat).len(), 3);
+            assert!(guard.store.load_chat(&snap.players[0].id).is_none());
+            assert!(guard.lists().loose.iter().all(|one| !names.contains(&one.meta.title.as_str())));
+            guard.subchats.clear();
+            guard.reload_chats();
+            assert_eq!(guard.players_of(&chat).len(), 3);
+        }
+        // The end of it takes them away and gives the chat its old run back.
+        engine.stop_command("/orchestrate").unwrap();
+        {
+            let guard = engine.state.lock().unwrap();
+            assert!(guard.store.list_players(&chat).is_empty() && guard.subchats.is_empty());
+            assert!(guard.orchestra_mark(&chat).is_none());
+            assert!(!names_of(&guard.offered_now_in(&chat)).iter().any(|name| crate::orchestra::is_tool(name)));
+        }
+        engine.shutdown();
+    }
+
+    // Stopping the answer of the orchestrator stops every player, and a player can be written to again.
+    // An orchestrator that answers too early waits for the others with the tool for it: nothing is sent to
+    // them for that, and it answers once more when all of them have written.
+    #[cfg(unix)]
+    #[test]
+    fn an_orchestrator_waits_for_its_players_without_writing_to_them() {
+        use crate::orchestra::Phase;
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = players_engine("early", false) else { return };
+        std::fs::write(room.join("early"), b"").unwrap();
+        engine.prompt(String::from("/orchestrate 3 32768 Compare the three"), Vec::new());
+        assert!(wait_until(60, || engine.snapshot().messages.iter().any(|one| one.body == "ANSWER with 3")), "{:?}", engine.snapshot().players);
+        assert!(wait_until(20, || !engine.state.lock().unwrap().any_generating()));
+        let snap = engine.snapshot();
+        assert!(snap.players.iter().all(|one| one.phase == Phase::Resting && !one.unread), "{:?}", snap.players);
+        assert_eq!(snap.messages.iter().filter(|one| one.body.starts_with("ANSWER with ")).count(), 2);
+        let waited: Vec<&Message> = snap.messages.iter().filter(|one| one.tool_name == "wait_for_players").collect();
+        assert_eq!(waited.len(), 1);
+        assert!(waited[0].body == "all of them" && !waited[0].failed);
+        assert!(waited[0].tool.contains("DRAFT-Ben") && waited[0].tool.contains("DRAFT-Cleo"), "{}", waited[0].tool);
+        let asked = lines_of(&room.join("asked.jsonl"));
+        for name in ["Ada", "Ben", "Cleo"] {
+            assert_eq!(asked.iter().filter(|one| one["who"] == name).count(), 1, "{name}");
+        }
+        engine.shutdown();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_the_orchestrator_stops_its_players() {
+        use crate::orchestra::Phase;
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = players_engine("stopped", true) else { return };
+        engine.prompt(String::from("/orchestrate 3 32768 Compare the three"), Vec::new());
+        assert!(
+            wait_until(60, || engine.snapshot().players.iter().filter(|one| one.doing == "Thinking").count() == 3),
+            "{:?}",
+            engine.snapshot().players
+        );
+        let working = engine.snapshot();
+        assert_eq!(working.status, "At work: Ada, Ben, Cleo");
+        engine.cancel();
+        assert!(wait_until(20, || {
+            let guard = engine.state.lock().unwrap();
+            !guard.any_generating() && guard.turn_cancel.is_empty()
+        }));
+        let snap = engine.snapshot();
+        assert!(snap.players.iter().all(|one| one.phase == Phase::Stopped && !one.unread), "{:?}", snap.players);
+        assert!(!snap.busy);
+        // The end of the orchestration while a player is at work: it goes when its turn is over.
+        let ben = snap.players[1].id.clone();
+        engine.state.lock().unwrap().write_to_player(&ben, "Go on");
+        assert!(wait_until(20, || engine.snapshot().players[1].doing == "Thinking"));
+        engine.stop_command("/orchestrate").unwrap();
+        assert!(engine.snapshot().players.is_empty());
+        assert!(wait_until(20, || engine.state.lock().unwrap().subchats.is_empty()));
+        assert!(engine.state.lock().unwrap().store.list_players(&snap.chat_id).is_empty());
+        engine.shutdown();
+        assert!(lines_of(&room.join("started.jsonl")).len() == 1);
+    }
+
+    #[test]
+    fn the_orchestrate_command_is_refused_where_it_cannot_work() {
+        let _guard = config::test_turn();
+        setup();
+        let server_dir = std::env::temp_dir().join("autumn-natter-orchestrate-command-server");
+        std::fs::create_dir_all(&server_dir).unwrap();
+        std::fs::write(server_dir.join("llama-server"), b"#!/bin/sh\n").unwrap();
+        let engine = Engine::start(Config {
+            llama_dir: server_dir.display().to_string(),
+            model_id: String::from("/models/one.gguf"),
+            ..Config::default()
+        });
+        open_a_chat(&engine);
+        let mut state = engine.state.lock().unwrap();
+        state.models = vec![ModelInfo { path: PathBuf::from("/models/one.gguf"), name: String::from("one"), kind: "GGUF" }];
+        let chat = state.open_id();
+        let model = state.model_of(&chat).expect("a model is chosen").id();
+        let ask = |state: &mut State, text: &str| -> (bool, String) {
+            let sent = Engine::prepare_message_in(state, &chat, String::from(text), Vec::new()).is_some();
+            (sent, state.status.clone())
+        };
+        assert!(ask(&mut state, "/orchestrate three").1.contains("/orchestrate 3 32768"));
+        assert!(ask(&mut state, "/orchestrate 3 2048 Go").1.contains("too few here"), "{}", state.status);
+        // A limit of the players that leaves no room for work is named, with the one that would do.
+        state.cfg.chat_players_compact_by = String::from(config::COMPACT_BY_TOKENS);
+        state.cfg.chat_players_compact_tokens = 1_500;
+        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("Set the limit of the players to at least"), "{}", state.status);
+        // A percentage that comes to as little is refused as well, and the one that is named works.
+        state.cfg.chat_players_compact_by = config::Config::default().chat_players_compact_by;
+        state.cfg.chat_players_compact_percent = 10;
+        let words = ask(&mut state, "/orchestrate 3 8192 Go").1;
+        let least = words.split("to at least ").nth(1).and_then(|rest| rest.split('%').next()).and_then(|one| one.parse::<u32>().ok());
+        state.cfg.chat_players_compact_percent = least.unwrap_or_else(|| panic!("no percentage in: {words}"));
+        let settings = state.settings_for(&state.model_of(&chat).unwrap());
+        assert_eq!(state.why_no_orchestra(&chat, &settings, 8_192), None);
+        state.cfg.chat_players_compact_percent = config::Config::default().chat_players_compact_percent;
+        state.set_goal_in(&chat, Some(String::from("a goal")), false);
+        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("Stop the goal"));
+        state.set_goal_in(&chat, None, false);
+        state.cfg.model_settings.entry(model.clone()).or_default().send_default_args = false;
+        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("default arguments"));
+        state.cfg.model_settings.entry(model.clone()).or_default().send_default_args = true;
+        state.cfg.model_settings.entry(model.clone()).or_default().engine = String::from(crate::autumn::ENGINE);
+        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("one chat at a time"));
+        state.cfg.model_settings.entry(model.clone()).or_default().engine = String::from(engines::STRATA);
+        assert!(ask(&mut state, "/orchestrate 8 32768 Go").1.contains("from 1 to 7"));
+        state.cfg.model_settings.entry(model.clone()).or_default().engine = String::new();
+        assert!(state.chat_of(&chat).unwrap().meta.orchestra.is_none(), "nothing of it was begun");
+        // On, and the other commands wait for its end.
+        assert!(ask(&mut state, "/orchestrate 3 32768 Go").0);
+        assert!(state.chat_of(&chat).unwrap().meta.orchestra.is_some());
+        // A subchat is not offered, and a call of one from habit is refused.
+        state.chat_of_mut(&chat).unwrap().meta.tools.subchats = true;
+        drop(state);
+        assert!(!tool_allowed_in(&engine.state, &chat, crate::subchat::CREATE_NAME));
+        assert!(tool_allowed_in(&engine.state, &chat, crate::orchestra::ASSIGN_NAME));
+        let mut state = engine.state.lock().unwrap();
+        for other in ["/goal win", "/plan it", "/evaluation 3"] {
+            let (sent, said) = ask(&mut state, other);
+            assert!(!sent && said.contains("Stop the orchestration"), "{other}: {said}");
+        }
+        assert!(!ask(&mut state, "/orchestrate off").0);
+        assert!(state.chat_of(&chat).unwrap().meta.orchestra.is_none());
+    }
+
+    // The limit of the players is theirs alone, and the orchestrator keeps the one of the settings.
+    #[test]
+    fn a_player_is_summarised_at_the_limit_of_the_players() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config { chat_compact_percent: 80, chat_players_compact_percent: 50, ..Config::default() });
+        open_a_chat(&engine);
+        let mut state = engine.state.lock().unwrap();
+        let chat = state.open_id();
+        state.chat_of_mut(&chat).unwrap().meta.orchestra =
+            Some(crate::orchestra::Orchestra { players: 2, context: 20_000, assigned: false });
+        state.assign_players(&chat, r#"{"players":[{"name":"Ada","role":"r","task":"t"},{"name":"Ben","role":"judge","task":""}]}"#).unwrap();
+        let (ada, ben) = (state.players_of(&chat)[0].0.clone(), state.players_of(&chat)[1].0.clone());
+        // Ben has nothing to begin with, so he waits to be written to, and is kept all the same.
+        assert_eq!(state.player(&ada).unwrap().phase, crate::orchestra::Phase::Working);
+        assert_eq!(state.player(&ben).unwrap().phase, crate::orchestra::Phase::Resting);
+        assert_eq!(state.store.list_players(&chat).len(), 2);
+        // A call of a player that is cut off at its limit is written down with the player, and not in
+        // the chat that is open, which is the orchestrator's.
+        let cut = cut_call(editfile::EDIT_NAME, "{\"path\":\"notes.md\"");
+        state.push_cancelled(&ada, &cut, "", 0, GREATEST_CUT_ARGS);
+        state.push_stopped_by_user(&ada, &cut, "", 0, GREATEST_CUT_ARGS);
+        assert_eq!(state.chat_of(&ada).unwrap().messages.len(), 2);
+        assert!(state.chat_of(&chat).unwrap().messages.is_empty());
+        // A player keeps the thinking it was given while the user reads a chat with another.
+        state.thinking.has_preserve = true;
+        state.chat_of_mut(&ada).unwrap().meta.thinking_mode = String::from("on");
+        state.chat_of_mut(&chat).unwrap().meta.thinking_mode = String::from("off");
+        assert_ne!(state.thinking_ask(&ada), state.thinking_ask(&chat));
+        // The marker at the end of a reply is asked of the orchestrator and not of a player.
+        assert!(state.cfg.chat_end_marker);
+        assert!(state.system_head(state.chat_of(&chat).unwrap()).contains(END_MARKER));
+        assert!(!state.system_head(state.chat_of(&ada).unwrap()).contains(END_MARKER));
+        state.ctx_total = 20_000;
+        assert_eq!((state.room_limit_in(&chat), state.room_limit_in(&ada)), (16_000, 10_000));
+        assert!(state.past_limit_in(&ada, 10_000) && !state.past_limit_in(&chat, 10_000));
+        state.cfg.chat_players_compact_by = String::from(config::COMPACT_BY_TOKENS);
+        state.cfg.chat_players_compact_tokens = 7_000;
+        assert_eq!((state.room_limit_in(&chat), state.room_limit_in(&ada)), (16_000, 7_000));
+        // Its slot, its folder and its run are those of the orchestration.
+        assert_eq!(state.run_key_of(&ada), state.run_key_of(&chat));
+        assert_eq!(state.workdir_for(state.chat_of(&ada).unwrap()), state.workdir_for(state.chat_of(&chat).unwrap()));
+        // The conversation cut back to before the parts were given: they are to be given anew.
+        state.unassign_after_cut(&chat);
+        assert!(state.players_of(&chat).is_empty());
+        assert!(!state.chat_of(&chat).unwrap().meta.orchestra.as_ref().unwrap().assigned);
+    }
+
     #[test]
     fn a_goal_criterion_changes_only_on_words_the_user_wrote_after_it_was_registered() {
         let _guard = config::test_turn();
@@ -27412,7 +28764,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(flag(&eval), "an evaluation chat starts Strata deterministic");
         assert!(!flag(&ordinary), "an ordinary chat does not");
         // The run Strata is in after an evaluation chat is not the run an ordinary chat needs, and the other way round.
-        let run = |evaluation: Option<i64>| ServerWants { model_id: model.id(), engine: String::from("strata"), evaluation };
+        let run = |evaluation: Option<i64>| ServerWants { model_id: model.id(), engine: String::from("strata"), evaluation, orchestra: None };
         assert!(!ServerWants::covers(&run(Some(9)), &run(None)), "an ordinary chat would be answered by the deterministic run");
         assert!(!ServerWants::covers(&run(None), &run(Some(9))));
         assert!(ServerWants::covers(&run(None), &run(None)));
@@ -27511,8 +28863,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(!room_for(&engine.state, Some(&model), &busy, &eval));
         let mut at_eval = std::collections::BTreeSet::new();
         at_eval.insert(eval.clone());
-        assert!(!room_for(&engine.state, Some(&run_key(&model, Some(1))), &at_eval, &normal));
-        assert!(room_for(&engine.state, Some(&run_key(&model, Some(1))), &at_eval, &eval) || slots_of(&engine.state, &eval) == 1);
+        assert!(!room_for(&engine.state, Some(&run_key(&model, Some(1), None)), &at_eval, &normal));
+        assert!(room_for(&engine.state, Some(&run_key(&model, Some(1), None)), &at_eval, &eval) || slots_of(&engine.state, &eval) == 1);
         assert_eq!(slots_of(&engine.state, &eval), 1, "an evaluation chat is answered one at a time");
     }
 

@@ -209,6 +209,10 @@ fn default_compact_percent() -> u32 {
 
 // The least space that must be left over, in tokens. This is the number the second way of
 // setting the summarisation going works from.
+fn default_players_tokens() -> u32 {
+    24_576
+}
+
 fn default_compact_reserve() -> u32 {
     10240
 }
@@ -310,6 +314,10 @@ pub struct ModelSettings {
     // never answered by that run.
     #[serde(skip)]
     pub evaluation: Option<i64>,
+    // Set only for the run of an orchestration: whose it is and how large. Never saved either, and
+    // the run is shared with no chat outside of it. See `crate::orchestra`.
+    #[serde(skip)]
+    pub orchestra: Option<String>,
     // The most context checkpoints the server keeps per slot. 0 turns them off.
     pub ctx_checkpoints: i64,
     // The ceiling of the conversation memory in mebibytes. 0 turns the cache off, and -1 lifts
@@ -391,6 +399,7 @@ impl Default for ModelSettings {
             max_tokens: -1,
             seed: -1,
             evaluation: None,
+            orchestra: None,
             ctx_checkpoints: 32,
             cache_ram: 8192,
             cache_prompt: true,
@@ -740,6 +749,15 @@ pub struct Config {
     // The carried part holds the calls of the tools and leaves their results out. On in a new set of settings.
     #[serde(default = "on_by_default")]
     pub chat_compact_carry_skip_results: bool,
+    // When the players of an orchestration are summarised, which is set apart from the other chats: the context of a player is
+    // the size the user gave the command, and often far smaller. "percent" for a share of that context, "tokens" for a number of
+    // tokens the conversation of a player has come to. Only with the handoff summary on. See `crate::orchestra`.
+    #[serde(default = "default_compact_by")]
+    pub chat_players_compact_by: String,
+    #[serde(default = "default_compact_percent")]
+    pub chat_players_compact_percent: u32,
+    #[serde(default = "default_players_tokens")]
+    pub chat_players_compact_tokens: u32,
     // The prompt that is sent to the model when it is requested the handoff summary. No longer
     // than GREATEST_HANDOFF_PROMPT characters.
     #[serde(default = "default_handoff_prompt")]
@@ -851,6 +869,12 @@ pub fn sanitize_compact_percent(value: i64) -> u32 {
 // is a mistake rather than a setting.
 pub fn sanitize_compact_reserve(value: i64) -> u32 {
     value.clamp(1, 1_000_000) as u32
+}
+
+// How many tokens the conversation of a player comes to before it is summarised. Below a thousand there is hardly more in it than
+// its instructions, and a player would do nothing but write summaries.
+pub fn sanitize_players_tokens(value: i64) -> u32 {
+    value.clamp(1_024, 4_194_304) as u32
 }
 
 // The share of the context that is carried through a summarisation: a few per cent at the most.
@@ -1016,12 +1040,29 @@ pub fn compaction_room(cfg: &Config, total: u64) -> u64 {
     (total * percent).div_ceil(100)
 }
 
+// The same limit for one chat, which for a player of an orchestration is the players' own. A
+// number of tokens that is beyond the context of the player, or so near its end that no answer
+// would fit behind it, counts as 95 per cent of that context.
+pub fn compaction_room_of(cfg: &Config, total: u64, player: bool) -> u64 {
+    if !player {
+        return compaction_room(cfg, total);
+    }
+    if sanitize_compaction(&cfg.chat_compaction) != COMPACTION_HANDOFF || total == 0 {
+        return u64::MAX;
+    }
+    if sanitize_compact_by(&cfg.chat_players_compact_by) == COMPACT_BY_TOKENS {
+        let tokens = u64::from(sanitize_players_tokens(i64::from(cfg.chat_players_compact_tokens)));
+        return tokens.min(total * 95 / 100).max(1);
+    }
+    (total * u64::from(sanitize_compact_percent(i64::from(cfg.chat_players_compact_percent)))).div_ceil(100)
+}
+
 // Where the summarisation of the handoff begins, in the text of the conversation, for the line
 // of it on the context meter. Nothing returns when the summarisation is switched off, or when
 // nothing is known of the space, or when the place it begins at is beyond all of the
 // space: there is then nothing to marker.
-pub fn compaction_mark(cfg: &Config, total: u64) -> Option<u64> {
-    let room = compaction_room(cfg, total);
+pub fn compaction_mark(cfg: &Config, total: u64, player: bool) -> Option<u64> {
+    let room = compaction_room_of(cfg, total, player);
     if room == u64::MAX || room == 0 || room >= total {
         return None;
     }
@@ -1191,6 +1232,9 @@ impl Default for Config {
             chat_compact_carry_percent: default_carry_percent(),
             chat_compact_carry_tokens: default_carry_tokens(),
             chat_compact_carry_skip_results: true,
+            chat_players_compact_by: default_compact_by(),
+            chat_players_compact_percent: default_compact_percent(),
+            chat_players_compact_tokens: default_players_tokens(),
             chat_compact_prompt: default_handoff_prompt(),
             chat_compact_prompt_short: default_handoff_prompt_short(),
             chat_system_prompt: String::new(),
@@ -2128,6 +2172,7 @@ mod tests {
         assert_eq!(carry_budget(&carry, 100_000), 4096, "tokens at a number of tokens");
         carry.chat_compaction = COMPACTION_OFF.to_string();
         assert_eq!(carry_budget(&carry, 100_000), 0, "nothing without the summarisation");
+        assert_eq!(sanitize_players_tokens(5), 1_024);
         assert_eq!(sanitize_compact_percent(0), 1);
         assert_eq!(sanitize_compact_percent(72), 72);
         assert_eq!(sanitize_compact_percent(400), 100);
@@ -2261,26 +2306,36 @@ mod tests {
         assert!(!compaction_wanted(&off, 8192, 8192));
         // With the summarisation switched off no limit is set, so all of the space is free.
         assert_eq!(compaction_room(&off, 8192), u64::MAX);
+        // The players of an orchestration have a limit of their own: a share of their context, or a
+        // number of tokens that is never past the end of it. With the summaries off there is none.
+        let mut players = Config { chat_players_compact_percent: 60, ..Config::default() };
+        assert_eq!(compaction_room_of(&players, 10_000, true), 6_000);
+        assert_eq!(compaction_room_of(&players, 10_000, false), 8_500);
+        players.chat_players_compact_by = COMPACT_BY_TOKENS.to_string();
+        players.chat_players_compact_tokens = 4_000;
+        assert_eq!(compaction_room_of(&players, 10_000, true), 4_000);
+        assert_eq!(compaction_room_of(&players, 4_000, true), 3_800);
+        assert_eq!(compaction_room_of(&off, 8192, true), u64::MAX);
 
         // The line of the summarisation, for the context meter, is at the same place as the
         // limit. It remains nowhere at all when there is no summarisation, or nothing known of
         // the space, or a place beyond all of the space, or no space left to speak of.
-        assert_eq!(compaction_mark(&by_percent, 8192), Some(6964));
-        assert_eq!(compaction_mark(&by_tokens, 32768), Some(22528));
-        assert_eq!(compaction_mark(&by_percent, 0), None);
-        assert_eq!(compaction_mark(&off, 8192), None);
+        assert_eq!(compaction_mark(&by_percent, 8192, false), Some(6964));
+        assert_eq!(compaction_mark(&by_tokens, 32768, false), Some(22528));
+        assert_eq!(compaction_mark(&by_percent, 0, false), None);
+        assert_eq!(compaction_mark(&off, 8192, false), None);
         let the_whole = Config {
             chat_compact_by: String::from(COMPACT_BY_PERCENT),
             chat_compact_percent: 100,
             ..Config::default()
         };
-        assert_eq!(compaction_mark(&the_whole, 8192), None);
+        assert_eq!(compaction_mark(&the_whole, 8192, false), None);
         let none_left = Config {
             chat_compact_by: String::from(COMPACT_BY_TOKENS),
             chat_compact_reserve: 9000,
             ..Config::default()
         };
-        assert_eq!(compaction_mark(&none_left, 8192), None);
+        assert_eq!(compaction_mark(&none_left, 8192, false), None);
     }
 
     // The background of a chat is one of the names the page can draw. A word written another

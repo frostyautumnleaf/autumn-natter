@@ -639,6 +639,12 @@ pub struct ChatMeta {
     // The seed of an evaluation chat: its model is loaded for it alone, with sampling that repeats.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evaluation: Option<i64>,
+    // Set on a chat that leads players: how many, and how large each is. See `crate::orchestra`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestra: Option<crate::orchestra::Orchestra>,
+    // Set on a player: whose it is, its part, and where it is. A chat of the user's never has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<crate::orchestra::Player>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -689,6 +695,8 @@ impl Default for ChatMeta {
             tool_base: None,
             subchat: None,
             evaluation: None,
+            orchestra: None,
+            player: None,
             context_used: 0,
         }
     }
@@ -714,6 +722,12 @@ pub struct Attachment {
     // a video, and names it to every other.
     #[serde(default)]
     pub video: bool,
+}
+
+// The place in the table of the chats that the players of one orchestrator are kept under. No
+// repository has such an id.
+fn players_place(parent: &str) -> String {
+    format!("players:{parent}")
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -1288,6 +1302,31 @@ impl Store {
     // there. The row that remains is therefore checked when the chat arriving holds no message,
     // and a conversation in it is kept.
     pub fn save_chat(&self, chat: &Chat) -> Result<(), String> {
+        self.save_chat_at(chat, &chat.meta.repo_id)
+    }
+
+    // The players of an orchestration are kept in the same table under a place of their own, which
+    // no list of chats asks for, so they are there when the program is started again and are never
+    // taken for chats of the user.
+    pub fn save_player(&self, chat: &Chat) -> Result<(), String> {
+        match &chat.meta.player {
+            Some(player) => self.save_chat_at(chat, &players_place(&player.parent)),
+            None => Err(String::from("a chat that is no player is not kept among the players")),
+        }
+    }
+
+    pub fn list_players(&self, parent: &str) -> Vec<Chat> {
+        let mut found = self.list_chats(&players_place(parent));
+        found.retain(|one| one.meta.player.is_some());
+        found.sort_by_key(|one| one.meta.player.as_ref().map_or(0, |player| player.number));
+        found
+    }
+
+    pub fn delete_player(&self, parent: &str, id: &str) {
+        self.delete_row(&players_place(parent), id);
+    }
+
+    fn save_chat_at(&self, chat: &Chat, place: &str) -> Result<(), String> {
         if chat.meta.id.is_empty() {
             return Err(String::from("a chat with no id is not written"));
         }
@@ -1324,7 +1363,7 @@ impl Store {
                      data = excluded.data",
                 params![
                     chat.meta.id,
-                    chat.meta.repo_id,
+                    place,
                     chat.meta.title,
                     chat.meta.created,
                     chat.meta.updated,
@@ -1397,6 +1436,16 @@ impl Store {
 
     // Take one chat away for good.
     pub fn delete_chat(&self, repo_id: &str, id: &str) {
+        self.delete_row(repo_id, id);
+        // The plan of the chat goes with it. A plan is read by nothing once the conversation it
+        // was written for is removed, and a row of plans that no chat names is text kept for
+        // nothing.
+        if !id.is_empty() {
+            crate::planning::drop_plan(id);
+        }
+    }
+
+    fn delete_row(&self, repo_id: &str, id: &str) {
         if id.is_empty() {
             return;
         }
@@ -1417,10 +1466,6 @@ impl Store {
                 &format!("the chat {} is not removed: {}", id, problem),
             );
         }
-        // The plan of the chat goes with it. A plan is read by nothing once the conversation it
-        // was written for is removed, and a row of plans that no chat names is text kept for
-        // nothing.
-        crate::planning::drop_plan(id);
     }
 
     // Take the record of a repository out of the database. The chats of the repository are
@@ -1478,6 +1523,8 @@ impl Store {
         });
         match held {
             Ok(Some(data)) => match serde_json::from_str::<Chat>(&data) {
+                // A player is read with its orchestrator and is never opened as a chat.
+                Ok(chat) if chat.meta.id == id && chat.meta.player.is_some() => None,
                 Ok(chat) if chat.meta.id == id => Some(chat),
                 _ => {
                     note_unreadable_id(id);

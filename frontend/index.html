@@ -4164,6 +4164,18 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld" id="fCarrySkipRow"><span class="lbl">Leave out tool results</span>
           <span class="sub">The kept part holds the calls of the tools and not what they returned, which is often the largest part of it. Turn this off to keep the results too.</span>
           <div class="ctl"><input id="fCarrySkip" type="checkbox"></div></div>
+        <div class="fld" id="fPlayersRow"><span class="lbl">Summarise a player</span>
+          <span class="sub">The players are the chats that work at the same time under an orchestrator (/orchestrate). Each has the context size given with the command, and is summarised at this limit of its own. The orchestrator follows the settings above.</span>
+          <div class="ctl"><select id="fPlayersBy">
+            <option value="percent">At a share of its context</option>
+            <option value="tokens">At a number of tokens</option>
+          </select></div></div>
+        <div class="fld" id="fPlayersPercentRow"><span class="lbl">Share of a player’s context</span>
+          <span class="sub">A player is summarised when its conversation uses this share of the context it was given.</span>
+          <div class="ctl"><input id="fPlayersPercent" type="number" min="1" max="100" step="1" placeholder="85"><span class="unit">per cent</span></div></div>
+        <div class="fld" id="fPlayersTokensRow"><span class="lbl">Tokens a player may use</span>
+          <span class="sub">A player is summarised when its conversation reaches this many tokens. When its context is smaller than that, it is summarised shortly before the context is full.</span>
+          <div class="ctl"><input id="fPlayersTokens" type="number" min="1024" max="4194304" step="1" placeholder="24576"><span class="unit">tokens</span></div></div>
         <div class="fld wide"><span class="lbl">Handoff prompt</span>
           <span class="sub">What the model is set to write when a summary is requested. Leave it empty to use the prompt of the program. At most 4096 characters.</span>
           <div class="ctl"><textarea id="fCompactPrompt" rows="6" maxlength="4096" spellcheck="false" placeholder="Write a very detailed but concise handoff summary"></textarea></div></div>
@@ -4633,13 +4645,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="markdown.js?v=3"></script>
 <script src="corporate.js?v=25"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=12"></script>
+<script src="agentic-browser.js?v=13"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=1"></script>
-<script src="subchat-panel.js?v=7"></script>
+<script src="subchat-panel.js?v=8"></script>
+<script src="players-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
 <script src="message-heading.js?v=2"></script>
-<script src="commands.js?v=1"></script>
+<script src="commands.js?v=2"></script>
 <script src="welcome.js?v=2"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -8130,6 +8143,23 @@ var TOOL_SHAPES = {
     mark: 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM5.4 8.1 7.3 10l3.4-3.8',
     head: 'Finishing the task: ', done: 'Finished the task: ', word: 'result', end: 'result',
     empty: 'no result', begun: 'the result being written'
+  },
+  // The tools of an orchestrator: its players are given their parts, are written to and are waited for. The
+  // result of each is what the players wrote back.
+  assign_players: {
+    mark: 'M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3',
+    head: 'Assigning the players: ', done: 'Assigned the players: ', word: 'parts', end: 'what they wrote',
+    empty: 'the players', begun: 'the parts being written'
+  },
+  message_players: {
+    mark: 'M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3',
+    head: 'Writing to the players: ', done: 'Wrote to the players: ', word: 'messages', end: 'what they wrote',
+    empty: 'the players', begun: 'the messages being written'
+  },
+  wait_for_players: {
+    mark: 'M4.3 2.4h7.4M4.3 13.6h7.4M5.3 2.4v2.3L8 8l2.7-3.3V2.4M5.3 13.6v-2.3L8 8l2.7 3.3v2.3',
+    head: 'Waiting for the players: ', done: 'Heard from the players: ', word: 'waiting for', end: 'what they wrote',
+    empty: 'the next message', begun: 'the call being written'
   }
 };
 
@@ -15937,6 +15967,11 @@ function compactByRows() {
   byId('fCarryPercentRow').style.display = carrying && by === 'percent' ? '' : 'none';
   byId('fCarryTokensRow').style.display = carrying && by === 'tokens' ? '' : 'none';
   byId('fCarrySkipRow').style.display = carrying ? '' : 'none';
+  // The players of an orchestration have a limit of their own, in the same two ways.
+  var players = byId('fPlayersBy').value;
+  byId('fPlayersRow').style.display = summarising ? '' : 'none';
+  byId('fPlayersPercentRow').style.display = summarising && players === 'percent' ? '' : 'none';
+  byId('fPlayersTokensRow').style.display = summarising && players === 'tokens' ? '' : 'none';
 }
 
 // Program tab: read the settings and every repository on disk. The pre-written prompts of the
@@ -16073,6 +16108,9 @@ function loadProgram() {
     byId('fCarryPercent').value = cfg.chat_compact_carry_percent || 5;
     byId('fCarryTokens').value = cfg.chat_compact_carry_tokens || 4096;
     byId('fCarrySkip').checked = cfg.chat_compact_carry_skip_results !== false;
+    byId('fPlayersBy').value = cfg.chat_players_compact_by || 'percent';
+    byId('fPlayersPercent').value = cfg.chat_players_compact_percent || 85;
+    byId('fPlayersTokens').value = cfg.chat_players_compact_tokens || 24576;
     compactByRows();
     byId('fCompactPrompt').value = cfg.chat_compact_prompt || '';
     byId('fCompactPromptShort').value = cfg.chat_compact_prompt_short || '';
@@ -16781,6 +16819,11 @@ function readProgram() {
   var carryTokens = parseInt(byId('fCarryTokens').value, 10);
   cfg.chat_compact_carry_tokens = isNaN(carryTokens) ? (cfg.chat_compact_carry_tokens || 4096) : carryTokens;
   cfg.chat_compact_carry_skip_results = byId('fCarrySkip').checked;
+  cfg.chat_players_compact_by = byId('fPlayersBy').value;
+  var playersPercent = parseInt(byId('fPlayersPercent').value, 10);
+  cfg.chat_players_compact_percent = isNaN(playersPercent) ? (cfg.chat_players_compact_percent || 85) : playersPercent;
+  var playersTokens = parseInt(byId('fPlayersTokens').value, 10);
+  cfg.chat_players_compact_tokens = isNaN(playersTokens) ? (cfg.chat_players_compact_tokens || 24576) : playersTokens;
   cfg.chat_compact_prompt = byId('fCompactPrompt').value;
   cfg.chat_compact_prompt_short = byId('fCompactPromptShort').value;
   cfg.chat_system_prompt = byId('fSystemPrompt').value;
@@ -17286,6 +17329,7 @@ byId('mcKind').addEventListener('change', mcpKindRows);
 byId('fCompactBy').addEventListener('change', compactByRows);
 byId('fCompaction').addEventListener('change', compactByRows);
 byId('fCarry').addEventListener('change', compactByRows);
+byId('fPlayersBy').addEventListener('change', compactByRows);
 byId('fTruncation').addEventListener('change', truncationRows);
 // The pre-written prompts: the button of a line shows all of that prompt, and the window of
 // reading closes on its own button or on the glass behind it.

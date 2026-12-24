@@ -389,6 +389,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
         (COMMAND_WORD, Command::Plan),
         (crate::goal::COMMAND_WORD, Command::Goal),
         (crate::evaluation::COMMAND_WORD, Command::Evaluation),
+        (crate::orchestra::COMMAND_WORD, Command::Orchestrate),
         (SUMMARISE_WORD, Command::Summarise),
     ] {
         let Some(rest) = trimmed.strip_prefix(word) else {
@@ -408,6 +409,7 @@ pub fn split(text: &str) -> (Option<Command>, String) {
 pub enum Command {
     Plan,
     Goal,
+    Orchestrate,
     Evaluation,
     Summarise,
 }
@@ -419,6 +421,7 @@ impl Command {
             Command::Plan => COMMAND_WORD,
             Command::Goal => crate::goal::COMMAND_WORD,
             Command::Evaluation => crate::evaluation::COMMAND_WORD,
+            Command::Orchestrate => crate::orchestra::COMMAND_WORD,
             Command::Summarise => SUMMARISE_WORD,
         }
     }
@@ -430,6 +433,7 @@ impl Command {
             Command::Plan => COMMAND_WORDS,
             Command::Goal => crate::goal::COMMAND_WORDS,
             Command::Evaluation => crate::evaluation::COMMAND_WORDS,
+            Command::Orchestrate => crate::orchestra::COMMAND_WORDS,
         }
     }
 }
@@ -437,7 +441,7 @@ impl Command {
 // The commands of the chat composer, for the state: the word of each, what it is for in full, and what the list and the line
 // of the message show of it. `title` is its name for the user, `short` its line in the list, `hint` what the empty box asks
 // for, and `find` more words it is found by. `kind` is what it needs besides the message: `text` is nothing, `seed` and
-// `match` a field of their own, and `now` is carried out with no message at all.
+// `match` a field of their own, `players` two of them, and `now` is carried out with no message at all.
 pub fn list() -> Vec<Value> {
     let one = |name: &str, words: &str, title: &str, short: &str, hint: &str, find: &str, kind: &str| {
         json!({ "name": name, "words": words, "title": title, "short": short, "hint": hint, "find": find, "kind": kind })
@@ -447,6 +451,8 @@ pub fn list() -> Vec<Value> {
             "What should be planned?", "think design questions first", "text"),
         one(Command::Goal.word(), Command::Goal.words(), "Goal", "Keep working until something is done",
             "What has to be true at the end?", "finish loop autonomous keep going", "text"),
+        one(Command::Orchestrate.word(), Command::Orchestrate.words(), "Orchestrate", "Several chats work on it at the same time",
+            "What should they do together?", "players parallel concurrent agents team orchestra conductor subchats split", "players"),
         one(Command::Evaluation.word(), Command::Evaluation.words(), "Evaluation", "Give the same answers every time",
             "Write a message, or press Enter to turn it on", "repeat repeatable seed deterministic temperature test", "seed"),
         one(PROGRAM_WORD, PROGRAM_WORDS, "Send when", "Hold a message until an answer has certain words",
