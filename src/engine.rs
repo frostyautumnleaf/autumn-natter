@@ -2108,6 +2108,10 @@ pub struct State {
     // in it first, for the conversation of that chat remains nowhere else in the world once the
     // slot is removed over.
     pub context_holds: std::collections::BTreeMap<usize, String>,
+    // The slot each chat that is being answered was given for this turn. No other chat takes a slot
+    // that is in here: the server works on one request of a slot at a time, and the two would wait
+    // for each other. A chat leaves the list when its turn is over.
+    context_at_work: std::collections::BTreeMap<String, usize>,
     // The subchats that are open, which are chats in the memory and nowhere else: they have no
     // file, are not in the list of chats, and go when they finish. See `crate::subchat`.
     // The players of an orchestration are here too: they are no chats of the user's either, but they
@@ -3221,6 +3225,7 @@ impl State {
     pub fn context_lost(&mut self) {
         self.context_slot.clear();
         self.context_holds.clear();
+        self.context_at_work.clear();
     }
 
     // The thinking mode of the current chat. With no chat open, the mode the badge holds for
@@ -6292,9 +6297,10 @@ fn begin_turn_cancel(state: &mut State, chat: &str) -> Arc<AtomicBool> {
 
 // Take the flag of a chat away, which is what a chat that came to the end of its turn leaves
 // behind. A stop requested now has nothing to stop, and the next turn is given a flag of its
-// own.
+// own. The slot it was answered in may be taken by another chat from now.
 fn end_turn_cancel(state: &mut State, chat: &str) {
     state.turn_cancel.remove(chat);
+    state.context_at_work.remove(chat);
 }
 
 // Take back the word that a chat is at work. `spawn_turn` marks the chat as answering before
@@ -6592,6 +6598,7 @@ impl Engine {
             mcp_fault: std::collections::BTreeMap::new(),
             context_slot: std::collections::BTreeMap::new(),
             context_holds: std::collections::BTreeMap::new(),
+            context_at_work: std::collections::BTreeMap::new(),
             subchats: Vec::new(),
             player_shown: std::collections::BTreeMap::new(),
             jobs: None,
@@ -10912,8 +10919,11 @@ fn context_claim(
     model_id: &str,
     chat: &str,
 ) -> Option<usize> {
-    let (chat_id, slots, parents_slot, fixed) = {
-        let Ok(guard) = state.lock() else { return None };
+    // The slot is found and given to this chat under one lock. Two turns that begin at the same
+    // moment would otherwise both find the same slot free, and wait for each other in it. The
+    // conversations themselves are written and read after the lock is let go, for that is slow.
+    let (slot, other, shorten, contexts) = {
+        let Ok(mut guard) = state.lock() else { return None };
         // The chats of an orchestration each have a slot that is theirs from the start: the first is
         // the orchestrator's, and every player has the one of its number. They are begun at the same
         // moment, so a search for a free slot would give several of them the same one, and a server
@@ -10935,7 +10945,6 @@ fn context_claim(
         }) {
             return None;
         }
-        let chat_id = String::from(chat);
         // The server has one slot for each path it may work a conversation through at a time,
         // and the slots are named from zero. The number is the setting of the model this chat
         // wears, which is not always the model of the chat the side bar has open.
@@ -10947,84 +10956,108 @@ fn context_claim(
         // A subchat works in the slot of the chat that made it. The two begin with the same head,
         // so the server keeps what it read of that head, and the conversation of the chat
         // is written out of the slot and read back when the subchat hands the work back.
-        let parents_slot = guard
+        let parent = guard
             .chat_of(chat)
             .and_then(|one| one.meta.subchat.as_ref())
-            .and_then(|link| guard.context_slot.get(&link.parent).copied());
+            .map(|link| link.parent.clone());
+        let parents_slot = parent.as_ref().and_then(|main| guard.context_slot.get(main).copied());
         // With the keeping of conversations off, the slot is all there is to say: nothing is written
         // to a file and nothing is read from one.
         if !guard.cfg.chat_context_files {
             return fixed;
         }
-        (chat_id, slots, parents_slot, fixed)
-    };
-    // Whether this chat had a slot before, and whether that slot still means it. Both true is
-    // the common case: every turn of one chat after the first comes here, and goes straight
-    // back with the slot it had. Nothing is read from a file and nothing is written to one, for
-    // the server holds the newest of the conversation already.
-    let (had, held) = {
-        let Ok(guard) = state.lock() else { return None };
-        let had = guard.context_slot.get(&chat_id).copied();
-        let held = had.and_then(|slot| guard.context_holds.get(&slot).cloned());
-        (had, held)
-    };
-    if let (Some(slot), Some(who)) = (had, held) {
-        if who == chat_id && slot < slots {
+        // Whether another chat is being answered in a slot. The chat that made this subchat does not
+        // count, for it waits while the subchat works.
+        let taken = |slot: usize| {
+            guard
+                .context_at_work
+                .iter()
+                .any(|(who, at)| *at == slot && who != chat && parent.as_ref() != Some(who))
+        };
+        // Whether this chat had a slot before, and whether that slot still means it. Both true is
+        // the common case: every turn of one chat after the first comes here, and goes straight
+        // back with the slot it had. Nothing is read from a file and nothing is written to one, for
+        // the server holds the newest of the conversation already.
+        let had = parents_slot.or_else(|| guard.context_slot.get(chat).copied());
+        let stands = had.filter(|slot| {
+            *slot < slots && !taken(*slot) && guard.context_holds.get(slot).is_some_and(|who| who == chat)
+        });
+        // The slot this chat had, so long as a server with this few paths has it still and no other
+        // chat is at work in it. A server started with fewer paths than the one before has fewer
+        // slots, and a slot of the older server is simply not there.
+        let slot = match had {
+            _ if stands.is_some() => stands.unwrap_or_default(),
+            _ if fixed.is_some() => fixed.unwrap_or_default(),
+            Some(slot) if slot < slots && !taken(slot) => slot,
+            _ => {
+                // The first slot nobody is in and nobody was given: the conversation of a chat that
+                // was given one a moment ago may still be on its way into it. When every slot
+                // remains full of the conversation of another chat there is none such, and the first
+                // whose chat is not being answered is taken: the chat turned out of it has its
+                // conversation written out just below, and reads it back when it comes round again.
+                // The worker begins no more turns than there are slots, so there is always one.
+                (0..slots)
+                    .find(|one| {
+                        !guard.context_holds.contains_key(one)
+                            && !guard.context_slot.values().any(|given| given == one)
+                    })
+                    .or_else(|| (0..slots).find(|one| !taken(*one)))
+                    .unwrap_or_default()
+            }
+        };
+        guard.context_slot.insert(String::from(chat), slot);
+        // A subchat has no turn of its own: its slot is kept for the chat that made it.
+        if guard.turn_cancel.contains_key(chat) {
+            guard.context_at_work.insert(String::from(chat), slot);
+        }
+        if stands.is_some() {
             return Some(slot);
         }
+        // The chat whose conversation is in the slot, when it is another chat. Whether the
+        // conversations this program writes are written in the compressed form, and where they are,
+        // are read once here, so that a conversation written and a conversation read at the same
+        // moment are in the one form and in the one folder.
+        let other = guard.context_holds.get(&slot).filter(|who| *who != chat).cloned();
+        (
+            slot,
+            other,
+            guard.cfg.chat_context_compression,
+            config::contexts_dir(&guard.cfg),
+        )
+    };
+    // The chat that was in this slot has its conversation written out here. This is the moment the
+    // keeping earns its keep: the slot of that chat is taken, and what the model made of its
+    // conversation remains nowhere else.
+    if let Some(other) = other {
+        let name = context_name(&other, model_id);
+        write_talk(base_url, slot, &name, shorten, &contexts);
     }
-    let holds = match state.lock() {
-        Ok(guard) => guard.context_holds.clone(),
-        Err(_) => return None,
-    };
-    // The slot this chat had, so long as a server with this few paths has it still. A server
-    // started with fewer paths than the one before has fewer slots, and a slot of the older
-    // server is simply not there.
-    let slot = match had {
-        _ if fixed.is_some() => fixed.unwrap_or_default(),
-        Some(slot) if slot < slots => slot,
-        _ if parents_slot.is_some_and(|slot| slot < slots) => parents_slot.unwrap_or_default(),
-        _ => {
-            // The first slot nobody is in. When every slot remains full of the conversation of
-            // another chat there is none such, and zero is taken: the chat turned out of it has
-            // its conversation written out just below, and reads it back when it comes round
-            // again.
-            (0..slots)
-                .find(|one| !holds.contains_key(one))
-                .unwrap_or_default()
-        }
-    };
-    // The chat that was in this slot, when it was another chat, has its conversation written
-    // out here. This is the moment the keeping earns its keep: the slot of that chat is taken,
-    // and what the model made of its conversation remains nowhere else. Whether the
-    // conversations this program writes are written in the compressed form, and where they are.
-    // Both are read once here, so that a conversation written and a conversation read at the
-    // same moment are in the one form and in the one folder.
-    let (shorten, contexts) = state
-        .lock()
-        .map(|guard| {
-            (
-                guard.cfg.chat_context_compression,
-                config::contexts_dir(&guard.cfg),
-            )
+    // This chat may have been in the slot that another chat was given a moment ago, and that chat is
+    // writing the conversation of this one out of it. The file is read when it is whole.
+    let last = Instant::now() + SLOT_FREE_WAIT;
+    while Instant::now() < last
+        && state.lock().is_ok_and(|guard| {
+            guard.context_holds.iter().any(|(at, who)| {
+                *at != slot && who == chat && guard.context_at_work.values().any(|given| given == at)
+            })
         })
-        .unwrap_or_else(|_| (false, config::paths().contexts));
-    if let Some(other) = holds.get(&slot) {
-        if other != &chat_id {
-            let name = context_name(other, model_id);
-            write_talk(base_url, slot, &name, shorten, &contexts);
-        }
+    {
+        std::thread::sleep(Duration::from_millis(20));
     }
     // The conversation of this chat, out of its file and into the slot. A file that is not
     // there -- the first ask of a chat, or a folder the user threw away -- is answered by the
     // server with an error, and the conversation is then read through as it always was. Nothing
     // is reported either way, for the text that return is the same text however the
     // conversation got there.
-    let name = context_name(&chat_id, model_id);
+    let name = context_name(chat, model_id);
     read_talk(base_url, slot, &name, shorten, &contexts);
     if let Ok(mut guard) = state.lock() {
-        guard.context_holds.insert(slot, chat_id.clone());
-        guard.context_slot.insert(chat_id, slot);
+        // Only now does the slot mean this chat: until here the server had the conversation of the
+        // chat before it, and a save of that slot is a save of that chat. A server that was stopped
+        // in the meantime took its slots with it, and nothing is said of the slots of the next.
+        if guard.context_slot.get(chat) == Some(&slot) {
+            guard.context_holds.insert(slot, String::from(chat));
+        }
     }
     Some(slot)
 }
@@ -26359,6 +26392,352 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         );
         let guard = state.lock().unwrap();
         assert!(guard.context_slot.is_empty() && guard.context_holds.is_empty());
+    }
+
+    // A server with a slot for each of several chats. It works on one request of a slot at a time, as
+    // llama-server does, takes a moment to lay a conversation into a slot, and writes down which chat
+    // was answered in which slot, and when.
+    #[cfg(unix)]
+    const SLOTS_SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+if '--port' not in sys.argv:
+    sys.exit(0)
+def watch(parent=os.getppid()):
+    while os.getppid() == parent:
+        time.sleep(0.5)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
+HERE = os.path.dirname(os.path.abspath(__file__))
+SLOTS = int(sys.argv[sys.argv.index('-np') + 1])
+lock = threading.Lock()
+working = [threading.Lock() for _ in range(SLOTS)]
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def note(self, name, line):
+        with lock, open(os.path.join(HERE, name), 'a') as log:
+            log.write(json.dumps(line) + '\n')
+    def give(self, value):
+        body = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        if self.path == '/props':
+            self.give({'default_generation_settings': {'n_ctx': 65536}, 'total_slots': SLOTS})
+        elif self.path == '/slots':
+            self.give([])
+        else:
+            self.give({'status': 'ok'})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'] or 0)) or b'{}')
+        if self.path.startswith('/slots/'):
+            begun = time.time()
+            time.sleep(0.05)
+            self.note('moved.jsonl', {'action': self.path.split('action=')[1], 'file': asked['filename'], 'begun': begun, 'ended': time.time()})
+            return self.give({'n_bytes': 0})
+        if self.path == '/tokenize':
+            return self.give({'tokens': list(range(len(str(asked.get('content', ''))) // 4))})
+        if self.path == '/apply-template':
+            return self.give({'prompt': json.dumps(asked.get('messages', []))})
+        if self.path != '/v1/chat/completions':
+            return self.give({})
+        who = json.dumps(asked['messages'][-1].get('content', '')).split('CHAT-')[1].split('.')[0]
+        slot = asked.get('id_slot')
+        with working[slot]:
+            begun = time.time()
+            time.sleep(0.4)
+            ended = time.time()
+        self.note('asked.jsonl', {'who': who, 'slot': slot, 'begun': begun, 'ended': ended})
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        for piece in [{'choices': [{'index': 0, 'delta': {'content': 'Answered.'}}]},
+                      {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop'}]},
+                      {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
+            self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
+"#;
+
+    #[cfg(unix)]
+    fn slots_engine(name: &str, slots: usize) -> Option<(Engine, PathBuf)> {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return None;
+        }
+        let room = std::env::current_dir().unwrap().join("uidata/fake-slots").join(name);
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, SLOTS_SERVER).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = room.join("models/tiny.gguf");
+        std::fs::write(&model, b"GGUF").unwrap();
+        let mut config = Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        };
+        assert!(config.chat_context_files, "the conversations are kept unless the user says otherwise");
+        let model_id = model.display().to_string();
+        let mut settings = config.model(&model_id);
+        settings.parallel = slots as u32;
+        config.model_settings.insert(model_id, settings);
+        Some((Engine::start(config), room))
+    }
+
+    // What the server of `slots_engine` was asked in one round, when every chat of it is answered.
+    #[cfg(unix)]
+    fn slots_round(engine: &Engine, room: &Path, round: usize, chats: usize) -> Vec<Value> {
+        let of_round = || -> Vec<Value> {
+            lines_of(&room.join("asked.jsonl"))
+                .into_iter()
+                .filter(|one| one["who"].as_str().unwrap().starts_with(&format!("{round}-")))
+                .collect()
+        };
+        let ended = wait_until(60, || {
+            let state = engine.state.lock().unwrap();
+            of_round().len() == chats && !state.any_generating() && state.turn_cancel.is_empty()
+        });
+        let asked = of_round();
+        assert!(ended, "round {round}: {asked:?} {}", engine.snapshot().status);
+        asked
+    }
+
+    // How many slots the chats of a round were answered in, and whether all of them were answered at
+    // the same time.
+    #[cfg(unix)]
+    fn slots_of_round(asked: &[Value]) -> (usize, bool) {
+        let time = |key: &'static str| asked.iter().map(move |one| one[key].as_f64().unwrap());
+        let slots: std::collections::BTreeSet<u64> = asked.iter().map(|one| one["slot"].as_u64().expect("a slot is named")).collect();
+        (slots.len(), time("begun").fold(0.0, f64::max) < time("ended").fold(f64::MAX, f64::min))
+    }
+
+    // Chats that are written to at the same moment are answered at the same time, each in a slot of its
+    // own. The bookkeeping of the slots is emptied after every round, as it is when a model is loaded
+    // anew, so every round begins with all the slots free.
+    #[cfg(unix)]
+    #[test]
+    fn chats_started_at_the_same_moment_are_answered_in_slots_of_their_own() {
+        const CHATS: usize = 4;
+        const ROUNDS: usize = 8;
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = slots_engine("free", CHATS) else { return };
+        let mut shared = Vec::new();
+        for round in 0..ROUNDS {
+            for chat in 0..CHATS {
+                engine.new_chat();
+                engine.prompt(format!("CHAT-{round}-{chat}."), Vec::new());
+            }
+            let asked = slots_round(&engine, &room, round, CHATS);
+            let (slots, together) = slots_of_round(&asked);
+            if slots != CHATS {
+                shared.push(format!("round {round}: {asked:?}"));
+            } else if round > 0 {
+                // The model stands loaded from the second round on, so nothing holds a chat back.
+                assert!(together, "round {round} was not answered at the same time: {asked:?}");
+            }
+            engine.state.lock().unwrap().context_lost();
+        }
+        engine.shutdown();
+        assert!(shared.is_empty(), "chats shared a slot in {} of {ROUNDS} rounds: {shared:#?}", shared.len());
+    }
+
+    // Four chats and two slots, so every slot is held by some chat. Two chats that are answered at the
+    // same time are in two slots all the same: a new chat takes the slot of a chat at rest, and a chat
+    // that comes back does not go to the slot it had while another chat is at work there. In every
+    // round after the second, a chat that lost its slot is written to, and then the chat that has it.
+    #[cfg(unix)]
+    #[test]
+    fn chats_answered_together_are_in_two_slots_when_every_slot_is_held() {
+        const ROUNDS: usize = 12;
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = slots_engine("held", 2) else { return };
+        let mut chats: Vec<String> = Vec::new();
+        let mut shared = Vec::new();
+        let mut at_once = 0;
+        for round in 0..ROUNDS {
+            if round < 2 {
+                for chat in 0..2 {
+                    engine.new_chat();
+                    engine.prompt(format!("CHAT-{round}-{chat}."), Vec::new());
+                    chats.push(engine.snapshot().chat_id);
+                }
+            } else {
+                let (lost, holder) = {
+                    let state = engine.state.lock().unwrap();
+                    let lost = chats.iter().find(|one| !state.context_holds.values().any(|who| who == *one)).unwrap();
+                    (lost.clone(), state.context_holds[&state.context_slot[lost]].clone())
+                };
+                // The one written to now is the last to be looked at in the round after this.
+                chats.retain(|one| *one != lost);
+                chats.push(lost.clone());
+                for (chat, id) in [lost, holder].into_iter().enumerate() {
+                    engine.open_chat(id);
+                    engine.prompt(format!("CHAT-{round}-{chat}."), Vec::new());
+                    // At the same moment in one round, and while the first is at work in the next.
+                    std::thread::sleep(Duration::from_millis(if round % 2 == 0 { 0 } else { 100 }));
+                }
+            }
+            let asked = slots_round(&engine, &room, round, 2);
+            let (slots, together) = slots_of_round(&asked);
+            at_once += usize::from(together);
+            if slots != 2 {
+                shared.push(format!("round {round}: {asked:?}"));
+            }
+        }
+        engine.shutdown();
+        assert!(shared.is_empty(), "chats shared a slot in {} of {ROUNDS} rounds: {shared:#?}", shared.len());
+        assert!(at_once > ROUNDS / 2, "only {at_once} of {ROUNDS} rounds were answered at the same time");
+        // A conversation is not read from its file while it is still being written there.
+        let moved = lines_of(&room.join("moved.jsonl"));
+        let time = |one: &Value, key: &str| one[key].as_f64().unwrap();
+        let of = |action: &str| -> Vec<&Value> { moved.iter().filter(|one| one["action"] == action).collect() };
+        assert!(of("save").len() >= ROUNDS, "{moved:?}");
+        for read in of("restore") {
+            for write in of("save") {
+                assert!(
+                    read["file"] != write["file"] || time(read, "ended") <= time(write, "begun") || time(write, "ended") <= time(read, "begun"),
+                    "{read} was read while it was written: {write}"
+                );
+            }
+        }
+    }
+
+    // The same without the rest of a turn, and so many more times: chats that ask for a slot together
+    // never get the same one while there are free slots, and each keeps the one it got.
+    #[test]
+    fn a_slot_is_found_and_taken_in_one_step() {
+        const CHATS: usize = 6;
+        const ROUNDS: usize = 200;
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let model = "/models/one.gguf";
+        let chats: Vec<String> = {
+            let mut state = engine.state.lock().unwrap();
+            state.models = vec![ModelInfo { path: PathBuf::from(model), name: String::from("one"), kind: "GGUF" }];
+            let mut settings = state.model_settings_of(model);
+            settings.parallel = CHATS as u32;
+            state.cfg.model_settings.insert(String::from(model), settings);
+            state.cfg.model_id = String::from(model);
+            (0..CHATS)
+                .map(|_| {
+                    state.start_chat();
+                    state.open_id()
+                })
+                .collect()
+        };
+        let claim_together = || -> Vec<usize> {
+            let gate = std::sync::Barrier::new(CHATS);
+            std::thread::scope(|all| {
+                let asked: Vec<_> = chats
+                    .iter()
+                    .map(|chat| {
+                        let (gate, state) = (&gate, &engine.state);
+                        all.spawn(move || {
+                            gate.wait();
+                            context_claim(state, "http://127.0.0.1:1", model, chat).expect("a slot for the chat asked for")
+                        })
+                    })
+                    .collect();
+                asked.into_iter().map(|one| one.join().unwrap()).collect()
+            })
+        };
+        let mut shared = 0;
+        for _ in 0..ROUNDS {
+            engine.state.lock().unwrap().context_lost();
+            let slots = claim_together();
+            if slots.iter().collect::<std::collections::BTreeSet<_>>().len() < CHATS {
+                shared += 1;
+                continue;
+            }
+            assert_eq!(claim_together(), slots, "a chat that asks again has the slot it had");
+            let state = engine.state.lock().unwrap();
+            for (chat, slot) in chats.iter().zip(&slots) {
+                assert_eq!(state.context_slot.get(chat), Some(slot));
+                assert_eq!(state.context_holds.get(slot), Some(chat), "the slot means the chat that took it");
+            }
+        }
+        assert_eq!(shared, 0, "chats shared a slot in {shared} of {ROUNDS} rounds");
+        // A slot that was given out is not free while the conversation is still on its way into it, and
+        // the program does not say that the conversation is there already.
+        let mut state = engine.state.lock().unwrap();
+        state.context_lost();
+        state.context_slot.insert(chats[0].clone(), 0);
+        state.current = Some(chats[0].clone());
+        drop(state);
+        assert!(save_chat_context(&engine.state, "http://127.0.0.1:1", model).is_none());
+        assert_eq!(context_claim(&engine.state, "http://127.0.0.1:1", model, &chats[1]), Some(1));
+    }
+
+    // The slot of a chat that is being answered is left to it until its turn is over, and the slot of a
+    // chat at rest may be taken.
+    #[test]
+    fn the_slot_of_a_chat_at_work_is_taken_by_no_other_chat() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let model = "/models/one.gguf";
+        let chats: Vec<String> = {
+            let mut state = engine.state.lock().unwrap();
+            state.models = vec![ModelInfo { path: PathBuf::from(model), name: String::from("one"), kind: "GGUF" }];
+            let mut settings = state.model_settings_of(model);
+            settings.parallel = 2;
+            state.cfg.model_settings.insert(String::from(model), settings);
+            state.cfg.model_id = String::from(model);
+            (0..4)
+                .map(|_| {
+                    state.start_chat();
+                    state.open_id()
+                })
+                .collect()
+        };
+        let begin = |chat: usize| {
+            begin_turn_cancel(&mut engine.state.lock().unwrap(), &chats[chat]);
+        };
+        let claim = |chat: usize| context_claim(&engine.state, "http://127.0.0.1:1", model, &chats[chat]).unwrap();
+        let end = |chat: usize| end_turn_cancel(&mut engine.state.lock().unwrap(), &chats[chat]);
+        begin(0);
+        begin(1);
+        assert_eq!((claim(0), claim(1)), (0, 1));
+        end(0);
+        end(1);
+        // Every slot is held, by chats at rest: two new chats take one each.
+        begin(2);
+        begin(3);
+        assert_eq!((claim(2), claim(3)), (0, 1));
+        end(2);
+        // The second chat had slot 1, where the fourth is at work, so it takes the one at rest.
+        begin(1);
+        assert_eq!((claim(1), claim(3)), (0, 1));
+        end(1);
+        end(3);
+        // The third chat had slot 0 and is about to ask for it. The second is in it still, and keeps it.
+        begin(2);
+        begin(1);
+        assert_eq!((claim(1), claim(2)), (0, 1));
+        end(1);
+        end(2);
+        // A subchat works in the slot of the chat that made it, though that chat is at work, and
+        // follows it when it had to take another slot while the subchat waited for an answer.
+        let sub = engine.state.lock().unwrap().new_subchat(&chats[0], "Find it", "A game").unwrap();
+        let claim_sub = || context_claim(&engine.state, "http://127.0.0.1:1", model, &sub).unwrap();
+        begin(0);
+        assert_eq!((claim(0), claim_sub()), (0, 0));
+        end(0);
+        begin(1);
+        begin(0);
+        assert_eq!((claim(1), claim(0), claim_sub()), (0, 1, 1));
+        end(0);
+        end(1);
+        assert!(engine.state.lock().unwrap().context_at_work.is_empty());
     }
 
     // A message written while the model is writing waits in the program, in a list that belongs
