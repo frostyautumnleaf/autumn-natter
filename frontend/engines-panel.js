@@ -332,7 +332,7 @@
       + ' border-radius: var(--r-s); background: var(--surface); scrollbar-width: thin; }'
       + '.arg-head { position: sticky; top: 0; padding: 6px 11px; font-size: 11px; font-weight: 650;'
       + ' color: var(--dim); background: var(--surface-2); border-bottom: 1px solid var(--line); }'
-      + '.arg-row { padding: 6px 11px; cursor: pointer; border-bottom: 1px solid var(--line-soft); }'
+      + '.arg-row { content-visibility: auto; contain-intrinsic-size: auto 48px; padding: 6px 11px; cursor: pointer; border-bottom: 1px solid var(--line-soft); }'
       + '.arg-row:last-child { border-bottom: 0; }'
       + '.arg-row.on { background: var(--hover); }'
       + '.arg-row.fixed { cursor: default; }'

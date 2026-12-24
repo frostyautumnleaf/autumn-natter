@@ -159,7 +159,7 @@ own files.
 Under the extra arguments field is a search over every argument of the chosen engine: llama.cpp, Strata, or
 Autumn Engine when it is offered. Point at an argument, or use the arrow keys, to see what it does and which values
 it takes; click it or press Enter to add it to the field. The lists of llama.cpp and Strata are read from the
-installed engine, so they match its version. Arguments that Natter sets itself are shown greyed out, with the reason.
+installed engine, so they match its version; Strata's hold its `STRATA_…` settings too, which are written with `--set`. Arguments that Natter sets itself are shown greyed out, with the reason.
 
 ### Autumn Engine
 

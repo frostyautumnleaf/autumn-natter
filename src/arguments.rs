@@ -620,6 +620,11 @@ const ENGINE_FIXED: &[&str] = &[
 const ENGINE_EXITS: &[&str] = &["--graph-only", "--gpu-only-full", "--gpu-stages", "--bench-pp", "--bench-tg"];
 
 const FIXED: &str = "Natter sets this itself, so it cannot be used here.";
+const QWEN4_PLACES: &[(&str, &str)] = &[
+    ("--effort", "Only for Qwen4-35B-A3B. Natter sends the thinking level of the chat with every request instead."),
+    ("--loop", "Only for Qwen4-35B-A3B. Name the adapter under Loop adapter in this tab instead."),
+    ("--ple", "Only for Qwen4-35B-A3B. Natter uses the table in the model file; for another one, write --ple-gguf with its file."),
+];
 const UNREACHABLE: &str = "Natter could not talk to the server with it, so it is not offered here.";
 const STRATA_FIXED: &str = "Natter starts Strata itself and decides this, so it cannot be used here.";
 const EXITS: &str = "The engine prints something and stops, so it cannot be used here.";
@@ -745,7 +750,14 @@ pub fn finish_strata(launch: Vec<Argument>, engine: Vec<Argument>, own_start: bo
     let mut list = Vec::new();
     for mut one in launch {
         let name = long_name(&one.names);
-        if own_start && !Q4_LAUNCH.contains(&name.as_str()) && place_of(&name) != Place::Natter {
+        if one.about.is_empty() && name == "--output" {
+            one.about = "How strata launch prints what it has to say.".into();
+        }
+        // The three that are for Qwen4-35B-A3B alone have their place in Natter.
+        let place = QWEN4_PLACES.iter().find(|(held, _)| *held == name);
+        if let Some((_, words)) = place {
+            add_note(&mut one, words);
+        } else if own_start && !Q4_LAUNCH.contains(&name.as_str()) && place_of(&name) != Place::Natter {
             // The engine may have it by the same name, which is the one that works.
             if engine.iter().any(|held| held.names.contains(&name)) {
                 continue;
@@ -783,6 +795,218 @@ pub fn finish_strata(launch: Vec<Argument>, engine: Vec<Argument>, own_start: bo
             add_note(&mut one, "An option of the engine itself, which is handed to it through --set.");
         }
         list.push(one);
+    }
+    list
+}
+
+// ------------------------------------------------------------ what Strata reads from its environment
+
+const VARIABLES: &str = "STRATA_ settings of the engine";
+
+// What a page of Strata's documentation says of a setting: the row of a table that names it, or the sentence that
+// does and the one after it. The register gives a line that later edits have moved, so the name is what counts.
+fn documented(page: &str, name: &str) -> Option<String> {
+    let whole = |line: &str| {
+        line.match_indices(name).any(|(at, _)| {
+            !line[at + name.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let plain = |text: &str| text.replace("**", "").replace('`', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let lines: Vec<&str> = page.lines().collect();
+    if let Some(row) = lines.iter().find(|line| line.trim_start().starts_with('|') && whole(line)) {
+        // A `|` that is not between two cells is written `\|`.
+        let row = row.replace("\\|", "\u{1}");
+        let cells: Vec<String> = row.split('|').map(|cell| plain(&cell.replace('\u{1}', "|"))).filter(|cell| cell.len() > 1).collect();
+        let said = if cells.first().is_some_and(|cell| whole(cell)) && cells.len() > 1 { cells[1..].join("; ") } else { cells.join("; ") };
+        return Some(shortened(&said));
+    }
+    let at = lines.iter().position(|line| whole(line) && !line.starts_with('#'))?;
+    let ends = |line: &str| line.trim().is_empty() || line.starts_with('#') || line.trim_start().starts_with("```");
+    let starts_item = |line: &str| line.trim_start().starts_with("- ") || line.trim_start().starts_with("* ");
+    let mut from = at;
+    while from > 0 && !starts_item(lines[from]) && !ends(lines[from - 1]) {
+        from -= 1;
+    }
+    let mut to = at + 1;
+    while to < lines.len() && !ends(lines[to]) && !starts_item(lines[to]) {
+        to += 1;
+    }
+    let text = plain(&lines[from..to].join(" "));
+    let text = text.trim_start_matches("- ").trim_start_matches("* ");
+    let mut sentences = text.split_inclusive(". ").skip_while(|sentence| !whole(sentence));
+    let mut said = sentences.next()?.to_string();
+    if let Some(next) = sentences.next().filter(|next| said.len() + next.len() < 500) {
+        said.push_str(next);
+    }
+    Some(shortened(said.trim()))
+}
+
+fn shortened(text: &str) -> String {
+    if text.chars().count() <= 700 {
+        return text.to_string();
+    }
+    format!("{}\u{2026}", text.chars().take(700).collect::<String>().trim_end())
+}
+
+/// The `STRATA_…` settings, out of the register Strata keeps of them (terminal/data/settings-register.json): those
+/// the engine reads on this kind of card, but for the retired ones.
+/// `page` reads a file of Strata's sources, for the settings the register only points to the documentation for.
+pub fn read_register(text: &str, nvidia: bool, page: impl Fn(&str) -> Option<String>) -> Result<Vec<Argument>, String> {
+    let mut pages: HashMap<String, Option<String>> = HashMap::new();
+    let register: serde_json::Value = serde_json::from_str(text).map_err(|problem| problem.to_string())?;
+    let word = |one: &serde_json::Value, key: &str| one[key].as_str().unwrap_or_default().trim().to_string();
+    let mut list = Vec::new();
+    for one in register["settings"].as_array().into_iter().flatten() {
+        let name = word(one, "name");
+        let status = word(one, "status");
+        let here = one["backends"].as_array().into_iter().flatten().filter_map(|b| b.as_str()).any(|backend| match backend {
+            "cpu" | "cuda-hip" => true,
+            "cuda" => nvidia,
+            "hip" => !nvidia,
+            _ => false,
+        });
+        if !name.starts_with("STRATA_") || !here || status == "retired" {
+            continue;
+        }
+        // A note may start with a mark of who wrote it, as `[auto]`.
+        let note = word(one, "note");
+        let note = match note.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+            Some((_, rest)) => rest.trim(),
+            None => note.as_str(),
+        };
+        let mut about = match SWITCHES.iter().find(|(held, _)| *held == name) {
+            Some((_, words)) => words.to_string(),
+            None if note.starts_with("not documented for users") => String::new(),
+            None => note
+                .replace(", not documented for users", ". Strata does not say more about it.")
+                .replace(" Not documented for users", ""),
+        };
+        if note.starts_with("documented for users") {
+            let found = one["doc_mentions"].as_array().into_iter().flatten().filter_map(|m| m.as_str()).find_map(|mention| {
+                let file = mention.rsplit_once(':').map_or(mention, |(file, _)| file);
+                documented(pages.entry(file.to_string()).or_insert_with(|| page(file)).as_deref()?, &name)
+            });
+            about = found.unwrap_or(about);
+        }
+        if let Some(first) = about.chars().next() {
+            about.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+        }
+        if about.is_empty() {
+            about = "Strata has no description of this setting.".into();
+        }
+        let default = match &one["code_default"] {
+            serde_json::Value::String(held) => held.clone(),
+            serde_json::Value::Number(held) => held.to_string(),
+            _ => word(one, "default_state"),
+        };
+        if !default.is_empty() && !about.to_ascii_lowercase().contains("default") {
+            about.push_str(&format!("\nDefault: {default}."));
+        }
+        let (value, takes) = match word(one, "parse").as_str() {
+            "int" => ("N", "a whole number"),
+            "float" => ("F", "a number that may have decimals"),
+            "string" => ("TEXT", "text, as described above"),
+            _ => ("0|1", "1 for on, 0 for off"),
+        };
+        let mut held = Argument {
+            insert: format!("--set {name}="),
+            names: vec![name],
+            value: value.into(),
+            about,
+            takes: takes.into(),
+            group: VARIABLES.into(),
+            note: String::new(),
+        };
+        match status.as_str() {
+            "research" => add_note(&mut held, "Made for tests and measurements by the makers of Strata."),
+            "rollback" => add_note(&mut held, "It is there to go back to how an earlier version worked."),
+            _ => {}
+        }
+        list.push(held);
+    }
+    Ok(list)
+}
+
+// A page of the sources, and nothing outside of them.
+fn inside(home: &Path, file: &str) -> Option<String> {
+    let safe = Path::new(file).components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    safe.then(|| fs::read_to_string(home.join(file)).ok()).flatten()
+}
+
+// The one setting of `--set` that is for Strata's server. An older Strata does not know it.
+fn of_server(runner: &str) -> Option<Argument> {
+    runner.contains("\"--idle-unload\"").then(|| Argument {
+        names: vec!["--idle-unload".into()],
+        value: "SECONDS".into(),
+        about: "The model is unloaded after this many seconds without a request, which frees the memory of the card. \
+                The next request loads it again (default: 0, never)."
+            .into(),
+        takes: "a number".into(),
+        group: "The server of Strata".into(),
+        insert: "--set idle-unload=".into(),
+        note: "A setting of Strata's server, which is handed to it through --set.".into(),
+    })
+}
+
+/// Strata's engine for Gemma 4 and Muse-Glimmer (engine/src/gemma/gemma_main.cpp), which has no list of its options.
+const GEMMA_ENGINE: &[(&str, &str, &str)] = &[
+    ("--model", "FILE", "The model file (.gguf)."),
+    ("--gpu", "LIST", "The cards to use, with commas between them (default: 0)."),
+    ("--gpus", "LIST", "The same as --gpu."),
+    ("--layer-split", "LIST", "How many layers each card holds, with commas between them (default: by the free memory of each)."),
+    ("--ctx", "N", "The context size in tokens (default: 8192)."),
+    ("--max-context", "N", "The same as --ctx."),
+    ("--chunk", "N", "How many prompt tokens are read at once (default: 256)."),
+    ("--vram-reserve-mib", "N", "Card memory left free on each card, in MiB (default: 1024)."),
+    ("--loop-adapter", "FILE", "A looped model: the adapter and its gates as one GGUF file, made by tools/gemma_loop_pack.py."),
+    ("--loop-file", "FILE", "The same as --loop-adapter."),
+    ("--loop-passes", "N", "How many times the looped layers run (default: 0, what the adapter says)."),
+    ("--loop", "N", "The same as --loop-passes."),
+    ("--lora", "FILE", "A LoRA adapter in llama.cpp's GGUF format."),
+    ("--lora-scale", "F", "The strength of the LoRA adapter (default: 1)."),
+    ("--mtp", "FILE", "The draft model of Gemma 4 (a gemma4-assistant GGUF), which guesses words ahead."),
+    ("--mtp-file", "FILE", "The same as --mtp."),
+    ("--mtp-draft", "N", "How many words the draft model guesses in one round, 1 to 8 (default: 3)."),
+    ("--mtp-min-p", "P", "How sure the draft model has to be for a further guess, from 0 to 1 (default: 0, it always guesses on)."),
+    ("--dflash", "FILE", "A DFlash drafter, which guesses a block of words at once."),
+    ("--dflash-gpu", "N", "The card the DFlash drafter runs on."),
+    ("--dflash-draft", "N", "How many words the DFlash drafter may guess in one round, 1 to 15 (default: 15)."),
+    ("--dflash-min-p", "P", "How sure the DFlash drafter has to be for a further guess, from 0 to 1 (default: 0)."),
+    ("--dflash-selftest", "N", "For testing: runs the DFlash drafter over N random rows, prints the times and exits."),
+    ("--mmproj", "FILE", "The picture reader of the model (mmproj GGUF)."),
+    ("--vision", "FILE", "The same as --mmproj."),
+    ("--vision-gpus", "LIST", "The cards pictures are read on, with commas between them."),
+    ("--image-tokens", "MIN,MAX", "The fewest and the most tokens a picture becomes (default: 0,1120)."),
+    ("--image-ids", "A,B,C", "The token ids of a picture, of its beginning and of its end."),
+    ("--image-test", "FILE", "For testing: reads one picture, prints the time and exits."),
+    ("--eos", "LIST", "The token ids that end an answer, with commas between them."),
+    ("--serve", "", "The engine runs as a server."),
+    ("--info", "", "Prints what the model file holds and exits."),
+    ("--bench", "", "Measures the speed and exits."),
+    ("--tokens-file", "FILE", "For testing: a prompt as token ids in a file."),
+    ("--gen", "N", "For testing: writes N tokens after --tokens-file."),
+    ("--logits-out", "FILE", "For testing: writes the logits of --tokens-file to a file."),
+    ("--trace-out", "FILE", "For testing: writes the values inside the model to a file."),
+    ("--version", "", "Prints the version and exits."),
+];
+
+// The switches the register only names the source of, in the words of Strata's own Terminal.
+const SWITCHES: &[(&str, &str)] = &[
+    ("STRATA_KVA", "Reads very long prompts faster by approximating part of the work. Answers about long documents can miss or mix up details."),
+    ("STRATA_ROUTE_PRIOR", "Prefers the parts of the model already on the graphics card, which makes answers faster on 12 GB cards. In long agent sessions it can repeat itself and give weaker results."),
+    ("STRATA_PCIE_FRAC_DEFAULT", "How the work is shared between a Radeon RX 9000 / AI PRO R9700 and the processor. old = the previous, slower way."),
+    ("STRATA_PIN_BY_NEED", "Memory is pinned for the card only when it is needed. Answers stay the same."),
+];
+
+const GEMMA: &[&str] = &["gemma4", "muse-glimmer"];
+
+/// `strata launch` refuses these models, so what their engine takes can be read and not used.
+fn finish_gemma(source: &str) -> Vec<Argument> {
+    let mut list = Vec::new();
+    add_missing(&mut list, &names_read(source), GEMMA_ENGINE);
+    for one in &mut list {
+        one.group = "The Gemma engine of Strata".into();
+        one.note = "`strata launch`, which Natter starts Strata with, does not take Gemma models. Choose llama.cpp for this one.".into();
     }
     list
 }
@@ -861,6 +1085,14 @@ pub fn of_strata(arch: &str, own_start: bool) -> Result<Vec<Argument>, String> {
         printed(crate::engines::strata_help()).map(|text| read_launch(&text))
     })?;
     let sources = crate::engines::strata_terminal().join("../engine/src");
+    if GEMMA.contains(&arch) {
+        // A Strata without this engine has nothing for such a model.
+        if let Ok(list) = held(format!("strata gemma|{commit}"), || {
+            fs::read_to_string(sources.join("gemma/gemma_main.cpp")).map(|text| finish_gemma(&text)).map_err(|p| p.to_string())
+        }) {
+            return Ok(list);
+        }
+    }
     let engine = match arch {
         // These have engines of their own that take their options from `strata launch` alone.
         "hy_v4_flash" | "bailing_moe_v3" | "inkling2" | "inkling2_loop" => Vec::new(),
@@ -877,7 +1109,19 @@ pub fn of_strata(arch: &str, own_start: bool) -> Result<Vec<Argument>, String> {
         })
         .unwrap_or_default(),
     };
-    Ok(finish_strata(launch, engine, own_start, "The engine of Strata"))
+    let mut list = finish_strata(launch, engine, own_start, "The engine of Strata");
+    let runner = crate::engines::strata_terminal().join("strata_cli/launch/runner.py");
+    list.extend(fs::read_to_string(runner).ok().and_then(|text| of_server(&text)));
+    let nvidia = crate::engines::installed_strata().is_none_or(|held| held.backend == "cuda");
+    let register = crate::engines::strata_terminal().join("data/settings-register.json");
+    list.extend(
+        held(format!("strata register|{commit}|{nvidia}"), || {
+            let home = crate::engines::strata_terminal().join("..");
+            read_register(&fs::read_to_string(register).map_err(|p| p.to_string())?, nvidia, |file| inside(&home, file))
+        })
+        .unwrap_or_default(),
+    );
+    Ok(list)
 }
 
 #[cfg(test)]
@@ -1054,7 +1298,37 @@ int main() {
         assert_eq!(one(&list, "--context").insert, "--context ");
         assert_eq!(one(&list, "--deterministic").insert, "--set deterministic=on");
         assert!(one(&list, "--effort").insert.is_empty());
-        assert!(one(&list, "--effort").note.starts_with("Not for this model"));
+        assert!(one(&list, "--effort").note.starts_with("Only for Qwen4-35B-A3B"));
+    }
+
+    #[test]
+    fn the_settings_of_the_environment_are_read_from_the_register() {
+        let text = r#"{"settings": [
+            {"name": "STRATA_LONG", "backends": ["cuda-hip"], "parse": "flag", "default_state": "off", "status": "opt-in", "note": "[reviewed] reads long prompts faster"},
+            {"name": "STRATA_ROWS", "backends": ["cuda"], "parse": "int", "status": "research", "note": ""},
+            {"name": "STRATA_AMD", "backends": ["hip"], "parse": "flag", "status": "opt-in", "note": "x"},
+            {"name": "STRATA_MAC", "backends": ["metal"], "parse": "flag", "status": "opt-in", "note": "x"},
+            {"name": "STRATA_OLD", "backends": ["cpu"], "parse": "flag", "status": "retired", "note": "x"}]}"#;
+        let list = read_register(text, true, |_| None).unwrap();
+        assert_eq!(list.len(), 2, "{list:?}");
+        assert_eq!(list[0].about, "Reads long prompts faster\nDefault: off.");
+        assert_eq!((list[0].insert.as_str(), list[0].takes.as_str()), ("--set STRATA_LONG=", "1 for on, 0 for off"));
+        assert!(list[1].note.contains("tests") && list[1].takes == "a whole number");
+        assert_eq!(read_register(text, false, |_| None).unwrap()[1].names, ["STRATA_AMD"]);
+    }
+
+    #[test]
+    fn a_setting_is_described_from_the_page_that_names_it() {
+        let page = "# STRATA_ROW\n\nOther. Set `STRATA_ROW_MAX` for this. Set `STRATA_ROW=1`\nfor **that**. It is slow. More.\n\n\
+                    | `STRATA_CELL=a\\|b` | does a thing |\n";
+        assert_eq!(documented(page, "STRATA_ROW").unwrap(), "Set STRATA_ROW=1 for that. It is slow.");
+        assert_eq!(documented(page, "STRATA_CELL").unwrap(), "does a thing");
+        assert!(documented(page, "STRATA_NONE").is_none());
+        let text = r#"{"settings": [{"name": "STRATA_CELL", "backends": ["cpu"], "parse": "flag", "status": "opt-in",
+            "note": "[auto] documented for users (docs/A.md:9)", "doc_mentions": ["docs/A.md:9"]}]}"#;
+        let list = read_register(text, true, |file| (file == "docs/A.md").then(|| page.to_string())).unwrap();
+        assert_eq!(list[0].about, "Does a thing");
+        assert!(inside(Path::new("/etc"), "../etc/hostname").is_none() && inside(Path::new("/tmp"), "/etc/hostname").is_none());
     }
 
     #[test]
@@ -1088,15 +1362,22 @@ int main() {
         add_missing(&mut small, &names_read(&q36[q36.find("strata::qwen35::run(int argc").unwrap()..]), QWEN36_ENGINE);
         let launch = read_launch(&read("AN_LAUNCH_HELP"));
         let out = std::path::PathBuf::from(std::env::var("AN_OUT").unwrap());
+        let mut main = finish_strata(launch.clone(), engine.clone(), false, "The engine of Strata");
+        let terminal = sources.join("../../terminal");
+        main.extend(of_server(&fs::read_to_string(terminal.join("strata_cli/launch/runner.py")).unwrap()));
+        main.extend(read_register(&fs::read_to_string(terminal.join("data/settings-register.json")).unwrap(), true, |file| inside(&terminal.join(".."), file)).unwrap());
+        let gemma = finish_gemma(&fs::read_to_string(sources.join("gemma/gemma_main.cpp")).unwrap());
+        assert!(!gemma.iter().any(|held| held.about.contains("does not describe")));
         for (name, list) in [
             ("llama", finish_llama(read_llama(&read("AN_LLAMA_HELP")))),
-            ("strata", finish_strata(launch.clone(), engine.clone(), false, "The engine of Strata")),
+            ("strata", main),
+            ("strata-gemma", gemma),
             ("strata-q4", finish_strata(launch.clone(), engine, true, "The engine of Strata")),
             ("strata-q36", finish_strata(launch, small, false, "The engine of Strata")),
             ("autumn", of_autumn()),
         ] {
             for held in &list {
-                assert!(held.names.iter().all(|n| n.starts_with('-')) && !held.names.is_empty(), "{held:?}");
+                assert!(held.names.iter().all(|n| n.starts_with('-') || n.starts_with("STRATA_")) && !held.names.is_empty(), "{held:?}");
                 assert!(!held.about.is_empty() || !held.takes.is_empty(), "{held:?}");
             }
             fs::write(out.join(format!("{name}.json")), serde_json::to_string_pretty(&list).unwrap()).unwrap();

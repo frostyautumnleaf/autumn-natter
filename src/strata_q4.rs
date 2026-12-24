@@ -69,6 +69,10 @@ pub struct Run {
     pub image_tokens: (u32, u32),
     /// The chat template the user wrote, which the server uses in place of the model's own.
     pub chat_template: Option<String>,
+    /// The `STRATA_…` settings of the extra arguments, which the engine reads from its environment.
+    pub env: Vec<(String, String)>,
+    /// The seconds without a request after which Strata's server unloads the model.
+    pub idle_unload: Option<f64>,
 }
 
 impl Run {
@@ -154,7 +158,21 @@ pub fn run_of(ask: &StrataAsk) -> Run {
                     run.image_tokens.1 = value.parse().unwrap_or(0);
                     continue;
                 }
-                let name = format!("--{}", name.trim_start_matches("--"));
+                // Neither are these: `strata launch` puts them in the run file, and the engine stops at an
+                // option it does not know.
+                if name.starts_with("STRATA_") {
+                    run.env.retain(|(held, _)| held != name);
+                    if !matches!(value.to_ascii_lowercase().as_str(), "off" | "false" | "no" | "none") {
+                        let value = if matches!(value, "" | "on" | "true" | "yes") { "1" } else { value };
+                        run.env.push((name.to_string(), value.to_string()));
+                    }
+                    continue;
+                }
+                let name = format!("--{}", name.trim_start_matches("--").replace('_', "-"));
+                if name == "--idle-unload" {
+                    run.idle_unload = value.parse::<f64>().ok().filter(|seconds| *seconds > 0.0 && seconds.is_finite());
+                    continue;
+                }
                 match value {
                     "off" | "false" | "no" | "none" => run.remove(&name),
                     "on" | "true" | "yes" | "" => run.put(&name, None),
@@ -250,6 +268,12 @@ pub fn config(run: &Run, files: &Files, port: u16, lib_dirs: Vec<String>, log: &
         "thinking": "on",
         "env": { "STRATA_NO_ARENA_THP": "1" },
     });
+    for (name, value) in &run.env {
+        cfg["env"][name] = json!(value);
+    }
+    if let Some(seconds) = run.idle_unload {
+        cfg["idle_unload_s"] = json!(seconds);
+    }
     if run.parallel > 1 {
         cfg["parallel"] = json!(run.parallel);
     }
@@ -638,6 +662,25 @@ mod tests {
         assert_eq!(file(template)["chat_template"], json!(template));
         assert!(file("")["chat_template"].is_null(), "no template: the model's own");
         assert!(!file(template)["args"].as_array().unwrap().iter().any(|a| a == "--chat-template"), "it is not an engine option");
+    }
+
+    // The settings the engine reads from its environment, and the one that is for the server, are no engine options.
+    #[test]
+    fn the_run_file_carries_the_variables_of_the_extra_arguments() {
+        let model = Path::new("/m/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf");
+        let settings = ModelSettings {
+            extra_args: "--set STRATA_PIN_BY_NEED=1 --set STRATA_KVA=on --set STRATA_BW_Q4=1 --set STRATA_BW_Q4=off \
+                         --set idle-unload=300 --set spec_long_ctx=20000"
+                .into(),
+            ..ModelSettings::default()
+        };
+        let run = run_of(&ask(&settings, model));
+        let files = Files { model, pack: "/w/pack".into(), profile: "/w/p.bin".into(), mtp: None, vision: None, loop_adapter: None };
+        let cfg = config(&run, &files, 5, vec![], Path::new("/w/e.log"));
+        assert_eq!(cfg["env"], json!({ "STRATA_NO_ARENA_THP": "1", "STRATA_PIN_BY_NEED": "1", "STRATA_KVA": "1" }));
+        assert_eq!(cfg["idle_unload_s"].as_f64(), Some(300.0));
+        assert_eq!(run.value("--spec-long-ctx"), Some("20000"));
+        assert!(!run.list().iter().any(|arg| arg.contains("STRATA") || arg == "--idle-unload"), "{:?}", run.list());
     }
 
     // The loop adapter of the settings goes to the server by the run file, which turns the key into the engine's own words.
