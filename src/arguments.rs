@@ -668,6 +668,7 @@ const AUTUMN: &[Described] = &[
     (&["--top-p"], "F", AUTUMN_SAMPLING, "Words are drawn from the likeliest ones that add up to this probability, from 0 to 1 (default: 0.95 with thinking, 0.8 without).", EACH_REQUEST),
     (&["--top-k"], "N", AUTUMN_SAMPLING, "Words are drawn from the N likeliest (default: 20; 0 = no limit). Guessing ahead works best from 1 to 32.", EACH_REQUEST),
     (&["--min-p"], "F", AUTUMN_SAMPLING, "Words less likely than this share of the likeliest one are left out, from 0 to 1 (default: 0, off).", EACH_REQUEST),
+    (&["--seed"], "N", AUTUMN_SAMPLING, "The same seed gives the same answer to the same chat. It counts while the seed in the Model tab is -1 (default: -1 = random for every answer).", ""),
     (&["--mmproj"], "FILE", AUTUMN_PICTURES, "The picture reader of the model (default: the first mmproj*.gguf beside it).", ""),
     (&["--no-mmproj"], "", AUTUMN_PICTURES, "No pictures: the reader is not loaded, which leaves its card memory to experts.", ""),
     (&["--vision-card", "--vision-cards"], "LIST", AUTUMN_PICTURES, "The numbers of the cards that read pictures, with commas between them, as 0,1,2 (default: all, up to three).", ""),

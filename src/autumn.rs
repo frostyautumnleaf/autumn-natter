@@ -328,6 +328,7 @@ pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--top-p", 1),
     ("--top-k", 1),
     ("--min-p", 1),
+    ("--seed", 1),
     ("--snapshots", 1),
     ("--parallel", 1),
     ("-np", 1),
