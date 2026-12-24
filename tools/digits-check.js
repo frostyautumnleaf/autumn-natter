@@ -208,7 +208,8 @@ async function run(page, file, name) {
   // skin and the corporate skin uncover numbers of grey along with the rest of their screens.
   // Every skin is put on over the same field and read back.
   const skinWord = await page.evaluate(function () { return window.themeWord; });
-  for (const one of ['light', 'dark', 'silver', 'corporate', 'neon']) {
+  for (const one of ['light', 'dark', 'silver', 'corporate', 'neon',
+  'quiet', 'terminal', 'panels', 'bark', 'ledger']) {
     // The state is turned over first, for the page reads the theme out of the state it polls and
     // would put the old one back on within a poll of the skin it was just given.
     await page.evaluate(function (word) {

@@ -23852,7 +23852,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     // switch of the two themes that was before the third is kept in step with it, so that a
     // settings file of this program can still be read by a program written when there were two.
     // A settings file with no word of one answers with the switch it holds, and a word that is
-    // none of the five is read as the pale theme. A program with no settings at all - a first
+    // none of the ten is read as the pale theme. A program with no settings at all - a first
     // run - opens in the skin of `config::THEME_DEFAULT`.
     #[test]
     fn the_skin_of_the_pages_keeps_the_old_switch_in_step() {
@@ -23880,7 +23880,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         engine.set_theme("dark");
         assert_eq!(engine.snapshot().theme, "dark");
         assert!(engine.snapshot().dark_mode);
-        // A word that is none of the five is the pale theme.
+        // A word that is none of the ten is the pale theme.
         engine.set_theme("nothing_of_a_skin");
         assert_eq!(engine.snapshot().theme, "light");
         assert!(!engine.snapshot().dark_mode);
@@ -23903,7 +23903,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!(engine.snapshot().theme, "light");
     }
 
-    // The pixel-art form of a theme is a note about its own: a user may be on any of the five
+    // The pixel-art form of a theme is a note about its own: a user may be on any of the ten
     // colours and have them drawn out of squares. It is saved with the theme, and the two words
     // never move one another.
     #[test]

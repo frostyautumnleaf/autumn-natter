@@ -73,7 +73,27 @@ function corporateToolTitle(one) {
     one.image_count > 1 || /^Looked at pictures/.test(one.head) ? 'Viewed images' : 'Viewed image');
 }
 
+// The time a command ran, as short as it can be said: 0.3 s, 12 s, 2 min 5 s.
+function commandSpan(ms) {
+  const seconds = ms / 1000;
+  if (seconds < 9.95) { return Math.max(0.1, seconds).toFixed(1) + ' s'; }
+  const whole = Math.round(seconds);
+  return whole < 60 ? whole + ' s' : Math.floor(whole / 60) + ' min ' + (whole % 60) + ' s';
+}
+
+// The words of a row, with the name of the file it is about in a part of its own, so a theme can
+// mark the name. The text that is read stays the same.
+function corporateTitleWords(title, words, file) {
+  const name = String(file || '').split('\n')[0].split('/').pop().trim();
+  const at = name ? words.indexOf(name) : -1;
+  if (at < 0) { title.textContent = words; return; }
+  const part = make('span', 'wname');
+  part.textContent = name;
+  title.append(words.slice(0, at), part, words.slice(at + name.length));
+}
+
 function corporateEntry(node, one) {
+  node.classList.toggle('did', Boolean(one.done && !one.failed));
   const header = node.firstElementChild;
   const body = node.lastElementChild;
   const arrow = header.firstElementChild;
@@ -89,7 +109,7 @@ function corporateEntry(node, one) {
   if (one.tool && one.tool !== 'work_log' && one.tool !== 'finish_answer') {
     header.append(mark(one.reading ? READ_MARK : toolShape(one.tool).mark, 'wtoolmark'));
   }
-  title.textContent = corporateToolTitle(one);
+  corporateTitleWords(title, corporateToolTitle(one), one.file);
   header.append(title);
   if ((one.tool === 'create_file' || one.tool === 'edit_file') && (one.adds || one.cuts)) {
     for (const [style, count] of [['wplus', '+' + (one.adds || 0)], ['wminus', '-' + (one.cuts || 0)]]) {
@@ -102,6 +122,11 @@ function corporateEntry(node, one) {
     const failure = make('span', 'wbad');
     failure.textContent = 'it failed';
     header.append(failure);
+  }
+  if (one.took_ms && one.done) {
+    const ran = make('span', 'wtook');
+    ran.textContent = commandSpan(one.took_ms);
+    header.append(ran);
   }
   for (const line of one.lines || []) { detail('div', 'wline', line); }
   detail('pre', 'wcmd', one.command);
@@ -219,7 +244,7 @@ function corporateAnswer(run, state) {
       if (m.activity && !seen.has(m.id)) {
         seen.add(m.id);
         const one = activity();
-        one.tools.push(m.activity);
+        one.tools.push(m.took_ms ? { ...m.activity, took_ms: m.took_ms } : m.activity);
         if (m.tool?.startsWith('Running ') || m.activity.head?.startsWith('Running ')) { one.busy = true; }
         if (m.answer_head) { one.summary = m.answer_head; }
       }

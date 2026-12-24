@@ -1349,7 +1349,8 @@ async function main() {
   else if (name.endsWith('-corporate')) { theme = 'corporate'; name = name.slice(0, -10); }
   else if (name.endsWith('-neon')) { theme = 'neon'; name = name.slice(0, -5); }
   else if (name.endsWith('-pale')) { theme = 'light'; name = name.slice(0, -5); }
-  if (theme && ['light', 'dark', 'silver', 'corporate', 'neon'].indexOf(theme) < 0) { theme = 'light'; }
+  if (theme && ['light', 'dark', 'silver', 'corporate', 'neon',
+  'quiet', 'terminal', 'panels', 'bark', 'ledger'].indexOf(theme) < 0) { theme = 'light'; }
   const isSheet = name === 'sheet-program' || name === 'sheet-model' || name === 'sheet-logs' || name === 'sheet-mcp';
   const state = scene(isSheet ? 'chat' : name, dark, theme);
   CONFIG.theme = theme || 'light';

@@ -1,9 +1,9 @@
-// The six themes of the pages, and the pixel-art form of all of them, checked in both pages of
+// The ten themes of the pages, and the pixel-art form of all of them, checked in both pages of
 // the program with no engine behind it.
 //
 // Seven items are checked, in each page:
-// * the stylesheet proposes six themes and two forms, and the list the top bar steps through
-//    holds the six;
+// * the stylesheet proposes ten themes and two forms, and the list the top bar steps through
+//    holds the ten;
 // * the fifth theme goes on when its marker is clicked, its colour tokens answer, and the call
 //    it makes carries both text of the theme;
 // * the pixel-art form keeps the colours of the theme it is laid over, so the background and
@@ -27,7 +27,8 @@ const USE_FETCH = process.env.AN_FETCH === '1';
 const SHOTS = process.env.AN_THEME_SHOTS === '1';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon'];
+const WORDS = ['light', 'dark', 'silver', 'corporate', 'neon',
+  'quiet', 'terminal', 'panels', 'bark', 'ledger'];
 
 function said(id, role, body) {
   return {
@@ -178,7 +179,7 @@ async function main() {
     const run = await start(stateOf('light', false));
     const page = run.page;
 
-    // The six themes and the two forms are proposed, and the top bar steps through six.
+    // The ten themes and the two forms are proposed, and the top bar steps through ten.
     const offered = await page.evaluate(function (words) {
       const marks = words.map(function (word) {
         const id = 'fTheme' + word.charAt(0).toUpperCase() + word.slice(1);
@@ -191,8 +192,8 @@ async function main() {
           !!document.getElementById('fThemePixel')],
       };
     }, WORDS);
-    if (offered.list.length !== 6 || offered.list.join('|') !== WORDS.join('|')) {
-      note('the list of the themes is not the six: ' + JSON.stringify(offered.list));
+    if (offered.list.length !== 10 || offered.list.join('|') !== WORDS.join('|')) {
+      note('the list of the themes is not the ten: ' + JSON.stringify(offered.list));
     }
     if (offered.marks.indexOf(false) >= 0) {
       note('a theme has no marker of its own in the stylesheet: ' + JSON.stringify(offered.marks));

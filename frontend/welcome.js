@@ -16,7 +16,9 @@
     + '<path d="M64 14 C72 16 84 24 92 34 C90 40 84 42 78 44 C88 48 104 50 112 58 C110 64 100 66 92 68 C100 74 96 84 98 90 C94 96 78 100 70 96 C67 94 65 91 64 88 C63 91 61 94 58 96 C50 100 34 96 30 90 C32 84 28 74 36 68 C28 66 18 64 16 58 C24 50 40 48 50 44 C44 42 38 40 36 34 C44 24 56 16 64 14 Z" fill="url(#wzLeaf)"/>'
     + '<g stroke="#AF2600" stroke-linecap="round" opacity=".55" fill="none"><path d="M64 86 L64 21" stroke-width="2.4"/><path d="M64 74 L89 37 M64 74 L39 37 M64 79 L107 58 M64 79 L21 58 M64 84 L95 88 M64 84 L33 88" stroke-width="1.9"/></g></svg>';
   var THEMES = [['light', 'Light', '#faf2e6'], ['dark', 'Dark', '#0a0400'], ['silver', 'Silver', '#1f1f1f'],
-    ['corporate', 'Corporate', '#080808'], ['neon', 'Neon', '#05060f']];
+    ['corporate', 'Corporate', '#080808'], ['neon', 'Neon', '#05060f'],
+    ['quiet', 'Quiet', '#181818'], ['terminal', 'Terminal', '#0f0f0f'], ['panels', 'Panels', '#262626'],
+    ['bark', 'Bark', '#2a2521'], ['ledger', 'Ledger', '#17181a']];
   var CONTEXTS = [[8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [131072, '128K']];
 
   var W = null;        // what the screen holds: the page, the choices, the config it was started from
@@ -84,7 +86,7 @@
     + '.wz-val { min-width: 62px; text-align: right; font-weight: 650; color: var(--ink, var(--accent)); font-variant-numeric: tabular-nums; }'
     + '.wz-note { display: flex; gap: 9px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }'
     + '.wz-note b { color: var(--ink, var(--accent)); }'
-    + '.wz-swatches { display: flex; gap: 10px; align-items: center; }'
+    + '.wz-swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; align-items: center; }'
     + '.wz-sw { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong, var(--line)); cursor: pointer; padding: 0; }'
     + '.wz-sw.on { outline: 3px solid var(--accent); outline-offset: 3px; }'
     + '.wz-chips { display: flex; flex-wrap: wrap; gap: 7px; }'
@@ -307,7 +309,7 @@
       body.appendChild(l);
     },
     function look(body) {
-      body.appendChild(title('Choose the look', 'Step 7 of 8. Light, dark, or one of three more.'));
+      body.appendChild(title('Choose the look', 'Step 7 of 8. Light, dark, or one of eight more.'));
       var swatches = el('div', 'wz-swatches');
       THEMES.forEach(function (t) {
         var b = el('button', 'wz-sw' + (W.s.theme === t[0] ? ' on' : ''));

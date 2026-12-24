@@ -1360,10 +1360,10 @@ body.corpwork .think, body.corpwork .tool, body.corpwork .thinkwrap { display: n
 .corporate-message + .corporate-message { margin-top: 14px; }
 .work { margin: 14px 0; }
 .work { --work-text: var(--ink-leaf); }
-body:not(.dark):not(.silver):not(.corporate):not(.neon) .work { --work-text: #242424; }
+body:not(.dark):not(.silver):not(.corporate):not(.neon):not(.flat) .work { --work-text: #242424; }
 body.dark .work { --work-text: #ffffff; }
 .work-turn { --work-text: var(--ink-leaf); margin: 14px 0; }
-body:not(.dark):not(.silver):not(.corporate):not(.neon) .work-turn { --work-text: #242424; }
+body:not(.dark):not(.silver):not(.corporate):not(.neon):not(.flat) .work-turn { --work-text: #242424; }
 body.dark .work-turn { --work-text: #ffffff; }
 .work-turn > .work-turn-head { display: flex; align-items: center; gap: 8px; width: 100%;
   padding: 7px 8px; border: 0; background: none; color: var(--work-text); text-align: left;
@@ -2788,6 +2788,7 @@ img.pic { animation: plate-in 180ms ease-out; }
   border-bottom: 1px solid var(--line); background: var(--surface-2); }
 .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px;
   background: var(--surface-3); border: 1px solid var(--line); }
+#fTheme { flex-wrap: wrap; justify-content: center; border-radius: 18px; }
 .seg button { padding: 5px 14px; border-radius: 999px; font-size: 12.5px; color: var(--dim); }
 .seg button:hover { color: var(--text-2); }
 .seg button.on { color: var(--ink); background: var(--surface); box-shadow: var(--shadow-1);
@@ -2924,7 +2925,7 @@ pre.code.line {
 .fld .ctl .btn { flex: 0 0 auto; white-space: nowrap; }
 /*
  * A bar of choices breaks into two lines rather than remain over the edge of the settings
- * panel: the five themes are wider than one column of the fields. */
+ * panel: the ten themes are wider than one column of the fields. */
 .sheet .fld .ctl .seg { flex-wrap: wrap; max-width: 100%; }
 .sheet-foot { display: flex; gap: 8px; justify-content: flex-end; align-items: center;
   padding: 12px 16px; border-top: 1px solid var(--line); background: var(--surface-2); }
@@ -3315,6 +3316,314 @@ body.neon .think, body.neon .tool, body.neon .bubble {
 body.neon .srow.on, body.neon .seg button.on, body.neon .shead:hover {
   box-shadow: 0 0 10px rgba(34, 200, 255, .2);
 }
+/* ------------------------------------------------------------------ the flat themes */
+/*
+ * Five themes of one family: Quiet, Terminal, Panels, Bark and Ledger. All of them are nearly
+ * black, carry no accent colour, and lay the work of the model on the page as rows of grey with no
+ * card around them: a small icon, one line, and a chevron. What is under a row hangs on a hairline.
+ * `flat` on the body holds what the five share, and `look-<word>` what is of one theme alone. The
+ * word stands behind `look-` because `.quiet` is a button of the page already. */
+body.flat {
+  color-scheme: dark;
+  --accent: var(--text-2); --warm: var(--text); --strong: var(--text-2); --leaf: var(--dim);
+  --deep: #a8736b;
+  --accent-soft: rgba(255, 255, 255, .06); --accent-line: rgba(255, 255, 255, .24);
+  --on-accent: var(--bg);
+  --ink: var(--text); --ink-leaf: var(--text-2); --ink-fail: #dba79f;
+  --hunk-add: #a3bf9c; --hunk-cut: #cf9d95;
+  --bubble-line: transparent; --think-bg: transparent; --tool-bg: transparent;
+  --side-hover: var(--sel); --hover: var(--sel); --tint: var(--surface-2);
+  --plate: rgba(255, 255, 255, .07); --plate-line: rgba(255, 255, 255, .14);
+  --plate-mark: rgba(255, 255, 255, .09); --plate-shadow: none;
+  --scrim: rgba(0, 0, 0, .66); --bad-hover: rgba(255, 255, 255, .1);
+  --ring: 0 0 0 2px rgba(255, 255, 255, .1);
+  --shadow-1: none; --shadow-2: 0 14px 36px rgba(0, 0, 0, .5);
+  --grid: rgba(255, 255, 255, .018); --grid-mark: rgba(255, 255, 255, .06);
+  --area-bg: var(--bg);
+  --t-com: var(--faint); --t-key: var(--text); --t-str: var(--text-2); --t-num: var(--text-2);
+  --t-name: var(--text); --t-var: var(--text-2); --t-pun: var(--dim);
+  /* The measures of the rows, and of the panel an opened command is read in. */
+  --row: 29px; --row-text: 14px; --gap: 16px; --prose: 15px; --prose-line: 1.6;
+  --shell: var(--code-bg); --shell-line: #424242; --shell-r: 9px;
+  --box-r: 14px; --edge: transparent;
+  --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas, monospace;
+}
+body.look-quiet {
+  --bg: #181818; --fade-top: rgba(24,24,24,1); --fade-out: rgba(24,24,24,0);
+  --side-bg: #181818; --side-line: #262626; --edge: #262626; --sel: #242424;
+  --composer-bg: #222222; --composer-line: #353535;
+  --surface: #202020; --surface-2: #262626; --surface-3: #2e2e2e;
+  --line: #363636; --line-soft: #2a2a2a; --line-strong: #4a4a4a;
+  --text: #ededed; --text-2: #cfcfcf; --dim: #989898; --faint: #8c8c8c;
+  --bubble: #262626; --code-bg: #212121; --code-line: #333333; --chip: #262626; --shell: #262626;
+}
+body.look-terminal {
+  --bg: #0f0f0f; --fade-top: rgba(15,15,15,1); --fade-out: rgba(15,15,15,0);
+  --side-bg: #0a0a0a; --side-line: #1e1e1e; --edge: #1e1e1e; --sel: #1b1b1b;
+  --composer-bg: #080808; --composer-line: #303030;
+  --surface: #131313; --surface-2: #191919; --surface-3: #212121;
+  --line: #2b2b2b; --line-soft: #202020; --line-strong: #414141;
+  --text: #e6e6e6; --text-2: #c6c6c6; --dim: #8f8f8f; --faint: #858585;
+  --bubble: transparent; --bubble-line: #333333; --code-bg: #080808; --code-line: #2b2b2b;
+  --shell-line: #2b2b2b; --shell-r: 6px; --box-r: 7px;
+  --row: 23px; --row-text: 12.5px; --gap: 12px; --prose: 14px; --prose-line: 1.55;
+}
+body.look-panels {
+  --bg: #1f1f1f; --fade-top: rgba(31,31,31,1); --fade-out: rgba(31,31,31,0);
+  --side-bg: #161616; --side-line: #2c2c2c; --sel: #262626;
+  --composer-bg: #292929; --composer-line: #3b3b3b;
+  --surface: #242424; --surface-2: #292929; --surface-3: #333333;
+  --line: #3a3a3a; --line-soft: #2c2c2c; --line-strong: #4e4e4e;
+  --text: #f0f0f0; --text-2: #d2d2d2; --dim: #a5a5a5; --faint: #9d9d9d;
+  --bubble: #333333; --code-bg: #1b1b1b; --code-line: #343434; --chip: #2d2d2d;
+  --shell-line: #383838; --shell-r: 8px; --row: 28px; --row-text: 13.5px; --gap: 15px;
+}
+body.look-bark {
+  --bg: #1a1715; --fade-top: rgba(26,23,21,1); --fade-out: rgba(26,23,21,0);
+  --side-bg: #161311; --side-line: #2b2622; --sel: #26211e;
+  --composer-bg: #24201d; --composer-line: #3a332e;
+  --surface: #211d1a; --surface-2: #2a2521; --surface-3: #342e29;
+  --line: #463f39; --line-soft: #2b2622; --line-strong: #594f47;
+  --text: #efeae4; --text-2: #d3cbc2; --dim: #a39a90; --faint: #958c82;
+  --bubble: #2a2521; --code-bg: #24201d; --code-line: #3a332e; --chip: #2a2521;
+  --shell-line: #443c36; --shell-r: 12px; --box-r: 22px; --row: 30px;
+  --grid: rgba(255, 226, 198, .018); --grid-mark: rgba(255, 226, 198, .06);
+}
+body.look-ledger {
+  --bg: #17181a; --fade-top: rgba(23,24,26,1); --fade-out: rgba(23,24,26,0);
+  --side-bg: #17181a; --side-line: #292b2e; --edge: #292b2e; --sel: #212326;
+  --composer-bg: transparent; --composer-line: #3c3f44;
+  --surface: #1e2022; --surface-2: #25272a; --surface-3: #2d2f33;
+  --line: #35373b; --line-soft: #292b2e; --line-strong: #4b4e54;
+  --text: #eceef0; --text-2: #cdd0d4; --dim: #989ca2; --faint: #8b8f95;
+  --bubble: transparent; --code-bg: #1c1d20; --code-line: #303236;
+  --box-r: 0px; --row: 31px; --row-text: 13.5px; --gap: 17px; --prose-line: 1.65;
+}
+
+/* The bars: no hairline but the one the theme asks for, and choices that wear no box. */
+body.flat header.bar { border-bottom-color: var(--edge); }
+body.look-quiet header.bar { border-bottom-color: transparent; }
+body.flat .side::before { display: none; }
+body.flat .side::after { top: 0; background: var(--edge); }
+body.flat .side-top { border-bottom-color: transparent; }
+body.flat .side-new, body.flat .side-arch { font-weight: 400; color: var(--text-2); }
+body.flat .side-new:hover, body.flat .side-arch:hover, body.flat.archmode .side-arch { color: var(--text); }
+body.flat .shead .sname { font-weight: 400; color: var(--dim); }
+body.flat .shead:hover .sname { color: var(--text); }
+body.flat .srow .stitle { color: var(--dim); }
+body.flat .srow:hover .stitle, body.flat .srow.on .stitle { color: var(--text); }
+body.flat .srow.on { background: var(--sel); border-color: transparent; }
+body.flat .srow.on .stitle { font-weight: 400; }
+body.flat .srow.on:not(.work) .dot { display: none; }
+body.flat header.bar .field { background: none; border-color: transparent; }
+body.flat header.bar .field:hover, body.flat header.bar .field:focus-within { background: var(--sel); }
+body.look-terminal header.bar .field { border-color: var(--line); }
+body.look-panels header.bar .field { background: var(--surface-2); }
+body.flat header.bar .mark-btn { border-color: transparent; }
+body.flat .badge { background: none; border-color: transparent; border-radius: 8px; }
+body.flat .badge:hover { background: var(--sel); color: var(--text); }
+body.flat .badge.on { color: var(--text); }
+body.flat .badge.off { color: var(--ink-fail); }
+
+/* Panels: the chat is a sheet of its own on a darker desk. */
+body.look-panels { background-color: var(--side-bg); }
+body.look-panels .main { inset: 8px 8px 8px 8px; border: 1px solid #2b2b2b; border-radius: 14px;
+  overflow: hidden; }
+body.look-panels.sideopen .main { left: var(--side-w); }
+body.look-panels header.bar { background: var(--bg); }
+body.look-panels .winctl { top: 9px; right: 9px; }
+
+/* The composer and the messages of the user. */
+body.flat .box, body.flat .ask { border-radius: var(--box-r); }
+body.flat .box:not(.planning):not(.programming):not(.drop) { border-color: var(--composer-line); }
+body.flat .box.focus:not(.planning):not(.programming):not(.drop) { border-color: var(--line-strong); }
+body.look-ledger .box:not(.planning):not(.programming) { border-width: 1px 0; }
+body.look-bark .draft-row { padding: 7px 10px; }
+body.flat .send { background: var(--text); color: var(--bg); }
+body.flat .send.live:hover, body.flat .send.stop:hover { background: var(--text-2); }
+body.look-quiet .send, body.look-panels .send { border-radius: 10px; }
+body.look-terminal .send { border-radius: 6px; }
+body.look-ledger .send, body.look-ledger .send.live:hover, body.look-ledger .send.stop:hover {
+  background: none; color: var(--text); }
+body.flat .bubble, body.flat .flycard { border-radius: 14px; padding: 10px 14px;
+  font-size: var(--prose); }
+body.look-terminal .bubble, body.look-terminal .flycard { border-radius: 7px; padding: 8px 12px; }
+body.look-bark .bubble, body.look-bark .flycard { border-radius: 18px; padding: 10px 16px; }
+body.look-ledger .bubble, body.look-ledger .flycard { border-width: 0 2px 0 0;
+  border-right-color: #5b5f66; border-radius: 0; padding: 2px 14px 2px 0; text-align: right; }
+
+/* The chat: space keeps the turns apart, and nothing is drawn between them. */
+body.flat .thread { font-size: var(--prose); line-height: var(--prose-line); }
+body.flat .turn + .turn { border-top: 0; margin-top: var(--gap); padding-top: 0; }
+body.flat .turn.t-tool + .turn.t-tool { margin-top: 0; }
+body.flat .writes.ruled { border-top: 0; margin-top: var(--gap); padding-top: 0; }
+body.flat .corporate-message + .corporate-message { margin-top: var(--gap); }
+body.flat .inline-code { border: 0; background: var(--chip); border-radius: 5px; padding: 1px 5px; }
+body.look-terminal .inline-code, body.look-ledger .inline-code { background: none; padding: 0; color: #ffffff; }
+body.flat .note { justify-content: flex-start; text-align: left; font-size: var(--row-text); }
+body.flat .note::before, body.flat .note::after { display: none; }
+
+/*
+ * One row of work. The same row is drawn by the ordinary display (`.thead` of a thought or a call)
+ * and by the corporate display (`.work-turn-head`, `.whead`, `.wbhead`). The chevron stands
+ * right after the words, points to the side while the row is shut, and the row brightens
+ * under the pointer. */
+body.flat .think, body.flat .tool { background: none; border: 0; border-radius: 0; margin: 0;
+  overflow: visible; box-shadow: none; }
+body.flat .think::before { display: none; }
+body.flat .think { margin-bottom: 8px; }
+body.flat .think:not(.closed) { margin-bottom: var(--gap); }
+body.flat .work, body.flat .work-turn { --work-text: var(--dim); margin: var(--gap) 0; }
+body.flat .work:first-child { margin-top: 0; }
+body.flat .thead, body.flat .think > .thead, body.flat .work-turn > .work-turn-head,
+body.flat .work > .whead, body.flat .wblock > .wbhead, body.flat .wbbody .wblock > .wbhead {
+  min-height: var(--row); padding: 0; gap: 10px; background: none; color: var(--dim);
+  font-size: var(--row-text); font-weight: 400; line-height: 1.4; }
+body.flat .thead:hover, body.flat .work-turn > .work-turn-head:hover, body.flat .whead:hover,
+body.flat .wbhead:hover { color: var(--text); background: none; }
+body.flat .work-turn-head > *, body.flat .whead > *, body.flat .wbhead > *,
+body.flat .thead .cmd, body.flat .think > .thead .cap, body.flat .think > .thead .took,
+body.flat .think > .thead .cnt { color: inherit; }
+body.flat .thead .cmd, body.flat .think > .thead .cap, body.flat .think > .thead .took,
+body.flat .think > .thead .cnt, body.flat .work-turn-state { font: inherit; letter-spacing: 0;
+  text-transform: none; }
+body.flat .thead .cmd { flex: 0 1 auto; }
+body.flat .thead > .svg:not(.fold), body.flat .work-turn-head .work-turn-mark, body.flat .whead .wmainmark,
+body.flat .wbhead .wtoolmark { width: 15px; height: 15px; stroke: currentColor; }
+body.flat .think > .thead .dots { width: 15px; }
+body.flat .thead .fold, body.flat .think > .thead .fold { margin-left: -3px; width: 12px; height: 12px;
+  stroke: currentColor; }
+body.flat .work-turn-fold, body.flat .work .wfold { order: 9; margin-left: -3px; color: inherit; font-size: 0; }
+body.flat .work-turn-fold::before, body.flat .work .wfold::before { content: ''; width: 5px; height: 5px;
+  margin-top: -3px; border: solid currentColor; border-width: 0 1.4px 1.4px 0; transform: rotate(45deg); }
+body.flat .whead .wtitle, body.flat .wblock.shut > .wbhead .wbtitle { min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
+body.flat .work-turn-latest { padding-left: 10px; font-size: inherit; line-height: 1.3; }
+body.flat .wname { text-decoration: underline dotted; text-underline-offset: 3px; }
+body.flat .wplus, body.flat .wminus { margin-left: -2px; }
+body.flat .wbhead .wplus { color: var(--hunk-add); }
+body.flat .wbhead .wminus { color: var(--hunk-cut); }
+body.flat .wbhead .wbad { margin-left: 0; }
+/* A row says what failed in the grey of the row. Only a run in progress is lit. */
+body.flat .tool.bad .cmd, body.flat .tool.bad .out { color: inherit; }
+body.flat .thead .state { padding: 0; border: 0; background: none; font: inherit; letter-spacing: 0;
+  text-transform: none; color: inherit; }
+body.flat .thead .state:not(.run):not(.write):not(.fail):not(.cut) { display: none; }
+body.flat .thead:has(.state.run, .state.write), body.flat .thead.busy, body.flat .whead.busy { color: var(--text-2); }
+
+/* What is under a row hangs on a hairline that stands under the middle of the icon. */
+body.flat .work-turn-body { margin-left: 0; padding: 0; border-left: 0; margin-top: var(--gap); }
+body.flat .work-turn-body > .turn + .turn { margin-top: var(--gap); padding-top: 0; }
+body.flat .wbody, body.flat .think .words { position: relative; margin: 2px 0 0; padding: 0 0 0 24px;
+  background: linear-gradient(var(--line), var(--line)) 7px 0 / 1px 100% no-repeat; }
+body.flat .think .words { font-size: var(--row-text); color: var(--dim); }
+body.flat .think .words > .tool, body.flat .think .words > .writes { margin-top: 0; }
+body.flat .wblock, body.flat .wbbody .wblock { border: 0; margin: 0; }
+body.flat .wbbody { padding: 0 0 6px 25px; font-size: var(--row-text); }
+body.flat .work .wline, body.flat .work .wfile, body.flat .work .wout { color: var(--dim); }
+
+/* An opened command: one panel with the command, what returned, and how it ended. */
+body.flat .tbody { display: block; padding: 5px 0 8px 25px; }
+body.flat .tool.closed .tbody { display: none; }
+body.flat .tbody .rail { display: none; }
+body.flat .tspace, body.flat .wbbody:has(> .wcmd, > .wout) { position: relative; background: var(--shell);
+  border: 1px solid var(--shell-line); border-radius: var(--shell-r); padding: 9px 12px 8px; }
+body.flat .wbbody:has(> .wcmd, > .wout) { margin: 5px 0 8px 25px; }
+body.flat .tspace .lab { font-size: 12.5px; font-weight: 400; letter-spacing: 0; text-transform: none;
+  color: var(--text-2); margin: 0 0 9px; }
+body.flat .tspace .lab::first-letter { text-transform: uppercase; }
+body.flat .tool:not(.write):not(.bad) .tspace .lab ~ .lab { display: none; }
+body.flat .tspace .lab ~ .lab { margin-top: 9px; }
+body.flat .wbbody:has(> .wcmd)::before { content: 'Shell'; display: block; font-size: 12.5px;
+  color: var(--text-2); margin-bottom: 9px; }
+body.flat .wcmd, body.flat .wout, body.flat .cmd-text, body.flat .out { font: 12.5px/1.6 var(--mono);
+  background: none; border: 0; border-radius: 0; padding: 0; margin: 0; }
+body.flat .wcmd, body.flat .cmd-text { color: var(--text-2); }
+body.flat .wcmd::before { content: '$ '; color: var(--dim); }
+body.flat .wcmd ~ .wout, body.flat .cmd-text ~ .out { margin-top: 8px; color: var(--dim); }
+body.flat .tool:not(.write):not(.bad):not(:has(.state.run, .state.cut)) .tspace::after,
+body.flat .wblock.did > .wbbody:has(> .wcmd)::after { content: '\2713\00a0\00a0Success'; display: block;
+  text-align: right; margin-top: 6px; font-size: 12.5px; line-height: 1.5; color: var(--dim); }
+
+/* The heading of a summary is a quiet row as well. */
+body.flat .sumhead { margin: var(--gap) 0; }
+body.flat .sumhead::before { display: none; }
+body.flat .sumhead::after { -webkit-mask: none; mask: none; background: none; }
+body.flat .sumhead .slabel { font-size: var(--row-text); font-weight: 400; letter-spacing: 0; text-transform: none;
+  color: var(--dim); }
+body.flat .sumhead.owed .slabel { color: var(--ink-fail); }
+body.flat .sumhead .scard { left: 0; transform: none; }
+
+/* How long a command ran, on the two themes that have a column for it. */
+.wtook { display: none; }
+body.look-panels .wtook, body.look-ledger .wtook { display: block; order: 10; margin-left: auto; padding-left: 16px;
+  flex: 0 0 auto; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+
+/* Terminal: rows of fixed width set close together, with neither icons nor hairlines, and a console. */
+body.look-terminal .wbhead, body.look-terminal .t-tool .thead .cmd, body.look-terminal .words .thead .cmd {
+  font-family: var(--mono); }
+body.look-terminal .work > .whead, body.look-terminal .work-turn > .work-turn-head,
+body.look-terminal .think > .thead { font-size: 13.5px; min-height: 26px; }
+body.look-terminal .wbhead .wtoolmark, body.look-terminal .words .thead > .svg:not(.fold) { display: none; }
+body.look-terminal .wbody, body.look-terminal .think .words { background: none; padding-left: 25px; }
+body.look-terminal .wbbody { padding-left: 0; }
+body.look-terminal .wbbody:has(> .wcmd, > .wout) { margin-left: 0; padding: 0 12px 10px; }
+body.look-terminal .words .tbody { padding-left: 0; }
+body.look-terminal .tspace { padding: 0 12px 10px; }
+body.look-terminal .wbbody:has(> .wcmd)::before, body.look-terminal .tspace > .lab:first-child {
+  margin: 0 -12px 10px; padding: 6px 12px; border-bottom: 1px solid var(--shell-line); color: var(--dim);
+  font: 12px/1.5 var(--mono); text-transform: lowercase; }
+body.look-terminal .wbbody:has(> .wout):not(:has(> .wcmd)) { padding-top: 10px; }
+body.look-terminal .wcmd ~ .wout, body.look-terminal .cmd-text ~ .out { margin-top: 0; }
+body.look-terminal .tool:not(.write):not(.bad):not(:has(.state.run, .state.cut)) .tspace::after,
+body.look-terminal .wblock.did > .wbbody:has(> .wcmd)::after { position: absolute; top: 6px; right: 12px;
+  margin: 0; font: 12px/1.5 var(--mono); }
+
+/* Panels: a stretch of work is a box, with its heading over a rule. */
+body.look-panels .work, body.look-panels .think, body.look-panels .t-tool > .tool {
+  background: var(--surface); border: 1px solid #343434; border-radius: 10px; overflow: hidden; }
+body.look-panels .work > .whead, body.look-panels .think > .thead, body.look-panels .t-tool > .tool > .thead {
+  padding: 5px 13px; min-height: 38px; }
+body.look-panels .wbody, body.look-panels .think .words { margin: 0; padding: 4px 14px 10px 38px; background: none;
+  border-top: 1px solid #343434; }
+body.look-panels .t-tool > .tool > .tbody { padding: 10px 13px; border-top: 1px solid #343434; }
+body.look-panels .turn.t-tool + .turn.t-tool { margin-top: 6px; }
+
+@media (max-width: 600px) {
+  body.flat .wtook { display: none; }
+  body.look-panels .wbody, body.look-panels .think .words { padding-left: 13px; }
+}
+
+/* Bark: every step sits on the line itself, so a stretch of work reads as a branch with its leaves. */
+body.look-bark header.bar { background: var(--bg); }
+body.look-bark .wbody, body.look-bark .think .words { padding-left: 25px; }
+/* The line ends at the last step, and runs on beside it only while that step is open. */
+body.look-bark .wbody:has(> .wblock.shut:last-child), body.look-bark .think .words:has(> .tool.closed:last-child) {
+  background-size: 1px calc(100% - var(--row) / 2); }
+body.look-bark .wbody > .wblock > .wbhead > .wtoolmark, body.look-bark .words > .tool > .thead > .svg:first-child {
+  box-sizing: content-box; width: 13px; height: 13px; padding: 3px; margin: 0 -2px 0 -27px;
+  background: var(--bg); position: relative; }
+body.look-bark .wbody > .wblock > .wbbody { padding-left: 0; }
+body.look-bark .wbody > .wblock > .wbbody:has(> .wcmd, > .wout) { margin-left: 0; padding: 10px 14px 9px; }
+body.look-bark .words > .tool > .tbody { padding-left: 0; }
+/* Calls that follow one another in the chat hang on one line too. */
+body.look-bark .t-tool:has(+ .t-tool)::before { content: ''; position: absolute; left: 7px; width: 1px;
+  top: 15px; bottom: -15px; background: var(--line); }
+body.look-bark .t-tool > .tool { position: relative; }
+body.look-bark .t-tool > .tool > .thead > .svg:first-child { box-sizing: content-box; padding: 3px 0; background: var(--bg); }
+body.look-bark .t-tool > .tool > .tbody { padding-left: 25px; }
+
+/* Ledger: a rule under every row, and an opened command flush on the page. */
+body.look-ledger .wbody, body.look-ledger .think .words { background: none; margin-left: 25px; padding-left: 0; }
+body.look-ledger .wbody { border-bottom: 1px solid var(--line-soft); }
+body.look-ledger .wbody > .wblock, body.look-ledger .words > .tool { border-top: 1px solid var(--line-soft); }
+body.look-ledger .t-tool > .tool { border-bottom: 1px solid var(--line-soft); }
+body.look-ledger .tspace, body.look-ledger .wbbody:has(> .wcmd, > .wout) { background: none; border: 0;
+  padding: 2px 0 8px; }
+body.look-ledger .wbbody:has(> .wcmd)::before,
+body.look-ledger .tool:not(.write):not(.bad) .tspace > .lab:first-child { display: none; }
+body.look-ledger .tool .tspace::after, body.look-ledger .wblock.did > .wbbody::after { text-align: left !important; }
+
 /* ------------------------------------------------------------ the pixel-art form */
 /*
  * Every theme has a second form, drawn out of squares. The colours are the colours of the theme
@@ -3350,9 +3659,9 @@ body.pixel {
   background-position: 0 0, 4px 4px;
 }
 /*
- * The three dark themes, and the neon one, keep the checker of the background light and the
+ * The dark themes keep the checker of the background light and the
  * block of a shadow darker, as the same rule reports for their colours. */
-body.pixel.dark, body.pixel.silver, body.pixel.corporate, body.pixel.neon {
+body.pixel.dark, body.pixel.silver, body.pixel.corporate, body.pixel.neon, body.pixel.flat {
   --pix-shadow: rgba(0, 0, 0, .58);
   --pix-check: rgba(255, 255, 255, .04);
 }
@@ -4037,13 +4346,18 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 
         <div class="sec">Appearance</div>
         <div class="fld wide"><span class="lbl">Theme</span>
-          <span class="sub">The colours the page is drawn in. Light is the pale ground of the program, Dark the warm near-black, Silver and Corporate the two neutral ladders, and Neon a blue-black with lit hairlines. The theme changes at once.</span>
+          <span class="sub">The colours the page is drawn in. Light is the pale ground of the program, Dark the warm near-black, Silver and Corporate the two neutral ladders, and Neon a blue-black with lit hairlines. The other five are flat: near-black, with no accent colour, and the work of the model as plain rows. Quiet is the plainest, Terminal is compact with fixed-width rows, Panels boxes each stretch of work, Bark is warm with every step on a line, and Ledger is ruled like an account book. The theme changes at once.</span>
           <div class="ctl"><div class="seg" id="fTheme" role="group" aria-label="Which theme to draw the page in">
               <button class="on" id="fThemeLight" type="button">Light</button>
               <button id="fThemeDark" type="button">Dark</button>
               <button id="fThemeSilver" type="button">Silver</button>
               <button id="fThemeCorporate" type="button">Corporate</button>
               <button id="fThemeNeon" type="button">Neon</button>
+              <button id="fThemeQuiet" type="button">Quiet</button>
+              <button id="fThemeTerminal" type="button">Terminal</button>
+              <button id="fThemePanels" type="button">Panels</button>
+              <button id="fThemeBark" type="button">Bark</button>
+              <button id="fThemeLedger" type="button">Ledger</button>
             </div></div></div>
         <div class="fld wide"><span class="lbl">Pixel-art look</span>
           <span class="sub">Draw the theme in pixel-art form: no rounded corner, no blur, every shadow a flat block, and the text in a fixed-width font. The colours are the colours of the theme, so each theme has a standard look and a pixel-art one. The look changes at once.</span>
@@ -4655,14 +4969,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=3"></script>
-<script src="corporate.js?v=24"></script>
+<script src="corporate.js?v=25"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=12"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=7"></script>
 <script src="engines-panel.js?v=5"></script>
-<script src="welcome.js?v=1"></script>
+<script src="welcome.js?v=2"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script>'use strict';
@@ -5216,11 +5530,13 @@ function fallMix(from, to, share) {
 // nearly black. A theme that carries no colour of its own - the two themes of grey - is mixed
 // with grey, so a leaf of such a theme stays the shade of grey the theme is made of. Three of
 // them remain, so a screen of falling leaves is not all of one shade.
+function greyTheme() {
+  return ['silver', 'corporate', 'quiet', 'terminal', 'panels', 'ledger'].indexOf(themeWord) >= 0;
+}
 function fallTones() {
   var look = getComputedStyle(document.body);
   var ground = fallNumbers(look.getPropertyValue('--bg')) || [250, 242, 230];
-  var grey = document.body.classList.contains('silver')
-    || document.body.classList.contains('corporate');
+  var grey = greyTheme();
   // The neon theme is dark and carries colour, so it is not one of the two of grey, but its
   // light is cool: a leaf of the same warm shade as the dark theme wears would read as an error
   // in the background.
@@ -5554,8 +5870,7 @@ var rain = {
 function rainTones() {
   var look = getComputedStyle(document.body);
   var ground = fallNumbers(look.getPropertyValue('--bg')) || [250, 242, 230];
-  var grey = document.body.classList.contains('silver')
-    || document.body.classList.contains('corporate');
+  var grey = greyTheme();
   // The rain of the neon theme is lit cool, as the leaves of it are.
   var lit = document.body.classList.contains('neon');
   var dark = (ground[0] * 299 + ground[1] * 587 + ground[2] * 114) / 1000 < 128;
@@ -8504,6 +8819,12 @@ function toolBox(m) {
     + (cut ? ' cut' : (m.failed ? ' fail' : '')));
   state.textContent = running ? 'running' : (cut ? 'cancelled' : (m.failed ? 'failed' : 'done'));
   head.appendChild(state);
+  // How long a command ran, drawn only by the themes that have a column for it.
+  if (!running && m.took_ms) {
+    var ran = make('span', 'wtook');
+    ran.textContent = commandSpan(m.took_ms);
+    head.appendChild(ran);
+  }
   head.appendChild(mark('M4 6.4 8 10.4 12 6.4', 'fold'));
   // The fold is of this panel alone, so it is lost when the row is rebuilt.
   head.addEventListener('click', function () { panel.classList.toggle('closed'); });
@@ -15030,7 +15351,7 @@ document.addEventListener('keydown', function (event) {
     if (!byId('remoteConnectGo').disabled) { closeRemoteConnect(); }
   }
 }, true);
-// The theme switch steps through the five themes in order; the icon shows the theme in use.
+// The theme switch steps through the ten themes in order; the icon shows the theme in use.
 el.themebtn.addEventListener('click', function () {
   var next = THEMES[(THEMES.indexOf(themeWord) + 1) % THEMES.length];
   chooseTheme(next);
@@ -16563,8 +16884,8 @@ function showSetTab(tab) {
 
 // ------------------------------------------------------------------ themes
 //
-// The five themes of the page. The pale theme is the background the page is cut for and puts no
-// marker on the body; each of the other four puts one, and every colour of the page comes from
+// The ten themes of the page. The pale theme is the background the page is cut for and puts no
+// marker on the body; each of the others puts one, and every colour of the page comes from
 // the variables was under that marker. The word of the theme comes with the state, so the
 // window and the browser page follow the one setting, and change at once. Every theme has a
 // second form drawn out of squares, which is a note about its own beside the theme and changes
@@ -16572,10 +16893,13 @@ function showSetTab(tab) {
 
 var themeWord = 'light';   // the theme the page is in
 
-// The five themes, in the order the settings panel and the marker of the browser page step through them.
-var THEMES = ['light', 'dark', 'silver', 'corporate', 'neon'];
+// The ten themes, in the order the settings panel and the marker of the browser page step through them.
+var THEMES = ['light', 'dark', 'silver', 'corporate', 'neon',
+  'quiet', 'terminal', 'panels', 'bark', 'ledger'];
+// The last five are one family: they share the class `flat`, and each has a class `look-<word>`.
+var FLAT_THEMES = THEMES.slice(5);
 
-// The word of a theme out of any text: one of the five remains, and anything else is the pale
+// The word of a theme out of any text: one of the ten remains, and anything else is the pale
 // theme, which is the one a new set of settings is on.
 function themeOf(word) {
   return THEMES.indexOf(word) >= 0 ? word : 'light';
@@ -16645,6 +16969,10 @@ function showTheme(word) {
   document.body.classList.toggle('silver', themeWord === 'silver');
   document.body.classList.toggle('corporate', themeWord === 'corporate');
   document.body.classList.toggle('neon', themeWord === 'neon');
+  document.body.classList.toggle('flat', FLAT_THEMES.indexOf(themeWord) >= 0);
+  FLAT_THEMES.forEach(function (one) {
+    document.body.classList.toggle('look-' + one, themeWord === one);
+  });
   // The colour of what falls behind the text is extracted from the theme, so a new theme is
   // given new leaves. The state is read again and again while the program runs, so this is only
   // requested when the theme really moved.
@@ -16653,7 +16981,7 @@ function showTheme(word) {
     && (was !== themeWord || !(window.fall && window.fall.tones))) { fallSkin(); rainSkin(); digitsSkin(); gridSkin(); }
 }
 
-// The five markers of the settings panel, so the switch is at the theme in use.
+// The ten markers of the settings panel, so the switch is at the theme in use.
 function showThemeButtons() {
   THEMES.forEach(function (one) {
     var node = byId('fTheme' + one.charAt(0).toUpperCase() + one.slice(1));
@@ -16661,7 +16989,7 @@ function showThemeButtons() {
   });
 }
 
-// One of the five buttons of the settings panel. The theme goes on at once, and is written to
+// One of the ten buttons of the settings panel. The theme goes on at once, and is written to
 // the program beside: nothing of a server moves with a theme. The pixel-art form travels with
 // it, so a theme and a form chosen together are written in one go.
 function chooseTheme(word) {
@@ -18163,6 +18491,10 @@ byId('fThemeDark').addEventListener('click', function () { chooseTheme('dark'); 
 byId('fThemeSilver').addEventListener('click', function () { chooseTheme('silver'); });
 byId('fThemeCorporate').addEventListener('click', function () { chooseTheme('corporate'); });
 byId('fThemeNeon').addEventListener('click', function () { chooseTheme('neon'); });
+FLAT_THEMES.forEach(function (one) {
+  byId('fTheme' + one.charAt(0).toUpperCase() + one.slice(1))
+    .addEventListener('click', function () { chooseTheme(one); });
+});
 byId('fThemeStandard').addEventListener('click', function () { chooseThemeArt(false); });
 byId('fThemePixel').addEventListener('click', function () { chooseThemeArt(true); });
 byId('fBackgroundNone').addEventListener('click', function () { chooseBackground('none'); });
