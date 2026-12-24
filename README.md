@@ -183,7 +183,8 @@ build. Linux x86_64, an NVIDIA card, `make` and the CUDA toolkit are needed.
 Choose **Autumn Engine** under **Engine** in the Model tab. The context size, drafting (`--draft`, or `--no-mtp`
 and `--ngram`), the loop adapter, the picture reader (`mmproj*.gguf` beside the model, and the picture token
 limits), the thinking budget and the cards that are switched on are told to it in its own words, and the sampling
-goes with every request. The KV cache type, batch sizes, load mode and a chat template of your own have nothing
+goes with every request. Several chats can be answered at the same time, each with the whole context size, by **Parallel
+chats** or by `/orchestrate`. The KV cache type, batch sizes, load mode and a chat template of your own have nothing
 like them there and are greyed out. Extra arguments the engine knows, such as `--lora`, pass as they are; ones
 written for llama.cpp, such as `-t` or `-dev`, are left out, and the command line in the Model tab names them.
 

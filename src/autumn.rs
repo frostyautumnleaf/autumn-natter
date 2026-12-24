@@ -305,6 +305,9 @@ pub fn not_ready() -> Option<&'static str> {
 
 // ------------------------------------------------------------ the start
 
+/// The most chats the engine answers at the same time.
+const MOST_PARALLEL: u32 = 32;
+
 /// The options of `autumn-engine serve`, and how many words follow each.
 pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--host", 1),
@@ -326,6 +329,8 @@ pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--top-k", 1),
     ("--min-p", 1),
     ("--snapshots", 1),
+    ("--parallel", 1),
+    ("-np", 1),
     ("--max-queue", 1),
     ("--rebalance", 1),
     ("--no-rebalance", 0),
@@ -451,6 +456,10 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     if settings.ctx_size > 0 {
         args.extend(["-c".into(), settings.ctx_size.to_string()]);
     }
+    // Each of the chats answered at the same time has a context of that size.
+    if settings.parallel > 1 {
+        args.extend(["--parallel".into(), settings.parallel.min(MOST_PARALLEL).to_string()]);
+    }
     let adapter = settings.loop_adapter.trim();
     if !adapter.is_empty() {
         args.extend(["--loop-adapter".into(), adapter.to_string()]);
@@ -509,9 +518,6 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     let kv = llama::KV_TYPES[settings.kv_index.min(llama::KV_TYPES.len() - 1)];
     if kv != "f16" {
         missing.push("the KV cache type (it is kept in f16)");
-    }
-    if settings.parallel > 1 {
-        missing.push("parallel answers (one request is answered at a time)");
     }
     if settings.batch_size != first.batch_size || settings.ubatch_size != first.ubatch_size {
         missing.push("the batch sizes");
@@ -630,6 +636,16 @@ mod tests {
         let (kept, left) = sort_extra("--lora a.gguf --lora-scaled 'b c.gguf' 0.5 --no-rebalance -fa on --temp=0.6 --top-k -1");
         assert_eq!(kept, ["--lora", "a.gguf", "--lora-scaled", "b c.gguf", "0.5", "--no-rebalance", "--temp", "0.6", "--top-k", "-1"]);
         assert_eq!(left, ["-fa on"]);
+    }
+
+    #[test]
+    fn several_chats_at_once_are_asked_for() {
+        let settings = ModelSettings { parallel: 4, ctx_size: 16384, ..ModelSettings::default() };
+        let made = ask(Path::new("/m/a.gguf"), &settings, &[], None, 1);
+        assert!(made.args.join(" ").contains("-c 16384 --parallel 4"), "{:?}", made.args);
+        assert!(!made.notes.iter().any(|note| note.contains("parallel")), "{:?}", made.notes);
+        let one = ask(Path::new("/m/a.gguf"), &ModelSettings::default(), &[], None, 1);
+        assert!(!one.args.contains(&"--parallel".to_string()));
     }
 
     #[test]

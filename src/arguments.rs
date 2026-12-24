@@ -643,12 +643,13 @@ const EACH_REQUEST: &str = "Natter sends its own value with every request, which
 type Described = (&'static [&'static str], &'static str, &'static str, &'static str, &'static str);
 
 const AUTUMN: &[Described] = &[
-    (&["-c", "--ctx-size"], "N", AUTUMN_GENERAL, "The context size in tokens (default: 65536). The conversation memory starts smaller and grows up to it, see --kv-initial.", ""),
-    (&["--kv-initial"], "N", AUTUMN_GENERAL, "How many tokens the conversation memory has room for at the start (default: 65536). It doubles when a conversation needs more, up to -c, which takes about 0.3 seconds. Until then the cards hold more experts. 0 = all of -c at once.", ""),
+    (&["-c", "--ctx-size"], "N", AUTUMN_GENERAL, "The context size in tokens, of each chat when several are answered at once (default: 65536). The conversation memory starts smaller and grows up to it, see --kv-initial.", ""),
+    (&["-np", "--parallel"], "N", AUTUMN_GENERAL, "How many chats are answered at the same time (default: 1, at most 32). Each keeps its own conversation, with a context of -c tokens. Together they write more words a second than one alone, and each of them fewer.", ""),
+    (&["--kv-initial"], "N", AUTUMN_GENERAL, "How many tokens the conversation memory has room for at the start, shared by the chats of --parallel (default: 65536). It doubles when a conversation needs more, up to -c, which takes about 0.3 seconds. Until then the cards hold more experts. 0 = all of -c at once.", ""),
     (&["--rebalance"], "N", AUTUMN_GENERAL, "While an answer is written, experts it uses much are moved from the processor to the cards every N tokens (default: 64). 0 = only between requests.", ""),
     (&["--no-rebalance"], "", AUTUMN_GENERAL, "Experts are never moved: each stays where the start put it. Answers can be repeated exactly, and text of another kind than usual is slower.", ""),
     (&["--profile"], "FILE", AUTUMN_GENERAL, "A routing profile of Strata (.bin) that says which experts are used most, for the first start. Later starts use what the engine has counted itself.", ""),
-    (&["--snapshots"], "N", AUTUMN_GENERAL, "How many earlier points of conversations are kept in memory, so that a chat goes on from there instead of being read again (default: 4; 0 = none).", ""),
+    (&["--snapshots"], "N", AUTUMN_GENERAL, "How many earlier points of conversations are kept in memory for each chat of --parallel, so that a chat goes on from there instead of being read again (default: 4; 0 = none).", ""),
     (&["--max-queue"], "N", AUTUMN_GENERAL, "How many requests may wait while one is answered (default: 64, at least 1). More are refused with error 503.", ""),
     (&["--effort"], "off|low|medium|high|xhigh", AUTUMN_GENERAL, "How much the model thinks when a request does not say (default: high). off = no thinking. On Qwen4 medium means high; on Qwen3.8 high means xhigh.", ""),
     (&["--reasoning-budget"], "N", AUTUMN_GENERAL, "After N tokens of thinking the model is made to give its answer, when a request names no number (default: 0, no limit).", "Natter sends the reasoning budget of the Model tab with every request when one is set there, and it wins over this one."),

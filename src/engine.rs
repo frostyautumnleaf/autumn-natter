@@ -2445,8 +2445,6 @@ impl State {
         let meta = &self.chat_of(chat)?.meta;
         let words = if self.link.is_some() {
             "The model is on another computer, which decides how many chats it answers at once. Choose a model of this computer first"
-        } else if settings.engine == crate::autumn::ENGINE {
-            "Autumn Engine answers one chat at a time. Choose llama.cpp or Strata as the engine of this model first"
         } else if !settings.send_default_args {
             "The default arguments of this model are off, so it cannot be started with room for several chats. Turn them on in the Model tab first"
         } else if meta.goal.is_some() {
@@ -11010,12 +11008,14 @@ fn context_claim(
         if chat.is_empty() {
             return None;
         }
-        // Strata and Autumn Engine do not write conversations out the way llama-server does.
-        if guard.model_of(chat).is_some_and(|m| {
-            let engine = guard.settings_for_chat(chat, &m).engine;
-            engine == engines::STRATA || engine == crate::autumn::ENGINE
-        }) {
+        // Strata and Autumn Engine do not write conversations out the way llama-server does. Autumn
+        // Engine knows its slots by the same numbers, so the chats of an orchestration name theirs.
+        let engine = guard.model_of(chat).map(|m| guard.settings_for_chat(chat, &m).engine).unwrap_or_default();
+        if engine == engines::STRATA {
             return None;
+        }
+        if engine == crate::autumn::ENGINE {
+            return fixed;
         }
         // The server has one slot for each path it may work a conversation through at a time,
         // and the slots are named from zero. The number is the setting of the model this chat
@@ -17764,8 +17764,7 @@ fn start_on_autumn(
         &crate::autumn::binary(),
         model,
         &ask,
-        settings.ctx_size,
-        settings.evaluation,
+        settings,
         Some(cancel),
         hold,
     )?;
@@ -28965,8 +28964,11 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         state.cfg.model_settings.entry(model.clone()).or_default().send_default_args = false;
         assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("default arguments"));
         state.cfg.model_settings.entry(model.clone()).or_default().send_default_args = true;
+        // Autumn Engine takes as many chats as llama.cpp.
         state.cfg.model_settings.entry(model.clone()).or_default().engine = String::from(crate::autumn::ENGINE);
-        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("one chat at a time"));
+        let settings = state.settings_for(&state.model_of(&chat).unwrap());
+        assert_eq!(state.why_no_orchestra(&chat, &settings, 32_768), None);
+        assert!(ask(&mut state, "/orchestrate 32 32768 Go").1.contains("from 1 to 31"));
         state.cfg.model_settings.entry(model.clone()).or_default().engine = String::from(engines::STRATA);
         assert!(ask(&mut state, "/orchestrate 8 32768 Go").1.contains("from 1 to 7"));
         state.cfg.model_settings.entry(model.clone()).or_default().engine = String::new();

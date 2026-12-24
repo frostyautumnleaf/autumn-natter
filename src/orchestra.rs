@@ -36,7 +36,7 @@ pub const MESSAGE_NAME: &str = "message_players";
 pub const WAIT_NAME: &str = "wait_for_players";
 
 // The most chats a run of llama.cpp is asked for in the Model tab is 32, and the orchestrator is one
-// of them. Strata answers eight at the most.
+// of them. Autumn Engine takes as many, and Strata answers eight at the most.
 pub const MOST_PLAYERS: u32 = 31;
 pub const MOST_PLAYERS_STRATA: u32 = 7;
 // Below the least there is no room for the head of a chat and an answer; above the most the number is
@@ -180,11 +180,11 @@ pub fn most_players(engine: &str) -> u32 {
 
 // The settings the model of an orchestration is loaded with, over the settings of the model: a slot
 // for every player and one for the orchestrator, each with the context the user gave. llama.cpp is
-// told the context of all the slots together, and Strata the context of one.
+// told the context of all the slots together, Strata and Autumn Engine the context of one.
 pub fn apply(settings: &mut ModelSettings, owner: &str, set: &Orchestra) {
     let slots = set.players + 1;
     settings.parallel = slots;
-    settings.ctx_size = if settings.engine == crate::engines::STRATA {
+    settings.ctx_size = if settings.engine == crate::engines::STRATA || settings.engine == crate::autumn::ENGINE {
         set.context
     } else {
         set.context.saturating_mul(slots)
@@ -746,10 +746,12 @@ mod tests {
         assert_eq!(settings.extra_args, "--threads 8 --chat-template-file \"my file\"");
         assert_eq!(settings.orchestra.as_deref(), Some("chat1:3:16384"));
         assert!(!serde_json::to_string(&settings).unwrap().contains("chat1"), "never kept with the settings");
-        // Strata is told the size of one conversation.
-        let mut strata = ModelSettings { engine: String::from(crate::engines::STRATA), ..ModelSettings::default() };
-        apply(&mut strata, "chat1", &set);
-        assert_eq!((strata.parallel, strata.ctx_size), (4, 16_384));
+        // Strata and Autumn Engine are told the size of one conversation.
+        for engine in [crate::engines::STRATA, crate::autumn::ENGINE] {
+            let mut one = ModelSettings { engine: String::from(engine), ..ModelSettings::default() };
+            apply(&mut one, "chat1", &set);
+            assert_eq!((one.parallel, one.ctx_size), (4, 16_384), "{engine}");
+        }
         assert_eq!(without_sizes("--flag 'a  b'"), "--flag 'a  b'", "nothing to drop, nothing changed");
     }
 

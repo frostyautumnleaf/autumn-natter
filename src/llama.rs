@@ -604,8 +604,7 @@ impl Server {
         binary: &Path,
         model: &ModelInfo,
         ask: &crate::autumn::Ask,
-        context: u32,
-        evaluation: Option<i64>,
+        settings: &ModelSettings,
         cancel: Option<&AtomicBool>,
         hold: &Hold,
     ) -> Result<Server, String> {
@@ -631,14 +630,14 @@ impl Server {
         let mut server = Server {
             child: Some(child),
             url: format!("http://127.0.0.1:{port}"),
-            ctx_total: context as u64,
+            ctx_total: settings.ctx_size as u64,
             model_id: model.id(),
             notes: ask.notes.clone(),
             strata: false,
             autumn: true,
             splits_tools: false,
-            evaluation,
-            orchestra: None,
+            evaluation: settings.evaluation,
+            orchestra: settings.orchestra.clone(),
             video: false,
         };
         // A first read of a big model from the disk takes minutes; the engine answers 503 until it is in.
@@ -2482,6 +2481,33 @@ mod tests {
         assert!(!runs(own) && !runs(below));
         assert!(!hold.close(), "nothing runs any more");
         assert!(hold.spawn(&mut std::process::Command::new("true")).is_err(), "and nothing is started");
+    }
+
+    // The run of an orchestration is known by its mark: without it the players wait for a run of their own forever.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_run_on_autumn_engine_carries_the_mark_of_its_orchestration() {
+        use std::os::unix::fs::PermissionsExt;
+        let place = std::env::temp_dir().join(format!("natter-autumn-run-{}", std::process::id()));
+        std::fs::create_dir_all(&place).unwrap();
+        let binary = place.join("autumn-engine");
+        let script = "#!/usr/bin/env python3\nimport json, sys\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n\
+            class H(BaseHTTPRequestHandler):\n    def log_message(self, *a): pass\n    def do_GET(self):\n        \
+            body = json.dumps({'status': 'ok', 'n_ctx': 4096}).encode()\n        self.send_response(200)\n        \
+            self.send_header('Content-Length', str(len(body)))\n        self.end_headers()\n        self.wfile.write(body)\n\
+            HTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), H).serve_forever()\n";
+        std::fs::write(&binary, script).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut settings = crate::config::ModelSettings { engine: crate::autumn::ENGINE.into(), ..Default::default() };
+        crate::orchestra::apply(&mut settings, "chat1", &crate::orchestra::Orchestra { players: 3, context: 4_096, assigned: false });
+        let model = super::ModelInfo { path: "/m.gguf".into(), name: "m".into(), kind: "GGUF" };
+        let ask = crate::autumn::ask(&model.path, &settings, &[], None, crate::util::free_port().unwrap());
+        let hold = super::Hold::default();
+        let mut server = super::Server::start_autumn(&binary, &model, &ask, &settings, None, &hold).unwrap();
+        assert_eq!(server.orchestra.as_deref(), Some("chat1:3:4096"));
+        assert_eq!(server.ctx_total, 4_096);
+        server.stop();
+        let _ = std::fs::remove_dir_all(&place);
     }
 
     #[test]
