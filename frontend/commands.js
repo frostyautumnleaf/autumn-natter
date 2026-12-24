@@ -1,0 +1,484 @@
+// The commands of the chat composer: planning, a goal, an evaluation chat, a message that waits for the words of an
+// answer, and a summary now. A slash at the start of the message, or the slash button, opens a list with a line for each,
+// found by its name or by what it does. The one that is picked stands in the line of the message as a block, with the
+// field it needs in it. What is on in the chat stands in tags over the box, each with its way to stop it: the plan, the
+// evaluation and the messages that wait are made here, and the goal, whose row is in the page, stands among them.
+//
+// The commands and their words come from the engine (planning::list). Both pages load this script. It calls the page's
+// own `el`, `cur`, `make`, `mark`, `post`, `grow`, `sendLook`, `chatIdOf`, `messageBody`, `heldFiles`, `drawParts`,
+// `openPlan`, `queuePlanned`, `queueHeld`, `queueWords`, `editQueueRow` and `queueRoom`, which are there by the time the
+// first chat is drawn.
+(function () {
+  var MARKS = {
+    '/plan': 'M4 2.8h8v10.4H4zM6.2 6h3.6M6.2 8.6h3.6M6.2 11h2',
+    '/goal': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 6a2 2 0 1 0 0 4 2 2 0 0 0 0-4',
+    '/evaluation': 'M2.8 6h9.6l-2.2-2.2M13.2 10H3.6l2.2 2.2',
+    '/program': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4',
+    '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
+  };
+  var CROSS = 'M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2';
+  var PENCIL = 'M3 12.6h2.2l6-6-2.2-2.2-6 6v2.2zM10 3.6l2.2 2.2';
+
+  var parts = null;
+  var picked = null;    // the command of the message being written
+  var home = null;      // the chat it was picked in
+  var rows = [];        // what the list holds, and the one that Enter takes
+  var on = 0;
+  var typed = false;    // whether the list was opened by a slash in the text, or by the button
+  var tagMark = '';
+
+  (function () {
+    var style = document.createElement('style');
+    style.textContent = '.draft-row { flex-wrap: wrap; position: relative; }'
+      + '#draft { flex: 1 1 170px; width: auto; }'
+      + '.cm-slash { flex: 0 0 auto; align-self: flex-start; display: grid; place-items: center; width: 28px; height: 35px; padding: 0; border: 0;'
+      + ' border-radius: var(--r-s); background: none; color: var(--dim); cursor: pointer; }'
+      + '.cm-slash:hover, .cm-slash[aria-expanded="true"] { color: var(--text); background: var(--hover); }'
+      + '.cm-slash:focus-visible, .cm-x:focus-visible, .cm-tag button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }'
+      + '.cm-slash .svg { width: 15px; height: 15px; stroke: currentColor; }'
+      + '.commands { max-height: min(320px, 50vh); padding: 5px; }'
+      + '.commands li { flex-direction: row; align-items: center; gap: 11px; padding: 8px 10px; }'
+      + '.commands li:hover { background: none; } .commands li.on { background: var(--hover); }'
+      + '.commands li .svg { flex: 0 0 auto; width: 16px; height: 16px; stroke: currentColor; color: var(--dim); }'
+      + '.commands li.on .svg { color: var(--accent); }'
+      + '.commands li.no { cursor: default; } .commands li.no .cmd { color: var(--dim); }'
+      + '.commands .cmd { flex: 0 0 auto; color: var(--text); font-size: 13.5px; }'
+      + '.commands .cdesc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }'
+      + '.commands kbd { flex: 0 0 auto; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 4px; color: var(--dim); font-family: inherit; font-size: 11px; line-height: 1.3; }'
+      + '.cm-tok { display: inline-flex; align-items: center; gap: 7px; flex: 0 1 auto; max-width: 100%; min-width: 0; height: 29px; margin: 3px 3px; padding: 0 4px 0 9px;'
+      + ' align-self: flex-start; border-radius: var(--r-s); background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 600; white-space: nowrap; }'
+      + '.cm-tok.wide { flex: 1 1 280px; max-width: 420px; } .cm-tok.wide input { flex: 1 1 60px; }'
+      + '.cm-tok > .svg { flex: 0 0 auto; width: 14px; height: 14px; stroke: currentColor; }'
+      + '.cm-tok input { flex: 0 1 170px; min-width: 60px; height: 23px; padding: 0 7px; border: 1px solid var(--accent-line); border-radius: 5px; background: var(--surface);'
+      + ' color: var(--text); font-family: inherit; font-size: 13px; font-weight: 400; line-height: 1.4; outline: none; }'
+      + '.cm-tok input:focus { border-color: var(--accent); }'
+      + '.cm-tok input.seed { flex-basis: 84px; font-variant-numeric: tabular-nums; }'
+      + '.cm-tok input::placeholder { color: var(--faint); }'
+      + '.cm-x { flex: 0 0 auto; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }'
+      + '.cm-x:hover { background: var(--hover); } .cm-x:disabled { opacity: .4; cursor: default; }'
+      + '.cm-x .svg { width: 12px; height: 12px; stroke: currentColor; }'
+      + '.cm-miss { animation: cm-miss 300ms; }'
+      + '.cm-tok input.cm-miss { border-color: var(--ink-fail); }'
+      + '@keyframes cm-miss { 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }'
+      // The tags over the box.
+      + '.cm-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 6px; }'
+      + '.cm-tag, .cm-tags .goalbar { display: flex; flex-direction: row; align-items: center; gap: 7px; min-width: 0; max-width: 100%; min-height: 29px; margin: 0; padding: 2px 4px 2px 10px;'
+      + ' border: 1px solid var(--line-strong); border-radius: 15px; background: var(--surface); box-shadow: none; color: var(--dim); font-size: 12.5px; }'
+      + '.cm-tag > .svg { flex: 0 0 auto; width: 14px; height: 14px; stroke: currentColor; color: var(--accent); }'
+      + '.cm-tag b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }'
+      + '.cm-tag > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }'
+      + '.cm-tag.held { border-color: var(--ink-fail); }'
+      + '.cm-tag .word { flex: 0 0 auto; padding: 0 4px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }'
+      + '.cm-tag .word:hover { text-decoration: underline; }'
+      + '.cm-tag .qedit-box { width: min(420px, 70vw); margin: 4px 0; }'
+      + '.cm-tags .goalbar { flex-wrap: wrap; }'
+      + '.cm-tags .goalbar.hidden { display: none; }'
+      + '.cm-tags .goalrow { flex: 0 1 auto; flex-wrap: nowrap; gap: 7px; max-width: 100%; }'
+      + '.cm-tags .goalmark { width: 14px; height: 14px; border-radius: 0; background: none; }'
+      + '.cm-tags .goalmark .svg { width: 14px; height: 14px; stroke-width: 1.8; }'
+      + '.cm-tags .goallabel { color: var(--text); font-size: 12.5px; font-weight: 600; letter-spacing: 0; text-transform: none; }'
+      + '.cm-tags .goalrequest { order: 0; flex: 0 1 auto; padding: 0; max-width: 420px; color: var(--dim); }'
+      + '.cm-tags .goalpaused, .cm-tags .goaltime, .cm-tags .goalactions { order: 0; margin: 0; }'
+      + '.cm-tags .goalpaused { padding: 0; border: 0; color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }'
+      + '.cm-tags .goaltime { font-size: 12px; }'
+      + '.cm-tags .goalactions { gap: 0; }'
+      + '.cm-tags .goalrow .goalaction { width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; }'
+      + '.cm-tags .goalrow .goalaction:hover { background: var(--hover); }'
+      + '.cm-tags .goalrow .goalaction .svg { width: 12px; height: 12px; }'
+      + '.cm-tags .goaleditor { flex: 1 0 100%; padding: 2px 0; }'
+      // In a theme of greys the accent is too near the ground to be read on it.
+      + 'body.silver .cm-tok, body.silver .cm-tag > .svg, body.silver .cm-tags .goalmark, body.silver .cm-tag .word, body.silver .commands li.on .svg { color: var(--text); }'
+      + 'body.pixel .cm-tag, body.pixel .cm-tags .goalbar { border-radius: 0; }'
+      + '@media (max-width: 600px) { .commands kbd { display: none; } .commands li { gap: 9px; }'
+      + ' .cm-tok { order: -1; } .cm-tok.wide { flex: 1 0 calc(100% - 6px); max-width: none; } .cm-tok:not(.wide) { margin-right: calc(100% - 270px); }'
+      + ' .cm-tags .goaltime { display: none; } }'
+      + '@media (prefers-reduced-motion: reduce) { .cm-miss { animation: none; } }';
+    document.head.appendChild(style);
+  })();
+
+  function button(cls, path, words, run) {
+    var node = make('button', cls);
+    node.type = 'button';
+    node.title = words;
+    node.setAttribute('aria-label', words);
+    node.appendChild(mark(path));
+    node.addEventListener('click', run);
+    return node;
+  }
+
+  function setUp() {
+    if (parts) { return true; }
+    if (!el.draft || !el.commands || !el.cmtags) { return false; }
+    parts = { row: el.draft.parentNode, tok: null, field: null };
+    parts.slash = button('cm-slash', 'M10.4 3 5.6 13', 'Commands', function () {
+      if (listOpen()) { close(); return; }
+      el.draft.focus();
+      typed = false;
+      fill('');
+    });
+    // A press on it leaves the writing where it is, or the list would go as it came.
+    parts.slash.addEventListener('mousedown', function (event) { event.preventDefault(); });
+    parts.slash.setAttribute('aria-expanded', 'false');
+    parts.row.insertBefore(parts.slash, el.draft);
+    el.commands.setAttribute('role', 'listbox');
+    el.commands.setAttribute('aria-label', 'Commands');
+    el.commands.addEventListener('mousedown', function (event) {
+      event.preventDefault();
+      var row = event.target.closest('li[data-cmd]');
+      if (row) { on = Number(row.dataset.at); choose(); }
+    });
+    el.commands.addEventListener('mousemove', function (event) {
+      var row = event.target.closest('li[data-cmd]');
+      if (row && Number(row.dataset.at) !== on) { on = Number(row.dataset.at); light(); }
+    });
+    el.commands.setAttribute('id', 'commands');
+    return true;
+  }
+
+  // ---------------------------------------------------------------- what there is, and what is on
+
+  function all() { return (cur && cur.commands) || []; }
+  function named(name) { return all().find(function (one) { return one.name === name; }); }
+  function chatNow() { return (cur && !cur.home && cur.chat) || {}; }
+
+  // What is on under the name of a command, in the words of its row, or nothing.
+  function running(name) {
+    var chat = chatNow();
+    if (name === '/plan' && chat.planning) { return 'It is on in this chat'; }
+    if (name === '/goal' && chat.goal) { return chat.goal.request || 'It is on in this chat'; }
+    if (name === '/evaluation' && chat.evaluation) { return 'It is on, with the seed ' + chat.evaluation.seed; }
+    return '';
+  }
+
+  // What keeps a command from being used now: planning and a goal are never on together.
+  function barred(name) {
+    if (name === '/plan' && running('/goal')) { return 'Stop the goal first'; }
+    if (name === '/goal' && running('/plan')) { return 'Stop the plan first'; }
+    if (name === '/evaluation' && running(name) && cur.generating) { return 'Wait for the answer to end, then stop it'; }
+    return '';
+  }
+
+  function stop(name) {
+    if (name === '/goal') { post('/api/goal', { op: 'clear' }); } else { post('/api/command_stop', { name: name }); }
+  }
+
+  // ---------------------------------------------------------------- the list
+
+  function listOpen() { return !!parts && !el.commands.classList.contains('hidden'); }
+
+  function close() {
+    if (!parts) { return; }
+    el.commands.classList.add('hidden');
+    el.commands.replaceChildren();
+    parts.slash.setAttribute('aria-expanded', 'false');
+    el.draft.removeAttribute('aria-activedescendant');
+    rows = [];
+  }
+
+  // The commands that answer to a word: those whose name begins with it first, then those that are about it.
+  function found(word) {
+    var low = word.toLowerCase();
+    if (!low) { return all().slice(); }
+    var first = [], then = [];
+    all().forEach(function (one) {
+      if (one.name.slice(1).indexOf(low) === 0 || String(one.title || '').toLowerCase().indexOf(low) === 0) { first.push(one); }
+      else if (low.length > 1 && (one.title + ' ' + one.short + ' ' + one.find).toLowerCase().indexOf(low) >= 0) { then.push(one); }
+    });
+    return first.concat(then);
+  }
+
+  function fill(word) {
+    if (!all().length) { close(); return; }
+    rows = found(word);
+    // The first that can be used now is the one that Enter takes.
+    on = Math.max(0, rows.findIndex(function (one) { return !barred(one.name); }));
+    el.commands.replaceChildren();
+    rows.forEach(function (one, at) {
+      var going = running(one.name), no = barred(one.name);
+      var row = make('li', no ? 'no' : '');
+      row.id = 'cmdRow' + at;
+      row.dataset.cmd = one.name;
+      row.dataset.at = at;
+      row.title = one.words || '';
+      row.setAttribute('role', 'option');
+      if (no) { row.setAttribute('aria-disabled', 'true'); }
+      var name = make('span', 'cmd'), said = make('span', 'cdesc');
+      name.textContent = going ? 'Stop ' + String(one.title).toLowerCase() : one.title || one.name;
+      said.textContent = no || going || one.short || one.words || '';
+      row.append(mark(MARKS[one.name] || 'M10.4 3 5.6 13'), name, said);
+      if (!touch && !no) { var key = make('kbd'); key.textContent = 'Enter'; row.appendChild(key); }
+      el.commands.appendChild(row);
+    });
+    if (!rows.length) {
+      var none = make('li', 'no');
+      var words = make('span', 'cdesc');
+      words.textContent = 'No command is about that. Enter sends it as a message.';
+      none.appendChild(words);
+      el.commands.appendChild(none);
+    }
+    el.commands.classList.remove('hidden');
+    parts.slash.setAttribute('aria-expanded', 'true');
+    light();
+  }
+
+  function light() {
+    el.commands.querySelectorAll('li[data-cmd]').forEach(function (row, at) {
+      row.classList.toggle('on', at === on);
+      row.setAttribute('aria-selected', String(at === on));
+      var key = row.querySelector('kbd');
+      if (key) { key.classList.toggle('hidden', at !== on); }
+      if (at === on) { el.draft.setAttribute('aria-activedescendant', row.id); row.scrollIntoView({ block: 'nearest' }); }
+    });
+  }
+
+  // Take the row that is lit: stop what is on, or put the command in the line. A summary needs nothing more, so with its
+  // name written out it is begun at once.
+  function choose() {
+    var one = rows[on];
+    if (!one || barred(one.name)) { return; }
+    var before = el.draft.value.slice(0, el.draft.selectionStart || 0);
+    var whole = typed && before === one.name;
+    if (typed) { cutDraft(before.length); }
+    close();
+    if (running(one.name)) { stop(one.name); grow(); return; }
+    if (one.kind === 'now' && whole) { summarise(); return; }
+    pick(one);
+  }
+
+  function cutDraft(length) {
+    el.draft.value = el.draft.value.slice(length);
+    el.draft.selectionStart = el.draft.selectionEnd = 0;
+  }
+
+  // The text changed: a slash that begins the message opens the list, and a command with a space after it goes into the
+  // line, so a command that is written out or pasted is as good as one that is picked.
+  function follow() {
+    if (!setUp()) { return; }
+    var text = el.draft.value;
+    var done = /^(\/[a-z]+)\s/i.exec(text);
+    var one = !picked && done && named(done[1].toLowerCase());
+    if (one && !barred(one.name)) {
+      var from = (el.draft.selectionStart || 0) - done[0].length;
+      cutDraft(done[0].length);
+      close();
+      pick(one);
+      if (document.activeElement === el.draft) { el.draft.selectionStart = el.draft.selectionEnd = Math.max(0, from); }
+      return;
+    }
+    var before = text.slice(0, el.draft.selectionStart || 0);
+    var hit = !picked && /^\/([^\s/]*)$/.exec(one ? done[1] : before);
+    if (!hit) { close(); return; }
+    typed = true;
+    fill(hit[1]);
+  }
+
+  // ---------------------------------------------------------------- the command in the line
+
+  function drop() {
+    if (parts && parts.tok) { parts.tok.remove(); }
+    if (parts) { parts.tok = null; parts.field = null; }
+    picked = null;
+    sendLook();
+  }
+
+  function pick(one) {
+    drop();
+    picked = one;
+    home = chatIdOf(cur);
+    var tok = parts.tok = make('span', 'cm-tok' + (one.kind === 'match' ? ' wide' : ''));
+    var name = make('span');
+    name.textContent = one.kind === 'match' ? 'Send when an answer has' : one.kind === 'seed' ? one.title + ', seed' : one.title;
+    tok.append(mark(MARKS[one.name] || 'M10.4 3 5.6 13'), name);
+    if (one.kind === 'match' || one.kind === 'seed') {
+      var field = parts.field = make('input', one.kind);
+      field.type = 'text';
+      field.spellcheck = false;
+      field.autocomplete = 'off';
+      if (one.kind === 'seed') {
+        field.inputMode = 'numeric';
+        var now = chatNow().evaluation;
+        field.value = String(now ? now.seed : 0);
+        field.setAttribute('aria-label', 'Seed');
+        // A number that was written before the command was picked is the seed.
+        var given = /^(\d+)(\s+|$)/.exec(el.draft.value);
+        if (given) { field.value = given[1]; el.draft.value = el.draft.value.slice(given[0].length); }
+      } else {
+        field.placeholder = 'these words';
+        field.setAttribute('aria-label', 'The words an answer must have');
+      }
+      field.addEventListener('keydown', function (event) {
+        var seed = one.kind === 'seed';
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          // A seed is all an evaluation needs. A message that waits needs the message as well.
+          if (seed) { send(); } else { el.draft.focus(); }
+        } else if (event.key === 'Tab' && !event.shiftKey || seed && event.key === ' ') {
+          event.preventDefault();
+          el.draft.focus();
+        } else if (event.key === 'Backspace' && !field.value || event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          drop();
+          el.draft.focus();
+        }
+      });
+      field.addEventListener('input', function () { field.classList.remove('cm-miss'); });
+      tok.appendChild(field);
+    }
+    tok.appendChild(button('cm-x', CROSS, 'Take the command away', function () { drop(); el.draft.focus(); }));
+    parts.row.insertBefore(tok, el.draft);
+    grow();
+    if (parts.field) { parts.field.focus(); parts.field.select(); } else { el.draft.focus(); }
+  }
+
+  function miss(node) {
+    node.classList.remove('cm-miss');
+    void node.offsetWidth;
+    node.classList.add('cm-miss');
+    node.focus();
+    return null;
+  }
+
+  // `/summarise` takes no words: what else is in the box stays there for the next message.
+  function summarise() {
+    drop();
+    grow();
+    post(cur && cur.generating ? '/api/queue_add' : '/api/send', messageBody('/summarise', []));
+  }
+
+  // The message waits in the list of the chat for an answer with the words, and goes ahead of those that only wait.
+  function wait(words) {
+    var body = messageBody(words, heldFiles.slice());
+    body.match = parts.field.value.trim();
+    post('/api/queue_plan', body);
+    el.draft.value = '';
+    heldFiles = [];
+    drawParts();
+    drop();
+    grow();
+  }
+
+  // The message is sent. This gives back what stands before its words, with nothing for an ordinary message, and null
+  // when there is nothing for the page to send: the command was carried out here, or something is missing from it.
+  function sending() {
+    if (!setUp()) { return ''; }
+    close();
+    var text = el.draft.value.trim();
+    if (!picked) {
+      var one = /^\/[a-z]+$/i.test(text) && named(text.toLowerCase());
+      if (!one || running(one.name)) { return ''; }
+      if (barred(one.name)) { typed = true; fill(one.name.slice(1)); return null; }
+      if (one.kind === 'now') { el.draft.value = ''; summarise(); return null; }
+      if (one.kind === 'text' && one.name !== '/goal') { return ''; }
+      el.draft.value = '';
+      pick(one);
+      return null;
+    }
+    if (barred(picked.name)) { fill(picked.name.slice(1)); return miss(parts.tok); }
+    if (picked.kind === 'now') { summarise(); return null; }
+    if (picked.kind === 'match') {
+      if (!parts.field.value.trim()) { return miss(parts.field); }
+      if (!text && !heldFiles.length) { return miss(el.draft); }
+      wait(text);
+      return null;
+    }
+    var word = picked.name;
+    if (picked.kind === 'seed') {
+      var seed = parts.field.value.trim() || '0';
+      if (!/^(\d{1,10}|off)$/i.test(seed) || Number(seed) > 4294967295) { return miss(parts.field); }
+      word += ' ' + seed;
+    }
+    // A goal is nothing without its words, but one that is on goes on with none.
+    if (word === '/goal' && !text && !running(word)) { return miss(el.draft); }
+    drop();
+    return word;
+  }
+
+  // The keys of the message, before the page has them. True when the key was for the commands.
+  function keys(event) {
+    if (event.key === 'Backspace' && picked && !el.draft.selectionStart && !el.draft.selectionEnd) {
+      event.preventDefault();
+      drop();
+      return true;
+    }
+    if (!listOpen()) { return false; }
+    if (event.key === 'Escape') { event.preventDefault(); close(); return true; }
+    if (!rows.length) { return false; }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      on = (on + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length;
+      light();
+      return true;
+    }
+    if (event.key === 'Tab' || event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); choose(); return true; }
+    return false;
+  }
+
+  // ---------------------------------------------------------------- the tags over the box
+
+  function tag(path, name, said, tip) {
+    var node = make('div', 'cm-tag');
+    var head = make('b');
+    head.textContent = name;
+    node.append(mark(path), head);
+    if (said) { var words = make('span'); words.textContent = said; node.appendChild(words); }
+    node.title = tip || '';
+    return node;
+  }
+
+  function tags() {
+    if (!setUp()) { return; }
+    var chat = chatNow();
+    var waiting = cur && !cur.home ? queuePlanned : [];
+    var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, !!(cur && cur.generating), queueHeld,
+      waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; })]);
+    // A message that is being written again keeps its tag until it is done.
+    if (made !== tagMark && !el.cmtags.querySelector('.qedit-box')) {
+      tagMark = made;
+      el.cmtags.querySelectorAll('.cm-tag').forEach(function (node) { node.remove(); });
+      if (chat.planning || chat.planned) {
+        var plan = tag(MARKS['/plan'], chat.planning ? 'Planning' : 'Planned work', '',
+          chat.planning ? 'The model makes a plan with you, and does none of the work yet' : 'The work of this chat follows a plan');
+        var read = make('button', 'word');
+        read.type = 'button';
+        read.textContent = 'Read the plan';
+        read.addEventListener('click', openPlan);
+        plan.appendChild(read);
+        if (chat.planning) { plan.appendChild(button('cm-x', CROSS, 'Stop planning. What is written of the plan is kept.', function () { stop('/plan'); })); }
+        el.cmtags.appendChild(plan);
+      }
+      if (chat.evaluation) {
+        var test = tag(MARKS['/evaluation'], 'Evaluation', 'seed ' + chat.evaluation.seed, chat.evaluation.words);
+        var end = button('cm-x', CROSS, cur.generating ? 'Wait for the answer to end, then stop it' : 'Make this an ordinary chat again', function () { stop('/evaluation'); });
+        end.disabled = !!cur.generating;
+        test.appendChild(end);
+        el.cmtags.appendChild(test);
+      }
+      waiting.forEach(function (one) {
+        var node = tag(MARKS['/program'], 'Waits for \u201c' + one.waits + '\u201d', queueWords(one) + (one.text && one.files.length ? ', ' + (one.files.length === 1 ? '1 file' : one.files.length + ' files') : ''),
+          queueHeld ? 'It could not be sent. The reason is on the status line.' : 'Sent when an answer has these words: ' + one.waits);
+        node.classList.toggle('held', queueHeld);
+        node.append(button('cm-x', PENCIL, 'Write this message again', function () { editQueueRow(node, one); }),
+          button('cm-x', CROSS, 'Do not send this message', function () { post('/api/queue_remove', { id: one.id }); }));
+        el.cmtags.appendChild(node);
+      });
+    }
+    el.cmtags.classList.toggle('hidden', !el.cmtags.querySelector('.cm-tag, .goalbar:not(.hidden)'));
+    queueRoom();
+  }
+
+  function draw(s) {
+    if (!setUp()) { return; }
+    // A command belongs to the chat it was picked in.
+    if (picked && home !== chatIdOf(s)) { drop(); }
+    tags();
+  }
+
+  window.autumnCommands = {
+    draw: draw, tags: tags, follow: follow, keys: keys, close: close, sending: sending,
+    // The command in the line, for the page to say what the box is for.
+    picked: function () { return picked; },
+    // What a message being written again leaves its tag with when nothing was changed.
+    again: function () { tagMark = ''; tags(); },
+  };
+})();

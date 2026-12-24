@@ -37,6 +37,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/image-tools.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/message-heading.js"),
+            include_str!("../frontend/commands.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
         ]
@@ -1413,6 +1414,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             engine.cancel();
             done()
         }
+        "/api/command_stop" | "command_stop" => match engine.stop_command(&text_field(&value, "name")) {
+            Ok(()) => done(),
+            Err(problem) => refused(&problem),
+        },
         "/api/goal" | "goal" => match text_field(&value, "op").as_str() {
             "clear" => {
                 if engine.clear_goal() {

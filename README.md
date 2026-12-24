@@ -57,14 +57,17 @@ is a setting you can change later.
 
 ## Slash commands
 
-Written at the start of a message in the chat composer.
+Type `/` at the start of a message, or press the slash button beside the plus. The list has a line for each command and finds
+them by name or by what they do: `/repeat` finds Evaluation. The command then stands in the line of the message, with the
+field it needs. What is on in a chat stands in tags over the chat composer, and the cross of a tag stops it.
 
-| Command | What it does |
-| :-- | :-- |
-| `/plan` | Planning mode. The chat becomes a drawing board: the model writes a plan of the whole piece of work into the plan of the chat, asks you questions through a questionnaire, and changes the plan as you answer. When you release it, the plan becomes the first message of a fresh chat. |
-| `/goal <text>` | A goal that belongs to the chat. The model sets acceptance criteria first, keeps working, and ends only by verifying completion or pausing. |
-| `/summarise` | Write a handoff summary now, and go on from it. |
-| `/evaluation <seed>` | Make the chat a deterministic evaluation chat: the model is loaded for it alone with temperature 0 and that seed, one answer at a time and no reuse of earlier work, so the same messages are answered the same way. `/evaluation off` turns it off. |
+| Command | Written as | What it does |
+| :-- | :-- | :-- |
+| **Plan** | `/plan <text>` | Planning mode. The chat becomes a drawing board: the model writes a plan of the whole piece of work into the plan of the chat, asks you questions through a questionnaire, and changes the plan as you answer. When you release it, the plan becomes the first message of a fresh chat. |
+| **Goal** | `/goal <text>` | A goal that belongs to the chat. The model sets acceptance criteria first, keeps working, and ends only by verifying completion or pausing. |
+| **Evaluation** | `/evaluation <seed>` | Make the chat a deterministic evaluation chat: the model is loaded for it alone with temperature 0 and that seed, one answer at a time and no reuse of earlier work, so the same messages are answered the same way. |
+| **Send when** | `/program` | Hold a message until an answer of the chat has the words you name, and send it then. |
+| **Summarise** | `/summarise` | Write a handoff summary now, and go on from it. |
 
 ## The Tools menu
 

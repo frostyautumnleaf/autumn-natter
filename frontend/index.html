@@ -765,7 +765,6 @@ body.home .gridbg, body.home .fall { display: none; }
   position: absolute; inset: 0; z-index: 1; overflow-y: auto; overscroll-behavior: contain;
   padding: 22px 0 26px; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent;
 }
-.stage.withplan .thread { padding-top: 62px; }
 
 /* ------------------------------------------------------------ summarisation */
 /*
@@ -1777,27 +1776,6 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
   max-height: 244px; overflow-y: auto; scrollbar-width: thin;
 }
 /*
- * The list holds two types of message, and when both are in it each is in a section of its own
- * under a word that shows what the section is: the programmed messages first, because an answer
- * that holds its text sends it ahead of the rest, and the messages that are only waiting
- * their turn under them. */
-.qsec {
-  display: flex; align-items: center; gap: 6px; padding: 4px 2px 0 2px;
-  color: var(--faint); font-family: var(--ui); font-size: 9.5px;
-  letter-spacing: .14em; text-transform: uppercase;
-}
-/*
- * A programmed row reports what it waits for, and is flagged apart from the rows that are only
- * waiting their turn. It has no marker to take hold of, because its place is reported by the
- * text it waits for and not by the pointer. */
-.qrow.planned {
-  border-left: 3px solid var(--accent); background: var(--accent-soft);
-}
-.qwait {
-  flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-  white-space: nowrap; color: var(--accent); font-size: 11.5px;
-}
-/*
  * A row is one message: the marker to take hold of, the first text of it, and the two markers
  * of the pointer at the side. */
 .qrow {
@@ -1849,39 +1827,6 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
   box-shadow: var(--shadow-1); transition: border-color 160ms, box-shadow 160ms;
 }
 /*
- * Planning mode. The heading is at the very top of the conversation, on a row of its own with a
- * line under it. The chat composer wears a dashed border while the mode is on, or while the
- * plan made in it is being worked from. */
-.planhead {
-  /*
-   * The row is at the very top of the conversation, over the wash of the top edge and over the
-   * text, so it stays where it is while the chat is scrolled. The line under it is dashed, for
-   * a plan is not shut. */
-  position: absolute; left: 0; right: 0; top: 0; z-index: 4;
-  display: flex; align-items: center; gap: 10px;
-  height: 34px; padding: 0 18px; border-bottom: 1px dashed var(--accent-line);
-  background: var(--surface-2); color: var(--accent);
-  font-family: var(--ui); font-size: 11px; font-weight: 600;
-  line-height: 1.4; letter-spacing: .14em; text-transform: uppercase;
-}
-.planhead button {
-  margin-left: auto; border: 1px solid var(--line-strong); background: var(--surface);
-  color: var(--text-2); border-radius: var(--r-s); padding: 3px 9px;
-  font-family: var(--ui); font-size: 11px; font-weight: 500;
-  letter-spacing: .06em; cursor: pointer;
-}
-.planhead button:hover { color: var(--accent); border-color: var(--accent); }
-.box.planning { border: 2px dashed var(--accent); }
-/*
- * An evaluation chat. Its banner is the row of planning mode, and stands under that row when the chat
- * is planning as well. */
-.evalhead { top: 0; }
-.stage.withplan .evalhead { top: 34px; }
-.evalhead .evalnote { margin-left: auto; letter-spacing: .06em; text-transform: none; font-weight: 500;
-  color: var(--text-2); font-variant-numeric: tabular-nums; }
-.stage.witheval .thread { padding-top: 62px; }
-.stage.witheval.withplan .thread { padding-top: 96px; }
-/*
  * The questions of the plan. The questionnaire is in the conversation itself, at the end of it,
  * on the background of the conversation and with a line at its left, as the block of a run has:
  * it is part of what was stated, and not a window set over it. The boxes of the answers keep a
@@ -1914,8 +1859,8 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
 .planask .pqsend:disabled { opacity: .5; cursor: default; }
 .planask .pqnote { color: var(--dim); font-size: 11.5px; }
 /*
- * The list of commands. It shows when the writer types a slash with nothing before it. Each row
- * gives the command and what it does; one row remains out while the list is open. */
+ * The list of commands. It shows when the writer types a slash at the start of the message, or presses the
+ * slash button. What is in it, the command in the line and the tags over the box are in commands.js. */
 .commands {
   position: absolute; left: 0; right: 0; bottom: 100%; z-index: 20;
   margin: 0 0 4px; padding: 4px; list-style: none;
@@ -1930,23 +1875,6 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
 .commands li.on, .commands li:hover { background: var(--hover); }
 .commands .cmd { font-weight: 600; color: var(--accent); }
 .commands .cdesc { color: var(--dim); font-size: 11.5px; }
-/*
- * The word that shows what the keys of the list do. It is under the rows and is not a row: it
- * is never moved to, and it is never picked. */
-.commands li.cmdhint {
-  color: var(--faint); font-size: 10.5px; letter-spacing: .04em; cursor: default;
-  border-top: 1px solid var(--line); margin-top: 3px; padding-top: 5px;
-}
-.commands li.cmdhint:hover { background: none; }
-/*
- * The command of a message, as a block of its own in the chat composer. It is not text of the
- * message, so it is with its own background and colour. */
-.cmdchip {
-  display: inline-flex; align-items: center; margin: 8px 0 0 10px;
-  padding: 2px 8px; border-radius: var(--r-s);
-  background: var(--accent-soft); border: 1px solid var(--accent-line);
-  color: var(--accent); font-family: var(--mono, monospace); font-size: 12.5px;
-}
 /*
  * The prompt processing meter the server does with the text it was sent. It hangs above the
  * box, over the bottom of the chat, so the chat composer never has to move for it. The number
@@ -2008,37 +1936,6 @@ body:not(.touch) #send:not(.stop) { display: none; }
   overflow-y: auto; scrollbar-width: thin;
 }
 #draft::placeholder { color: var(--faint); }
-/*
- * A programmed message. `/program` changes the chat composer: the text an answer has to hold
- * are written in a field of their own over the message, the box wears the dashed fence of
- * planning mode, and the writing place is flagged at its left. The writing in a fenced box is
- * not a message that is sent now: it is the message of a rule, and the rule reports when it
- * goes. */
-.box.programming { border: 2px dashed var(--accent); }
-#draft.programming { border-left: 2px solid var(--accent-line); }
-.prog {
-  display: flex; flex-direction: column; gap: 5px; margin: 9px 11px 0 11px;
-  padding: 8px 10px; border: 1px solid var(--accent-line);
-  border-left: 3px solid var(--accent); border-radius: var(--r-s);
-  background: var(--accent-soft);
-}
-.prog-say {
-  color: var(--accent); font-family: var(--ui); font-size: 10.5px; font-weight: 650;
-  letter-spacing: .12em; text-transform: uppercase;
-}
-.prog-put { display: flex; }
-#progmatch {
-  flex: 1 1 auto; min-width: 0; padding: 6px 9px; background: var(--surface);
-  border: 1px solid var(--line-strong); border-radius: var(--r-s);
-  color: var(--ink); font-family: var(--ui); font-size: 13.5px; outline: none;
-}
-#progmatch:focus, #progmatch:focus-visible {
-  border-color: var(--accent); box-shadow: var(--ring);
-}
-/*
- * The message cannot go while the text it waits for are unwritten. The block is flagged, and
- * the pointer stays where it was. */
-.prog.miss, #progmatch.miss { border-color: var(--ink-fail); }
 /*
  * The files that hang on a message: held in the chat composer before the message is sent, and
  * shown under the text of the user after it. A block is a chip: the image or a marker of the
@@ -3243,9 +3140,9 @@ body.look-panels .winctl { top: 9px; right: 9px; }
 
 /* The composer and the messages of the user. */
 body.flat .box, body.flat .ask { border-radius: var(--box-r); }
-body.flat .box:not(.planning):not(.programming):not(.drop) { border-color: var(--composer-line); }
-body.flat .box.focus:not(.planning):not(.programming):not(.drop) { border-color: var(--line-strong); }
-body.look-ledger .box:not(.planning):not(.programming) { border-width: 1px 0; }
+body.flat .box:not(.drop) { border-color: var(--composer-line); }
+body.flat .box.focus:not(.drop) { border-color: var(--line-strong); }
+body.look-ledger .box { border-width: 1px 0; }
 body.look-bark .draft-row { padding: 7px 10px; }
 body.flat .send { background: var(--text); color: var(--bg); }
 body.flat .send.live:hover, body.flat .send.stop:hover { background: var(--text-2); }
@@ -3768,23 +3665,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <div class="thread" id="thread">
       <div class="col" id="col"></div>
     </div>
-    <!--   Planning mode. The row of text is at the very top of the conversation, over the wash of the
-      top edge and over the conversation: it stays put while the chat is scrolled. It reads PLANNING
-      MODE while the mode is on, and PLANNED WORK when the plan made in it is being worked from. The
-      button opens the whole plan, as the marker of a summary does for a summary. -->
-    <div class="planhead hidden" id="planhead">
-      <span id="planlabel">Planning mode</span>
-      <button id="planopen" type="button" title="Open the plan in a window of its own">Read the plan</button>
-    </div>
     <!--   The chat fades out into the background at the very top. The wash is the colour of the
       background, thick at the top edge and removed a finger lower, and it is above the text: the
       text under it are still text of the chat, to be read, flagged and taken hold of, for the wash
       never catches the pointer. -->
-    <!--   An evaluation chat. The row names it and gives its seed, in the way planning mode is named. -->
-    <div class="planhead evalhead hidden" id="evalhead">
-      <span id="evallabel">Evaluation chat</span>
-      <span class="evalnote" id="evalnote"></span>
-    </div>
     <div class="topfade" aria-hidden="true"></div>
     
     
@@ -3862,39 +3746,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
       <div class="ask-note" id="asknote"></div>
     </div>
 
-    <div class="goalbar hidden" id="goalbar" aria-label="Active goal">
-      <div class="goalrow">
-        <span class="goalmark" aria-hidden="true">
-          <svg class="svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.7"/><circle cx="8" cy="8" r="2.2"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/></svg>
-        </span>
-        <span class="goallabel">Pursuing goal</span>
-        <span class="goalrequest" id="goalrequest"></span>
-        <span class="goalpaused hidden" id="goalpaused">Paused</span>
-        <span class="goaltime" id="goaltime"></span>
-        <span class="goalactions">
-          <button class="goalaction" id="goaledit" type="button" title="Edit the goal" aria-label="Edit the goal">
-            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m10.9 2.6 2.5 2.5M3 13l2.7-.6 7.4-7.4a1.8 1.8 0 0 0-2.5-2.5l-7.4 7.4L3 13z"/></svg>
-          </button>
-          <button class="goalaction" id="goalpause" type="button" title="Pause the goal" aria-label="Pause the goal">
-            <svg class="svg goal-pause-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.2v9.6M10.8 3.2v9.6"/></svg>
-            <svg class="svg goal-resume-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3.1 7.3 4.9L5 12.9z"/></svg>
-          </button>
-          <button class="goalaction" id="goalclear" type="button" title="Clear the goal" aria-label="Clear the goal">
-            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-          </button>
-        </span>
-      </div>
-      <form class="goaleditor hidden" id="goaleditor">
-        <input id="goaledittext" type="text" maxlength="10000" aria-label="Edit goal request">
-        <button class="goalaction" id="goalsave" type="submit" title="Save and continue the edited goal" aria-label="Save the edited goal">
-          <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.2 3.1 3.1L13 4.4"/></svg>
-        </button>
-        <button class="goalaction" id="goaleditcancel" type="button" title="Cancel editing" aria-label="Cancel editing the goal">
-          <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </form>
-    </div>
-
     <!--   The messages the user has queued. A model that is still writing takes them one after
       another when it comes to the end of the answer, the oldest first, and the oldest is at the
       bottom of the list. The list is shut up to one line until the user opens it, and it is
@@ -3907,6 +3758,43 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <span class="qcount" id="queuecount">0</span>
       </button>
       <div class="queue-list hidden" id="queuelist"></div>
+    </div>
+
+    <!--   What is on in this chat, each with its way to stop it: the plan, the goal, an evaluation, and the messages
+      that wait for the words of an answer. All but the goal are made by commands.js. -->
+    <div class="cm-tags hidden" id="cmtags">
+      <div class="goalbar hidden" id="goalbar" aria-label="Active goal">
+        <div class="goalrow">
+          <span class="goalmark" aria-hidden="true">
+            <svg class="svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.7"/><circle cx="8" cy="8" r="2.2"/><path d="M8 1v2M8 13v2M1 8h2M13 8h2"/></svg>
+          </span>
+          <span class="goallabel">Goal</span>
+          <span class="goalrequest" id="goalrequest"></span>
+          <span class="goalpaused hidden" id="goalpaused">Paused</span>
+          <span class="goaltime" id="goaltime"></span>
+          <span class="goalactions">
+            <button class="goalaction" id="goaledit" type="button" title="Edit the goal" aria-label="Edit the goal">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m10.9 2.6 2.5 2.5M3 13l2.7-.6 7.4-7.4a1.8 1.8 0 0 0-2.5-2.5l-7.4 7.4L3 13z"/></svg>
+            </button>
+            <button class="goalaction" id="goalpause" type="button" title="Pause the goal" aria-label="Pause the goal">
+              <svg class="svg goal-pause-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 3.2v9.6M10.8 3.2v9.6"/></svg>
+              <svg class="svg goal-resume-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3.1 7.3 4.9L5 12.9z"/></svg>
+            </button>
+            <button class="goalaction" id="goalclear" type="button" title="Stop the goal" aria-label="Stop the goal">
+              <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            </button>
+          </span>
+        </div>
+        <form class="goaleditor hidden" id="goaleditor">
+          <input id="goaledittext" type="text" maxlength="10000" aria-label="Edit goal request">
+          <button class="goalaction" id="goalsave" type="submit" title="Save and continue the edited goal" aria-label="Save the edited goal">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 8.2 3.1 3.1L13 4.4"/></svg>
+          </button>
+          <button class="goalaction" id="goaleditcancel" type="button" title="Cancel editing" aria-label="Cancel editing the goal">
+            <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </form>
+      </div>
     </div>
 
     <div class="box" id="box">
@@ -3927,24 +3815,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
       <!--   The files the user has attached to the message that has not been sent yet. A block is above
         the text for each of them, and the marker on a block takes that file away again. -->
       <!--   The list of commands. It shows over the box when the writer types a slash with nothing before
-        it. One row picks the command into the text being written. -->
+        it. One row puts the command in the line of the message. -->
       <ul class="commands hidden" id="commands"></ul>
-      <!--   The command of this message, once it is picked. It remains as a block of its own, so it is
-        read as a command and not as the text of the message. A backspace with nothing else written
-        takes it away. -->
-      <span class="cmdchip hidden" id="cmdchip"><span class="cword"></span></span>
-      <!--   A programmed message. The word /program puts these two blocks over the text of the message:
-        the first reports what the block under it is for, in the text the user reads and nothing else,
-        and the second is the field the text is written in. The message in the box under them goes
-        into the waiting list, and is sent of it when an answer of this chat holds that text - ahead
-        of the messages that were only put in the list. -->
-      <div class="prog hidden" id="prog">
-        <div class="prog-say">Enter the text to match in the final response</div>
-        <div class="prog-put">
-          <input id="progmatch" type="text" spellcheck="false"
-            placeholder="Text an answer must hold for the message to go">
-        </div>
-      </div>
       <div class="parts hidden" id="parts"></div>
       <div class="draft-row">
         <div class="menuwrap" id="pluswrap">
@@ -4767,6 +4639,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="subchat-panel.js?v=7"></script>
 <script src="engines-panel.js?v=7"></script>
 <script src="message-heading.js?v=2"></script>
+<script src="commands.js?v=1"></script>
 <script src="welcome.js?v=2"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -4799,7 +4672,7 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'viewer', 'lookname', 'lookkind', 'lookturn', 'lookprev', 'lookcount', 'looknext',
   'lookraw', 'lookzoom', 'lookselect', 'lookclose', 'lookbody',
   'box', 'dock', 'gauge', 'gaugeNum', 'gaugeText', 'gaugeArc',
-  'planhead', 'planlabel', 'planopen', 'evalhead', 'evallabel', 'evalnote', 'commands', 'cmdchip', 'prog', 'progmatch'];
+  'commands', 'cmtags'];
 var el = {};
 for (var i = 0; i < ids.length; i++) { el[ids[i]] = document.getElementById(ids[i]); }
 // Retrieval is a choice about the tools available to this chat, so it lives below the
@@ -5061,10 +4934,8 @@ function draw(s) {
   drawAsk(s);
   drawGoal(s);
 
-  // Planning mode. The row at the top of the conversation and the border of the chat composer
-  // say which mode the chat is in.
-  showPlanning(s);
-  keepCommandWithChat(s);
+  // The commands: what is on in this chat, in tags over the box.
+  if (window.autumnCommands) { window.autumnCommands.draw(s); }
 
   drawUnload(s);
   // The leaves of the background fall only while an answer is being written. The going is asked
@@ -10861,38 +10732,8 @@ function planReady(box, id, count) {
   if (send) { send.disabled = !any; }
 }
 // ---------------------------------------------------------- planning mode
-// Planning mode makes a plan of the work before any of it is done. The chat reports which mode
-// it is in, and the text of the plan is kept in a file of their own. The row at the top of the
-// conversation names the mode, and opens the plan in a window of its own, as the marker of a
-// handoff summary does for a summary.
-function showPlanning(s) {
-  var planning = !!(s.chat && s.chat.planning);
-  var planned = !!(s.chat && s.chat.planned);
-  el.planhead.classList.toggle('hidden', !(planning || planned));
-  // The chat makes space at the top for the row, so no text is under it.
-  el.stage.classList.toggle('withplan', planning || planned);
-  el.planlabel.textContent = planning ? 'Planning mode' : 'Planned work';
-  // The chat composer wears a dashed border while the plan is being made, and while the text of
-  // that plan is being worked from.
-  el.box.classList.toggle('planning', planning || planned);
-  showEvaluation(s);
-}
-
-// An evaluation chat is named at the top of the conversation, and the model is loaded for it alone with
-// sampling that repeats, so the row says the seed it was given.
-function showEvaluation(s) {
-  var made = (s.chat && s.chat.evaluation) || null;
-  if (el.evalhead) {
-    el.evalhead.classList.toggle('hidden', !made);
-    el.evalhead.title = made ? made.words : '';
-  }
-  el.stage.classList.toggle('witheval', !!made);
-  if (made && el.evalnote) {
-    var said = 'seed ' + made.seed + ' \u00b7 temperature 0 \u00b7 repeatable';
-    if (el.evalnote.textContent !== said) { el.evalnote.textContent = said; }
-  }
-}
-
+// Planning mode makes a plan of the work before any of it is done. The tag over the box says that it is on, and
+// opens the plan in a window of its own.
 // The whole plan, as the engine kept it for this chat. The engine gives the text back from the
 // file of the plan, and reports there is none when the chat never planned or has forgotten the
 // plan.
@@ -10929,187 +10770,6 @@ function openPlan() {
 
 function closePlan() {
   byId('planOverlay').classList.add('hidden');
-}
-
-// The list of commands. It shows when the writer puts a slash at the start of a word, and it
-// keeps the rows that the text written so far still leave space for. One row remains out, and
-// the keys of the list move it about.
-function commandMatches() {
-  var before = el.draft.value.slice(0, el.draft.selectionStart || 0);
-  var found = /(^|\s)\/([a-z0-9_]*)$/i.exec(before);
-  return found ? { word: found[2], at: before.length - found[2].length - 1 } : null;
-}
-
-function closeCommands() {
-  el.commands.classList.add('hidden');
-  el.commands.innerHTML = '';
-}
-
-// Write the rows of the list again. The commands come from the engine, so a command added there
-// shows here without a change to the page.
-function drawCommands(word) {
-  var all = (cur && cur.commands) || [];
-  var keep = [];
-  var low = (word || '').toLowerCase();
-  for (var i = 0; i < all.length; i++) {
-    // The name of a command carries the marker of a command already, so the marker is taken off
-    // before the text written so far are matched against it.
-    var name = String(all[i].name || '').replace(/^\//, '').toLowerCase();
-    if (!low || name.indexOf(low) === 0) { keep.push(all[i]); }
-  }
-  if (keep.length === 0) { closeCommands(); return; }
-  el.commands.innerHTML = '';
-  for (var n = 0; n < keep.length; n++) {
-    var row = make('li', keep[n] === keep[0] ? 'on' : '');
-    row.dataset.cmd = keep[n].name;
-    // The row is a choice, and the pointer may take it with the keys of the list.
-    row.setAttribute('role', 'option');
-    var head = make('span', 'cmd');
-    head.textContent = keep[n].name;
-    var note = make('span', 'cdesc');
-    note.textContent = keep[n].words || '';
-    row.appendChild(head);
-    row.appendChild(note);
-    el.commands.appendChild(row);
-  }
-  // The word that shows how a row is picked without the mouse leaving the keys. The list has
-  // answered to Tab for as long as it has been, and nobody reports the pointer that writes in
-  // the box so.
-  var hint = make('li', 'cmdhint');
-  hint.textContent = 'Press Tab to choose the option that stands out, or Enter to write it into the message';
-  el.commands.appendChild(hint);
-  el.commands.classList.remove('hidden');
-}
-
-// Whether the list is left open now.
-function commandsOpen() {
-  return !el.commands.classList.contains('hidden');
-}
-
-// The list moves with the text written after the slash.
-function commandsFollow() {
-  var hit = commandMatches();
-  if (!hit) { closeCommands(); return; }
-  drawCommands(hit.word);
-}
-
-// The command of the message that is being written. It is not kept among the text of the
-// message but as a block of its own in the chat composer, so it is read as a command and
-// removed again with a backspace.
-var pendingCommand = '';
-var pendingChat = null;
-
-// Write the block of the command again: shown when one is picked, removed when none is.
-function drawCommandChip() {
-  el.cmdchip.classList.toggle('hidden', !pendingCommand);
-  if (pendingCommand) { el.cmdchip.querySelector('.cword').textContent = pendingCommand; }
-  drawProgram();
-}
-
-// Whether the message being written is a programmed one: the command of the chat composer is
-// the word for it, and the box then holds the text an answer has to hold as well as the message
-// itself.
-function programming() {
-  return pendingCommand === '/program';
-}
-
-// The chat composer of a programmed message: the two blocks over the text, the fence about the
-// box, and the marker at the left of the writing place. The pointer is put in the field of the
-// text to search for, because that is the first item to write.
-function drawProgram() {
-  var on = programming();
-  if (el.prog) {
-    el.prog.classList.toggle('hidden', !on);
-    if (!on) { el.prog.classList.remove('miss'); }
-  }
-  if (el.box) { el.box.classList.toggle('programming', on); }
-  if (el.draft) { el.draft.classList.toggle('programming', on); }
-  if (el.progmatch) {
-    el.progmatch.classList.remove('miss');
-    // The text to search for belongs to the message being written. The command goes, and what
-    // was written in the field goes with it: a message sent while leaves nothing over, and the
-    // next /program begins with a field of its own.
-    if (!on) { el.progmatch.value = ''; }
-    if (on) { el.progmatch.focus(); }
-  }
-  sendLook();
-}
-
-// The text the answer has to hold, with the spaces off either end. Nothing returns when the
-// field was left empty, and a message without them is not a rule at all: the program would be
-// left to guess when the message was to go.
-function programMatch() {
-  return el.progmatch ? String(el.progmatch.value || '').trim() : '';
-}
-
-// Say that the text to search for were left out, without moving the pointer: the block and the
-// field are flagged, and the field keeps the pointer.
-function askProgramMatch() {
-  if (el.prog) { el.prog.classList.add('miss'); }
-  if (el.progmatch) {
-    el.progmatch.classList.add('miss');
-    el.progmatch.title = 'Write the words an answer must hold, or the message has nothing to wait for';
-    el.progmatch.focus();
-  }
-}
-
-// A command of the list belongs to the chat it was picked in. Another chat opens, and the
-// command of the chat that went is forgotten.
-function keepCommandWithChat(s) {
-  var here = chatIdOf(s);
-  if (pendingChat === here) { return; }
-  pendingChat = here;
-  pendingCommand = '';
-  drawCommandChip();
-}
-
-// Put the command of the row that remains out into the block of the chat composer. The word
-// after the slash is taken out of the text being written, for the whole name of the command now
-// is in the block instead.
-function pickCommand() {
-  var row = el.commands.querySelector('li.on');
-  if (!row) { closeCommands(); return false; }
-  var hit = commandMatches();
-  if (!hit) { closeCommands(); return false; }
-  var start = el.draft.selectionStart || 0;
-  el.draft.value = el.draft.value.slice(0, hit.at) + el.draft.value.slice(start);
-  el.draft.selectionStart = el.draft.selectionEnd = hit.at;
-  pendingCommand = row.dataset.cmd;
-  pendingChat = cur ? chatIdOf(cur) : null;
-  drawCommandChip();
-  closeCommands();
-  grow();
-  sendLook();
-  return true;
-}
-
-// The keys of the list. They answer only while the list is left open, and take the key from the
-// chat composer for that one stroke.
-function commandKeys(e) {
-  if (!commandsOpen()) { return false; }
-  var rows = el.commands.querySelectorAll('li[data-cmd]');
-  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    if (rows.length === 0) { return true; }
-    var at = -1;
-    for (var i = 0; i < rows.length; i++) { if (rows[i].classList.contains('on')) { at = i; } }
-    rows[at < 0 ? 0 : (e.key === 'ArrowDown'
-      ? (at + 1) % rows.length
-      : (at - 1 + rows.length) % rows.length)].classList.add('on');
-    if (at >= 0) { rows[at].classList.remove('on'); }
-    return true;
-  }
-  if (e.key === 'Tab' || e.key === 'Enter') {
-    e.preventDefault();
-    pickCommand();
-    return true;
-  }
-  if (e.key === 'Escape') {
-    e.preventDefault();
-    closeCommands();
-    return true;
-  }
-  return false;
 }
 
 // Where the answer will be, a line says that the model is loading, and how far it is where the
@@ -13320,7 +12980,7 @@ function drawParts() {
 // The round marker knows about the files as well as the text: a message of files and no text is
 // a message.
 function anythingToSend() {
-  return heldFiles.length > 0 || el.draft.value !== '' || !!pendingCommand;
+  return heldFiles.length > 0 || el.draft.value !== '' || !!(window.autumnCommands && window.autumnCommands.picked());
 }
 
 function grow() {
@@ -13344,12 +13004,13 @@ function sendLook() {
   var live = anythingToSend() || !!cur.generating;
   el.send.classList.toggle('live', live && !cur.generating);
   el.send.title = sendTitle(cur);
-  el.draft.placeholder = programming()
-    ? 'Write the message to send when an answer contains those words'
+  var command = window.autumnCommands && window.autumnCommands.picked();
+  el.draft.placeholder = command
+    ? command.hint
     : cur.generating
       ? 'The model is writing - press Enter to queue this message'
       : (cur.home || !(cur.messages && cur.messages.length))
-        ? 'Try planning mode by typing /plan before your request'
+        ? 'Write a message, or type / for the commands'
         : 'Write a message for the model';
 }
 
@@ -13367,7 +13028,7 @@ function sendLook() {
 var queue = [];
 // The programmed messages of the same list, in the order they were written. They go out when an
 // answer of the chat holds the text they were given, and until then they are in a section of
-// their own over the messages that are only waiting their turn.
+// the tags over the box.
 var queuePlanned = [];
 // True when the program holds the list back, because a message of it could not be sent. The
 // reason is on the status line.
@@ -13390,27 +13051,14 @@ function messageBody(text, files) {
 }
 
 function send() {
-  // `/summarise` takes no words: whatever else is in the box stays there for the next message.
-  var typed = el.draft.value.trim();
-  if (pendingCommand === '/summarise'
-      || (!pendingCommand && /^\/summarise(\s|$)/.test(typed))) {
-    if (!pendingCommand) { el.draft.value = typed.replace(/^\/summarise\s*/, ''); }
-    pendingCommand = '';
-    drawCommandChip();
-    grow();
-    post(cur && cur.generating ? '/api/queue_add' : '/api/send', messageBody('/summarise', []));
-    return;
-  }
-  // A programmed message does not go out now. It goes into the waiting list with the text it
-  // waits for, whether the model is writing or not, because it is the text and not the chat
-  // being idle that say when it goes.
-  if (programming()) { sendProgrammed(); return; }
+  // A command goes in front of the words. Some are carried out where they stand, and one that lacks something says so:
+  // then there is nothing to send.
+  var command = window.autumnCommands ? window.autumnCommands.sending() : '';
+  if (command === null) { return; }
   var text = el.draft.value.trim();
-  if (!text && heldFiles.length === 0 && !pendingCommand) { return; }
-  // The command of the block goes in front of the text, as the first word of the message.
-  if (pendingCommand) { text = (text ? pendingCommand + ' ' + text : pendingCommand); }
-  pendingCommand = '';
-  drawCommandChip();
+  if (!text && heldFiles.length === 0 && !command) { return; }
+  var words = text;
+  if (command) { text = (text ? command + ' ' + text : command); }
   var files = heldFiles.slice();
   // The place the text is in now, taken before the box is emptied: a copy of it is placed over
   // the very place it was written.
@@ -13429,29 +13077,9 @@ function send() {
   // The text is carried into the chat as the request is sent. A message that waits its turn in
   // the list is not carried: it is in the list over the box until the answer it waited for is
   // over.
-  startFly(text, where);
+  // A command alone puts no message in the chat, so there is nothing to carry.
+  if (words || files.length) { startFly(words, where); }
   post('/api/send', messageBody(text, files));
-}
-
-// The programmed message goes into the waiting list of the chat, beside the text it waits for.
-// An answer of this chat that holds that text sends it, and it is then sent ahead of the
-// messages that were only put in the list - the user stated when it was to go, and that
-// outranks a message that is merely waiting its turn. The box goes back to the form it had, so
-// the next message is an ordinary one unless the word is written again.
-function sendProgrammed() {
-  var waits = programMatch();
-  if (!waits) { askProgramMatch(); return; }
-  var words = el.draft.value.trim();
-  if (!words && heldFiles.length === 0) { return; }
-  var body = messageBody(words, heldFiles.slice());
-  body.match = waits;
-  post('/api/queue_plan', body);
-  el.draft.value = '';
-  heldFiles = [];
-  drawParts();
-  pendingCommand = '';
-  drawCommandChip();
-  grow();
 }
 
 // Text that was not in the box go out the same path as text that did: the list over the box
@@ -13765,7 +13393,9 @@ function syncQueue(s) {
 // messages go out in.
 function drawQueue() {
   if (!el.queue) { return; }
-  var n = queue.length + queuePlanned.length;
+  // The messages that wait for the words of an answer are not in it: they are tags over the box.
+  if (window.autumnCommands) { window.autumnCommands.tags(); }
+  var n = queue.length;
   el.queue.classList.toggle('hidden', n === 0);
   el.queue.classList.toggle('open', queueOpen);
   // A list the program is holding back records it on the header, for the chat is not going on
@@ -13784,34 +13414,9 @@ function drawQueue() {
   queueRoom();
   if (!queueOpen) { return; }
   var vis = queue.slice().reverse();
-  var visPlanned = queuePlanned.slice().reverse();
   el.queuelist.textContent = '';
-  // The two types are only named apart when both are in the list: a list of messages that are
-  // only waiting their turn is what it always was, and a word over it would say nothing.
-  var named = visPlanned.length > 0 && vis.length > 0;
-  if (visPlanned.length > 0) {
-    el.queuelist.appendChild(queueSection(named
-      ? 'When an answer says these words'
-      : 'Waiting for the words of an answer'));
-    for (var p = 0; p < visPlanned.length; p++) {
-      el.queuelist.appendChild(queueRow(visPlanned[p], -1, true));
-    }
-  }
-  if (vis.length > 0) {
-    if (named) { el.queuelist.appendChild(queueSection('In their turn')); }
-    for (var at = 0; at < vis.length; at++) {
-      el.queuelist.appendChild(queueRow(vis[at], at, false));
-    }
-  }
+  for (var at = 0; at < vis.length; at++) { el.queuelist.appendChild(queueRow(vis[at], at)); }
   queueRoom();
-}
-
-// The word over a section of the list.
-function queueSection(words) {
-  var line = document.createElement('div');
-  line.className = 'qsec';
-  line.textContent = words;
-  return line;
 }
 
 // How much space the list takes over the box. The widget of the current work is above the box,
@@ -13822,6 +13427,7 @@ function queueRoom() {
   if (el.queue && !el.queue.classList.contains('hidden')) {
     room = el.queue.offsetHeight + 6;
   }
+  if (el.cmtags && !el.cmtags.classList.contains('hidden')) { room += el.cmtags.offsetHeight + 6; }
   document.documentElement.style.setProperty('--queue-h', room + 'px');
 }
 
@@ -13879,9 +13485,12 @@ function editQueueRow(row, one) {
       var words = box.value.trim();
       if (words && words !== one.text) {
         post('/api/queue_edit', { id: one.id, text: words });
+        // A tag is drawn again at once, with the words it was given. A row of the list waits for the program's answer.
+        if (row.classList.contains('cm-tag')) { one.text = words; row.remove(); window.autumnCommands.again(); }
         return;
       }
     }
+    if (row.classList.contains('cm-tag')) { row.remove(); window.autumnCommands.again(); }
     drawQueue();
   };
   box.addEventListener('keydown', function (ev) {
@@ -13895,26 +13504,16 @@ function editQueueRow(row, one) {
 // One row: the marker to take hold of, the first text of the message, and the two markers of
 // the pointer at the side, for writing it again and taking it out. One row. `at` is the place
 // of the row among the messages that are only waiting their turn, which is what dragging a row
-// is counted in; -1 reports the row is not of that type and is not to be taken hold of.
-// `planned` is the programmed type, whose row reports what it waits for and wears the marker of
-// the fence.
-function queueRow(one, at, planned) {
+// is counted in.
+function queueRow(one, at) {
   var row = document.createElement('div');
-  row.className = planned ? 'qrow planned' : 'qrow';
-  row.draggable = !planned;
-  if (planned) {
-    var waits = document.createElement('span');
-    waits.className = 'qwait';
-    waits.textContent = one.waits;
-    waits.title = 'The message is sent when an answer contains these words: ' + one.waits;
-    row.appendChild(waits);
-  } else {
-    var grip = document.createElement('span');
-    grip.className = 'qgrip';
-    grip.title = 'Take hold of this mark and drag the message up or down the list';
-    grip.innerHTML = '<svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 5.5h8M4 10.5h8"/></svg>';
-    row.appendChild(grip);
-  }
+  row.className = 'qrow';
+  row.draggable = true;
+  var grip = document.createElement('span');
+  grip.className = 'qgrip';
+  grip.title = 'Take hold of this mark and drag the message up or down the list';
+  grip.innerHTML = '<svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 5.5h8M4 10.5h8"/></svg>';
+  row.appendChild(grip);
   var words = document.createElement('span');
   words.className = 'qtext';
   var shown = queueWords(one);
@@ -13931,9 +13530,7 @@ function queueRow(one, at, planned) {
   marks.className = 'qbtns';
   var again = document.createElement('button');
   again.className = 'qbtn';
-  again.title = planned
-    ? 'Write the words of this programmed message again. The words it waits for are changed by taking the message out and writing it again.'
-    : 'Write this message again';
+  again.title = 'Write this message again';
   again.innerHTML = '<svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 12.6h2.2l6-6-2.2-2.2-6 6v2.2zM10 3.6l2.2 2.2"/></svg>';
   again.addEventListener('click', function (ev) {
     ev.stopPropagation();
@@ -13952,9 +13549,6 @@ function queueRow(one, at, planned) {
   marks.appendChild(again);
   marks.appendChild(out);
   row.appendChild(marks);
-  // A programmed row is not dragged: the text it waits for, and not the pointer, say when it
-  // goes.
-  if (planned) { return row; }
   row.addEventListener('dragstart', function (ev) {
     queueDrag = at;
     row.classList.add('dragging');
@@ -14649,7 +14243,7 @@ el.themebtn.addEventListener('click', function () {
 });
 el.draft.addEventListener('input', function () {
   grow();
-  commandsFollow();
+  if (window.autumnCommands) { window.autumnCommands.follow(); }
 });
 el.draft.addEventListener('focus', function () {
   el.box.classList.add('focus'); grow();
@@ -14658,49 +14252,17 @@ el.draft.addEventListener('blur', function () {
   el.box.classList.remove('focus');
   // The list goes when the writing goes, so it never is above the box while the user is
   // elsewhere.
-  closeCommands();
+  if (window.autumnCommands) { window.autumnCommands.close(); }
 });
 
-// A row of the list of commands picks that command when the user presses it.
-el.commands.addEventListener('mousedown', function (e) {
-  var row = e.target.closest ? e.target.closest('li') : null;
-  if (!row) { return; }
-  e.preventDefault();
-  el.commands.querySelectorAll('li').forEach(function (one) { one.classList.remove('on'); });
-  row.classList.add('on');
-  pickCommand();
-});
-
-// The plan of planning mode opens from the row at the top of the conversation, and shuts on its
-// marker or on the background beside it.
-el.planopen.addEventListener('click', openPlan);
+// The plan shuts on its marker or on the background beside it.
 byId('planClose').addEventListener('click', closePlan);
 byId('planOverlay').addEventListener('click', function (e) {
   if (e.target === byId('planOverlay')) { closePlan(); }
 });
 
-// Enter in the field of the text to search for asks for the next part of the message, which is
-// the message itself. Nothing is sent from here: a programmed message goes when an answer of the
-// chat holds the text written in this field, and not when a marker is pressed.
-el.progmatch.addEventListener('keydown', function (e) {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
-    el.draft.focus();
-  }
-});
-
 el.draft.addEventListener('keydown', function (e) {
-  if (commandKeys(e)) { return; }
-  // A backspace with nothing written but the command of the message takes the command away, as
-  // it takes the last word of a word.
-  if (e.key === 'Backspace' && pendingCommand && el.draft.value === ''
-      && (el.draft.selectionStart || 0) === 0) {
-    e.preventDefault();
-    pendingCommand = '';
-    drawCommandChip();
-    sendLook();
-    return;
-  }
+  if (window.autumnCommands && window.autumnCommands.keys(e)) { return; }
   if (e.key === 'Enter' && !e.shiftKey && !touch) {
     e.preventDefault();
     send();

@@ -115,7 +115,7 @@ fn read(name: &str) -> Option<String> {
 
 // Write the whole plan of a chat. The row of the plan is put down whole, so a write that cannot
 // be finished leaves the plan that was to be read again.
-fn write(name: &str, words: &str) -> Result<(), String> {
+pub(crate) fn write(name: &str, words: &str) -> Result<(), String> {
     let chat = chat_of(name).ok_or_else(String::new)?;
     let when = crate::store::now_secs();
     let database = database()?;
@@ -364,7 +364,7 @@ pub fn system_prompt(plan: &str) -> String {
 // waiting list of the chat, to send when an answer contains the text the user named. Its text
 // is kept with the text of the waiting list, in the engine.
 pub const PROGRAM_WORD: &str = "/program";
-pub const PROGRAM_WORDS: &str = "Write a message that is sent when an answer contains the text you name. The chat composer changes form: the text to search for goes in a field of its own, and the message in the box. The message is sent ahead of the messages that were only queued, and only when an answer contains that text.";
+pub const PROGRAM_WORDS: &str = "Write a message that is sent when an answer contains the text you name. The text to search for goes in a field of its own, and the message beside it. The message is sent ahead of the messages that were only queued, and only when an answer contains that text.";
 
 // A message that was sent with the word of the programmed message before it. The text it waits
 // for are given in the chat composer and not among the text of the message, so a message that
@@ -440,29 +440,25 @@ impl Command {
     }
 }
 
-// The text of the command list, for the state: the word of the command and what it is for.
+// The commands of the chat composer, for the state: the word of each, what it is for in full, and what the list and the line
+// of the message show of it. `title` is its name for the user, `short` its line in the list, `hint` what the empty box asks
+// for, and `find` more words it is found by. `kind` is what it needs besides the message: `text` is nothing, `seed` and
+// `match` a field of their own, and `now` is carried out with no message at all.
 pub fn list() -> Vec<Value> {
+    let one = |name: &str, words: &str, title: &str, short: &str, hint: &str, find: &str, kind: &str| {
+        json!({ "name": name, "words": words, "title": title, "short": short, "hint": hint, "find": find, "kind": kind })
+    };
     vec![
-        json!({
-            "name": Command::Plan.word(),
-            "words": Command::Plan.words(),
-        }),
-        json!({
-            "name": Command::Goal.word(),
-            "words": Command::Goal.words(),
-        }),
-        json!({
-            "name": Command::Evaluation.word(),
-            "words": Command::Evaluation.words(),
-        }),
-        json!({
-            "name": PROGRAM_WORD,
-            "words": PROGRAM_WORDS,
-        }),
-        json!({
-            "name": Command::Summarise.word(),
-            "words": Command::Summarise.words(),
-        }),
+        one(Command::Plan.word(), Command::Plan.words(), "Plan", "Agree on a plan before any work starts",
+            "What should be planned?", "think design questions first", "text"),
+        one(Command::Goal.word(), Command::Goal.words(), "Goal", "Keep working until something is done",
+            "What has to be true at the end?", "finish loop autonomous keep going", "text"),
+        one(Command::Evaluation.word(), Command::Evaluation.words(), "Evaluation", "Give the same answers every time",
+            "Write a message, or press Enter to turn it on", "repeat repeatable seed deterministic temperature test", "seed"),
+        one(PROGRAM_WORD, PROGRAM_WORDS, "Send when", "Hold a message until an answer has certain words",
+            "The message to send then", "program later wait queue trigger schedule after match", "match"),
+        one(Command::Summarise.word(), Command::Summarise.words(), "Summarise", "Shorten the chat for the model now",
+            "Press Enter to summarise the chat now", "summary compact handoff context memory", "now"),
     ]
 }
 

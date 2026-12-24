@@ -6193,6 +6193,55 @@ impl Engine {
         true
     }
 
+    // Stop what a command turned on in the open chat, from its tag over the chat composer. Planning ends with nothing
+    // released: the conversation stays, and what is written of the plan is kept and can still be read. An answer that is
+    // being planned is stopped with it. An evaluation chat becomes an ordinary one, which the model is loaded again for,
+    // so that waits for the answer to end. The goal has its own way, clear_goal.
+    pub fn stop_command(&self, name: &str) -> Result<(), String> {
+        let (chat, cancel) = {
+            let Ok(mut state) = self.state.lock() else {
+                return Err(String::from("The program is busy"));
+            };
+            let chat = state.open_id();
+            let generating = state.live_ref(&chat).generating;
+            let Some(meta) = state.chat_of(&chat).map(|one| one.meta.clone()) else {
+                return Err(String::from("No chat is open"));
+            };
+            let said = match name {
+                planning::COMMAND_WORD if meta.planning => {
+                    let written = planning::words(&meta.plan_file).is_some_and(|plan| !plan.trim().is_empty());
+                    state.live_mut(&chat).plan_pending = None;
+                    if let Some(one) = state.chat_of_mut(&chat) {
+                        one.meta.planning = false;
+                        one.meta.planned = written;
+                    }
+                    "Planning mode is off"
+                }
+                evaluation::COMMAND_WORD if meta.evaluation.is_some() => {
+                    if generating {
+                        return Err(String::from("Wait for the answer to end, then stop the evaluation"));
+                    }
+                    if let Some(one) = state.chat_of_mut(&chat) {
+                        one.meta.evaluation = None;
+                    }
+                    "This chat is an ordinary chat again"
+                }
+                _ => return Err(String::from("That is not on in this chat")),
+            };
+            if let Some(one) = state.chat_of_mut(&chat) {
+                one.meta.updated = store::now_secs();
+            }
+            state.persist_in(&chat);
+            state.touch_structure();
+            state.set_status(said);
+            (chat, generating)
+        };
+        if cancel {
+            self.cancel_chat(&chat);
+        }
+        Ok(())
+    }
+
     // Replace the active objective, reset its criteria and clock, and continue from the new
     // objective. A running turn is stopped and the continuation waits in that chat's queue.
     pub fn edit_goal(&self, objective: &str) -> Result<(), String> {
@@ -6352,7 +6401,7 @@ impl Engine {
         // can say what it was to wait for.
         if planning::asked_as_program(&text) {
             state.report_problem_in(chat, 
-                "Choose /program in the chat composer, write the text to search for in the field above the message, and it goes into the waiting list",
+                "Choose Send when from the commands of the chat composer, and write the words to wait for in its field",
             );
             return None;
         }
@@ -6395,7 +6444,7 @@ impl Engine {
                     .chat_of(chat)
                     .is_some_and(|one| one.meta.goal.is_some())
                 {
-                    state.report_problem_in(chat, "Complete or replace the active goal before starting planning mode");
+                    state.report_problem_in(chat, "Stop the goal before starting planning mode");
                     return None;
                 }
                 if state.start_planning_in(chat) {
@@ -6413,7 +6462,7 @@ impl Engine {
             }
             Some(planning::Command::Goal) => {
                 if state.planning_open_in(chat) {
-                    state.report_problem_in(chat, "Release or leave planning mode before starting a goal");
+                    state.report_problem_in(chat, "Stop the plan before starting a goal");
                     return None;
                 }
                 let objective = rest.trim();
@@ -27240,6 +27289,45 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation off"), Vec::new()).is_none());
         assert_eq!(state.chat_of(&eval).unwrap().meta.evaluation, None);
         assert_eq!(state.settings_for_chat(&eval, &one).temperature, 0.8);
+
+        // Its tag over the chat composer stops it as well, but not while an answer is being written.
+        assert!(Engine::prepare_message_in(&mut state, &eval, String::from("/evaluation 3"), Vec::new()).is_none());
+        state.live_mut(&eval).generating = true;
+        drop(state);
+        assert!(engine.stop_command("/evaluation").is_err());
+        engine.state.lock().unwrap().live_mut(&eval).generating = false;
+        assert!(engine.stop_command("/evaluation").is_ok());
+        assert!(engine.stop_command("/evaluation").is_err(), "it is off already");
+        assert_eq!(engine.state.lock().unwrap().chat_of(&eval).unwrap().meta.evaluation, None);
+    }
+
+    // Planning is stopped from its tag: the chat stays as it was, and a plan that has words can still be read.
+    #[test]
+    fn planning_is_stopped_with_nothing_released_and_its_plan_kept() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let chat = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            assert!(state.start_planning_in(&chat));
+            state.chat_of_mut(&chat).unwrap().messages.push(Message { role: "You".to_string(), body: "Plan it".to_string(), ..Default::default() });
+            chat
+        };
+        assert!(engine.stop_command("/plan").is_ok());
+        assert!(engine.stop_command("/plan").is_err(), "it is off already");
+        assert!(engine.stop_command("/goal").is_err(), "a goal has a way of its own");
+        let mut state = engine.state.lock().unwrap();
+        let one = state.chat_of(&chat).unwrap();
+        assert_eq!((one.meta.planning, one.meta.planned, one.messages.len()), (false, false, 1), "an empty plan is no plan");
+        let name = one.meta.plan_file.clone();
+        assert!(state.start_planning_in(&chat));
+        planning::write(&name, "1. Do it").expect("the plan is written");
+        drop(state);
+        assert!(engine.stop_command("/plan").is_ok());
+        assert_eq!(engine.state.lock().unwrap().plan_words(), Some(String::from("1. Do it")));
+        assert!(engine.state.lock().unwrap().chat_of(&chat).unwrap().meta.planned);
     }
 
     // Strata is asked for `--deterministic` only for an evaluation chat. The run of an evaluation chat is never taken for an
