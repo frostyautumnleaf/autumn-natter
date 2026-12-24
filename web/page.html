@@ -5632,7 +5632,9 @@ function drawProgress(s) {
     var percent = Math.max(0, Math.min(100, Math.round(Number(made.percent) || 0)));
     el.gaugeNum.textContent = percent + '%';
     el.gaugeArc.style.strokeDashoffset = (ARC * (1 - percent / 100)).toFixed(1);
-    el.gaugeText.textContent = PROGRESS_WORDS[made.what] || PROGRESS_WORDS.text;
+    el.gaugeText.textContent = made.what === 'images' && made.image
+      ? 'Processing image ' + made.image + ' of ' + made.images + '...'
+      : PROGRESS_WORDS[made.what] || PROGRESS_WORDS.text;
   }
   if (on !== el.gauge.classList.contains('on')) {
     el.gauge.classList.toggle('on', on);

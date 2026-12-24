@@ -139,7 +139,7 @@ async function check() {
   move('mEngine');
   await wait(80);
   if (readModel().engine !== 'autumn') { faults.push('choosing it does not set the engine: ' + readModel().engine); }
-  ['mKv', 'mLoad', 'mParallel', 'mBatch', 'mUbatch', 'mTemplate'].forEach(function (id) {
+  ['mKv', 'mLoad', 'mBatch', 'mUbatch', 'mTemplate'].forEach(function (id) {
     if (!by(id).disabled || !by(id).closest('.fld').classList.contains('dim')) { faults.push(id + ' is not greyed out for Autumn Engine'); }
   });
   var tipNow = by('mKv').closest('.fld').getAttribute('data-tip') || by('mKv').closest('.fld').title;

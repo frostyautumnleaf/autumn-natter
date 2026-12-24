@@ -5743,7 +5743,9 @@ function drawProgress(s) {
     var percent = Math.max(0, Math.min(100, Math.round(Number(made.percent) || 0)));
     el.gaugeNum.textContent = percent + '%';
     el.gaugeArc.style.strokeDashoffset = (ARC * (1 - percent / 100)).toFixed(1);
-    el.gaugeText.textContent = PROGRESS_WORDS[made.what] || PROGRESS_WORDS.text;
+    el.gaugeText.textContent = made.what === 'images' && made.image
+      ? 'Processing image ' + made.image + ' of ' + made.images + '...'
+      : PROGRESS_WORDS[made.what] || PROGRESS_WORDS.text;
   }
   if (on !== el.gauge.classList.contains('on')) {
     el.gauge.classList.toggle('on', on);
@@ -17003,7 +17005,7 @@ function chatWidthOf(value) {
 // The same names are in the notes of `strata_args.rs` and `autumn.rs`.
 var STRATA_HAS_NONE = ['mLoad', 'mNoShift', 'mNgramMin', 'mUbatch', 'mReasonMsg'];
 var AUTUMN_HAS_NONE = ['mKv', 'mLoad', 'mTable', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
-  'mNgramMatch', 'mNgramMin', 'mParallel', 'mBatch', 'mUbatch', 'mReasonMsg', 'mMmprojCpu', 'mVram', 'mTemplate',
+  'mNgramMatch', 'mNgramMin', 'mBatch', 'mUbatch', 'mReasonMsg', 'mMmprojCpu', 'mVram', 'mTemplate',
   'mSplitMode'];
 // The tooltip of a row: the page keeps tooltips in `data-tip` (see tipTake), so a tooltip that is
 // taken away is taken from there too, or the row would keep saying it after the engine changed.

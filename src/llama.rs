@@ -1933,6 +1933,12 @@ pub struct Progress {
     pub cache: u64,
     pub processed: u64,
     pub time_ms: u64,
+    // The images of the prompt, from a server that speaks of them (Autumn Engine): how many
+    // there are, the one that is being read (from 1; 0 while the text is), and how far that one
+    // is, between 0.0 and 1.0.
+    pub images: u64,
+    pub image: u64,
+    pub image_part: f64,
 }
 
 impl Progress {
@@ -1956,7 +1962,11 @@ impl Progress {
     // The part of the work that is done, between 0.0 and 1.0. The tokens the server kept from
     // before are left out of both sides, for they cost nothing and would make the work look
     // finished before it began.
+    // While an image is read, the part is of that image: the text waits for it.
     pub fn part(&self) -> f64 {
+        if self.image > 0 {
+            return self.image_part.clamp(0.0, 1.0);
+        }
         if self.total == 0 {
             return 0.0;
         }
@@ -2313,6 +2323,13 @@ fn apply_event(
         Ok(value) => value,
         Err(_) => return true,
     };
+    // A request that fails after its stream began (an image that cannot be read, behind the
+    // progress of the prompt) says so in the stream.
+    if value.get("error").is_some_and(|e| !e.is_null()) && value.get("choices").is_none() {
+        let code = value["error"].get("code").and_then(|v| v.as_u64()).unwrap_or(500) as u16;
+        answer.error = Some(server_message(code, payload));
+        return true;
+    }
     if let Some(usage) = value.get("usage") {
         answer.prompt_tokens = usage
             .get("prompt_tokens")
@@ -2332,6 +2349,9 @@ fn apply_event(
             cache: number("cache"),
             processed: number("processed"),
             time_ms: number("time_ms"),
+            images: number("images"),
+            image: number("image"),
+            image_part: made.get("image_part").and_then(|v| v.as_f64()).unwrap_or(0.0),
         };
         on_progress(answer.progress);
     }
@@ -2347,7 +2367,13 @@ fn apply_event(
             cache: number("cache_n"),
             written: number("predicted_n"),
             prompt_per_second: speed("prompt_per_second"),
-            decode_per_second: speed("predicted_per_second"),
+            // The speed of now where the server tells it (Autumn Engine), so that the number
+            // moves with the writing; the others give the average since the first word. The last
+            // piece holds the average alone.
+            decode_per_second: match speed("recent_per_second") {
+                now if now > 0.0 => now,
+                _ => speed("predicted_per_second"),
+            },
         };
         if told.used() > 0 {
             // Every number of it is given again in one go, as it is for the progress of the
@@ -3618,17 +3644,17 @@ mod tests {
     #[test]
     fn the_speed_of_the_prompt_is_read_from_its_progress() {
         // 817 text in 30.967 seconds, which is 26.4 to the second.
-        let going = Progress { total: 817, cache: 0, processed: 817, time_ms: 30967 };
+        let going = Progress { total: 817, cache: 0, processed: 817, time_ms: 30967, ..Default::default() };
         assert!((going.per_second() - 26.383).abs() < 0.01, "{}", going.per_second());
         // Half of the text was kept from before. The server counts the tokens it has come to,
         // the kept ones among them, so the work done in the time is the tokens come to less the
         // tokens kept: 60 come to, 40 kept, and 20 done in the second.
-        let kept = Progress { total: 100, cache: 40, processed: 60, time_ms: 1000 };
+        let kept = Progress { total: 100, cache: 40, processed: 60, time_ms: 1000, ..Default::default() };
         assert!((kept.per_second() - 20.0).abs() < 1e-9, "{}", kept.per_second());
         // A piece that names no time, or no work, gives no speed. The first piece of a request
         // is of that form.
-        assert_eq!(Progress { total: 817, cache: 0, processed: 0, time_ms: 0 }.per_second(), 0.0);
-        assert_eq!(Progress { total: 0, cache: 0, processed: 0, time_ms: 500 }.per_second(), 0.0);
+        assert_eq!(Progress { total: 817, cache: 0, processed: 0, time_ms: 0, ..Default::default() }.per_second(), 0.0);
+        assert_eq!(Progress { total: 0, cache: 0, processed: 0, time_ms: 500, ..Default::default() }.per_second(), 0.0);
     }
 
     // A piece with no space in it reports nothing of the conversation. The first piece of a
@@ -3696,6 +3722,7 @@ mod tests {
             cache: 100,
             processed: 150,
             time_ms: 10,
+            ..Default::default()
         };
         assert!((half.part() - 0.5).abs() < 1e-9);
         // Nothing is known yet, so nothing is done.
@@ -3706,6 +3733,7 @@ mod tests {
             cache: 200,
             processed: 200,
             time_ms: 0,
+            ..Default::default()
         };
         assert_eq!(kept.part(), 1.0);
         // A part over the whole is read as the whole.
@@ -3714,8 +3742,33 @@ mod tests {
             cache: 0,
             processed: 140,
             time_ms: 0,
+            ..Default::default()
         };
         assert_eq!(over.part(), 1.0);
+        // While an image is read the part is of that image, and after it of the text again.
+        let image = Progress { total: 3000, processed: 0, images: 2, image: 1, image_part: 0.4, ..Default::default() };
+        assert!((image.part() - 0.4).abs() < 1e-9);
+        assert_eq!(Progress { image: 0, image_part: 0.0, processed: 1500, ..image }.part(), 0.5);
+    }
+
+    // What Autumn Engine adds to the pieces of a stream: the images of the prompt, the speed of
+    // now beside the average, and an error behind the progress.
+    #[test]
+    fn the_progress_and_the_speeds_of_autumn_engine_are_read() {
+        let mut answer = Answer::default();
+        let mut speeds: Vec<f64> = Vec::new();
+        for payload in [
+            "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}],\"prompt_progress\":{\"total\":2100,\"cache\":0,\"processed\":0,\"time_ms\":0,\"images\":2,\"image\":2,\"image_part\":0.250}}",
+            "{\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"timings\":{\"prompt_n\":2100,\"prompt_per_second\":3000,\"predicted_n\":9,\"predicted_per_second\":70,\"recent_per_second\":95.5}}",
+            "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"prompt_n\":2100,\"prompt_per_second\":3000,\"predicted_n\":10,\"predicted_per_second\":71}}",
+            "{\"error\":{\"message\":\"picture 1: a bad header\",\"code\":400}}",
+        ] {
+            assert!(apply_event(payload, &mut answer, &mut |_| {}, &mut |_| {}, &mut |_| {}, &mut |c| speeds.push(c.decode_per_second), &mut |_| {}));
+        }
+        assert_eq!((answer.progress.images, answer.progress.image), (2, 2));
+        assert_eq!(answer.progress.part(), 0.25);
+        assert_eq!(speeds, [95.5, 71.0]);
+        assert!(answer.error.unwrap().contains("picture 1: a bad header"));
     }
 
     // The marker of a split is extracted from the name of a file.

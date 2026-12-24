@@ -1803,6 +1803,8 @@ pub struct Snap {
     // so the number is nothing. The text of the meter follows it, so a chat that can carry an
     // image records it by itself.
     pub progress_images: usize,
+    // Which of them is being read, from 1, where the server tells it; 0 where it does not.
+    pub progress_image: usize,
     // The two speeds of the work, in tokens of the conversation to the second: how fast the
     // text that was sent is being worked through, and how fast the model is writing. The server
     // is requested both, and each is at zero until it reports something of speed.
@@ -1915,6 +1917,7 @@ pub struct ChatLive {
     pub progress_on: bool,
     // How many images the message being worked through carries.
     pub progress_images: usize,
+    pub progress_image: usize,
     // The two speeds of the work, as the page shows them: the text sent to the server, and the
     // text the model is writing. Both are zero until the server reports something of speed, or
     // the clocks of the program have had their say.
@@ -6263,6 +6266,7 @@ impl State {
             progress: live.progress,
             progress_on: live.progress_on,
             progress_images: live.progress_images,
+            progress_image: live.progress_image,
             prompt_rate: live.prompt_rate,
             answer_rate: live.answer_rate,
             live_tools: live.live_tools.clone(),
@@ -9949,6 +9953,7 @@ impl Snap {
             progress: 0,
             progress_on: false,
             progress_images: 0,
+            progress_image: 0,
             prompt_rate: 0.0,
             answer_rate: 0.0,
             live_tools: Vec::new(),
@@ -11907,6 +11912,7 @@ fn ask_summary(
         // text that go out.
         guard.live_mut(chat).progress = 0;
         guard.live_mut(chat).progress_images = pending_images(&body["messages"]);
+        guard.live_mut(chat).progress_image = 0;
         guard.live_mut(chat).progress_on = true;
         guard.live_mut(chat).prompt_rate = 0.0;
         guard.live_mut(chat).answer_rate = 0.0;
@@ -14766,6 +14772,7 @@ fn run_turn(
             // the count is read from the text that go out.
             guard.live_mut(chat).progress = 0;
             guard.live_mut(chat).progress_images = pending_images(&body["messages"]);
+            guard.live_mut(chat).progress_image = 0;
             guard.live_mut(chat).progress_on = true;
             if guard.corporate_on_in(chat) {
                 guard.live_mut(chat).live_work_head = String::from(corporate::THINKING);
@@ -14906,6 +14913,16 @@ fn run_turn(
                 // the number it shows moved.
                 if let Ok(mut guard) = progress_state.lock() {
                     let percent = (made.part() * 100.0).round() as u32;
+                    // A server that tells which image it is at also tells when the images are
+                    // done and the text is read: the words under the number go with it.
+                    if made.images > 0 {
+                        let live = guard.live_mut(chat);
+                        let now = (if made.image > 0 { made.images as usize } else { 0 }, made.image as usize);
+                        if (live.progress_images, live.progress_image) != now {
+                            (live.progress_images, live.progress_image) = now;
+                            guard.touch();
+                        }
+                    }
                     if percent != guard.live_ref(chat).progress {
                         guard.live_mut(chat).progress = percent;
                         guard.touch();

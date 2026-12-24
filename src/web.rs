@@ -621,6 +621,9 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             } else {
                 "text"
             },
+            // Which of the images is being read, where the server tells it (0 where not).
+            "image": snap.progress_image,
+            "images": snap.progress_images,
         },
         // The thinking mode of the open chat, and whether this model has one.
         "thinking": {
