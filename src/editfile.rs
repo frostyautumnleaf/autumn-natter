@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::attach;
-use crate::tools::{self, with_rule};
+use crate::tools;
 
 // The name the model uses to change a file, and the name it uses to make one.
 pub const EDIT_NAME: &str = "edit_file";
@@ -63,31 +63,22 @@ const HABIT_PREFIXES: [&str; 3] = ["/mnt/data", "/mnt/outputs", "/workspace"];
 // in. With the sandbox off, a file of this computer is a file like any other, because a
 // command of the terminal tool reaches it, and the sandbox is not named, because the tool
 // works the same either way and a model has no use for the name of a sandbox it cannot see.
-fn reach_words(sandbox: bool, making: bool) -> &'static str {
-    match (sandbox, making) {
-        (true, true) => "The file is created in the working directory of the chat, which is the only place this tool works, and the tool runs in the program.",
-        (true, false) => "The file is in the working directory of the chat, which is the only place this tool works, and the tool runs in the program.",
-        (false, _) => "The file may remain anywhere on this computer, and the tool runs in the program.",
-    }
-}
+
 
 // The call that changes a file. Every change is requested as the text that is in the file now,
 // so nothing here needs a place holder of any type. Only the sentence of the space the tool
 // may work in follows the state of the sandbox.
 pub fn edit_definition(sandbox: bool) -> Value {
     let path_said = if sandbox {
-        "File to edit, relative to this chat's working directory. While the sandbox is on, only a file of that directory may be edited."
+        "File to edit, relative to the working directory. The sandbox is on: only files in that directory can be edited."
     } else {
-        "File to edit, relative to this chat's working directory or by its full path."
+        "File to edit, anywhere on this computer: relative to the working directory, or by full path."
     };
     json!({
         "type": "function",
         "function": {
             "name": EDIT_NAME,
-            "description": with_rule(format!(
-                "Edit one existing file by replacing exact text. For one change, give old_string and new_string directly. For several non-overlapping changes to the same file, give the first as old_string and new_string and the rest in `edits`, or put them all in `edits`; all of them go in this one call. Copy each old_string exactly, including whitespace. Each old_string must match once unless replace_all is true; if any match fails or is ambiguous, nothing is changed and nearby lines are returned. Use create_file for new files. {} On success, the file contains the requested edits; reread only if needed.",
-                reach_words(sandbox, false)
-            )),
+            "description": "Edit one existing file by replacing exact text. Give the first change as old_string and new_string, and any other non-overlapping changes to the same file in `edits`, all in one call. Copy each old_string exactly, including whitespace; it must match once unless replace_all is true. If one fails, nothing is changed and nearby lines are returned. After a success there is no need to read the file again. For a new file use create_file.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -97,33 +88,33 @@ pub fn edit_definition(sandbox: bool) -> Value {
                     },
                     "old_string": {
                         "type": "string",
-                        "description": "Exact non-empty text to replace (the first change). Written before new_string and edits."
+                        "description": "Exact text to replace; not empty."
                     },
                     "new_string": {
                         "type": "string",
-                        "description": "Replacement text for old_string."
+                        "description": "Text to put in its place."
                     },
                     "replace_all": {
                         "type": "boolean",
-                        "description": "Replace every occurrence of old_string. Defaults to false, which requires one match."
+                        "description": "Replace every match instead of requiring exactly one. Default false."
                     },
                     "edits": {
                         "type": "array",
-                        "description": "Further non-overlapping replacements to apply to this file, after old_string and new_string, if any.",
+                        "description": "Further changes to the same file.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "old_string": {
                                     "type": "string",
-                                    "description": "Exact non-empty text to replace."
+                                    "description": "Exact text to replace; not empty."
                                 },
                                 "new_string": {
                                     "type": "string",
-                                    "description": "Replacement text."
+                                    "description": "Text to put in its place."
                                 },
                                 "replace_all": {
                                     "type": "boolean",
-                                    "description": "Replace every occurrence. Defaults to false, which requires one match."
+                                    "description": "Replace every match. Default false."
                                 }
                             },
                             "required": ["old_string", "new_string"]
@@ -141,18 +132,15 @@ pub fn edit_definition(sandbox: bool) -> Value {
 // the state of the sandbox.
 pub fn create_definition(sandbox: bool) -> Value {
     let path_said = if sandbox {
-        "New file path, relative to this chat's working directory. While the sandbox is on, only a file of that directory may be created. An existing file is overwritten only with overwrite_existing set to true; otherwise use edit_file to change it."
+        "Path of the file, relative to the working directory. The sandbox is on: only files in that directory can be created."
     } else {
-        "New file path, relative to this chat's working directory or by full path. An existing file is overwritten only with overwrite_existing set to true; otherwise use edit_file to change it."
+        "Path of the file, anywhere on this computer: relative to the working directory, or by full path."
     };
     json!({
         "type": "function",
         "function": {
             "name": CREATE_NAME,
-            "description": with_rule(format!(
-                "Create a new file with the complete content. An existing file is not overwritten unless overwrite_existing is true; to change part of a file use edit_file, and set overwrite_existing only to replace the whole file. Parent folders are created. For incremental content, create the file first, then use edit_file. {}",
-                reach_words(sandbox, true)
-            )),
+            "description": "Create a file with its complete content, and any missing parent folders. An existing file is refused unless overwrite_existing is true; to change part of a file use edit_file. For a very long file, create the first part, then add the rest with edit_file.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -162,11 +150,11 @@ pub fn create_definition(sandbox: bool) -> Value {
                     },
                     "text": {
                         "type": "string",
-                        "description": "Complete content of the new file. Empty text creates an empty file."
+                        "description": "Complete content; may be empty."
                     },
                     "overwrite_existing": {
                         "type": "boolean",
-                        "description": "Optional. Set to true to replace a file that already exists with this text. Defaults to false, which refuses to touch an existing file."
+                        "description": "Replace the whole of an existing file. Default false."
                     }
                 },
                 "required": ["path", "text"]
@@ -1652,20 +1640,17 @@ mod tests {
         // The sandbox on: the working directory of the chat is all there is, and the sandbox is named where
         // the name of a file is requested.
         for made in [edit_definition(true), create_definition(true)] {
-            let words = said(&made);
-            assert!(words.contains("the tool runs in the program"), "{}", words);
             let named = path(&made);
-            assert!(named.contains("While the sandbox is on"), "{}", named);
-            assert!(named.contains("only a file of that directory"), "{}", named);
+            assert!(named.contains("The sandbox is on"), "{}", named);
+            assert!(named.contains("only files in that directory"), "{}", named);
         }
         // The wall down: a file of this computer is a file like any other, and no word of the
         // wall that is not there is in the call.
         for made in [edit_definition(false), create_definition(false)] {
             let words = said(&made);
-            assert!(words.contains("anywhere on this computer"), "{}", words);
-            assert!(!words.contains("the only place this tool works"), "{}", words);
             assert!(!words.to_lowercase().contains("sandbox"), "{}", words);
             let named = path(&made);
+            assert!(named.contains("anywhere on this computer"), "{}", named);
             assert!(named.contains("full path"), "{}", named);
             assert!(!named.to_lowercase().contains("sandbox"), "{}", named);
         }

@@ -20,7 +20,7 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 use url::Url;
 
-use crate::tools::{self, with_rule};
+use crate::tools;
 
 // The name the model uses to look an item up.
 pub const NAME: &str = "web_search";
@@ -124,9 +124,7 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Search the web with `query` for ranked results and short summaries. To inspect a result, call again with its returned `url`; do not guess addresses. A long page comes in parts: pass `part` to read on. If a search is refused or rate limited, do not repeat it: read an authoritative page or API directly with `url`, such as a project's release feed or JSON API for a version number. Nothing read is stored.",
-            )),
+            "description": "Search the web with `query` for ranked results with short summaries. To read one, call again with its `url`; for the rest of a long page, add `part`. Do not guess page addresses. If a search is refused or rate limited, do not repeat it: read an authoritative page or API directly with `url`, such as a project's release feed or JSON API.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -136,11 +134,11 @@ pub fn definition() -> Value {
                     },
                     "url": {
                         "type": "string",
-                        "description": "Returned page URL to read instead of searching."
+                        "description": "Page to read instead of searching."
                     },
                     "part": {
                         "type": "integer",
-                        "description": "With `url`: which part of a long page to read, from 1."
+                        "description": "With `url`: the part of a long page to read, from 1."
                     }
                 },
                 "required": []

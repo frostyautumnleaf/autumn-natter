@@ -24,7 +24,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-use crate::tools::with_rule;
 
 // Name the model uses to request a file to be handed to the user.
 pub const NAME: &str = "offer_files";
@@ -47,24 +46,22 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Offer files from this chat's working directory to the user as download blocks, up to eight per call. ALWAYS call this when your work leaves the user a new or changed file they could want: a file you wrote, generated or edited (code, documents, images, data, archives, reports). Do it on your own once the work is done, right before you write your final response, without being asked and without asking first; the user must never have to request the files. Skip it only when the turn produced no new or changed file. Call it once, naming every such file, then write your final response; the blocks appear below that response, and a click on one opens the file in a viewer or downloads it. Missing files and files over 64 MiB are skipped and reported.",
-            )),
+            "description": "Hand the user the files your work made or changed, as download blocks. After you write or change a file they could want (code, documents, images, data, archives, reports), ALWAYS call this before your final response, on your own and without asking; never only say that the file was made. Name every such file in one call. The blocks appear below that response, and a click opens or downloads the file. Paths are in the working directory. Missing files and files over 64 MiB are skipped and reported.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "paths": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Required file paths, relative to this chat's working directory: every new or changed file the user may want. Up to eight; use one item for one file."
+                        "description": "Every file to offer, up to eight, relative to the working directory."
                     },
                     "path": {
                         "type": "string",
-                        "description": "Optional additional file path."
+                        "description": "One more file, if any."
                     },
                     "note": {
                         "type": "string",
-                        "description": "Optional short label shown above the offered files."
+                        "description": "Short label above the files."
                     }
                 },
                 "required": ["paths"]
@@ -649,8 +646,7 @@ mod tests {
         let made = definition();
         let words = made["function"]["description"].as_str().expect("the tool is described");
         assert!(words.contains("ALWAYS call this"), "{words}");
-        assert!(words.contains("without being asked"), "{words}");
-        assert!(words.contains("without asking first"), "{words}");
+        assert!(words.contains("on your own and without asking"), "{words}");
         assert!(!words.contains("requested those files"), "the old wait for a request is still there");
         assert!(!words.contains("agreed when asked"), "the old wait for agreement is still there");
     }

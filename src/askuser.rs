@@ -23,7 +23,6 @@
 
 use serde_json::{json, Value};
 
-use crate::tools::with_rule;
 
 // Name the model uses to put a question to the user.
 pub const NAME: &str = "ask_user";
@@ -66,25 +65,23 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Ask one question only when work cannot go on without information, a decision or permission. State why you need it and offer up to five likely answers; the user can always write their own. Use `critical` only when blocked. In planning mode, use `ask_plan` for planning questions; reserve this tool for secrets, tokens and permissions.",
-            )),
+            "description": "Ask the user one question and wait for the answer. ALWAYS use this instead of asking in your written answer: when the user is to choose between options, or when work cannot go on without information, a decision or permission from them. Not for what you can decide or find out yourself. Say why you need it, and offer up to five likely answers; they can always write their own. In planning mode ask with `ask_plan`, and reserve this tool for secrets, tokens and permissions.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "question": {
                         "type": "string",
-                        "description": "Question and brief reason, shown as the request title."
+                        "description": "The question, with the reason in brief."
                     },
                     "choices": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Up to five likely answers. Omit when the user must write their own."
+                        "description": "Up to five likely answers. Leave out when only the user can word it."
                     },
                     "kind": {
                         "type": "string",
                         "enum": ["normal", "critical"],
-                        "description": "Wait behavior: `normal` times out; `critical` waits indefinitely. Use critical only when blocked."
+                        "description": "`normal` (default) gives up after a short wait; `critical` waits until answered. Use critical only when blocked."
                     }
                 },
                 "required": ["question"]

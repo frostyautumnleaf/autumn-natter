@@ -32,7 +32,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use crate::editfile;
-use crate::tools::{self, with_rule};
+use crate::tools;
 use crate::util;
 
 // The name the model uses to have images shown to it. The tool was named for one image, and is
@@ -64,24 +64,16 @@ const MOST_PIXELS: u64 = 40_000_000;
 // follows the state of the sandbox, as it does for the two tools of the files: the wall over
 // the working directory of the chat is the sandbox, and only the sandbox.
 pub fn definition(sandbox: bool) -> Value {
-    let said = if sandbox {
-        "While the sandbox is on, every file checked is a file of the working directory of the chat."
-    } else {
-        "A file may remain anywhere on this computer, and its whole name is then given."
-    };
     let paths_said = if sandbox {
-        "Image file paths, relative to this chat's working directory."
+        "Image files, relative to the working directory. The sandbox is on: only files in that directory can be opened."
     } else {
-        "Image file paths, relative to this chat or absolute."
+        "Image files, anywhere on this computer: relative to the working directory, or by full path."
     };
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(format!(
-                "Inspect up to eight image files or URLs, in order, so you can answer questions about them. Supported files are PNG, JPEG, GIF, BMP and WebP, up to 12 MiB each. WebP is sent as PNG. Vision must be enabled; images are not stored. {}",
-                said
-            )),
+            "description": "Look at up to eight images, from files or URLs, in the order given: PNG, JPEG, GIF, BMP and WebP, up to 12 MiB each. Needs a model with vision.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -93,7 +85,7 @@ pub fn definition(sandbox: bool) -> Value {
                     "urls": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Image URLs, optionally alongside file paths."
+                        "description": "Image URLs."
                     }
                 },
                 "required": []
@@ -849,11 +841,11 @@ mod tests {
             )
         };
         let up = said(&definition(true));
-        assert!(up.contains("While the sandbox is on"), "{}", up);
-        assert!(up.contains("working directory of the chat"), "{}", up);
+        assert!(up.contains("The sandbox is on"), "{}", up);
+        assert!(up.contains("only files in that directory"), "{}", up);
         let down = said(&definition(false));
         assert!(down.contains("anywhere on this computer"), "{}", down);
-        assert!(down.contains("whole"), "{}", down);
+        assert!(down.contains("by full path"), "{}", down);
         assert!(!down.to_lowercase().contains("sandbox"), "{}", down);
     }
 

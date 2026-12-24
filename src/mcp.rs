@@ -441,7 +441,7 @@ impl Tool {
             "type": "function",
             "function": {
                 "name": tool_name(&server.slug(), &self.name),
-                "description": tools::with_rule(said),
+                "description": said.trim_end(),
                 "parameters": schema_of(self),
             }
         })

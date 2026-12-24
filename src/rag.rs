@@ -459,19 +459,17 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": tools::with_rule(String::from(
-                "Search this working directory's indexed `.sources` files for passages relevant to a question. Results include source paths, ranks and text. The search is limited to those files, not chat history, and stores nothing.",
-            )),
+            "description": "Find passages about a question in the indexed files of this working directory's `.sources` folder. Returns source paths, ranks and text. It does not search the chat.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {
                         "type": "string",
-                        "description": "Question or topic to find in the indexed sources."
+                        "description": "Question or topic."
                     },
                     "places": {
                         "type": "integer",
-                        "description": "Results to return, 1–12. Defaults to 6."
+                        "description": "Number of results, 1–12. Default 6."
                     }
                 },
                 "required": ["query"]
@@ -627,31 +625,30 @@ pub fn similar(a: &[f32], b: &[f32]) -> f32 {
 pub fn system_prompt(files: usize, counted: usize, vision: bool) -> String {
     let state = if files == 0 {
         String::from(
-            "Nothing has been put into .sources yet; search_sources will return no passages.",
+            "Nothing has been put into .sources yet, so a search returns nothing.",
         )
     } else if counted == 0 {
         format!(
-            "There are {} files in .sources and none of them is counted yet; results contain only the folder's beginning.",
+            "There are {} files in .sources and none of them is indexed yet, so results hold only the beginning of the folder.",
             files
         )
     } else {
         format!(
-            "There are {} files in .sources and {} of them are counted; search returns passages relevant to the question.",
+            "There are {} files in .sources, and {} of them are indexed.",
             files, counted
         )
     };
     let images = if vision {
         String::from(
-            " The embedding model has a vision projector, so images are searchable too.",
+            " Images are searchable too.",
         )
     } else {
         String::new()
     };
     format!(
-        "Retrieval is on. Use `search_sources` for questions about this working directory's indexed material before saying you do not know. It searches `.sources` and returns source paths, match ranks and passages.{}\n\
-         {}\n\
-         Paths preserve the source tree: `docs/api/auth.md` is `.sources/docs/api/auth.md`. Read a source file when a passage is insufficient. Cite its path and distinguish source text from prior knowledge. If results are not useful, say what you searched for.",
-        images, state
+        "SOURCES\n\nThe user keeps reference files for this working directory in `.sources`. Look there with `search_sources` before you say you do not know something about it. {}{}\n\n\
+         A result such as `docs/api/auth.md` is the file `.sources/docs/api/auth.md`; read the file when a passage is not enough. Cite the path, and keep what a source says apart from what you already knew. If nothing useful comes back, say what you searched for.",
+        state, images
     )
 }
 
@@ -1873,12 +1870,12 @@ mod checks {
         assert!(none.contains("Nothing has been put"));
         assert!(none.contains("search_sources"));
         let some = system_prompt(9, 7, true);
-        assert!(some.contains("9 files"));
-        assert!(some.contains("7 of them are counted"));
-        assert!(some.contains("vision projector"));
+        assert!(some.contains("There are 9 files"));
+        assert!(some.contains("7 of them are indexed"));
+        assert!(some.contains("Images are searchable"));
         let cold = system_prompt(3, 0, false);
-        assert!(cold.contains("none of them is counted"));
-        assert!(!cold.contains("vision projector"));
+        assert!(cold.contains("none of them is indexed"));
+        assert!(!cold.contains("Images are searchable"));
     }
 
     // The bytes of a vector, and the vector out of them again.

@@ -22,7 +22,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tools::with_rule;
 
 // Name the model uses to propose the next steps.
 pub const NAME: &str = "offer_suggestions";
@@ -60,23 +59,21 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Offer up to three useful next-step buttons when the user has a real choice after your work. Each has a short label and an optional prompt written as the user's message. Call once, right before you write your final response; a later call replaces it. Use `ask_user` for questions. Omit suggestions when the work is complete or there is no meaningful choice.",
-            )),
+            "description": "Show up to three next-step buttons when the user has a real choice of what to do after your work. Leave them out when the work is complete or the choice means little. Call once, right before your final response; a later call replaces the earlier one. For a question use `ask_user`.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "suggestions": {
                         "type": "array",
-                        "description": "Up to three next steps, ordered. A string serves as both label and prompt.",
+                        "description": "Up to three next steps, in order. A plain string is both label and prompt.",
                         "items": {
                             "oneOf": [
-                                { "type": "string", "description": "Button label and prompt." },
+                                { "type": "string", "description": "Label and prompt." },
                                 {
                                     "type": "object",
                                     "properties": {
                                         "label": { "type": "string", "description": "Short button label." },
-                                        "prompt": { "type": "string", "description": "Optional user-message prompt; defaults to the label." }
+                                        "prompt": { "type": "string", "description": "What the button writes as the user's message; defaults to the label." }
                                     },
                                     "required": ["label"]
                                 }

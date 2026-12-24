@@ -29,7 +29,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tools::{extract_object, with_rule};
+use crate::tools::extract_object;
 
 pub const CREATE_NAME: &str = "subchat_create";
 pub const REPLY_NAME: &str = "subchat_reply";
@@ -87,7 +87,9 @@ pub struct Link {
 // tool descriptions say the rest.
 pub fn main_prompt() -> String {
     format!(
-        "SUBCHATS\n\nA subchat does a task that needs a lot of reading or searching but has a short answer, so what it reads never enters this conversation. Use {create} for work such as researching a question over many web pages, going through many files for one fact, or comparing several sources. Do not use it for a short task you can do directly, or for work whose steps the user should see here.\n\nThe subchat begins with none of this conversation: it is given only `task_details` (what to do and what to bring back) and `task_context` (everything it needs to know that you know). Write both so that a stranger could do the task. It works while you wait, then its result is the result of {create}. Use that result; do not repeat the work. If it comes back as a question, answer it at once and precisely with {reply}; the subchat then goes on. One subchat is open at a time.",
+        "SUBCHATS\n\n\
+         Use {create} for work that needs a lot of reading or searching but has a short answer, such as researching a question over many web pages, finding one fact in many files, or comparing several sources. Do not use it for a short task, or for work whose steps the user should see here.\n\n\
+         The subchat sees only `task_details` and `task_context`, so write both for a stranger. Use its result and do not repeat the work. If it asks a question, answer at once and precisely with {reply}. Only one subchat runs at a time: for several, start the first now and the next when it has answered.",
         create = CREATE_NAME,
         reply = REPLY_NAME,
     )
@@ -97,7 +99,12 @@ pub fn main_prompt() -> String {
 // goal is: it is the whole of the subchat's work, and the subchat does not stop until it ends it.
 pub fn sub_prompt(details: &str, context: &str) -> String {
     format!(
-        "SUBCHAT — a task given to you by the main chat\n\nYou are a subchat: a second conversation opened by the main chat, with the same tools and settings, to do one task so that its reading stays out of the main chat. The user is not in this conversation and cannot answer you. The main chat waits for your result.\n\nTask:\n{details}\n\nContext from the main chat:\n{context}\n\nWork on the task until it is done, using your tools. Then call {complete} with a message that holds the whole result the main chat needs: complete and short, with the sources or evidence it asked for, and nothing it did not ask for. The main chat sees only that message, not your work. Calling {complete} ends this subchat.\n\nIf you cannot go on without information only the main chat has, and a reasonable assumption would not do, call {ask} with one precise question; use it only for what is critical, since the main chat's context is costly to come back to. You are paused until it answers, and its answer arrives as the next message.\n\nA normal answer does not finish the task. If you stop without calling {complete} or {ask}, you will be told to go on. Do not stop until the task is done or you are blocked on a critical question. If the context grows long it is summarised for you, and the task and what you have done stay.",
+        "SUBCHAT — a task given to you by the main chat\n\n\
+         You are a second conversation, opened by the main chat to do one task with the same tools, so that its reading stays out of the main chat. The main chat waits for your result. The user is not here and cannot answer you.\n\n\
+         Task:\n{details}\n\nContext from the main chat:\n{context}\n\n\
+         Work until the task is done. Then call {complete} with the whole result: complete, short, with the sources or evidence that were asked for and nothing else. The main chat sees only that message, and the call ends this subchat.\n\n\
+         If you cannot go on without something only the main chat knows, and no reasonable assumption would do, call {ask} with one precise question. You are paused until the answer arrives as the next message.\n\n\
+         A normal answer does not finish the task. If you stop without calling {complete} or {ask}, you will be told to go on. When the context grows long it is summarised for you; the task and what you have done stay.",
         complete = COMPLETE_NAME,
         ask = ASK_NAME,
     )
@@ -107,7 +114,7 @@ pub fn sub_prompt(details: &str, context: &str) -> String {
 // is transient, as a goal's is: it is not written into the visible transcript.
 pub fn continue_prompt(details: &str) -> String {
     format!(
-        "[Continue the subchat task: {details}. You stopped without finishing it. Work on what is left now. When the task is done, call {complete} with the whole result; if you are blocked on something only the main chat knows and cannot go on, call {ask} with one precise question. A normal answer does not end the subchat.]",
+        "[Continue the subchat task: {details}. You stopped without finishing it. Work on what is left now, then call {complete} with the whole result. Call {ask} only if you cannot go on without something the main chat alone knows. A normal answer does not end the subchat.]",
         complete = COMPLETE_NAME,
         ask = ASK_NAME,
     )
@@ -219,14 +226,12 @@ pub fn main_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CREATE_NAME,
-                "description": with_rule(String::from(
-                    "Hand one self-contained task that needs much reading or searching but has a short answer to a subchat, so its reading stays out of this conversation. The subchat starts with none of this conversation; it is given only the two parameters. While it works you wait; the result of this call is its final message, or a question it needs answered with subchat_reply. Not for short tasks."
-                )),
+                "description": "Hand a subchat one self-contained task that needs much reading or searching but has a short answer, so that the reading stays out of this conversation. It sees nothing but the two parameters. You wait while it works; the result is its final message, or a question to answer with subchat_reply. Not for short tasks.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "task_details": { "type": "string", "description": "What the subchat must do and exactly what it must bring back." },
-                        "task_context": { "type": "string", "description": "Everything it needs to know that you know: facts, constraints, file names, what is already tried. It cannot see this conversation." }
+                        "task_details": { "type": "string", "description": "What to do, and exactly what to bring back." },
+                        "task_context": { "type": "string", "description": "Everything you know that it needs: facts, constraints, file names, what was already tried." }
                     },
                     "required": ["task_details", "task_context"]
                 }
@@ -236,13 +241,11 @@ pub fn main_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": REPLY_NAME,
-                "description": with_rule(String::from(
-                    "Answer the question a subchat is waiting on, when the result of subchat_create or of an earlier subchat_reply says it has asked one. The result of this call is the subchat's next question or its final result."
-                )),
+                "description": "Answer the question a subchat is waiting on. The result is its next question or its final result.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "answer": { "type": "string", "description": "The answer to the subchat's question, complete and precise." }
+                        "answer": { "type": "string", "description": "The answer, complete and precise." }
                     },
                     "required": ["answer"]
                 }
@@ -258,9 +261,7 @@ pub fn sub_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": ASK_NAME,
-                "description": with_rule(String::from(
-                    "Ask the main chat one question. Only for something critical to finishing the task that you cannot find out by working and cannot reasonably assume. You are paused until the main chat answers; the answer arrives as the next message."
-                )),
+                "description": "Ask the main chat one question, only when the task cannot be finished without the answer, you cannot find it out, and no reasonable assumption would do. You are paused until it answers; the answer is the next message.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -274,13 +275,11 @@ pub fn sub_definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": COMPLETE_NAME,
-                "description": with_rule(String::from(
-                    "Finish the task. `message` is the whole result for the main chat, which sees nothing else of your work: complete, short, with the evidence it asked for. This ends the subchat."
-                )),
+                "description": "End the task with its result. `message` is all the main chat sees of your work: complete, short, with the evidence it asked for.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "message": { "type": "string", "description": "The final result for the main chat." }
+                        "message": { "type": "string", "description": "The whole result." }
                     },
                     "required": ["message"]
                 }

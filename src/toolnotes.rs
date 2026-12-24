@@ -341,12 +341,12 @@ mod tests {
         let base = base(&[]);
         let tell = |notices: &[&Notice], goal| notice(&base, notices, &[], goal, None, |_| Vec::new());
         let first = tell(&[], Some("ship it")).unwrap();
-        assert!(first.words.contains("ACTIVE GOAL") && first.words.contains("ship it"));
+        assert!(first.words.contains("This comes before changing anything") && first.words.contains("ACTIVE GOAL") && first.words.contains("ship it"));
         assert!(tell(&[&first], Some("ship it")).is_none());
         let cleared = tell(&[&first], None).unwrap();
         assert!(cleared.words.contains("GOAL CLEARED"));
         let next = tell(&[&first, &cleared], Some("then rest")).unwrap();
-        assert!(next.words.contains("then rest") && !next.words.contains("Before changing anything"));
+        assert!(next.words.contains("then rest") && !next.words.contains("This comes before changing anything"));
     }
 
     #[test]

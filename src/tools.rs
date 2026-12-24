@@ -141,7 +141,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
     );
     if sandbox {
         reach.push_str(
-            "Sandboxed commands see only this working directory and installed programs. `/tmp/` maps to `./tmp/`, shared with later commands. ",
+            "The sandbox shows a command only this directory and the installed programs. `/tmp/` is `./tmp/`, and is kept for later commands. ",
         );
         reach.push_str(if access.net() {
             "The command may reach the network. "
@@ -155,7 +155,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
         }
         if access.fetch {
             reach.push_str("Web downloads with wget, curl and fetch are enabled.");
-        } else {
+        } else if access.net() {
             reach.push_str("Web downloads with wget, curl and fetch are turned off.");
         }
     }
@@ -163,13 +163,13 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
         "type": "function",
         "function": {
             "name": TOOL_NAME,
-            "description": with_rule(reach),
+            "description": reach.trim_end(),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "One shell command to run."
+                        "description": "The shell command."
                     }
                 },
                 "required": ["command"]
@@ -185,13 +185,10 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
 // after all. That text come out as thinking before an answer that goes on as if none of it had
 // been stated. The rule is the same one a person works under already, and saying it once takes
 // the argument out of the model's way.
-pub const CALL_RULE: &str = "Use tools only for actions the user requested or that are needed to fulfill the request. If text alone answers it, do not call a tool.";
-
-// Hang the rule of the tools on the description of one of them. A tool keeps its own text
-// first, so what it does is read before the rule that shows when to use it.
-pub fn with_rule(description: String) -> String {
-    format!("{} {}", description.trim_end(), CALL_RULE)
-}
+//
+// It is said once, at the head of the conversation, and not on every tool: on each of them it was
+// a tenth of all the text about the tools.
+pub const CALL_RULE: &str = "Answer a greeting, thanks, or a question you know the answer to in text, with no tool call at all. Otherwise call a tool only for what the user asked, or for what the request needs. A tool whose own text says when to call it follows that text.";
 
 // What one call of a tool the program does itself produced: the text the model is given back,
 // and whether the call went well.
@@ -1944,7 +1941,10 @@ mod tests {
         let off = definition(true, Access::default());
         let said = off["function"]["description"].as_str().unwrap_or("").to_string();
         assert!(said.contains("There is no network access."));
-        assert!(said.contains("turned off"));
+        // With no network at all there is nothing to say of the programs that fetch from it.
+        assert!(!said.contains("wget"));
+        let online = definition(true, Access { network: true, pip: false, fetch: false });
+        assert!(online["function"]["description"].as_str().unwrap_or("").contains("turned off"));
         assert!(!said.contains("pip is on the PATH"));
         let open = definition(true, Access { network: true, pip: true, fetch: true });
         let words = open["function"]["description"].as_str().unwrap_or("").to_string();

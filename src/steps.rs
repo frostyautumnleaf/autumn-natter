@@ -23,7 +23,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::tools::with_rule;
 
 // Name the model uses to show the steps of the work.
 pub const NAME: &str = "show_steps";
@@ -62,27 +61,25 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Show a titled, ordered list when the user needs several steps to follow. Give each step a short label and useful instructions. Call once when the work is complete, right before you write your final response; a later call replaces it. Omit for one or two steps and avoid repeating your answer.",
-            )),
+            "description": "Show the user an ordered list of three or more steps to follow, each with a short label and its instructions. Call once when the work is complete, right before your final response, and do not repeat the steps there; a later call replaces the earlier one.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {
                         "type": "string",
-                        "description": "Short heading. Defaults to 'Steps'."
+                        "description": "Short heading, default 'Steps'."
                     },
                     "steps": {
                         "type": "array",
-                        "description": "Ordered steps, each a string or an object with label and content.",
+                        "description": "The steps in order, each a string or an object with label and content.",
                         "items": {
                             "oneOf": [
-                                { "type": "string", "description": "Step text; its opening words label the button." },
+                                { "type": "string", "description": "The step; its opening words become the label." },
                                 {
                                     "type": "object",
                                     "properties": {
-                                        "label": { "type": "string", "description": "Short button label; defaults to the content's opening words." },
-                                        "content": { "type": "string", "description": "Instructions or commands shown when selected." }
+                                        "label": { "type": "string", "description": "Short label; defaults to the opening words of content." },
+                                        "content": { "type": "string", "description": "The instructions or commands." }
                                     },
                                     "required": ["content"]
                                 }

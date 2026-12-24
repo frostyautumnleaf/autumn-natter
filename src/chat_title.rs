@@ -13,7 +13,6 @@
 
 use serde_json::{json, Value};
 
-use crate::tools::with_rule;
 
 // Name the model uses to name the chat.
 pub const NAME: &str = "name_chat";
@@ -34,15 +33,13 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(String::from(
-                "Name this chat with a short summary of what it is about. One line, at most 60 characters, no quotes and no full stop. Call it first in a new chat, and again only when the subject has clearly changed.",
-            )),
+            "description": "Name this chat in one line that sums up its subject: at most 60 characters, no quotes, no full stop. Call it first in a new chat, and again only when the subject has clearly changed.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {
                         "type": "string",
-                        "description": "The name of the chat: a concise one-line summary."
+                        "description": "The name."
                     }
                 },
                 "required": ["title"]
@@ -129,15 +126,15 @@ pub fn partial_words(arguments: &str) -> String {
 // The words of the program that tell the model how to use the tool.
 pub fn system_prompt() -> &'static str {
     "CHAT NAME\n\n\
-Use name_chat to give this chat a name. This is mandatory: the very first thing you do in a new chat, before any other tool and before you write your answer, is call name_chat with a short summary of what the user wants. After that, call it sparingly, only when the subject of the chat has clearly changed and the name no longer fits.\n\n\
-The name is one line of at most 60 characters: plain words that sum up the subject, with no quotes, no full stop, no markdown and no \"Chat about\" in front."
+In a new chat you MUST call name_chat first, before any other tool and before you write your answer. After that, call it only when the subject has clearly changed and the name no longer fits.\n\n\
+The name sums up what the user wants in one line of at most 60 characters: plain words, no quotes, no full stop, no markdown, and no \"Chat about\" in front."
 }
 
 // The same for a chat that is already going on when the tool is added to it: there is nothing
 // mandatory about the first call, for the chat has a name.
 pub fn late_prompt() -> &'static str {
     "CHAT NAME\n\n\
-Use name_chat to rename this chat with a short summary, sparingly: only when the subject of the chat has clearly changed and the name no longer fits. The name is one line of at most 60 characters, with no quotes, no full stop and no markdown."
+Call name_chat only when the subject of this chat has clearly changed and its name no longer fits. The name is one line of at most 60 characters: plain words, no quotes, no full stop, no markdown."
 }
 
 #[cfg(test)]

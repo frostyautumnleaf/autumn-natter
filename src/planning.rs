@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 
 use crate::config;
 use crate::db;
-use crate::tools::{self, with_rule};
+use crate::tools;
 
 // The name the model uses to change the plan, the name it uses to write all of a plan that has
 // nothing in it yet, and the name it uses to say that the plan is done and the work may begin.
@@ -205,15 +205,13 @@ pub fn init_definition() -> Value {
         "type": "function",
         "function": {
             "name": INIT_NAME,
-            "description": with_rule(String::from(
-                "This tool has no path and makes the plan's first writing. Use once, only while the plan is empty; it replaces the entire plan. Use edit_plan for later changes. Provide the complete plan itself, not a promise; never write it with another tool or in your answer.",
-            )),
+            "description": "Write the complete plan of this chat, once, while the plan is empty. This is its first writing; edit_plan makes every later change. It takes no path. Give the plan itself, not a promise of one, and never write it with another tool or in your answer.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "plan": {
                         "type": "string",
-                        "description": "Complete, self-contained plan text."
+                        "description": "The whole plan, readable on its own."
                     }
                 },
                 "required": ["plan"]
@@ -280,15 +278,13 @@ pub fn edit_definition() -> Value {
         "type": "function",
         "function": {
             "name": EDIT_NAME,
-            "description": with_rule(String::from(
-                "This tool has no path and edits this chat's plan with exact-text replacements. Copy old_string exactly; edits apply in order and each match must be unique unless replace_all is true. An empty old_string appends text. If any match fails or is ambiguous, nothing changes. This is the only tool for changing an existing plan.",
-            )),
+            "description": "Change this chat's plan by replacing exact text. It takes no path, and nothing else changes the plan. Copy each old_string exactly; edits apply in order, and each must match once unless replace_all is true. An empty old_string appends. If one fails, nothing is changed.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "edits": {
                         "type": "array",
-                        "description": "Ordered replacements to apply to the plan.",
+                        "description": "Replacements, in order.",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -302,7 +298,7 @@ pub fn edit_definition() -> Value {
                                 },
                                 "replace_all": {
                                     "type": "boolean",
-                                    "description": "Replace every match; defaults to false."
+                                    "description": "Replace every match. Default false."
                                 }
                             },
                             "required": ["old_string", "new_string"]
@@ -322,15 +318,13 @@ pub fn end_definition() -> Value {
         "type": "function",
         "function": {
             "name": END_NAME,
-            "description": with_rule(String::from(
-                "End planning and start the work from the plan. This is the only way planning mode ends. Call only after the user has stated explicit approval of the plan and said to begin; never infer approval from a finished plan. The plan becomes the first message of a fresh conversation, so make it self-contained and do not refer to this chat.",
-            )),
+            "description": "End planning and start the work; the only way planning mode ends. Call it only when the user has stated that they approve the plan and said to begin: a finished plan is not approval. The plan becomes the first message of a fresh conversation, so it must stand on its own and not refer to this chat.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "why": {
                         "type": "string",
-                        "description": "Brief quote or summary of the user's explicit approval to begin."
+                        "description": "The user's words of approval, quoted or in short."
                     }
                 },
                 "required": []
@@ -346,10 +340,10 @@ pub fn system_prompt(plan: &str) -> String {
     format!(
         "PLANNING MODE IS ON\n\n\
          You design the work; you do not execute it. Inspect the project with read-only tools, but do not change work files or run commands that write, test, build, install, format, deploy or alter version control.\n\n\
-         The only writable record is this chat's plan ({plan}). Use {init} once, only while the plan is empty; it replaces the whole plan. Use {edit} for later changes and {read} to inspect it. Never write the plan with another tool or in an answer. Keep replies brief and do not repeat the plan.\n\n\
-         Write a self-contained plan in the user's language: goal and acceptance criteria; verified starting state and affected paths; constraints; ordered implementation steps; checks and expected outcomes; risks and recovery. Verify details when possible and label unknowns instead of guessing.\n\n\
-         The user cannot see the plan. Ask decisions only the user can make through {ask}; keep questions and unresolved choices out of the plan. Wait for answers and record decisions there.\n\n\
-         Planning ends only through {end}. Call it only after the user explicitly approves the plan and says to begin. If approval is ambiguous, ask through {ask}. The plan becomes the first message of a fresh conversation, so it must stand alone. A finished plan is not approval.",
+         The only writable record is this chat's plan ({plan}). Write it once with {init}, change it with {edit} and look at it with {read}; never write it with another tool or in an answer. Keep replies brief and do not repeat the plan.\n\n\
+         Write a self-contained plan in the user's language: goal and acceptance criteria; verified starting state and affected paths; constraints; ordered steps; checks and what they should show; risks and recovery. Verify what you can, and mark what is unknown instead of guessing.\n\n\
+         Do not count on the user having read the plan. Ask what only they can decide through {ask}, wait for the answers and record them in the plan; keep questions and unresolved choices out of the plan.\n\n\
+         Planning ends only through {end}. Call it only after the user explicitly approves the plan and says to begin; if that is unclear, ask through {ask}. A finished plan is not approval. The plan becomes the first message of a fresh conversation, so it must stand alone.",
         plan = plan,
         init = INIT_NAME,
         edit = EDIT_NAME,
@@ -699,28 +693,28 @@ pub fn ask_definition() -> Value {
         "type": "function",
         "function": {
             "name": ASK_NAME,
-            "description": "Ask only when work cannot proceed without a decision from the user. Ask up to 12 questions with up to 12 choices each; set many for multiple selections or leave choices empty for a written answer. There is no timeout. In planning mode use this instead of ask_user, and keep questions and unresolved choices out of the plan.",
+            "description": "Ask the user for the decisions the plan cannot go on without. Up to 12 questions with up to 12 choices each: set many to allow several choices, or leave choices empty for a written answer. There is no timeout. In planning mode use this instead of ask_user, and keep questions and unresolved choices out of the plan.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "questions": {
                         "type": "array",
-                        "description": "Questions in display order (up to 12).",
+                        "description": "The questions, in order.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "question": {
                                     "type": "string",
-                                    "description": "One concise, self-contained question.",
+                                    "description": "One question that is clear on its own.",
                                 },
                                 "choices": {
                                     "type": "array",
-                                    "description": "Suggested answers; empty lets the user write one.",
+                                    "description": "Likely answers; empty for a written one.",
                                     "items": { "type": "string" }
                                 },
                                 "many": {
                                     "type": "boolean",
-                                    "description": "Allow multiple selections; defaults to false."
+                                    "description": "Allow several choices. Default false."
                                 }
                             },
                             "required": ["question"]
@@ -805,17 +799,17 @@ pub fn read_definition() -> Value {
         "type": "function",
         "function": {
             "name": READ_NAME,
-            "description": "Read this plan with numbered lines. Search with pattern and optional before/after context and at_most; use head, tail or from_line/to_line to read a range. With no filters, returns the whole plan. This tool changes nothing.",
+            "description": "Read the plan with line numbers: the whole of it, a range (head, tail, or from_line to to_line), or the lines that match pattern.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "pattern": {
                         "type": "string",
-                        "description": "Text to search for; omit to read the whole plan or a selected range."
+                        "description": "Text to search for."
                     },
                     "ignore_case": {
                         "type": "boolean",
-                        "description": "Ignore letter case; defaults to false."
+                        "description": "Ignore letter case. Default false."
                     },
                     "before": {
                         "type": "number",
@@ -827,23 +821,23 @@ pub fn read_definition() -> Value {
                     },
                     "at_most": {
                         "type": "number",
-                        "description": "Maximum matches to return; all by default."
+                        "description": "Most matches to return; all by default."
                     },
                     "head": {
                         "type": "number",
-                        "description": "Read the first N lines."
+                        "description": "Only the first N lines."
                     },
                     "tail": {
                         "type": "number",
-                        "description": "Read the last N lines."
+                        "description": "Only the last N lines."
                     },
                     "from_line": {
                         "type": "number",
-                        "description": "First line to read (1-based)."
+                        "description": "First line to read, from 1."
                     },
                     "to_line": {
                         "type": "number",
-                        "description": "Last line to read, inclusive."
+                        "description": "Last line to read."
                     }
                 },
                 "required": []
@@ -1458,7 +1452,7 @@ mod tests {
     #[test]
     fn the_prompt_keeps_questions_out_of_the_plan() {
         let said = system_prompt("plans/plan-1.md");
-        assert!(said.contains("user cannot see the plan"), "{}", said);
+        assert!(said.contains("Do not count on the user having read the plan"), "{}", said);
         assert!(said.contains(ASK_NAME), "{}", said);
         assert!(said.contains(READ_NAME), "{}", said);
         assert!(said.contains("keep questions and unresolved choices out of the plan"), "{}", said);

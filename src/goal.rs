@@ -32,13 +32,14 @@ pub const UPDATE_NAME: &str = "update_goal_criterion";
 // read again. What happens to the goal is told further down, by the calls that make it happen.
 pub fn system_prompt(goal: &str) -> String {
     format!(
-        "ACTIVE GOAL — pursue this to verified completion\n\nGoal: {goal}\n\nThis instruction stays here after the goal is closed. It holds until {complete_tool} is accepted further down in the conversation; from then on the goal is finished, and later messages are ordinary ones. The acceptance criteria are the ones registered with {criteria_tool}. While a question asked with {pause_tool} has no answer from the user, ask it or explain the blocker briefly, and do not act on the goal.\n\nKeep this goal active across messages, tool results, errors and handoff summaries. A normal answer that sounds finished does not complete it. Continue working until the completion tool accepts a verified report, unless essential user input is required or the user clears the goal.\n\
-         \n\
-         Work to the user's actual request and constraints. Before changing anything, call {criteria_tool} to register concise, task-appropriate acceptance criteria and a measurable finish line. Scale the criteria and method to the task: a simple creative task may need only one criterion and an editorial review; do not invent code tests or unnecessary steps. For a nontrivial technical task, inspect the current state, make an ordered plan, implement the needed changes, run relevant checks, inspect their results and the final changes, then repair and rerun failures until every criterion passes. Research goals need sourced, current evidence when available. Use available tools when they materially help, and never say a check passed unless its result supports that claim.\n\
-         \n\
-         Preserve every registered criterion and progress in handoff summaries. Add new criteria when the user's clarification adds requirements; never remove or weaken one already registered on your own. A registered criterion can be changed or removed only with {update_tool}, and only when the user, in a message of their own sent after the criteria were last changed, asked for that change or allowed it; the program refuses the call unless it finds their words. A criterion being hard, failing, or out of reach is never a reason: pause with {pause_tool} and ask the user instead. If the user explicitly replaces the objective, they can start a new one with /goal. If a tool fails, diagnose it and try a sound alternative. Do not abandon unfinished criteria or call the goal complete because the context is short, a step limit was reached, or work is difficult. If a required decision, permission, or fact is unavailable and you cannot make safe progress without it, use the pause tool with one specific question; otherwise keep working.\n\
-         \n\
-         Call the completion tool only after every registered criterion is met. Send a concise result and one check for every registered criterion, naming each by its number from the list the criteria call returned; the goal text does not need repeating. The evidence of a check must describe an actual observable check or result. A failed or unverified criterion means the goal is still active; continue the work instead. If the report is refused, the reply says what to fix: fix that and call again. Once completion is accepted, give the user a concise final report.",
+        "ACTIVE GOAL — pursue this to verified completion\n\nGoal: {goal}\n\n\
+         This holds until {complete_tool} is accepted further down in the conversation. From then on the goal is finished and later messages are ordinary ones, though this text stays here.\n\n\
+         Until then keep working, across messages, tool results, errors and handoff summaries. An answer that sounds finished does not complete the goal; only the completion tool accepting a verified report does. A short context, a step limit or difficult work is no reason to stop. If a tool fails, find out why and try a sound alternative.\n\n\
+         1. Your first call is {criteria_tool}, with concise criteria that can be checked. This comes before changing anything, also for the smallest goal; without it the goal cannot be completed. Scale them and the method to the task: a simple creative task may need one criterion and an editorial review; do not invent code tests or needless steps.\n\
+         2. Work to the user's actual request and constraints. For technical work that is not trivial, inspect the current state, plan in order, implement, run the relevant checks, read their results and the final changes, then repair and rerun until every criterion passes. For research, give current evidence with its sources where there is any. Never say a check passed unless its result shows it.\n\
+         3. When every criterion is met, call {complete_tool} with a short result and one check per criterion, each named by its number, whose evidence is something you really ran or saw. A failed or unverified criterion means the goal is still open. If the report is refused, fix what the reply names and call again. Once it is accepted, give the user a short final report.\n\n\
+         When the user adds a requirement, add a criterion for it. Never remove or weaken a registered one on your own, however hard it is: that takes {update_tool} and the user's own words, from a message sent after the criteria were last changed. A different objective is for the user to start with /goal. Keep every criterion and the progress in handoff summaries.\n\n\
+         If nothing can safely go on without a decision, permission or fact from the user, ask one specific question with {pause_tool}; otherwise keep working. While that question has no answer, ask it again or explain the blocker briefly, and do not act on the goal.",
         criteria_tool = CRITERIA_NAME,
         complete_tool = COMPLETE_NAME,
         pause_tool = PAUSE_NAME,
@@ -62,7 +63,7 @@ pub fn criteria_words(criteria: &[String]) -> String {
 // goal. It is transient and is not written into the visible transcript.
 pub fn continue_prompt(goal: &str) -> String {
     format!(
-        "[Continue pursuing the active goal: {goal}. Your previous message did not complete it. Work on the remaining acceptance criteria now; do not repeat that message or claim completion without passing evidence for every relevant criterion. Use the available tools when they help.]"
+        "[Continue pursuing the active goal: {goal}. Your previous message did not complete it. Work on the remaining criteria now. Do not repeat that message, and do not claim completion without passing evidence for every criterion.]"
     )
 }
 
@@ -83,15 +84,13 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CRITERIA_NAME,
-                "description": tools::with_rule(String::from(
-                    "Register the acceptance criteria of the active goal before changing anything: short, checkable statements of what must be true when the goal is done. The reply numbers them. Criteria sent are added to the ones already registered, which are never removed, so call again with only the new ones when the user adds a requirement.",
-                )),
+                "description": "Register the acceptance criteria of the active goal, before changing anything: short, checkable statements of what must be true when it is done. The reply numbers them. New ones are added to those already registered, which stay, so when the user adds a requirement send only what is new.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "criteria": {
                             "type": "array",
-                            "description": "Nonempty list of short, observable finish criteria. A short list for complex work, one or two for a simple task.",
+                            "description": "Observable criteria: one or two for a simple task, a short list for complex work.",
                             "items": { "type": "string", "minLength": 1 }
                         }
                     },
@@ -103,22 +102,20 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": COMPLETE_NAME,
-                "description": tools::with_rule(String::from(
-                    "Close the active goal once every registered criterion is met and checked. Send one check for each criterion, naming it by its number from the list set_goal_criteria returned, with the evidence that it passed. The goal text does not need repeating. If the report is refused, the reply says exactly what to fix and lists the criteria; fix that and call again. This records completion; it does not do the work.",
-                )),
+                "description": "Close the active goal, once every registered criterion is met and checked. Send one check per criterion with the evidence that it passed. If the report is refused, the reply says what to fix: fix that and call again.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "summary": { "type": "string", "description": "Short description of the finished result." },
+                        "summary": { "type": "string", "description": "The finished result in brief." },
                         "checks": {
                             "type": "array",
                             "description": "One item per criterion.",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "criterion": { "type": "integer", "description": "The number of the criterion, as listed when the criteria were registered." },
+                                    "criterion": { "type": "integer", "description": "Its number in the registered list." },
                                     "evidence": { "type": "string", "description": "What was run or looked at, and what it showed." },
-                                    "passed": { "type": "boolean", "description": "True when the evidence shows the criterion is met. Defaults to true." }
+                                    "passed": { "type": "boolean", "description": "Whether the evidence shows it is met. Default true." }
                                 },
                                 "required": ["criterion", "evidence"]
                             }
@@ -132,16 +129,14 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": UPDATE_NAME,
-                "description": tools::with_rule(String::from(
-                    "Change or remove ONE registered acceptance criterion, ONLY because the user asked for exactly that or allowed it, in a message they wrote in this chat after the criteria were last changed. The program checks `user_words` against the user's messages and refuses the call if it does not find them. NEVER use this tool on your own initiative or to make the goal easier: a criterion that is hard, failing, impossible, slow, or beyond your tools or context is not a reason. If you think a criterion is wrong, call pause_goal and ask the user, wait for their reply, and only then use this tool with their reply quoted. To add a criterion, use set_goal_criteria instead.",
-                )),
+                "description": "Change or remove ONE registered criterion, ONLY when the user asked for or allowed exactly that, in a message they wrote after the criteria were last changed. The program looks for `user_words` in the user's messages and refuses the call without them. NEVER use this on your own initiative or to make the goal easier: that a criterion is hard, slow, failing, impossible, or beyond your tools or context is no reason. If you think one is wrong, ask with pause_goal and wait for the reply. To add a criterion, use set_goal_criteria.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "action": { "type": "string", "enum": ["replace", "remove"], "description": "replace: reword the criterion. remove: delete it." },
-                        "criterion": { "type": "integer", "description": "The number of the criterion, as listed when the criteria were registered." },
-                        "new_text": { "type": "string", "description": "For replace: the new wording of the criterion." },
-                        "user_words": { "type": "string", "description": "The user's own words, copied exactly from their message, asking for or allowing this change. Not a paraphrase and not your own words." }
+                        "action": { "type": "string", "enum": ["replace", "remove"], "description": "replace: reword it. remove: delete it." },
+                        "criterion": { "type": "integer", "description": "Its number in the registered list." },
+                        "new_text": { "type": "string", "description": "For replace: the new wording." },
+                        "user_words": { "type": "string", "description": "The user's own words asking for or allowing this, copied exactly from their message. Not a paraphrase." }
                     },
                     "required": ["action", "criterion", "user_words"]
                 }
@@ -151,14 +146,12 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": PAUSE_NAME,
-                "description": tools::with_rule(String::from(
-                    "Pause an active goal only when one essential user decision, permission, or fact blocks all safe progress. Ask one specific question and state why it is needed. The goal remains active and resumes when the user replies. Do not use this for ordinary uncertainty, tool failures, or work you can investigate yourself.",
-                )),
+                "description": "Pause the active goal, only when one decision, permission or fact that only the user can give blocks all safe progress. The goal stays active and resumes when they reply. Not for ordinary uncertainty, a failed tool, or anything you can find out yourself.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "reason": { "type": "string", "description": "Why no safe progress is possible without user input." },
-                        "question": { "type": "string", "description": "One concise, necessary question for the user." }
+                        "reason": { "type": "string", "description": "Why nothing can safely go on without it." },
+                        "question": { "type": "string", "description": "The one question, specific and short." }
                     },
                     "required": ["reason", "question"]
                 }

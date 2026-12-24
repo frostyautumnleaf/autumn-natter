@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde_json::{json, Value};
 
 use crate::media::story::{Layer, Project};
-use crate::tools::{self, with_rule};
+use crate::tools;
 use crate::util;
 use crate::viewimage::Picture;
 
@@ -150,24 +150,21 @@ fn object(raw: &str) -> Value {
 
 // The five tool definitions offered to a model.
 pub fn definitions() -> Vec<Value> {
-    let canvases = story::canvas_words();
     let palettes = story::palette_names();
     vec![
         json!({
             "type": "function",
             "function": {
                 "name": PROBE_NAME,
-                "description": with_rule(String::from(
-                    "Look at media files before editing them: size, length, frame rate, codecs and sound, several files per call. `frames` also returns pictures, `scenes` lists the cuts of a video, `silence` lists its quiet parts."
-                )),
+                "description": "Learn about media files before editing them: size, length, frame rate, codecs and sound.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "file": { "type": "string", "description": "One video, audio or image file: a path, or a name in the working directory." },
+                        "file": { "type": "string", "description": "A video, audio or image: a path, or a name in the working directory." },
                         "files": { "type": "array", "items": { "type": "string" }, "description": "Several files, up to eight." },
-                        "frames": { "description": "Pictures to look at: a count (spread over the video) or a list of seconds. At most six.", "oneOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "number" } }] },
-                        "scenes": { "type": "boolean", "description": "List the seconds a video changes scene. Reads the whole file." },
-                        "silence": { "type": "boolean", "description": "List the stretches that are silent. Reads the whole file." }
+                        "frames": { "description": "Also return pictures: a count, spread over the video, or a list of seconds. At most six.", "oneOf": [{ "type": "integer" }, { "type": "array", "items": { "type": "number" } }] },
+                        "scenes": { "type": "boolean", "description": "List the seconds where the video cuts. Reads the whole file." },
+                        "silence": { "type": "boolean", "description": "List the silent stretches. Reads the whole file." }
                     }
                 }
             }
@@ -176,26 +173,24 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": PROJECT_NAME,
-                "description": with_rule(String::from(
-                    "Create or inspect a composition, set its header, or replace its full layer list. Setting `layers` replaces every existing layer; use `media_layer` for individual edits. `preview` returns and saves up to three frames of the current composition. Field definitions are in this suite's system prompt."
-                )),
+                "description": "Create or read a composition, set its header, or replace its full layer list. `layers` replaces every layer there is; use `media_layer` to change one. The fields are described in the system prompt.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition and folder name; defaults to this chat's composition." },
-                        "about": { "type": "string", "description": "One-line video description." },
-                        "canvas": { "type": "string", "description": format!("Frame size: {canvases} or width x height, e.g. 1280x720.") },
-                        "fps": { "type": "integer", "description": "Frame rate, 1–60; defaults to 24." },
-                        "length": { "type": "number", "description": "Duration in seconds; 0 uses the last layer's end." },
-                        "palette": { "type": "string", "description": format!("Palette: {palettes}.") },
-                        "colours": { "type": "object", "description": "Per-composition colours: ink, ground, soft, accent, series." },
-                        "font": { "type": "string", "description": "sans, serif, mono, or an installed font family." },
+                        "project": { "type": "string", "description": "Only to make or change another composition than this chat's own: its name, also of its folder. Otherwise leave out." },
+                        "about": { "type": "string", "description": "The video in one line." },
+                        "canvas": { "type": "string", "description": "Frame size: a name such as 1080p, square or story, or width x height such as 1280x720." },
+                        "fps": { "type": "integer", "description": "Frame rate, 1–60. Default 24." },
+                        "length": { "type": "number", "description": "Length in seconds; 0 ends with the last layer." },
+                        "palette": { "type": "string", "description": format!("{palettes}.") },
+                        "colours": { "type": "object", "description": "Own colours: ink, ground, soft, accent, series." },
+                        "font": { "type": "string", "description": "sans, serif, mono, or an installed family." },
                         "heading_weight": { "type": "string", "description": "normal, bold or black." },
-                        "background": { "type": "object", "description": "Background fields: kind, colour, from, to, angle, vignette, media, fit." },
-                        "audio": { "type": "object", "description": "Global audio fields: media, from, length, volume, fade_in, fade_out." },
-                        "tracks": { "type": "array", "description": "Timeline track names; affects listing only.", "items": { "type": "string" } },
-                        "layers": { "type": "array", "description": "Full layer list; replaces all existing layers." },
-                        "preview": { "type": "string", "description": "Return and save up to 3 frames: 'now', a second as text, 'film' (three frames), or 'none'." }
+                        "background": { "type": "object", "description": "Fields: kind, colour, from, to, angle, vignette, media, fit." },
+                        "audio": { "type": "object", "description": "Sound under the whole video. Fields: media, from, length, volume, fade_in, fade_out." },
+                        "tracks": { "type": "array", "description": "Track names, for listing only.", "items": { "type": "string" } },
+                        "layers": { "type": "array", "description": "The full layer list; replaces all layers." },
+                        "preview": { "type": "string", "description": "Up to 3 frames to return: 'now', a second, 'film' or 'none'." }
                     }
                 }
             }
@@ -204,18 +199,16 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": LAYER_NAME,
-                "description": with_rule(String::from(
-                    "Add, read, edit or remove one layer. Select it by id, name or 1-based position; edits merge, preserving unspecified fields. Without `one`, add a layer; `remove` deletes it. Omit `layer` and `remove` to read the selected layer, or the whole composition when `one` is omitted. Responses report layer issues. `preview` returns and saves up to three frames; 'now' is the layer's midpoint."
-                )),
+                "description": "Add, read, change or remove one layer. Without `one`, `layer` is added as new. With `one` (id, name or position), the fields of `layer` are changed and the rest kept, `remove` deletes it, and neither reads it. With none of the three, reads the whole composition. The answer reports faults in the layer.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name." },
-                        "one": { "type": "string", "description": "Layer id, name or 1-based position." },
-                        "at": { "type": "integer", "description": "0-based insertion position for a new layer." },
-                        "layer": { "type": "object", "description": "Layer fields; see this suite's system prompt." },
-                        "remove": { "type": "boolean", "description": "Delete the selected layer." },
-                        "preview": { "type": "string", "description": "Return and save up to 3 frames: 'now', a second as text, or 'film'." }
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
+                        "one": { "type": "string", "description": "Layer id, name or position, from 1." },
+                        "at": { "type": "integer", "description": "Place of a new layer in the list, from 0; not a time." },
+                        "layer": { "type": "object", "description": "Layer fields, described in the system prompt." },
+                        "remove": { "type": "boolean", "description": "Delete the layer." },
+                        "preview": { "type": "string", "description": "Up to 3 frames to return: 'now', a second, 'film' or 'none'." }
                     }
                 }
             }
@@ -224,14 +217,11 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": EDIT_NAME,
-                "description": with_rule(format!(
-                    "Edit a video's timeline: join, trim, cut, split, move and layer clips, with transitions. Send `ops`, a list applied together (all or none). The answer shows the whole timeline, so the next call is written from it. Times are seconds on the film. Creates the composition when there is none; the first clip sets the canvas. Operations: {}.",
-                    edit::OPS.join(", ")
-                )),
+                "description": "Edit a video's timeline: join, trim, cut, split, move and layer clips, with transitions. `ops` is applied together or not at all, and the answer shows the whole timeline: write the next call from that. Times are seconds on the film. A composition is made when there is none; the first clip sets the canvas.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name; defaults to this chat's." },
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
                         "ops": {
                             "type": "array",
                             "description": "Operations in order. append {files, transition?, in?, out?, seconds?, speed?, volume?} adds clips after the last. insert {file, at}. trim {clip, head? tail? in? out? seconds?} (head/tail in seconds on the film; in/out in the file). split {clip, at}. cut {from, to} removes a stretch and closes the gap. remove {clip}. move {clip, to? after?}. speed {clip, factor}. volume {clip, level?, fade_in?, fade_out?} (level 0 mutes). fade {clip, in?, out?}. transition {clip (the later one), kind, seconds}. overlay {file, at, seconds?, position?, size?, opacity?} lays a clip or picture over the film. title {text, at, seconds, position}.",
@@ -241,28 +231,28 @@ pub fn definitions() -> Vec<Value> {
                                     "op": { "type": "string", "enum": edit::OPS },
                                     "file": { "type": "string", "description": "A video, audio or image: a path, or a name in the working directory." },
                                     "files": { "type": "array", "items": { "type": "string" }, "description": "Several files for append or insert, in order." },
-                                    "clip": { "type": "string", "description": "A clip id from the timeline (c1), its name, or its number. Omitted: the last clip of the film." },
+                                    "clip": { "type": "string", "description": "Clip id (c1), name or number; by default the last clip." },
                                     "at": { "type": "number", "description": "A second of the film." },
                                     "from": { "type": "number" },
                                     "to": { "type": "number" },
-                                    "seconds": { "type": "number", "description": "How long, in seconds on the film." },
-                                    "in": { "type": "number", "description": "Where in the file to start, in seconds." },
-                                    "out": { "type": "number", "description": "Where in the file to stop, in seconds." },
-                                    "head": { "type": "number", "description": "Seconds to take off the start of the clip." },
-                                    "tail": { "type": "number", "description": "Seconds to take off the end of the clip." },
-                                    "factor": { "type": "number", "description": "Speed: 2 is twice as fast, 0.5 half." },
-                                    "level": { "type": "number", "description": "Volume: 1 is full, 0 silent." },
-                                    "transition": { "description": "With append: how it joins the clip before, a name or {kind, seconds}.", "oneOf": [{ "type": "string", "enum": edit::TRANSITIONS }, { "type": "object" }] },
-                                    "kind": { "type": "string", "description": format!("For transition: {}.", edit::TRANSITIONS.join(", ")) },
+                                    "seconds": { "type": "number", "description": "Length in seconds on the film." },
+                                    "in": { "type": "number", "description": "Start inside the file, in seconds." },
+                                    "out": { "type": "number", "description": "End inside the file, in seconds." },
+                                    "head": { "type": "number", "description": "Seconds to take off its start." },
+                                    "tail": { "type": "number", "description": "Seconds to take off its end." },
+                                    "factor": { "type": "number", "description": "2 is twice as fast, 0.5 half." },
+                                    "level": { "type": "number", "description": "1 is full, 0 silent." },
+                                    "transition": { "description": "For append: how it joins the clip before, a name or {kind, seconds}.", "oneOf": [{ "type": "string", "enum": edit::TRANSITIONS }, { "type": "object" }] },
+                                    "kind": { "type": "string", "description": "For transition: one of the names listed under `transition`." },
                                     "position": { "type": "string", "description": "center, top-left, top-right, bottom-left, bottom-right, top, bottom (title: also lower-third)." },
-                                    "size": { "type": "number", "description": "For overlay: width as a part of the frame, default 0.3." },
+                                    "size": { "type": "number", "description": "For overlay: width as a part of the frame. Default 0.3." },
                                     "text": { "type": "string", "description": "For title." },
-                                    "track": { "type": "string", "description": "The lane: main (default), overlay, audio, titles." }
+                                    "track": { "type": "string", "description": "Lane: main (default), overlay, audio, titles." }
                                 },
                                 "required": ["op"]
                             }
                         },
-                        "preview": { "type": "string", "description": "Return up to 3 frames: 'now' (the clip last touched), a second, or 'film'." }
+                        "preview": { "type": "string", "description": "Up to 3 frames to return: 'now' (the clip last touched), a second, 'film' or 'none'." }
                     },
                     "required": ["ops"]
                 }
@@ -272,26 +262,24 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CAPTIONS_NAME,
-                "description": with_rule(String::from(
-                    "Lay captions over the video as timed text, in one readable style. Give the words as `cues`, as `srt` text, as a `file` (.srt or .vtt), or as plain `text` with `from` and `to` to be spread over that stretch by length. A call replaces the captions already there; `clear` removes them."
-                )),
+                "description": "Lay captions over the video as timed text in one readable style: from `cues`, `srt` text, a `file`, or plain `text` spread over `from`..`to` by length. A call replaces the captions already there.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name." },
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
                         "cues": { "type": "array", "description": "Captions: [{text, from, to}] in seconds, or 00:00:01,500.", "items": { "type": "object", "properties": { "text": { "type": "string" }, "from": { "description": "Seconds or 00:00:01,500.", "oneOf": [{ "type": "number" }, { "type": "string" }] }, "to": { "description": "Seconds or 00:00:01,500.", "oneOf": [{ "type": "number" }, { "type": "string" }] } }, "required": ["text", "from"] } },
                         "srt": { "type": "string", "description": "The text of an SRT or VTT file." },
                         "file": { "type": "string", "description": "A .srt or .vtt file." },
-                        "text": { "type": "string", "description": "Plain words to spread over `from`..`to`." },
-                        "from": { "type": "number", "description": "With `text`: where the words start, in seconds." },
-                        "to": { "type": "number", "description": "With `text`: where they end." },
+                        "text": { "type": "string", "description": "Plain words to spread out." },
+                        "from": { "type": "number", "description": "With `text`: start, in seconds." },
+                        "to": { "type": "number", "description": "With `text`: end, in seconds." },
                         "offset": { "type": "number", "description": "Seconds to shift every caption by." },
                         "position": { "type": "string", "description": "bottom (default), top or center." },
-                        "size": { "type": "number", "description": "Letter size as a part of the frame height; default 0.048." },
+                        "size": { "type": "number", "description": "Letter size as a part of the frame height. Default 0.048." },
                         "colour": { "type": "string", "description": "Letter colour; default white." },
                         "box": { "type": "boolean", "description": "A dark box behind the words." },
-                        "clear": { "type": "boolean", "description": "Remove all captions instead of laying any." },
-                        "preview": { "type": "string", "description": "Return up to 3 frames: 'now' (the first caption), a second, or 'film'." }
+                        "clear": { "type": "boolean", "description": "Only remove all captions." },
+                        "preview": { "type": "string", "description": "Up to 3 frames to return: 'now' (the first caption), a second, 'film' or 'none'." }
                     }
                 }
             }
@@ -300,10 +288,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CONVERT_NAME,
-                "description": with_rule(format!(
-                    "Do one job on a media file, with no timeline: {}. The original is never changed; the result is a new file beside it, and the answer describes it. Use it for quick work such as a GIF, the sound of a video, a trimmed copy, or four clips joined.",
-                    convert::OPS.join(", ")
-                )),
+                "description": "Do one quick job on a media file, with no timeline, such as a GIF, the sound of a video, a trimmed copy or clips joined. The result is a new file beside the original, which is never changed.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -322,7 +307,7 @@ pub fn definitions() -> Vec<Value> {
                         "every": { "type": "number", "description": "For frames: seconds between pictures." },
                         "fps": { "type": "number", "description": "For gif or concat." },
                         "copy": { "type": "boolean", "description": "For trim: copy without re-encoding (fast, cuts at keyframes)." },
-                        "out": { "type": "string", "description": "Name of the result; by default a name beside the original that says what was done." }
+                        "out": { "type": "string", "description": "Name of the result; by default the original's, with what was done." }
                     },
                     "required": ["op"]
                 }
@@ -332,23 +317,21 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CUTOUT_NAME,
-                "description": with_rule(String::from(
-                    "Remove a green/blue screen from an image or video frame and return a preview plus the settings. `colour: auto` detects the border colour. Review the result and copy its settings to the layer's chroma effect; the source is unchanged. Run once per keyed subject before rendering."
-                )),
+                "description": "Key out a green or blue screen in an image or a video frame. Returns a preview and the settings; look at it, then copy them into the layer's chroma effect. The source is unchanged. Do it once per keyed subject, before rendering.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name." },
-                        "media": { "type": "string", "description": "Source image or video path." },
-                        "at": { "type": "number", "description": "Video second to key; 0 is the first frame." },
-                        "colour": { "type": "string", "description": "Screen colour or 'auto' to detect it from the border." },
-                        "similarity": { "type": "number", "description": "Key colour tolerance, 0–1; default 0.24." },
-                        "blend": { "type": "number", "description": "Edge gradient width, 0–1; default 0.12." },
-                        "spill": { "type": "number", "description": "Screen-colour suppression at subject edges, 0–1; default 0.6." },
-                        "feather": { "type": "number", "description": "Edge softness in pixels." },
-                        "choke": { "type": "number", "description": "Edge contraction to remove fringe, -0.5–0.5." },
-                        "despill": { "type": "number", "description": "Screen-colour suppression across the image, 0–1." },
-                        "show": { "type": "string", "description": "Preview: cut (transparent), matte (alpha), or over (composited colour)." }
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
+                        "media": { "type": "string", "description": "Image or video." },
+                        "at": { "type": "number", "description": "Second of the video to key. Default 0." },
+                        "colour": { "type": "string", "description": "Screen colour, or 'auto' to read it from the border." },
+                        "similarity": { "type": "number", "description": "Tolerance of the key colour, 0–1. Default 0.24." },
+                        "blend": { "type": "number", "description": "Width of the soft edge, 0–1. Default 0.12." },
+                        "spill": { "type": "number", "description": "How much screen colour to take off the subject's edges, 0–1. Default 0.6." },
+                        "feather": { "type": "number", "description": "Blur of the edge, in pixels." },
+                        "choke": { "type": "number", "description": "Shrink the edge to remove a fringe, -0.5–0.5." },
+                        "despill": { "type": "number", "description": "How much screen colour to take off the whole image, 0–1." },
+                        "show": { "type": "string", "description": "Preview: cut (transparent), matte (alpha), or over (on a colour)." }
                     },
                     "required": ["media"]
                 }
@@ -358,15 +341,13 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CHECK_NAME,
-                "description": with_rule(String::from(
-                    "Check for overflowing text, missing or mismatched media, invisible layers and empty frames. Layers are checked at their time midpoints. Run before rendering and fix reported issues. `at` or `preview` also returns and saves frame images."
-                )),
+                "description": "Find overflowing text, missing or mismatched media, invisible layers and empty frames. Each layer is checked at its midpoint. Run it before rendering and fix what it reports.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name." },
-                        "at": { "type": "number", "description": "Check one video second." },
-                        "preview": { "type": "string", "description": "Return and save up to 3 frames: 'now', a second as text, or 'film'." }
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
+                        "at": { "type": "number", "description": "Check this second of the video, and return its frame." },
+                        "preview": { "type": "string", "description": "Up to 3 frames to return: 'now', a second, 'film' or 'none'." }
                     }
                 }
             }
@@ -375,22 +356,20 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": RENDER_NAME,
-                "description": with_rule(String::from(
-                    "Render the composition to a file in its folder: mp4 (default), webm, mov (keeps transparency), gif, png (one frame), frames (a folder of PNGs), or just the sound as mp3, wav or m4a. Video forms return up to three stills sampled across the video. `from` and `to` render only that stretch. Film forms need ffmpeg. Rendering takes time; progress is reported."
-                )),
+                "description": "Render the composition to a file in its folder. Video forms return up to three stills. `from` and `to` render only that stretch. Rendering takes time; progress is shown.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "project": { "type": "string", "description": "Composition name." },
-                        "form": { "type": "string", "description": "Output: mp4 (default), webm, mov, gif, png, frames, mp3, wav or m4a." },
-                        "quality": { "type": "string", "description": "high, medium (default) or low, for mp4 and webm." },
-                        "from": { "type": "number", "description": "Render only from this second." },
-                        "to": { "type": "number", "description": "Render only up to this second." },
-                        "fps": { "type": "integer", "description": "Output frame rate; defaults to the composition's rate." },
-                        "name": { "type": "string", "description": "Output filename without extension; defaults to the composition name." },
-                        "at": { "type": "number", "description": "Video second for a PNG still." },
-                        "preview": { "type": "array", "description": "Seconds for up to 3 stills; defaults to 3 spaced frames. Use ['none'] to disable.", "items": { "oneOf": [{ "type": "number" }, { "type": "string", "enum": ["none"] }] } },
-                        "sound": { "type": "boolean", "description": "Include composition audio in MP4; defaults to true." }
+                        "project": { "type": "string", "description": "Only to name another composition than this chat's own; otherwise leave out." },
+                        "form": { "type": "string", "description": "mp4 (default), webm, mov (keeps transparency), gif, png (one frame), frames (a folder of PNGs), or sound alone: mp3, wav, m4a." },
+                        "quality": { "type": "string", "description": "For mp4 and webm: high, medium (default) or low." },
+                        "from": { "type": "number", "description": "Start at this second." },
+                        "to": { "type": "number", "description": "End at this second." },
+                        "fps": { "type": "integer", "description": "Frame rate; defaults to the composition's." },
+                        "name": { "type": "string", "description": "File name without its ending; defaults to the composition's name." },
+                        "at": { "type": "number", "description": "For png: the second to draw." },
+                        "preview": { "type": "array", "description": "Seconds of up to 3 stills, spread out by default. ['none'] returns none.", "items": { "oneOf": [{ "type": "number" }, { "type": "string", "enum": ["none"] }] } },
+                        "sound": { "type": "boolean", "description": "Include the sound. Default true." }
                     }
                 }
             }
@@ -1912,11 +1891,10 @@ pub fn system_prompt() -> String {
         kinds: &story::kind_names(),
         motions: &story::MOTIONS.join(", "),
         props: &story::PROPS.join(", "),
-        effects: &story::EFFECTS.join(", "),
+        // `glow` is a name the composition reads and the renderer does not draw, so it is not offered.
+        effects: &story::EFFECTS.iter().copied().filter(|one| *one != "glow").collect::<Vec<_>>().join(", "),
         blends: &story::BLENDS.join(", "),
         eases: &story::EASES.join(", "),
-        ops: &edit::OPS.join(", "),
-        transitions: &edit::TRANSITIONS.join(", "),
     };
     prompts::films(&ink)
 }

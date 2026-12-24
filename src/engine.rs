@@ -4438,6 +4438,10 @@ impl State {
             let goal = goal_in_prompt(chat);
             let made = toolnotes::notice(base, &earlier, current, goal.as_deref(), format, |new| {
                 let mut texts = Vec::new();
+                // The first tools of a chat that began with none bring the rule of them along.
+                if base.tools.is_empty() && earlier.iter().all(|one| one.added.is_empty()) {
+                    texts.push(tools::CALL_RULE.to_string());
+                }
                 if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
                     texts.push(tasks::system_prompt().to_string());
                 }
@@ -4506,6 +4510,9 @@ impl State {
         // The tools of the chat, each with the text it cannot be used well without. Once the
         // chat has been sent, these stay as they were then: see `toolnotes`.
         let base = chat.meta.tool_base.as_ref();
+        if base.map_or_else(|| !self.offered_now_in(&chat.meta.id).is_empty(), |base| !base.tools.is_empty()) {
+            header.push(tools::CALL_RULE.to_string());
+        }
         if base.map_or(chat.meta.tools.tasks, |base| base.tasks) {
             header.push(tasks::system_prompt().to_string());
         }
@@ -20356,18 +20363,16 @@ mod tests {
         .unwrap();
         let said = String::from(open[0]["function"]["description"].as_str().unwrap_or(""));
         assert!(said.contains("The command may reach the network."));
-        // Every tool of the list carries the rule of when to call it. A model that is not
-        // informed it may answer in text spends the first turn of a chat arguing with the list
-        // it was given, and writes the argument out as thinking before an answer that goes on
-        // as if none of it had been stated.
+        // No tool of the list carries the rule of when to call one: it is said once, at the head
+        // of the conversation.
         for one in both.as_array().expect("a list of tools").iter() {
             let said = one["function"]["description"]
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
             assert!(
-                said.contains(tools::CALL_RULE),
-                "the rule of calling is missing from {:?}",
+                !said.contains(tools::CALL_RULE),
+                "the rule of calling is said again on {:?}",
                 one["function"]["name"]
             );
         }
@@ -20430,12 +20435,12 @@ mod tests {
         // a chat with the sandbox off still hears that a file of this computer may be named,
         // and does not hear it from the sandbox.
         let reached = |sandbox: bool| {
-            offered_words(sandbox)
-                .into_iter()
-                .find(|one| one.starts_with(editfile::EDIT_NAME))
-                .expect("the tool of the files is proposed")
+            editfile::edit_definition(sandbox)["function"]["parameters"]["properties"]["path"]["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
         };
-        assert!(reached(true).contains("the only place this tool works"));
+        assert!(reached(true).contains("only files in that directory"));
         assert!(reached(false).contains("anywhere on this computer"));
     }
 
@@ -20477,11 +20482,10 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["mcp__bookshop__search_books"]);
         // A server is reached out of the program and never inside the sandbox, so its text
-        // record it, and the rule of when to call it is with it.
+        // record it.
         let said = list[0]["function"]["description"].as_str().unwrap_or("");
         assert!(said.contains("Search the books of the shop."));
         assert!(said.contains("Bookshop"));
-        assert!(said.contains(tools::CALL_RULE));
     }
 
     // The three settings of the sandbox remain off for a new chat, and all of them is kept for
@@ -26236,6 +26240,57 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             !said().contains("TASKS SUITE"),
             "the prompt outlived its line"
         );
+    }
+
+    // The rule of when to call a tool is said once in a request and hangs on no tool: a chat with
+    // tools has it at its head, a chat with none is told nothing of it, and tools switched on
+    // later bring it along in their notice, the first time and not again.
+    #[test]
+    fn the_rule_of_the_tools_is_said_once() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let chat = state.open_id();
+        let count = |state: &State| {
+            let sent = json!([state.build_history_in(&chat), state.tool_fields(&chat).0]).to_string();
+            sent.matches(tools::CALL_RULE).count()
+        };
+        let settle = |state: &mut State| {
+            let now = state.offered_now_in(&chat);
+            state.settle_tools_in(&chat, &now);
+        };
+        state.chat_of_mut(&chat).unwrap().meta.code_enabled = true;
+        assert_eq!(count(&state), 1, "before the first message");
+        state.push_message_in(&chat, "You", "hello", "", 0, false);
+        settle(&mut state);
+        assert_eq!(count(&state), 1, "with tools from the start");
+        // A chat that began with no tool at all.
+        {
+            let held = state.chat_of_mut(&chat).unwrap();
+            held.messages.clear();
+            held.meta.tool_base = None;
+            held.meta.code_enabled = false;
+            held.meta.search_enabled = false;
+            held.meta.rag_enabled = false;
+            held.meta.tools.browser_use = false;
+            held.meta.tools.computer_use = false;
+            held.meta.tools.subchats = false;
+        }
+        state.push_message_in(&chat, "You", "hello", "", 0, false);
+        settle(&mut state);
+        assert_eq!(count(&state), 0, "no tools, no rule");
+        state.push_message_in(&chat, "Assistant", "Hello.", "", 0, false);
+        state.chat_of_mut(&chat).unwrap().meta.search_enabled = true;
+        state.push_message_in(&chat, "You", "look it up", "", 0, false);
+        settle(&mut state);
+        assert_eq!(count(&state), 1, "the first tools bring the rule");
+        state.push_message_in(&chat, "Assistant", "Found.", "", 0, false);
+        state.chat_of_mut(&chat).unwrap().meta.rag_enabled = true;
+        state.push_message_in(&chat, "You", "and here", "", 0, false);
+        settle(&mut state);
+        assert_eq!(count(&state), 1, "a later tool does not bring it again");
     }
 
     // The badge of retrieval. It is a switch of its own beside the badge of the tools, because it

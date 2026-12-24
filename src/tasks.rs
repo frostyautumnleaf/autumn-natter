@@ -879,13 +879,13 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CREATE_NAME,
-                "description": "Create a persistent task for work that spans steps or turns. Provide a short name, a one-sentence summary, and self-contained instructions. The result returns a UUID used by the other task tools.",
+                "description": "Create a persistent task, for work that spans steps or turns. Returns the UUID that the other task tools take.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "name": { "type": "string", "description": "Short task name." },
-                        "summary": { "type": "string", "description": "One-sentence purpose." },
-                        "content": { "type": "string", "description": "Complete, actionable instructions." }
+                        "name": { "type": "string", "description": "Short name." },
+                        "summary": { "type": "string", "description": "Its purpose in one sentence." },
+                        "content": { "type": "string", "description": "Complete instructions that stand on their own." }
                     },
                     "required": ["name", "summary", "content"]
                 }
@@ -895,19 +895,19 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CREATE_MANY_NAME,
-                "description": "Create several persistent tasks in one call, when the work splits into parts. Each task has a short name, a one-sentence summary and self-contained instructions, as in create_task. All the tasks are created, in the order given, or none are: if one lacks a part, nothing is created and the error names it. At most 25 per call. The result returns a UUID for each task.",
+                "description": "Create up to 25 tasks in one call, in the order given, when the work splits into parts. All are created or none; an error names the task that lacks a field. Returns a UUID for each.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "tasks": {
                             "type": "array",
-                            "description": "The tasks to create, in order.",
+                            "description": "The tasks, in order.",
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "name": { "type": "string", "description": "Short task name." },
-                                    "summary": { "type": "string", "description": "One-sentence purpose." },
-                                    "content": { "type": "string", "description": "Complete, actionable instructions." }
+                                    "name": { "type": "string", "description": "Short name." },
+                                    "summary": { "type": "string", "description": "Its purpose in one sentence." },
+                                    "content": { "type": "string", "description": "Complete instructions that stand on their own." }
                                 },
                                 "required": ["name", "summary", "content"]
                             }
@@ -921,7 +921,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": VIEW_ALL_NAME,
-                "description": "List tasks for this working directory with their UUIDs, status, names and summaries. Contents are omitted; use view_task to read one. Check this before your final answer and resolve or report open tasks.",
+                "description": "List this working directory's tasks with UUID, status, name and summary. view_task reads the content of one. Look at it before the final message of a turn that did work, and resolve or report open tasks.",
                 "parameters": { "type": "object", "properties": {} }
             }
         }),
@@ -929,11 +929,11 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": VIEW_ONE_NAME,
-                "description": "Read one task's name, summary and full instructions. Provide its UUID or a unique UUID prefix.",
+                "description": "Read one task in full.",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "index": { "type": "string", "description": "Task UUID returned by create_task, or a unique prefix." }
+                        "index": { "type": "string", "description": "Task UUID or a unique prefix." }
                     },
                     "required": ["index"]
                 }
@@ -943,21 +943,21 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": EDIT_NAME,
-                "description": "Edit one task's name, summary or content. Read it first and copy exact old_string text. Edits apply in order; each match must be unique unless replace_all is true. An empty old_string appends text. Use append_task to add only to content.",
+                "description": "Edit one field of a task by replacing exact text. Read the task first and copy old_string exactly. Edits apply in order, and each must match once unless replace_all is true. An empty old_string appends.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "index": { "type": "string", "description": "Task UUID or a unique prefix." },
-                        "field": { "type": "string", "enum": ["name", "summary", "content"], "description": "Task field to edit." },
+                        "field": { "type": "string", "enum": ["name", "summary", "content"], "description": "Field to edit." },
                         "edits": {
                             "type": "array",
-                            "description": "Ordered exact-text replacements.",
+                            "description": "Replacements, in order.",
                             "items": {
                                 "type": "object",
                                 "properties": {
                                     "old_string": { "type": "string", "description": "Exact text to replace; empty appends new_string." },
                                     "new_string": { "type": "string", "description": "Replacement or appended text." },
-                                    "replace_all": { "type": "boolean", "description": "Replace every match; defaults to false." }
+                                    "replace_all": { "type": "boolean", "description": "Replace every match. Default false." }
                                 },
                                 "required": ["old_string", "new_string"]
                             }
@@ -971,7 +971,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": APPEND_NAME,
-                "description": "Append to a task's content without writing the whole of it again. The new text is separated by a blank line; other fields stay unchanged.",
+                "description": "Add text to the end of a task's content, after a blank line, without writing the whole of it again.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -986,7 +986,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": COMPLETE_NAME,
-                "description": "Mark a task complete only after its work is finished, not merely because the response is ending.",
+                "description": "Mark a task complete, only once its work is finished and not because your response is ending.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1000,7 +1000,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": CANCEL_NAME,
-                "description": "Cancel a task but keep it listed. Only use this when the user has requested cancellation; never cancel one on your own initiative.",
+                "description": "Cancel a task but keep it listed. Only use this when the user has requested cancellation.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1014,7 +1014,7 @@ pub fn definitions() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": DELETE_NAME,
-                "description": "Delete a task permanently. Only use this when the user has requested deletion; otherwise keep it or cancel it only at the user's request.",
+                "description": "Delete a task permanently. Only use this when the user has requested deletion.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1033,10 +1033,8 @@ pub fn definitions() -> Vec<Value> {
 pub fn system_prompt() -> String {
     String::from(
         "TASKS SUITE\n\n\
-Tasks belong to the working directory, persist across chats, and are identified by the UUID returned from create_task. Use these tools: create_task, create_tasks, view_tasks, view_task, edit_task, append_task, complete_task, cancel_task and delete_task.\n\n\
-Create tasks for work that spans steps or turns; use create_tasks to make several in one call. Make each task self-contained. Read it with view_task before editing; use edit_task for exact replacements and append_task to add content. Mark it complete only when finished.\n\n\
-cancel_task and delete_task are for the user alone: use them only when the user explicitly requests cancellation or deletion.\n\n\
-Before you write your final message, call view_tasks and read the list. Resolve every open task or explain why it remains open and what is needed to finish it.",
+Tasks belong to the working directory and persist across chats. Create them for work that spans steps or turns: one with create_task, several with create_tasks. Read a task with view_task before you change it with edit_task or append_task, and mark it with complete_task only when it is finished. cancel_task and delete_task are for the user alone: call them only when the user explicitly asks.\n\n\
+When a turn did work or touched a task, then before your final message call view_tasks and read the list. Resolve every open task, or say why it stays open and what it still needs. A turn that only answers needs no look at it.",
     )
 }
 
@@ -1492,7 +1490,7 @@ mod tests {
             assert!(said.contains(name), "the prompt reports nothing of {}", name);
         }
         assert!(said.contains("call view_tasks and read the list"), "{said}");
-        assert!(said.contains("Before you write your final message"), "{said}");
+        assert!(said.contains("before your final message"), "{said}");
         assert!(said.contains("belong to the working directory"), "{said}");
         assert!(said.contains("user alone"), "{said}");
         assert!(said.contains(EDIT_NAME), "the prompt names {EDIT_NAME}");

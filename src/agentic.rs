@@ -436,7 +436,7 @@ pub fn computer_definition(target: crate::store::ComputerTarget) -> Value {
     let mut made = computer::definition(COMPUTER_NAME, os, modifier, coordinate_grid());
     if workspace {
         if let Some(Value::String(words)) = made.pointer_mut("/function/description") {
-            words.push_str(" The workspace is separate from the user's screen: open_app starts a program by its command name, and the agent's own orange cursor marks the pointer.");
+            words.push_str(" It is separate from the user's screen: open_app starts a program by its command name, and the agent's own orange cursor marks the pointer.");
         }
     }
     made
@@ -555,15 +555,13 @@ pub fn computer_assist_definition() -> Value {
         "type": "function",
         "function": {
             "name": COMPUTER_ASSIST_NAME,
-            "description": crate::tools::with_rule(String::from(
-                "Use sparingly, and only after a computer_use screenshot has left you unable to tell where something is or what to click: it sends ten pictures and costs a great deal of context, so never call it as a habit, never twice in a row for the same screen, and not when the screenshot is clear enough to act on. It takes no action. It returns the screen once more with rulers and a dotted line every 100 units drawn on it, and the same screen cut into nine equal parts with the coordinate range each part covers. The rulers are on that one picture only. Then go on with computer_use.",
-            )),
+            "description": "Show the latest screen again with rulers and a dotted line every 100 units, and cut into nine parts with the coordinate range of each. It takes no action. Use it sparingly, only when a computer_use screenshot has left you unable to tell where something is or what to click: it sends ten pictures and costs a great deal of context. Never call it as a habit, or twice in a row for the same screen. Then go on with computer_use.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "display": {
                         "type": "integer",
-                        "description": "Which display to show. Leave it out for the one computer_use last showed."
+                        "description": "Display to show; by default the one computer_use last showed."
                     }
                 }
             }

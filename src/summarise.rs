@@ -35,15 +35,13 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": tools::with_rule(String::from(
-                "Request a handoff summary when a substantial phase is complete and the context is long, or when the user asks to summarize or compact the chat. Continue from the summary in the reduced context. Do not call at the start, more than once per answer, or because a step failed.",
-            )),
+            "description": "Have the chat so far replaced by a handoff summary, and go on from it in the freed context. Call it when a substantial phase is complete and the context is long, or when the user asks to summarise or compact the chat. Never call it at the start, more than once per answer, or because a step failed.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "why": {
                         "type": "string",
-                        "description": "Brief reason for the handoff, or the user's request."
+                        "description": "Short reason."
                     }
                 },
                 "required": []
@@ -105,7 +103,6 @@ mod tests {
         assert_eq!(made["function"]["name"], NAME);
         let said = made["function"]["description"].as_str().unwrap_or("");
         assert!(said.contains("handoff summary"));
-        assert!(said.contains("If text alone answers it, do not call a tool"));
         assert_eq!(made["function"]["parameters"]["type"], "object");
     }
 

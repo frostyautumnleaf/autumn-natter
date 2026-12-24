@@ -13,7 +13,7 @@
 use serde_json::{json, Value};
 use std::path::Path;
 
-use crate::tools::{self, with_rule};
+use crate::tools;
 use crate::util;
 use crate::viewimage::{self, Opening, Picture};
 
@@ -36,44 +36,41 @@ const MOST_SCALE: u32 = 8;
 const MOST_CROP_PIXELS: u64 = 4_000_000;
 
 pub fn definition(sandbox: bool) -> Value {
-    let said = if sandbox {
-        "While the sandbox is on, the image must be a file of the working directory of the chat."
+    let path_said = if sandbox {
+        "The image file, relative to the working directory. The sandbox is on: only files in that directory can be opened."
     } else {
-        "The image may be anywhere on this computer, and its whole name is then given."
+        "The image file, anywhere on this computer: relative to the working directory, or by full path."
     };
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(format!(
-                "Cut parts out of one image and look at them enlarged, to see a detail that is too small in the whole picture. Give the image and the rectangles. Coordinates are pixels of the ORIGINAL image, counted from its top-left corner: x to the right, y down; x0 and y0 are inside the crop, x1 and y1 are not (like a slice). The crops come back upright, with the same up as the image, and each is enlarged (by `scale`, or automatically until it is at least 512 pixels on its longest side). The result gives the size of the original so you can read coordinates off it. Up to eight crops per call, of PNG, JPEG, GIF, BMP or WebP files. Vision must be enabled; nothing is written to disk. {}",
-                said
-            )),
+            "description": "Enlarge parts of one image, to see details too small in the whole picture. Give `path` or `url`, and up to eight rectangles. Coordinates are pixels of the ORIGINAL image from its top-left corner, x to the right and y down; the result states its size. The crops come back upright. PNG, JPEG, GIF, BMP or WebP. Needs a model with vision.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": {
                         "type": "string",
-                        "description": "The image file, relative to this chat's working directory (or absolute when the sandbox is off)."
+                        "description": path_said
                     },
                     "url": {
                         "type": "string",
-                        "description": "An image address on the web, instead of a file."
+                        "description": "Image URL, instead of a file."
                     },
                     "crops": {
                         "type": "array",
-                        "description": "The rectangles to cut out, at most eight.",
+                        "description": "The rectangles, at most eight.",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "x0": { "type": "number", "description": "Left edge, in pixels of the original image (inside the crop)." },
-                                "y0": { "type": "number", "description": "Top edge, in pixels of the original image (inside the crop)." },
-                                "x1": { "type": "number", "description": "Right edge (not inside the crop). May be given as `width` from x0 instead." },
-                                "y1": { "type": "number", "description": "Bottom edge (not inside the crop). May be given as `height` from y0 instead." },
-                                "scale": { "type": "number", "description": "Enlargement from 1 to 8. Leave it out to enlarge until the crop is at least 512 pixels on its longest side." },
-                                "pixelated": { "type": "boolean", "description": "Enlarge with hard square pixels instead of smoothly, for pixel art or to count pixels." },
-                                "unit": { "type": "string", "description": "`pixels` (default), or `fraction` to give the four edges as 0 to 1 of the image's width and height." },
-                                "name": { "type": "string", "description": "A short name for the crop, such as `face`." }
+                                "x0": { "type": "number", "description": "Left edge, inside the crop." },
+                                "y0": { "type": "number", "description": "Top edge, inside the crop." },
+                                "x1": { "type": "number", "description": "Right edge, just outside the crop. Or give `width`." },
+                                "y1": { "type": "number", "description": "Bottom edge, just outside the crop. Or give `height`." },
+                                "scale": { "type": "number", "description": "Enlargement, 1 to 8. By default, until the longest side is at least 512 pixels." },
+                                "pixelated": { "type": "boolean", "description": "Keep hard square pixels, for pixel art or to count pixels." },
+                                "unit": { "type": "string", "description": "`pixels` (default), or `fraction`: edges from 0 to 1 of the width and height." },
+                                "name": { "type": "string", "description": "Short name for the crop, such as `face`." }
                             },
                             "required": ["x0", "y0"]
                         }

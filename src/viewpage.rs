@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::editfile;
-use crate::tools::{self, with_rule};
+use crate::tools;
 use crate::util;
 use crate::viewimage::{Opening, Picture};
 
@@ -29,34 +29,34 @@ pub const LONGEST: Duration = Duration::from_secs(90);
 
 pub fn definition(sandbox: bool) -> Value {
     let path_said = if sandbox {
-        "The HTML or SVG file, relative to this chat's working directory."
+        "The HTML or SVG file, relative to the working directory."
     } else {
-        "The HTML or SVG file, relative to this chat or absolute."
+        "The HTML or SVG file, relative to the working directory, or by full path."
     };
     let net_said = if sandbox {
-        "The page runs in the chat's sandbox: it loads nothing from the web unless the chat has network access."
+        " The sandbox is on: the page loads nothing from the web unless the chat has network access."
     } else {
-        "The page is opened as a local file."
+        ""
     };
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": with_rule(format!(
-                "Look at an HTML or SVG file as a browser draws it. Use this to check the look and layout of a page, in place of installing or scripting a renderer of your own. The page's scripts run. A short page comes as one picture; a long one as its first four screens, and scroll_y or selector shows any other part. The result also lists the page size, script errors, console warnings and images that did not load. Vision must be enabled. {}",
+            "description": format!(
+                "See an HTML or SVG file as a browser draws it, to check its look and layout. Use this instead of installing or scripting a renderer. The page's scripts run. A short page comes as one picture, a long one as its first four screens; scroll_y or selector shows another part. The result also lists the page size, script errors, console warnings and images that did not load. Needs a model with vision.{}",
                 net_said
-            )),
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": path_said },
-                    "selector": { "type": "string", "description": "Show only the first element matching this CSS selector." },
+                    "selector": { "type": "string", "description": "Show only the first element that matches this CSS selector." },
                     "scroll_y": { "type": "integer", "description": "Show one screen, scrolled this many pixels down." },
-                    "full_page": { "type": "boolean", "description": "Show the whole of a long page in one picture. Small text is hard to read this way." },
-                    "width": { "type": "integer", "description": "Window width in CSS pixels (default 1280). Use about 390 to check a phone layout." },
-                    "height": { "type": "integer", "description": "Window height in CSS pixels (default 800)." },
-                    "script": { "type": "string", "description": "JavaScript to run in the page before the picture, to open a menu, switch a tab or fill in a field." },
-                    "wait_ms": { "type": "integer", "description": "Time to let the page settle before the picture (default 500, at most 10000)." }
+                    "full_page": { "type": "boolean", "description": "Show a long page whole in one picture; small text is then hard to read." },
+                    "width": { "type": "integer", "description": "Window width in CSS pixels, default 1280; about 390 for a phone." },
+                    "height": { "type": "integer", "description": "Window height in CSS pixels, default 800." },
+                    "script": { "type": "string", "description": "JavaScript to run before the picture, for example to open a menu or fill in a field." },
+                    "wait_ms": { "type": "integer", "description": "Milliseconds to let the page settle, default 500, at most 10000." }
                 },
                 "required": ["path"]
             }

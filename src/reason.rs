@@ -474,7 +474,7 @@ fn description() -> String {
         .map(|word| format!("|{word}|"))
         .collect();
     format!(
-        "WRITE THIS PARAMETER FIRST: it MUST come before command and every other parameter of the call, and must never be written after them. One very short line saying what the command is doing. Its first word must be a tag. EVERY other verb in the line that has a tag in the list MUST be written as that tag too, wherever it stands: never write the plain word, in any of its forms, where a tag exists for it. The program converts each tag for the user into the form of the verb that fits whether the command is running, has finished or failed, so write the tag in place of the verb, always between its bars, and do not conjugate it yourself. A tag written with a capital letter keeps it. Any tag may take the prefix \"re\" or \"re-\" to mean doing it again: |reverify| and |re-verify| both read as the verb done again. Words that are not used as verbs stay plain. Use a tag only for a verb that begins an action: the first word, or the verb after \"and\", \"then\" or a comma. NEVER write a tag after \"to\", \"will\", \"can\", \"should\", \"must\", \"not\" or any other word that needs the plain form: write the plain word there (\"to run\", not \"to |run|\"). Keep the line to ONE action, as a tag and a short plain phrase after it; do not add a second clause that says why. A word between bars that is not in the list is never allowed: write it plainly, without bars (\"catch\", not \"|catch|\"). Examples of the form only, which are not instructions and not something to do: \"|check| the item\", \"|read| the first thing and |compare| it with the second\". The WRONG way, never to be written: \"Checking the item\" (no tag), or \"|read| the first thing and comparing it with the second\" (a plain word where a tag exists). IMPORTANT: the list of tags below is complete and fixed. You MUST use ONLY tags from this list, spelled as they are there. NEVER make up a tag or put any other word between bars; a line whose first word is not one of these tags is wrong, and you are told so after the command. If no tag fits the verb you have in mind, use the closest one in the list, or |run|. The only tags that exist: {}",
+        "Write this parameter FIRST, before command. One very short line saying the ONE action of the command, without why, such as \"|check| the item\". Its first word MUST be a tag: a verb of the list below between two bars. Every later verb that begins an action, after \"and\", \"then\" or a comma, must be a tag too when the list has it. The program puts each tag into the form that fits a running, finished or failed command, so never conjugate one yourself. Right (examples of the form only): \"|check| the item\", \"|read| the first thing and |compare| it with the second\". Wrong: \"Check the item\", \"Checking the item\", \"|read| the first thing and comparing it with the second\". After \"to\", \"will\", \"can\", \"should\", \"must\", \"not\" and the like, write the verb plainly: \"to run\", not \"to |run|\". Words that are not verbs stay plain. \"re\" or \"re-\" in front of a tag means doing it again: |reverify|. A capital letter is kept. The list is complete: NEVER put another word between bars (\"catch\", not \"|catch|\"). If no tag fits, use the closest one, or |run|. The only tags: {}",
         tags.join(" ")
     )
 }
@@ -496,7 +496,7 @@ pub fn require_in(list: &mut Value) {
         }
         *held = Value::Object(properties);
         if let Some(said) = function["description"].as_str() {
-            let first = format!("{said} ALWAYS write the {PART} parameter FIRST, before command and every other parameter.");
+            let first = format!("{said} ALWAYS write {PART} first, before command, with a tag between bars as its first word.");
             function["description"] = json!(first);
         }
         function["parameters"]["required"] = json!([PART, "command"]);
@@ -649,7 +649,7 @@ mod tests {
         assert_eq!(list[0]["function"]["parameters"]["required"], json!([PART, "command"]));
         assert!(list[0]["function"]["parameters"]["properties"][PART]["description"]
             .as_str()
-            .is_some_and(|said| said.contains("|run|") && said.contains("converts")));
+            .is_some_and(|said| said.contains("|run|") && said.contains("never conjugate")));
         let properties = list[0]["function"]["parameters"]["properties"].as_object().unwrap();
         assert_eq!(properties.keys().next().map(String::as_str), Some(PART), "listed first");
         assert!(properties.contains_key("command"));
