@@ -696,8 +696,7 @@ pub struct Config {
     #[serde(default = "default_pasted_text_char_limit")]
     pub pasted_text_char_limit: u32,
     // How wide the chat may be, in pixels. The width the chat always had is the least it can be
-    // set to. The page keeps the chat within 80 per cent of the width of the window, and within
-    // the space left by the summarisation timeline and the arrows.
+    // set to. The page keeps the chat within 80 per cent of the width of the window.
     #[serde(default = "default_chat_width")]
     pub chat_width: u32,
     // How long the model waits for an answer to a question it put to the user. When the time is
@@ -760,7 +759,8 @@ pub struct Config {
     // reads with no marker at all.
     #[serde(default)]
     pub chat_system_prompts_on: Vec<String>,
-    // The vertical timeline of the summarisations, at the right of the chat.
+    // Show the summaries in the heading over the chat. The name is from the line that was at the
+    // right of the chat before, so a setting saved then still holds.
     #[serde(default = "on_by_default")]
     pub chat_timeline: bool,
     // The servers of the user's own, spoken to over MCP. They stand here and
@@ -2039,7 +2039,7 @@ mod tests {
 
     // The Compaction section of the settings. A new set of settings requests the handoff
     // summary, by the share of the space, at 85 per cent, with the prompt of the program in
-    // the text box, and with the timeline of the summarisations remaining beside the chat.
+    // the text box, and with the summaries in the heading over the chat.
     #[test]
     fn the_handoff_summary_is_the_default_compaction() {
         let cfg = Config::default();

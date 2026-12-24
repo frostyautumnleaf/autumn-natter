@@ -156,8 +156,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         .map(|r| json!({ "id": r.id, "name": r.name }))
         .collect();
 
-    // The summarisations of the open chat. The heading in the conversation and the timeline at
-    // the right of the chat are made of these: the number of the summarisation, what became of
+    // The summarisations of the open chat. The row in the conversation and the heading
+    // over the chat are made of these: the number of the summarisation, what became of
     // it, and a little of what it reports.
     let handoffs: Vec<Value> = snap
         .handoffs

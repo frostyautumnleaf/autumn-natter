@@ -116,8 +116,9 @@ setting decides how.
 - A summary that never arrived leaves its marker empty, and the marker offers `Write the summary again`. Nothing of the conversation is thrown away.
 - The limit is watched while the model is writing, not only between answers. A model with a tool call larger than the space it has is cut at the point where the conversation reached the limit. What was written stays in the chat, the call is recorded after the summarisation with a `cancelled` mark, and its text is sent back as text. Three cut-offs in one answer means the text no longer fits any context window, and you are told.
 
-A line at the right of the chat holds one node for every summarisation, and a line at the left holds one for every
-message of yours, with a card that shows your message and the model's answer.
+A row above the chat shows the message whose answer you are reading, with steps to the one before and after. Its strip has a
+bar for every message of yours and a tall mark for every summary, and its list searches messages, answers and summaries. A
+click on a summary in the chat opens all of it.
 
 The rule lives in `compaction_wanted` in `src/config.rs`, and the work in `run_handoff`, `maybe_compact` and
 `make_room` in `src/engine.rs`.

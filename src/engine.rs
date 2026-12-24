@@ -649,7 +649,7 @@ fn watched(calls: &[ToolCall]) -> Vec<LiveTool> {
 
 // One summarisation of a chat, as the window needs it. A summarisation is kept in the chat as a
 // message of its own, so it is where the conversation was cut, and the window draws it as the
-// heading of the summarisation and as a node on the timeline at the right of the chat.
+// row it opens from and as a mark in the heading over the chat.
 #[derive(Clone, Debug, Default)]
 pub struct Handoff {
     // The id of the message that holds the summarisation.
@@ -733,8 +733,8 @@ fn call_of_a_tool(text: &str) -> bool {
     !rest.contains(close.as_str()) && rest.trim_start().starts_with("im_start|tool")
 }
 
-// A little of a handoff summary, for the card of a node on the timeline. The markers of the
-// writing are taken off, for a node has a small space to be read in.
+// A little of a handoff summary. The markers of the writing are taken off, for it is read in a
+// small space.
 fn summary_snippet(text: &str) -> String {
     let flat = text
         .replace("```", " ")
@@ -1756,7 +1756,7 @@ pub struct Snap {
     // decide it are held in one place in the engine.
     pub continue_id: String,
     // The summarisations of the open chat, oldest first, for the heading of the summarisation
-    // and the timeline of them in the left gutter beside the sidebar.
+    // and the marks and the list of them in the heading over the chat.
     pub handoffs: Vec<Handoff>,
     // The Compaction section of the settings, as the page reads it.
     pub chat_compaction: String,
@@ -6482,7 +6482,7 @@ impl Engine {
         // asked to read a conversation it cannot hold.
         if state.handoff_owed_in(chat) {
             state.report_problem_in(chat, 
-                "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
+                "The handoff summary of this chat was never written. Start it again from its place in the chat",
             );
             return None;
         }
@@ -8246,7 +8246,7 @@ impl Engine {
         }
         if state.handoff_owed() {
             state.report_problem(
-                "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
+                "The handoff summary of this chat was never written. Start it again from its place in the chat",
             );
             return;
         }
@@ -8323,7 +8323,7 @@ impl Engine {
         }
         if state.handoff_owed() {
             state.report_problem(
-                "The handoff summary of this chat was never written. Start it again from the summarisation timeline",
+                "The handoff summary of this chat was never written. Start it again from its place in the chat",
             );
             return;
         }
@@ -12090,7 +12090,7 @@ fn run_handoff(
             // start the summary again.
             guard.finish_summary_in(chat, &id, "", before, 0, &problem);
             guard.set_status(
-                "The handoff summary was not written. Start it again from the summarisation timeline",
+                "The handoff summary was not written. Start it again from its place in the chat",
             );
             return false;
         }
@@ -12343,7 +12343,7 @@ fn run_handoff(
                 }
             ),
         );
-        guard.set_status("The handoff summary was not written. Start it again from the summarisation timeline");
+        guard.set_status("The handoff summary was not written. Start it again from its place in the chat");
         guard.persist_in(chat);
         return false;
     }
@@ -13719,7 +13719,7 @@ fn run_turn(
                 guard.busy = guard.any_generating();
                 if guard.handoff_owed_in(chat) {
                     guard.set_status(
-                        "The handoff summary was not written. Start it again from the summarisation timeline",
+                        "The handoff summary was not written. Start it again from its place in the chat",
                     );
                 } else {
                     let words = "The conversation is past the summarisation limit and no space could be made";
@@ -14340,7 +14340,7 @@ fn run_turn(
                 // at once on the first word of the next ask.
                 guard.finish_answer(chat);
                 let text = if guard.handoff_owed_in(chat) {
-                    "The handoff summary was not written. Start it again from the summarisation timeline"
+                    "The handoff summary was not written. Start it again from its place in the chat"
                 } else if still_full {
                     "The context is still over the summarisation limit, so the answer ends here. Request the work in parts small enough for the context, or give the model a larger context"
                 } else if won_nothing {

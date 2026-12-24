@@ -767,111 +767,15 @@ body.home .gridbg, body.home .fall { display: none; }
 }
 .stage.withplan .thread { padding-top: 62px; }
 
-/* --------------------------------------------------------- line windows */
-/*
- * The line beside the chat is a window onto a longer line when the chat has more
- * nodes than the screen is tall for. The nodes are in a track that slides up and down inside
- * the window, and a marker at either end of the window does the sliding - the markers are
- * outside the window, in the space the window keeps at its ends. The rows the
- * window does not show are hidden rather than clipped, for the card of a row hangs out to the
- * side of the line and would else be cut in half by the edge of the window. */
-.railtrack {
-  position: absolute; left: 0; right: 0; top: 0;
-  display: flex; flex-direction: column; align-items: center;
-  gap: 21px; transition: top 170ms ease-out;
-}
-.railtrack .out { visibility: hidden; }
-.railmark {
-  position: absolute; left: 50%; width: 17px; height: 17px; padding: 0;
-  display: none; align-items: center; justify-content: center;
-  transform: translateX(-50%); border-radius: 50%;
-  background: var(--surface); border: 1px solid var(--line-strong); color: var(--dim);
-  transition: color 140ms, background 140ms;
-}
-/* Odd, as the space inside the mark's border is, so the arrow lies on whole pixels. */
-.railmark .svg { width: 11px; height: 11px; }
-.railmark:hover, .railmark:focus-visible {
-  background: var(--hover); color: var(--accent); outline: none;
-}
-.railmore .railmark { display: flex; visibility: hidden; }
-.railmore.railup .railmark.up, .railmore.raildown .railmark.down { visibility: visible; }
-.railmark.up { top: -22px; }
-.railmark.down { bottom: -22px; }
-
-
-
-/* ------------------------------------------------------- summarisation line */
-/*
- * A chat that has been summarised makes space at the right, and the summarisation timeline
- * is there: one node for one summarisation, always the same distance apart, the oldest at the
- * top. A chat that was never summarised has no line at all, and in a narrow window the line is
- * removed and the chat takes all of the space again. */
-.stage.withtimeline .thread { padding-right: var(--railr, 92px); }
-@media (max-width: 860px) {
-  .stage.withtimeline .thread { padding-right: 0; }
-  .timeline { display: none; }
-}
-/*
- * The line and its cards are placed by the layout alone, never by a transform: a transform
- * that moves them by half a pixel, or scales them, draws the text of a card blurred. */
-.timeline {
-  position: absolute; right: calc(var(--railro, 64px) - 6px); top: 0; bottom: 0;
-  margin: auto 0;
-  width: 11px; z-index: 14;
-}
-.timeline::before {
-  content: ""; position: absolute; left: 50%; top: -13px; bottom: -13px; width: 2px;
-  transform: translateX(-50%); border-radius: 2px; background: var(--line-strong);
-}
-.tnode { position: relative; width: 11px; height: 11px; padding: 0; border: 0; background: transparent; }
-.tnode::before {
-  content: ""; position: absolute; inset: 0; border: 2px solid var(--surface);
-  border-radius: 50%; background: var(--dim); box-shadow: 0 0 0 1px var(--line-strong);
-  transition: transform 140ms, background 140ms;
-}
-/*
- * A summarisation that was never written is reported with the colour of an error, for the chat
- * is at that place until the text come. While the text is coming the node wears the accent, so
- * the user sees the program at work. */
-.tnode.writing::before { background: var(--accent); }
-.tnode.owed::before { background: var(--ink-fail); }
-.tnode:hover, .tnode:focus-visible { outline: none; }
-.tnode:hover::before, .tnode:focus-visible::before { background: var(--accent); transform: scale(1.35); }
-.tnode.owed:hover::before, .tnode.owed:focus-visible::before { background: var(--ink-fail); }
-/*
- * The card of a node is to the left of the line, for the line is at the right of the chat. */
-.tnode .card {
-  position: absolute; right: 21px; top: -300px; bottom: -300px; margin: auto 0; height: max-content;
-  width: 252px;
-  padding: 9px 11px; background: var(--surface-2); border: 1px solid var(--line-strong);
-  border-radius: 10px; box-shadow: var(--shadow); opacity: 0; visibility: hidden;
-  text-align: left; transition: opacity 140ms, visibility 140ms;
-}
-.tnode:hover .card, .tnode:focus-visible .card { opacity: 1; visibility: visible; }
-.tnode .tname { font-size: 12px; font-weight: 650; color: var(--ink); }
-.tnode .twhen, .tnode .troom { font-size: 11px; color: var(--faint); margin-top: 3px; }
-.tnode .troom b { color: var(--dim); font-weight: 600; }
-.tnode .cprev {
-  margin-top: 5px; font-size: 11.5px; line-height: 1.45; color: var(--dim);
-  display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden;
-}
-.tnode .cprev.none { font-style: italic; opacity: .8; }
-
 /* ------------------------------------------------------------ summarisation */
 /*
- * A handoff summary is not the text of the model to the user, so it is among the text with none
- * of the markers of a turn: a hairline with the count of the summarisation in the middle.
- * Everything else of it is read on the card that appears when the user hovers over the
- * hairline: the date and the time it was, the size of the context before it and the space the
- * summary itself takes, and a little of what it reports. */
-/*
- * The hairline and the count of it are in a row: the line gives way to the text, so it never
- * runs through them, however long the count of the summarisation is. */
+ * Where the chat was shortened to a summary: a row with the number of it, and a wave at either side that gives
+ * way to the words. What is in the row, and the summary that opens under it, are in message-heading.js. */
 .sumhead {
   position: relative; display: flex; align-items: center; gap: 12px;
   margin: 22px 4px; min-height: 18px;
 }
-/* The two lines beside the count are waves: the colour of the line, cut by the shape of a wave. */
+/* The two lines beside the words are waves: the colour of the line, cut by the shape of a wave. */
 .sumhead::before, .sumhead::after {
   content: ""; flex: 1 1 0; height: 8px; background: var(--line-strong);
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='8'%3E%3Cpath d='M0 4Q8 0 16 4T32 4' fill='none' stroke='black' stroke-width='1.3'/%3E%3C/svg%3E") left center / 32px 8px repeat-x;
@@ -885,50 +789,6 @@ body.home .gridbg, body.home .fall { display: none; }
   letter-spacing: .05em; text-transform: uppercase; color: var(--faint);
 }
 .sumhead.owed .slabel { color: var(--ink-fail); }
-/*
- * The card of the heading. It hangs under the hairline, and it does not catch a click of its
- * own until it is seen, for the marker to start a summary again is in it. */
-.sumhead .scard {
-  position: absolute; left: 50%; top: 24px; transform: translateX(-50%); width: 320px;
-  padding: 10px 12px; background: var(--surface-2); border: 1px solid var(--line-strong);
-  border-radius: 11px; box-shadow: var(--shadow); text-align: left; z-index: 16;
-  opacity: 0; visibility: hidden; transition: opacity 140ms, visibility 140ms;
-}
-.sumhead:hover .scard, .sumhead:focus-within .scard { opacity: 1; visibility: visible; }
-.sumhead .twhen, .sumhead .troom { font-size: 11.5px; color: var(--faint); }
-.sumhead .troom { margin-top: 4px; }
-.sumhead .troom b { color: var(--dim); font-weight: 600; }
-.sumhead .cprev {
-  margin-top: 7px; font-size: 11.5px; line-height: 1.5; color: var(--dim);
-  display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
-}
-.sumhead .cprev.none { font-style: italic; opacity: .85; }
-/*
- * The marker that starts a handoff summary again. It is a small item, for it is only requested
- * when a summary was never written. */
-.sumhead .sbtn {
-  margin-top: 8px; padding: 4px 9px; font: inherit; font-size: 11.5px; color: var(--ink);
-  background: var(--surface); border: 1px solid var(--line-strong); border-radius: 999px;
-  cursor: pointer;
-}
-.sumhead .sbtn:hover { border-color: var(--accent); color: var(--accent); }
-/*
- * The three dots under the heading of a summarisation that is being written. The text of a
- * summary is never shown, so the dots are all the user is given of the writing, and they nod
- * the same nod as the dots of a thinking block. The name is kept apart from `.sdots`, the three
- * dots of a row in the side bar: two markers of one name in a page reach one another, and the
- * margin that lifts these dots into the rule of a heading pulled the marker of a row out of its
- * line, and made the row taller than its text request. */
-.sumdots { display: flex; gap: 4px; justify-content: center; align-items: center;
-  height: 10px; margin: -12px 4px 16px; }
-.sumdots i { width: 4px; height: 4px; border-radius: 50%; background: var(--ink);
-  animation: nod 1.1s ease-in-out infinite; }
-.sumdots i:nth-child(2) { animation-delay: .15s; }
-.sumdots i:nth-child(3) { animation-delay: .3s; }
-/*
- * All of a handoff summary. The card of the heading holds a little of it; the marker under the
- * card requests the whole, which is a reading of its own: the text is long, and they remain
- * over the chat in a panel of their own rather than among the turns. */
 /*
  * One line of the pre-written prompts in the Program settings: the marker for the prompt, its
  * name, the short account of what it does, and the button that shows all of its text. */
@@ -3500,7 +3360,6 @@ body.flat .sumhead::after { -webkit-mask: none; mask: none; background: none; }
 body.flat .sumhead .slabel { font-size: var(--row-text); font-weight: 400; letter-spacing: 0; text-transform: none;
   color: var(--dim); }
 body.flat .sumhead.owed .slabel { color: var(--ink-fail); }
-body.flat .sumhead .scard { left: 0; transform: none; }
 
 /* How long a command ran, on the two themes that have a column for it. */
 .wtook { display: none; }
@@ -3906,7 +3765,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     <canvas class="digits" id="digits" aria-hidden="true"></canvas>
     <!--   The summarisations of the chat. They remain out of the text, on a line at the right of the
       chat: one node for one time the conversation was created short. -->
-    <div class="timeline hidden" id="timeline"></div>
     <div class="thread" id="thread">
       <div class="col" id="col"></div>
     </div>
@@ -4443,8 +4301,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Default prompts</span>
           <span class="sub">Put the two prompts above back to the ones of the program. Save the settings to keep them.</span>
           <div class="ctl"><button class="btn" id="fCompactPromptReset" type="button">Reset to default</button></div></div>
-        <div class="fld"><span class="lbl">Summarisation timeline</span>
-          <span class="sub">A vertical line at the right of the chat with one node for every summarisation. A node shows which summarisation it is and part of its text; clicking one scrolls there.</span>
+        <div class="fld"><span class="lbl">Summaries in the heading</span>
+          <span class="sub">When a chat has been shortened to a summary, the row above it says how many summaries there are and lists them, the strip has a tall mark where each one stands, and the search looks in them too. In the chat, a click on a summary opens all of it. Turn this off to keep them out of the heading.</span>
           <div class="ctl"><input id="fTimeline" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Message heading</span>
           <span class="sub">A row above the chat with the message whose answer you are reading, and two arrows to the message before and the next one (Alt+Up and Alt+Down). Click it for a list of all your messages that can be searched, answers included. The strip under it has a bar for each message, red where the answer failed. It shows from your second message on. Turn this off to hide it.</span>
@@ -4793,23 +4651,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 
-<!--   All of a handoff summary, requested from the card over the heading of a summarisation. The
-  text of a summary is never written in the chat, so this is the one place the user can read it. -->
-<div class="overlay hidden" id="sumOverlay">
-  <div class="sumview" role="dialog" aria-modal="true" aria-label="The handoff summary">
-    <div class="vhead">
-      <div class="shead">
-        <span class="stitle" id="sumTitle">The handoff summary</span>
-        <span class="smeta" id="sumMeta"></span>
-      </div>
-      <button class="mark-btn x" id="sumClose" type="button" title="Close" aria-label="Close">
-        <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2"/></svg>
-      </button>
-    </div>
-    <div class="sbody" id="sumWords"></div>
-  </div>
-</div>
-
 <!--   One pre-written prompt, whole, in a window of its own. The page never carries the text of the
   prompts: it requests the one the user clicked on, and shows it here for reading. Nothing in
   this window is written back. -->
@@ -4925,7 +4766,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="tasks-panel.js?v=1"></script>
 <script src="subchat-panel.js?v=7"></script>
 <script src="engines-panel.js?v=7"></script>
-<script src="message-heading.js?v=1"></script>
+<script src="message-heading.js?v=2"></script>
 <script src="welcome.js?v=2"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -4945,7 +4786,7 @@ var inWindow = !!(window.__TAURI__ && window.__TAURI__.core);
 // The parts of the page that stay in place. Their text is written again on every draw.
 var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo', 'repoChoice', 'repoChoiceText', 'repoMenu', 'newrepo', 'title', 'ctx', 'ctxtext', 'ctxused', 'ctxtail', 'ctxpct', 'ctxpctnum', 'ctxfill', 'ctxcut',
   'stage', 'thread', 'col', 'greet', 'homenote', 'rate',
-  'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'remoteConnectBtn', 'timeline',
+  'unloadmodel', 'unloadpart', 'settingsbtn', 'themebtn', 'remoteConnectBtn',
   'code', 'codetext', 'codewrap', 'codemenu', 'codemenu-caret', 'sandbox', 'sandboxtext', 'sandboxwrap', 'sandboxmenu',
   'plus', 'pluswrap', 'plusmenu', 'plusattach', 'plussources', 'pickfiles',
   'rag', 'ragtext',
@@ -5253,7 +5094,6 @@ function draw(s) {
 
   keepSelection(function () { drawThread(s); });
   drawPlanAsks(s);
-  drawTimeline(s);
   if (window.autumnHeading) { window.autumnHeading.draw(s); }
 }
 
@@ -9985,72 +9825,9 @@ function fill(turn, m) {
     return;
   }
   if (m.role === 'Summary') {
-    // The handoff summary of a compaction. It is not the text of the model to the user, so it
-    // is with none of the markers of a turn: a hairline with the count of the summarisation in
-    // the middle. The rest of it is read on the card that appears when the user hovers over the
-    // hairline, and the marker to start a summary that was never written is in that card.
-    var cut = make('div', 'sumhead');
-    var one = handoffOf(m.id);
-    var number = one ? one.number : 1;
-    var owed = !!one && one.state === 'owed';
-    var writing = !!one && one.state === 'writing';
-    if (owed) { cut.classList.add('owed'); }
-    var label = make('span', 'slabel');
-    label.textContent = owed ? 'Summarisation #' + number + ' not written'
-      : (writing ? 'Summarisation #' + number + ' being written'
-         : 'Summarised #' + number);
-    cut.appendChild(label);
-    var card = make('div', 'scard');
-    var when = make('div', 'twhen');
-    var hour = (one && one.when) || m.when_full || '';
-    when.textContent = hour ? 'Summarised on ' + hour : 'The time is not known';
-    card.appendChild(when);
-    var room = make('div', 'troom');
-    if (one && one.before) {
-      room.innerHTML = '<b>' + commas(one.before) + '</b> tokens of the conversation became <b>'
-        + commas(one.after || 0) + '</b> in the summary';
-    } else {
-      room.textContent = 'The size of the conversation is not known';
-    }
-    card.appendChild(room);
-    var said = make('div', 'cprev');
-    var words = (one && one.snippet) || String(m.body || '').replace(/\s+/g, ' ').trim();
-    said.textContent = words || (owed
-      ? (m.tool || 'The summary was never written.')
-      : 'Nothing has been written for the summary yet.');
-    if (!words) { said.classList.add('none'); }
-    card.appendChild(said);
-    var full = String(m.body || '').trim();
-    if (owed) {
-      var again = make('button', 'sbtn');
-      again.type = 'button';
-      again.textContent = 'Write the summary again';
-      again.title = 'Ask the model to write this handoff summary again, from the point where the chat was cut';
-      again.addEventListener('click', function () { post('/api/handoff', {}); });
-      card.appendChild(again);
-    } else if (full) {
-      // The text of a summary is never written in the chat, so the user is asked for it here:
-      // all of it appears over the chat.
-      var look = make('button', 'sbtn');
-      look.type = 'button';
-      look.textContent = 'Show summary';
-      look.title = 'Read the whole handoff summary';
-      look.addEventListener('click', function () { showSummary(one, full); });
-      card.appendChild(look);
-    }
-    cut.appendChild(card);
-    turn.appendChild(cut);
-    // The text of a summary is never shown, so while it is being written the user is given
-    // three dots under the heading. They nod the same nod as the dots of a thinking block, and
-    // they say that the program is at work where the meter over the chat composer has nothing
-    // left to say.
-    if (writing) {
-      var wait = make('div', 'sumdots');
-      wait.appendChild(make('i'));
-      wait.appendChild(make('i'));
-      wait.appendChild(make('i'));
-      turn.appendChild(wait);
-    }
+    // Where the chat was shortened to a summary. The row, and all of the summary under it, are made with the
+    // heading over the chat, which lists the same summaries.
+    if (window.autumnHeading) { window.autumnHeading.summary(turn, m, handoffOf(m.id)); }
     return;
   }
   if (m.role === 'Tool' && m.tool !== '') {
@@ -10327,6 +10104,8 @@ function roleStamp(m) {
   return [m.role, m.body.length, m.reasoning ? m.reasoning.length : 0,
     (m.tool || '').length, /^running \.\.\.$/i.test(m.tool) ? 1 : 0, m.when || '',
     m.summary || '',
+    // A summary is drawn by what became of it, and by whether it is the newest.
+    m.role === 'Summary' && window.autumnHeading ? window.autumnHeading.summaryStamp(m.id) : '',
     m.attachments ? m.attachments.length : 0, m.cancelled ? 'cut' : '',
     // The blocks of an offer are under the answer, so the row that carries them is rebuilt
     // when an offer arrives or is sent.
@@ -12345,170 +12124,8 @@ function wireAsk() {
   }
 }
 
-// -------------------------------------------------- the line beside the chat
+// ------------------------------------------------- to a place in the chat
 //
-// The summarisations are on a line of their own. A chat can hold more nodes than the screen is tall for. As
-// long as the line fits, the nodes keep the distance between them and the whole
-// of the line is shown. When it does not, the line becomes a window onto a
-// longer line: the window is as tall as the chat space allows, a track of nodes
-// slides up and down inside it, and a marker at either end of the window does the
-// sliding. The line follows the newest node by itself. A scroll of the user's
-// own is skipped for RAIL_LOOK - they are looking at the older part of the
-// conversation, and nothing should drag their eyes away - and when that has expired the
-// line returns to the newest node on its own.
-//
-// Nothing clips the track: the rows the window does not show are hidden instead,
-// and with them the cards that hang out to the side of them. A chat of five
-// hundred messages therefore never paints five hundred cards at once, and a card
-// the user is looking at is never cut off at the edge of the window.
-
-var RAIL_EDGE = 26;    // the space a line keeps at the top and bottom of the chat
-var RAIL_LOOK = 5000;  // how long a part of the line the user chose is kept
-
-// The window of one line, and the track of nodes that slides inside it. The two
-// markers are created with the window, and stay around while the chat lives: only
-// what is inside the track is rebuilt.
-function railTrack(box) {
-  var track = box.__track;
-  if (track) { return track; }
-  track = make('div', 'railtrack');
-  box.appendChild(track);
-  box.__track = track;
-  box.__off = 0; box.__max = 0; box.__room = 0; box.__look = 0; box.__timer = 0;
-  box.appendChild(railMark(box, -1, 'up', 'Look at the older part of this line'));
-  box.appendChild(railMark(box, 1, 'down', 'Look at the newer part of this line'));
-  // A wheel over the line scrolls the line, and not the chat behind it. A line
-  // with nothing to show leaves the wheel alone, which is most of the time.
-  box.addEventListener('wheel', function (event) {
-    if (!box.__max) { return; }
-    event.preventDefault();
-    railShow(box, (box.__off || 0) + (event.deltaY || 0), true);
-  }, { passive: false });
-  return track;
-}
-
-// One of the two markers at the ends of the window. It is outside the window,
-// at the end it belongs to, and it is only there when there is more of the line
-// that way.
-function railMark(box, way, place, words) {
-  var hit = make('button', 'railmark ' + place);
-  hit.type = 'button';
-  hit.title = words;
-  hit.setAttribute('aria-label', words);
-  hit.appendChild(mark(way < 0 ? 'M4 10 8 6 12 10' : 'M4 6 8 10 12 6'));
-  hit.addEventListener('click', function () { railTurn(box, way); });
-  return hit;
-}
-
-// A marker was pressed: move the window by a little less than a screenful, so two
-// parts of the line always have something in common and the place is not lost.
-function railTurn(box, way) {
-  var step = Math.max((box.__stride || 32) * 3, (box.__room || 240) * 0.7);
-  railShow(box, (box.__off || 0) + way * step, true);
-}
-
-// How tall the window is, and how far the track can still slide. Checked again
-// at every draw, for the space changes with the window and with the other lines
-// coming and going beside the chat.
-function railFit(box, stage, stride, high) {
-  var track = railTrack(box);
-  var many = track.children.length;
-  var whole = many ? (many - 1) * stride + high : 0;
-  var room = Math.max(72, (stage ? stage.clientHeight : 0) - RAIL_EDGE * 2);
-  var shown = whole > room ? room : whole;
-  if (shown === room) {
-    // The window is brought down to the last row of nodes that fits whole
-    // inside it. A node cut in half along the edge of the window reads as a
-    // error of the drawing, and the ends of the line are where the user looks.
-    var rows = Math.floor((shown + stride) / stride);
-    if (rows < 2) { rows = 2; }
-    shown = (rows - 1) * stride + high;
-  }
-  box.__stride = stride;
-  box.__high = high;
-  box.__room = shown;
-  box.__max = whole > shown ? whole - shown : 0;
-  box.style.height = (shown > 0 ? shown : 0) + 'px';
-  box.classList.toggle('railmore', box.__max > 0);
-  railShow(box, box.__off, false);
-}
-
-// Slide the window to `to` along the line, and say what that means for the
-// markers and the rows. `byHand` is true when the user did it, which sets the
-// clock that holds the line where they put it.
-function railShow(box, to, byHand) {
-  var max = box.__max || 0;
-  var off = to > 0 ? (to < max ? to : max) : 0;
-  box.__off = off;
-  if (box.__track) {
-    box.__track.style.top = off ? (-Math.round(off)) + 'px' : '';
-  }
-  box.classList.toggle('railup', off > 0);
-  box.classList.toggle('raildown', off < max);
-  railSee(box);
-  if (byHand) { railHold(box); }
-}
-
-// Hide the rows the window does not show. The card of a row hangs out to the
-// side of the line and is not clipped by the window, so a row left out of sight
-// would still put its text over the chat.
-function railSee(box) {
-  var track = box.__track;
-  if (!track) { return; }
-  var off = box.__off || 0;
-  var room = box.__room || 0;
-  var stride = box.__stride || 1;
-  var high = box.__high || stride;
-  var rows = track.children;
-  for (var n = 0; n < rows.length; n++) {
-    // A row is shown when all of its node is inside the window. One
-    // that is only half in is hidden, for its card would else hang over the
-    // edge of the window.
-    var top = n * stride - off;
-    var gone = (top < -0.5) || (top + high > room + 0.5);
-    if (gone !== rows[n].classList.contains('out')) {
-      rows[n].classList.toggle('out', gone);
-    }
-  }
-}
-
-// The user is looking at another part of the line. Hold it there for RAIL_LOOK,
-// and return to the newest node when that has expired.
-function railHold(box) {
-  box.__look = Date.now();
-  if (box.__timer) { clearTimeout(box.__timer); }
-  box.__timer = setTimeout(function () {
-    box.__timer = 0;
-    railFollow(box);
-  }, RAIL_LOOK);
-}
-
-// The window shows the end of the line, where the newest node remains, which is
-// what it does of itself whenever a node arrives. Nothing is done while a
-// clock of the user's own is still running: they are looking at another part of
-// the line, and the clock will bring them back when it has expired.
-function railFollow(box) {
-  if (!box.__max || box.__timer) { return; }
-  railShow(box, box.__max, false);
-}
-
-// The space a line has changes with the window of the program, and with the
-// other lines beside the chat coming and going: every line is checked again.
-function railResize() {
-  var two = [el.timeline];
-  for (var n = 0; n < two.length; n++) {
-    var box = two[n];
-    if (box && box.__track && box.__stride) {
-      railFit(box, el.stage, box.__stride, box.__high);
-      if (Date.now() - (box.__look || 0) > RAIL_LOOK) { railFollow(box); }
-    }
-  }
-}
-
-// The distance two nodes keep between them, and the height of one node. Together
-// they give the distance from the top of one node to the top of the next.
-var RAIL_GAP = 21;
-var RAIL_NODE = 11;
 // Remain the chat at a row of itself, and make sure it came to the place.
 //
 // The chat used to be sent to the place on a smooth journey. Over a chat of a
@@ -12559,26 +12176,6 @@ function gotoPlace(node) {
   stand();
 }
 
-// -------------------------------------------------------- summarisation line
-//
-// Every time the conversation was created short a node is on a line at the right of the chat,
-// the oldest at the top. A node the user hovers over reports which summarisation it is, when it
-// was, what the conversation cost before it and what the handoff summary costs, and shows a
-// little of what the summary reports. A click on a node takes the chat to the hairline of that
-// summarisation.
-
-var timelineMark = '';      // what the line was made of last
-
-// What the line is made of, so it is only built again when a summarisation arrived, or one of
-// them changed from being written to written.
-function timelineSignature(list) {
-  var parts = [];
-  for (var n = 0; n < list.length; n++) {
-    parts.push(list[n].id + ':' + list[n].state + ':' + list[n].number);
-  }
-  return parts.join('|');
-}
-
 // The summarisation one message holds, or nothing when the message is not the marker of a
 // summarisation. The number of it and what became of it come with the state, beside the text of
 // the chat.
@@ -12588,113 +12185,6 @@ function handoffOf(id) {
     if (list[n].id === id) { return list[n]; }
   }
   return null;
-}
-
-// The line at the right of the chat, rebuilt when a summarisation arrived.
-function drawTimeline(s) {
-  var box = el.timeline;
-  if (!box) { return; }
-  var comp = s.compaction || {};
-  var list = (comp.timeline === false || !s.handoffs) ? [] : s.handoffs;
-  var stage = el.stage || document.body;
-  stage.classList.toggle('withtimeline', list.length > 0);
-  var track = railTrack(box);
-  // The window is checked again at every draw, for the space changes with the window of the
-  // program; the nodes are created only when a summarisation arrived or one of them changed.
-  if (timelineSignature(list) === timelineMark) {
-    railFit(box, stage, RAIL_NODE + RAIL_GAP, RAIL_NODE);
-    return;
-  }
-  timelineMark = timelineSignature(list);
-  box.classList.toggle('hidden', list.length === 0);
-  track.innerHTML = '';
-  for (var n = 0; n < list.length; n++) {
-    var one = list[n];
-    var node = make('button', 'tnode');
-    node.type = 'button';
-    if (one.state !== 'done') { node.classList.add(one.state); }
-    node.setAttribute('aria-label', 'The summarisation ' + one.number + ' of this chat');
-    var card = make('div', 'card');
-    var name = make('div', 'tname');
-    name.textContent = one.state === 'owed' ? 'Summarisation #' + one.number + ' not written'
-      : (one.state === 'writing' ? 'Summarisation #' + one.number + ' being written'
-         : 'Summarised #' + one.number);
-    card.appendChild(name);
-    var when = make('div', 'twhen');
-    when.textContent = one.when ? 'Summarised on ' + one.when : 'The time is not known';
-    card.appendChild(when);
-    var room = make('div', 'troom');
-    if (one.before) {
-      room.innerHTML = '<b>' + commas(one.before) + '</b> tokens of the conversation became <b>'
-        + commas(one.after || 0) + '</b> in the summary';
-    } else {
-      room.textContent = 'The size of the conversation is not known';
-    }
-    card.appendChild(room);
-    var words = make('div', 'cprev');
-    words.textContent = one.snippet || (one.why || 'Nothing has been written for the summary yet.');
-    if (!one.snippet) { words.classList.add('none'); }
-    card.appendChild(words);
-    node.appendChild(card);
-    node.addEventListener('click', function (cut) {
-      return function () { gotoSummary(cut); };
-    }(one));
-    track.appendChild(node);
-  }
-  railFit(box, stage, RAIL_NODE + RAIL_GAP, RAIL_NODE);
-  railFollow(box);
-}
-
-// All of a handoff summary, over the chat. The text of a summary is never written among the
-// turns, so this sheet is the one place they can be read. The markers of the writing are read
-// the way the text of the model is reads, for a handoff summary is kept as it was written.
-function showSummary(one, text) {
-  var head = byId('sumTitle');
-  var meta = byId('sumMeta');
-  var body = byId('sumWords');
-  head.textContent = (one && one.number)
-    ? 'Summarised #' + one.number : 'The handoff summary';
-  var when = (one && one.when) || '';
-  // The two asks are distinguished: the prompt of the settings, and the short prompt that is
-  // asked again when the context window filled under the first, or when the text of the first
-  // came to no end of themselves. A short summary holds less than the other, so the user reads
-  // which of the two is in the chat.
-  var line = (one && one.short) ? 'A short handoff summary' : 'A regular handoff summary';
-  if (when) { line += ' - Summarised on ' + when; }
-  if (one && one.before) {
-    line += (line ? ' - ' : '') + '<b>' + commas(one.before)
-      + '</b> tokens of the conversation became <b>' + commas(one.after || 0) + '</b> in the summary';
-  }
-  meta.innerHTML = line || 'The time is not known';
-  body.innerHTML = '';
-  var made = blocks(text || '');
-  if (!made.length) {
-    var none = make('div', 'none');
-    none.textContent = 'Nothing was written for the summary.';
-    body.appendChild(none);
-  } else {
-    for (var n = 0; n < made.length; n++) { body.appendChild(blockNode(made[n])); }
-  }
-  byId('sumOverlay').classList.remove('hidden');
-  // The settings panel is above the chat, so the reading of it begins at the top.
-  byId('sumClose').focus();
-}
-
-function closeSummary() {
-  byId('sumOverlay').classList.add('hidden');
-}
-
-function summaryOpen() {
-  var o = byId('sumOverlay');
-  return o && !o.classList.contains('hidden');
-}
-
-// Take the chat to the hairline of one summarisation. The chat stops following the answer, for
-// the user has removed looking somewhere else.
-function gotoSummary(one) {
-  var node = el.col.querySelector('[data-mid="' + one.id + '"]');
-  if (!node) { return; }
-  gotoPlace(node);
 }
 
 // ---------------------------------------------------------------- the box
@@ -18256,10 +17746,6 @@ byId('saveSheet').addEventListener('click', saveSheet);
 byId('overlay').addEventListener('click', function (e) {
   if (e.target === byId('overlay')) { closeSettings(); }
 });
-byId('sumClose').addEventListener('click', closeSummary);
-byId('sumOverlay').addEventListener('click', function (e) {
-  if (e.target === byId('sumOverlay')) { closeSummary(); }
-});
 // What the blocker of the browser has done, and a fetch of its lists on request.
 var adblockWatch = 0;
 function showAdblock() {
@@ -18328,13 +17814,6 @@ document.addEventListener('keydown', function (e) {
   if (!overlayOpen()) { return; }
   if (e.key === 'Escape') { closeSettings(); e.preventDefault(); e.stopPropagation(); }
   else if (e.key === 'Alt') { e.preventDefault(); e.stopPropagation(); }
-}, true);
-
-// Escape puts all of a summary away, and the key goes no further: the chat composer behind the
-// settings panel must not stop an answer with it. Alt is skipped, so the
-document.addEventListener('keydown', function (e) {
-  if (!summaryOpen()) { return; }
-  if (e.key === 'Escape') { closeSummary(); e.preventDefault(); e.stopPropagation(); }
 }, true);
 
 // The box holds the keys from the first look, as the window always did.

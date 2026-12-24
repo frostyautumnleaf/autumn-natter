@@ -1,4 +1,4 @@
-// Going to a place of the chat from the heading over it or the line beside it,
+// Going to a place of the chat from the heading over it,
 // checked in both pages with no engine behind the page. The chat is long - the
 // type a context of an hour makes - and all of it is in the space of the
 // conversation, so the way from the end of it back to an early message is many screens.
@@ -57,8 +57,8 @@ function makeTalk(many) {
   return { messages: messages, handoffs: handoffs };
 }
 
-// The chat of many turns begins at the end of itself, with the heading over it and the summary line
-// drawn beside it.
+// The chat of many turns begins at the end of itself, with the heading over it
+// drawn.
 function setup(many) {
   var talk = makeTalk(many);
   cur = { chatting: { userline: true, send_anim: false },
@@ -67,7 +67,6 @@ function setup(many) {
     compaction: {}, generating: false, live: '', reasoning: '', live_tools: [] };
   readChatting(cur);
   drawThread(cur);
-  drawTimeline(cur);
   window.autumnHeading.draw(cur);
   stick = true;
   el.thread.scrollTop = el.thread.scrollHeight;
@@ -201,19 +200,6 @@ async function main() {
     }
     if (drawnLanded.followed) { note('following was taken up again by the draw'); }
 
-    // The line of the summarisations and the line of the user's own messages go the same path
-    // and to the same end.
-    const summary = await page.evaluate(() => {
-      setup(40);
-      const one = cur.handoffs[3];
-      gotoSummary(one);
-      return one.id;
-    });
-    await sleep(LATE);
-    const summaryLanded = await page.evaluate((mid) => window.place(mid), summary);
-    if (Math.abs(summaryLanded.rel) > SLACK) {
-      note('a node of the summarisation line stopped ' + summaryLanded.rel + ' away from the row');
-    }
     const dash = await page.evaluate(() => {
       setup(40);
       window.autumnHeading.go('u5');
