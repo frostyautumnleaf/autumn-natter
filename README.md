@@ -156,6 +156,11 @@ Strata is installed without a model and without any benchmark or tuning, and a s
 file goes on without that file instead. The program never downloads a chat model for you: you point it at your
 own files.
 
+Under the extra arguments field is a search over every argument of the chosen engine: llama.cpp, Strata, or
+Autumn Engine when it is offered. Point at an argument, or use the arrow keys, to see what it does and which values
+it takes; click it or press Enter to add it to the field. The lists of llama.cpp and Strata are read from the
+installed engine, so they match its version. Arguments that Natter sets itself are shown greyed out, with the reason.
+
 ### Autumn Engine
 
 Autumn Engine is a CUDA engine for Qwen4-35B-A3B on three cards, kept in a private repository, so the program

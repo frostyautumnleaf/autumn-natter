@@ -302,6 +302,309 @@
     hideTip();
   }
 
+  // ------------------------------------------------------------ the search over the arguments
+  //
+  // Every argument of the engine chosen in the Model tab, as the installed engine lists them. The
+  // pointer or the arrow keys show the whole of one; a click or Enter puts it in the field.
+  var shelf = byId('argFind');
+  var hunt = null;          // the parts of the search, once they are made
+  var list = { key: '', at: 0, arguments: [], problem: '', note: '' };
+  var rows = [];            // the rows that show, in order
+  var here = -1;            // the row that is pointed at
+  var ENGINES = { '': 'llama.cpp', strata: 'Strata', autumn: 'Autumn Engine' };
+
+  function part(kind, name, text) {
+    var node = document.createElement(kind);
+    if (name) { node.className = name; }
+    if (text) { node.textContent = text; }
+    return node;
+  }
+
+  function setUpSearch() {
+    if (hunt || !shelf || !extra) { return !!hunt; }
+    var style = document.createElement('style');
+    style.textContent = '#argFind > .lbl, #argFind > .sub { grid-column: 1 / -1; max-width: 520px; }'
+      + '.arg-find { flex: 1 1 auto; min-width: 0; }'
+      + '.arg-top { display: flex; align-items: center; gap: 9px; }'
+      + '.arg-top .txt { flex: 1 1 auto; min-width: 0; }'
+      + '.arg-count { flex: 0 0 auto; font-size: 11.5px; color: var(--dim); font-variant-numeric: tabular-nums; }'
+      + '.arg-list { margin-top: 8px; max-height: 264px; overflow: auto; border: 1px solid var(--line);'
+      + ' border-radius: var(--r-s); background: var(--surface); scrollbar-width: thin; }'
+      + '.arg-head { position: sticky; top: 0; padding: 6px 11px; font-size: 11px; font-weight: 650;'
+      + ' color: var(--dim); background: var(--surface-2); border-bottom: 1px solid var(--line); }'
+      + '.arg-row { padding: 6px 11px; cursor: pointer; border-bottom: 1px solid var(--line-soft); }'
+      + '.arg-row:last-child { border-bottom: 0; }'
+      + '.arg-row.on { background: var(--hover); }'
+      + '.arg-row.fixed { cursor: default; }'
+      + '.arg-row.fixed .arg-name { color: var(--dim); }'
+      + '.arg-name { font-size: 12px; overflow-wrap: anywhere; }'
+      + '.arg-name .arg-value { color: var(--dim); }'
+      + '.arg-line { font-size: 11.5px; line-height: 1.45; color: var(--dim); overflow: hidden;'
+      + ' white-space: nowrap; text-overflow: ellipsis; }'
+      + '.arg-none { padding: 14px 11px; font-size: 12.5px; color: var(--dim); }'
+      + '.arg-note { margin-top: 6px; font-size: 11.5px; color: var(--dim); }'
+      + '.extra-tip.arg-tip { max-width: min(460px, 92vw); max-height: 70vh; overflow: hidden; }'
+      + '.arg-tip .arg-about { margin-top: 5px; white-space: pre-line; }'
+      + '.arg-tip dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 10px; margin: 7px 0 0; }'
+      + '.arg-tip dt { color: var(--dim); } .arg-tip dd { margin: 0; }'
+      + '.arg-tip .arg-also { margin-top: 6px; color: var(--dim); }';
+    document.head.appendChild(style);
+    hunt = { box: part('div', 'arg-find'), top: part('div', 'arg-top'), text: part('input', 'txt'),
+      count: part('span', 'arg-count'), list: part('div', 'arg-list'), note: part('div', 'arg-note'),
+      tip: part('div', 'extra-tip arg-tip hidden') };
+    hunt.text.id = 'argText';
+    hunt.text.type = 'text';
+    hunt.text.placeholder = 'Search by name or by what it does';
+    hunt.text.spellcheck = false;
+    hunt.text.autocomplete = 'off';
+    hunt.text.setAttribute('role', 'combobox');
+    hunt.text.setAttribute('aria-expanded', 'true');
+    hunt.text.setAttribute('aria-controls', 'argList');
+    hunt.text.setAttribute('aria-label', 'Search the arguments of the engine');
+    hunt.count.setAttribute('role', 'status');
+    hunt.list.id = 'argList';
+    hunt.list.setAttribute('role', 'listbox');
+    hunt.list.setAttribute('aria-label', 'Arguments of the engine');
+    hunt.tip.id = 'argTip';
+    hunt.tip.setAttribute('role', 'tooltip');
+    hunt.top.append(hunt.text, hunt.count);
+    hunt.box.append(hunt.top, hunt.list, hunt.note);
+    shelf.querySelector('.ctl').appendChild(hunt.box);
+    document.body.appendChild(hunt.tip);
+    hunt.text.addEventListener('input', drawList);
+    hunt.text.addEventListener('keydown', huntKey);
+    hunt.text.addEventListener('blur', leave);
+    // Escape clears the search first, and only then closes the settings, whose own listener is on the
+    // document and would come before one of the field.
+    window.addEventListener('keydown', function (event) {
+      if (event.key !== 'Escape' || event.target !== hunt.text || (here < 0 && !hunt.text.value)) { return; }
+      event.preventDefault();
+      event.stopPropagation();
+      if (here >= 0) { leave(); } else { hunt.text.value = ''; drawList(); }
+    }, true);
+    hunt.list.addEventListener('pointermove', function (event) {
+      if (event.pointerType === 'touch') { return; }
+      var row = event.target.closest('.arg-row');
+      if (row) { stand(rows.indexOf(row), event); } else { leave(); }
+    });
+    hunt.list.addEventListener('pointerleave', function (event) {
+      if (event.pointerType !== 'touch') { leave(); }
+    });
+    hunt.list.addEventListener('scroll', function () { hunt.tip.classList.add('hidden'); });
+    // A finger cannot point: the first touch of a row shows it, and the second adds it.
+    var touch = false;
+    hunt.list.addEventListener('pointerdown', function (event) { touch = event.pointerType === 'touch'; });
+    hunt.list.addEventListener('click', function (event) {
+      var row = event.target.closest('.arg-row');
+      if (!row) { return; }
+      var n = rows.indexOf(row);
+      if (touch && (here !== n || hunt.tip.classList.contains('hidden'))) { stand(n, null, true); return; }
+      add(list.arguments[+row.dataset.n]);
+    });
+    document.addEventListener('pointerdown', function (event) {
+      if (!hunt.box.contains(event.target)) { leave(); }
+    });
+    return true;
+  }
+
+  function leave() {
+    if (rows[here]) { rows[here].classList.remove('on'); rows[here].setAttribute('aria-selected', 'false'); }
+    here = -1;
+    hunt.tip.classList.add('hidden');
+    hunt.text.removeAttribute('aria-activedescendant');
+  }
+
+  function huntKey(event) {
+    var step = { ArrowDown: 1, ArrowUp: -1, PageDown: 8, PageUp: -8 }[event.key];
+    if (step && rows.length) {
+      event.preventDefault();
+      var to = here < 0 ? (step > 0 ? 0 : rows.length - 1) : Math.max(0, Math.min(rows.length - 1, here + step));
+      rows[to].scrollIntoView({ block: 'nearest' });
+      // The scrolling puts the words of a row away, which is only for a row that was pointed at.
+      window.requestAnimationFrame(function () { window.requestAnimationFrame(function () { stand(to, null); }); });
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      var row = rows[here] || (rows.length === 1 ? rows[0] : null);
+      if (row) { add(list.arguments[+row.dataset.n]); }
+      return;
+    }
+  }
+
+  function pair(into, name, node) {
+    into.appendChild(part('dt', '', name));
+    var said = part('dd');
+    said.appendChild(node);
+    into.appendChild(said);
+  }
+
+  // Point at a row: light it, and say all there is to say of its argument beside it.
+  function stand(n, event, touched) {
+    var row = rows[n];
+    if (!row) { return; }
+    if (n !== here) {
+      leave();
+      here = n;
+      row.classList.add('on');
+      row.setAttribute('aria-selected', 'true');
+      hunt.text.setAttribute('aria-activedescendant', row.id);
+    }
+    if (hunt.tip.classList.contains('hidden') || hunt.tip.dataset.n !== row.dataset.n) {
+      var one = list.arguments[+row.dataset.n];
+      var head = part('div');
+      head.appendChild(part('code', '', one.names.join(', ') + (one.value ? ' ' + one.value : '')));
+      var facts = part('dl');
+      pair(facts, 'Takes', document.createTextNode(one.takes));
+      if (one.insert) { pair(facts, 'Adds', part('code', '', one.insert.trim() + (/[ =]$/.test(one.insert) ? '\u2026' : ''))); }
+      hunt.tip.replaceChildren(head);
+      if (one.about) { hunt.tip.appendChild(part('div', 'arg-about', one.about)); }
+      hunt.tip.appendChild(facts);
+      if (one.note) { hunt.tip.appendChild(part('div', 'arg-also', one.note)); }
+      if (touched && one.insert) { hunt.tip.appendChild(part('div', 'arg-also', 'Touch it again to add it.')); }
+      hunt.tip.dataset.n = row.dataset.n;
+      hunt.tip.classList.remove('hidden');
+    }
+    // Under the row, or over it where there is no room, so that no row beside it is hidden for long.
+    // It is measured at the left edge, where nothing makes it narrower than it will be.
+    hunt.tip.style.left = '0px';
+    var at = row.getBoundingClientRect();
+    var box = hunt.tip.getBoundingClientRect();
+    var left = event ? event.clientX + 14 : at.left + 24;
+    hunt.tip.style.left = Math.max(6, Math.min(left, window.innerWidth - box.width - 6)) + 'px';
+    var under = at.bottom + 6;
+    var top = under + box.height <= window.innerHeight - 6 ? under : at.top - box.height - 6;
+    hunt.tip.style.top = Math.max(6, top) + 'px';
+  }
+
+  // How well an argument answers the words looked for: 0 is not at all. Its names come before what it does.
+  function answers(one, words) {
+    var names = one.names.join(' ').toLowerCase();
+    var said = (one.about + ' ' + one.takes + ' ' + one.note).toLowerCase();
+    var best = 4;
+    for (var i = 0; i < words.length; i++) {
+      var word = words[i];
+      var bare = word.replace(/^-+/, '');
+      var score = one.names.some(function (name) {
+        return name.toLowerCase() === word || (bare === word && name.toLowerCase().replace(/^-+/, '') === word);
+      }) ? 4
+        : one.names.some(function (name) { return name.toLowerCase().replace(/^-+/, '').indexOf(bare) === 0; }) ? 3
+          : names.indexOf(word) >= 0 ? 2 : said.indexOf(word) >= 0 ? 1 : 0;
+      if (!score) { return 0; }
+      best = Math.min(best, score);
+    }
+    return best;
+  }
+
+  function drawList() {
+    leave();
+    var words = hunt.text.value.toLowerCase().split(/\s+/).filter(function (word) { return word.replace(/^-+/, ''); });
+    var found = [];
+    list.arguments.forEach(function (one, n) {
+      var score = words.length ? answers(one, words) : 1;
+      if (score) { found.push({ one: one, n: n, score: score }); }
+    });
+    // The best first; those alike keep the order of the engine.
+    if (words.length) { found.sort(function (a, b) { return b.score - a.score || a.n - b.n; }); }
+    var made = document.createDocumentFragment();
+    var group = null;
+    rows = [];
+    found.forEach(function (hit) {
+      if (!words.length && hit.one.group !== group) {
+        group = hit.one.group;
+        var title = part('div', 'arg-head', group);
+        title.setAttribute('role', 'presentation');
+        made.appendChild(title);
+      }
+      var row = part('div', 'arg-row' + (hit.one.insert ? '' : ' fixed'));
+      row.id = 'argRow' + hit.n;
+      row.dataset.n = hit.n;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', 'false');
+      if (!hit.one.insert) { row.setAttribute('aria-disabled', 'true'); }
+      var name = part('div', 'arg-name');
+      name.appendChild(part('code', '', hit.one.names.join(', ')));
+      if (hit.one.value) { name.appendChild(part('code', 'arg-value', ' ' + hit.one.value)); }
+      row.append(name, part('div', 'arg-line', hit.one.about.split('\n')[0] || hit.one.note));
+      made.appendChild(row);
+      rows.push(row);
+    });
+    var name = ENGINES[list.engine || ''] || 'the engine';
+    if (!rows.length) {
+      made.appendChild(part('div', 'arg-none', list.problem ? list.problem + '.'
+        : !list.arguments.length ? 'Reading the arguments of ' + name + '\u2026'
+          : 'No argument of ' + name + ' matches \u201c' + hunt.text.value.trim() + '\u201d.'));
+    }
+    hunt.list.replaceChildren(made);
+    hunt.list.scrollTop = 0;
+    hunt.count.textContent = !list.arguments.length ? ''
+      : words.length ? rows.length + ' of ' + list.arguments.length : list.arguments.length + ' arguments';
+    hunt.note.textContent = list.arguments.length ? list.note : '';
+  }
+
+  // Put an argument at the end of the field, with the caret where its value goes. One that is there
+  // already is not put in twice: its value is marked instead, unless it may be given several times.
+  function add(one) {
+    if (!one || !one.insert) { return; }
+    leave();
+    var text = extra.value;
+    var many = one.names.indexOf('--set') >= 0
+      || /again for|repeat for each|more than once|multiple times|several times/i.test(one.about);
+    var open = /[ =]$/.test(one.insert);
+    // Any of its names will do, for one that is written by its name alone.
+    var ways = one.insert.indexOf('--set ') === 0 ? [one.insert.replace(/=.*$/, '=')]
+      : one.names.map(function (name) { return name; });
+    var held = null;
+    if (!many) {
+      ways.forEach(function (way) {
+        var safe = way.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /, '\\s+');
+        var hit = new RegExp('(^|\\s)(' + safe + ')' + (/=$/.test(way) ? '' : '(?=[\\s=]|$)')).exec(text);
+        if (hit && !held) { held = { from: hit.index + hit[1].length, to: hit.index + hit[0].length }; }
+      });
+    }
+    extra.focus();
+    if (held) {
+      var rest = /^(?:\s+|=)?("[^"]*"|'[^']*'|\S+)?/.exec(text.slice(held.to));
+      var value = open && rest[1] && !/^--?[a-z]/i.test(rest[1]) ? rest[1] : '';
+      var end = held.to + (value ? rest[0].length : 0);
+      extra.setSelectionRange(value ? end - value.length : held.from, end);
+      return;
+    }
+    var gap = text && !/\s$/.test(text) ? ' ' : '';
+    extra.value = text + gap + one.insert;
+    extra.setSelectionRange(extra.value.length, extra.value.length);
+    extra.scrollTop = extra.scrollHeight;
+    extra.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  // Read the list of an engine for a model. It is read again when either changes, when it could not
+  // be read, and now and then, for an engine that was updated meanwhile.
+  function readArguments(id, engine, ask) {
+    if (!setUpSearch()) { return; }
+    engine = engine || '';
+    var key = engine + '\n' + id;
+    var same = key === list.key;
+    if (same && (list.asking || (!list.problem && Date.now() - list.at < 60000) || Date.now() - list.at < 3000)) { return; }
+    if (!same) {
+      list = { key: key, engine: engine, at: 0, arguments: [], problem: '', note: '' };
+      drawList();
+    }
+    var mine = list;
+    mine.asking = true;
+    var done = function (answer) {
+      mine.asking = false;
+      mine.at = Date.now();
+      if (mine !== list) { return; }
+      var got = answer && Array.isArray(answer.arguments) ? answer : { arguments: [], problem: 'The arguments could not be read' };
+      if (same && JSON.stringify(got.arguments) === JSON.stringify(mine.arguments) && (got.problem || '') === mine.problem) { return; }
+      mine.arguments = got.arguments;
+      mine.problem = got.problem || '';
+      mine.note = got.note || '';
+      drawList();
+    };
+    Promise.resolve(ask({ id: id, engine: engine })).then(done, function () { done(null); });
+  }
+
   // ------------------------------------------------------------ the n-gram/lookup table
   //
   // One field for both engines, in the words of the one chosen. A model keeps a value for each,
@@ -334,6 +637,7 @@
 
   window.autumnEngines = {
     table: drawTable,
+    arguments: readArguments,
     // The field is read into the value of the engine it shows, and then shown for the engine
     // chosen, which may have changed since.
     readTable: function (s) {

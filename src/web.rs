@@ -973,6 +973,41 @@ pub fn explain_args(engine: &crate::engine::Engine, id: &str, settings: Value) -
     json!(crate::engine::strata_ask(model, &held, &cards, 0, data).settings.remaps)
 }
 
+// Every argument of an engine, for the search under the extra arguments. `chosen` is the engine the
+// Model tab shows, which may not be saved yet.
+pub fn arguments_value(engine: &crate::engine::Engine, id: &str, chosen: &str) -> Value {
+    let mut list = crate::arguments::List { engine: chosen.to_string(), ..Default::default() };
+    let read = if chosen == crate::autumn::ENGINE {
+        if crate::autumn::offered() {
+            Ok(crate::arguments::of_autumn())
+        } else {
+            Err("Autumn Engine is offered only when Natter is started with --autumnengine".to_string())
+        }
+    } else if chosen == crate::engines::STRATA {
+        if crate::engines::installed_strata().is_none() {
+            Err("Strata is not installed. Install it under Program in the settings to see its arguments".to_string())
+        } else {
+            let path = engine.snapshot().models.iter().find(|m| m.id() == id).map(|m| m.path.clone());
+            let arch = path.as_deref().and_then(|p| crate::gguf::read_string(p, "general.architecture")).unwrap_or_default();
+            let own_start = path.as_deref().and_then(crate::gguf::model_shape) == Some(crate::strata_q4::SHAPE);
+            list.note = "Arguments of llama.cpp may be written here too: they are told to Strata in its words.".into();
+            crate::arguments::of_strata(&arch, own_start).map_err(|problem| format!("Strata: {problem}"))
+        }
+    } else {
+        let dir = crate::engines::llama_dir(&engine.config());
+        let binary = Some(dir.trim()).filter(|dir| !dir.is_empty()).and_then(|dir| crate::config::server_in(std::path::Path::new(dir)));
+        match binary {
+            Some(binary) => crate::arguments::of_llama(&binary).map_err(|problem| format!("llama.cpp: {problem}")),
+            None => Err("llama.cpp is not installed. Install it under Program in the settings to see its arguments".to_string()),
+        }
+    };
+    match read {
+        Ok(arguments) => list.arguments = arguments,
+        Err(problem) => list.problem = problem,
+    }
+    json!(list)
+}
+
 // What a start of Strata is told, and what goes with every request after it.
 fn strata_preview(
     engine: &crate::engine::Engine,
@@ -1875,6 +1910,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             &text_field(&value, "id"),
             value.get("settings").cloned().unwrap_or(Value::Null),
         ),
+        // Every argument of the engine chosen for a model, to be searched.
+        "/api/engine_arguments" | "engine_arguments" => {
+            arguments_value(engine, &text_field(&value, "id"), &text_field(&value, "engine"))
+        }
         "/api/preview_command" | "preview_command" => preview_line(
             engine,
             &text_field(&value, "id"),

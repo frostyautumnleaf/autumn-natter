@@ -860,6 +860,15 @@ pub(crate) fn strata_environment(command: &mut Command) {
     command.env_remove("PYTHONHOME");
 }
 
+/// The command that prints the options of `strata launch`, on lines too wide to be broken.
+pub(crate) fn strata_help() -> Command {
+    let mut command = Command::new(strata_command());
+    command.args(["launch", "--help"]);
+    strata_environment(&mut command);
+    command.envs(strata_offline()).env("COLUMNS", "4000").env("NO_COLOR", "1");
+    command
+}
+
 /// Fetch the Strata-Laminated sources and compile its engine. Only code is fetched: no model,
 /// and nothing is measured or tuned.
 pub fn install_strata() -> Result<(), String> {

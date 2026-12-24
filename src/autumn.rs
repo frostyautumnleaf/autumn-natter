@@ -306,7 +306,7 @@ pub fn not_ready() -> Option<&'static str> {
 // ------------------------------------------------------------ the start
 
 /// The options of `autumn-engine serve`, and how many words follow each.
-const OPTIONS: &[(&str, usize)] = &[
+pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--host", 1),
     ("--port", 1),
     ("-c", 1),

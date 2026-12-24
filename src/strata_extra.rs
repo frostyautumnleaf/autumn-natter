@@ -82,6 +82,8 @@ const LAUNCH: &[(&str, bool)] = &[
     ("--turbo", false), ("--turbo-max", false), ("--fast-kernels", false),
     ("--deterministic", false), ("--set", true), ("--pool-cores", true), ("--expert-vram", true),
     ("--resident-experts", false), ("--no-resident-experts", false), ("--custom-label", true),
+    ("--engine-path", true), ("--pack-path", true), ("--dfly-model", true), ("--draft-tokens", true),
+    ("--chat-template-file", true), ("--chat-template", true),
 ];
 
 // Options Natter gives Strata itself, which a start would not survive a second time.
@@ -90,6 +92,9 @@ const NATTERS: &[(&str, bool)] = &[
     ("--listen", true), ("--api-key", true), ("--api-key-env", true), ("--new-key", false),
     ("--no-api-key", false), ("--no-tui", false), ("--yes", false), ("--plan", false),
     ("--stop", false), ("--status", false), ("--output", true), ("--open", false),
+    ("--help", false), ("--preset", true), ("--save-preset", true), ("--list-presets", false),
+    ("--delete-preset", true), ("--show-key", false), ("--retune", false), ("--restart", false),
+    ("--move-data", false), ("--feed", true),
 ];
 
 // Options of the Strata engine, which go through `--set`.
@@ -99,6 +104,30 @@ const ENGINE: &[&str] = &[
     "--conversation-cache-mib", "--conversation-cache-slots", "--vram-reserve-mib",
     "--suffix-draft", "--lookup-max-t", "--spec", "--spec-min-p",
 ];
+
+/// Where an option of Strata's own goes when it stands in the extra arguments by its name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Place {
+    /// To `strata launch`.
+    Launch,
+    /// To the engine, through `--set`.
+    Engine,
+    /// Nowhere: Natter gives it itself.
+    Natter,
+    Unknown,
+}
+
+pub fn place_of(name: &str) -> Place {
+    if NATTERS.iter().any(|(one, _)| *one == name) {
+        Place::Natter
+    } else if LAUNCH.iter().any(|(one, _)| *one == name) {
+        Place::Launch
+    } else if ENGINE.contains(&name) {
+        Place::Engine
+    } else {
+        Place::Unknown
+    }
+}
 
 // llama.cpp's sampling arguments and the field of a request each becomes.
 const SAMPLING: &[(&str, &str, bool)] = &[
@@ -553,6 +582,9 @@ pub fn apply(made: &mut Translated, text: &str, arch: &str, expert_bytes: &dyn F
         let place = remaps.len();
         let (kind, to, values) = if natters.is_some() {
             ("dropped", "left out: Natter sets this itself".to_string(), "Natter's own")
+        } else if flag == "--chat-template" && !value.contains('{') {
+            // The names of llama.cpp's built-in templates would stop the start.
+            ("dropped", "left out: Strata takes the text of a template, not a name".to_string(), "the text of a Jinja template")
         } else if own.is_some() {
             reader.args.push(flag.clone());
             if takes {
@@ -739,5 +771,21 @@ mod tests {
         let made = read("  --temp   0.5\n-lzm on  ", "qwen4exp", true);
         assert_eq!(made.remaps[0].text, "--temp   0.5");
         assert_eq!(made.remaps[1].text, "-lzm on");
+    }
+
+    #[test]
+    fn only_the_text_of_a_chat_template_reaches_strata() {
+        assert_eq!(of(&read("--chat-template chatml", "qwen4exp", true), "--chat-template chatml").kind, "dropped");
+        let made = read("--chat-template \"{{ messages }}\" --draft-tokens 3", "qwen4exp", true);
+        assert!(holds(&made.extra, "--chat-template", "{{ messages }}"));
+        assert!(holds(&made.extra, "--draft-tokens", "3"));
+    }
+
+    #[test]
+    fn a_name_is_known_by_where_it_goes() {
+        assert!(matches!(place_of("--context"), Place::Launch));
+        assert!(matches!(place_of("--prefill"), Place::Engine));
+        assert!(matches!(place_of("--status"), Place::Natter));
+        assert!(matches!(place_of("--adapt-every"), Place::Unknown));
     }
 }
