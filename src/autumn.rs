@@ -20,7 +20,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use crate::config::{Config, GpuSplitMode, ModelSettings};
+use crate::config::{self, Config, GpuSplitMode, ModelSettings};
 use crate::gpu::Gpu;
 use crate::llama;
 
@@ -324,6 +324,7 @@ pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--alias", 1),
     ("--api-key", 1),
     ("--effort", 1),
+    (OFFLOAD_TABLE, 0),
     ("--chat-template", 1),
     ("--chat-template-file", 1),
     ("--temp", 1),
@@ -365,6 +366,27 @@ pub struct Ask {
     pub notes: Vec<String>,
     /// The extra arguments that were not passed, as typed: options of llama.cpp the engine does not have.
     pub left_out: Vec<String>,
+}
+
+// Asked for unless the settings say otherwise, so an engine built before it had the option has to do without.
+const OFFLOAD_TABLE: &str = "--offload-ngram-table";
+
+impl Ask {
+    /// For the engine at `binary`, which may be older than this program: what it cannot know is taken out and said.
+    pub fn for_build(mut self, binary: &Path) -> Ask {
+        let knows = |option: &str| {
+            std::fs::read(binary).map_or(true, |held| held.windows(option.len()).any(|part| part == option.as_bytes()))
+        };
+        if self.args.iter().any(|arg| arg == OFFLOAD_TABLE) && !knows(OFFLOAD_TABLE) {
+            self.args.retain(|arg| arg != OFFLOAD_TABLE);
+            self.notes.push(
+                "This build of Autumn Engine is from before it could leave the n-gram table on the disk, so the table is held in \
+                 memory. Build it again from newer sources to change that"
+                    .into(),
+            );
+        }
+        self
+    }
 }
 
 // A word that stands for a value and not an option: it does not start with a dash, or it is a number.
@@ -474,6 +496,10 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     let template = settings.chat_template.trim();
     if !template.is_empty() {
         args.extend(["--chat-template".into(), llama::late_system_template(template).unwrap_or_else(|| template.to_string())]);
+    }
+    // The n-gram or lookup table of a model that has one, read from the disk as it is needed.
+    if config::one_of(&settings.autumn_table_offload, config::AUTUMN_TABLE_OFFLOAD) == "on" {
+        args.push(OFFLOAD_TABLE.into());
     }
     let adapter = settings.loop_adapter.trim();
     if !adapter.is_empty() {
@@ -629,7 +655,7 @@ mod tests {
         let made = ask(Path::new("/m/Swift.gguf"), &swift(), &cards, Some(Path::new("/m/mmproj.gguf")), 4321);
         assert_eq!(
             made.args.join(" "),
-            "serve /m/Swift.gguf --host 127.0.0.1 --port 4321 -c 524288 --loop-adapter /m/Qwen4-35B-A3B-Loop.safetensors \
+            "serve /m/Swift.gguf --host 127.0.0.1 --port 4321 -c 524288 --offload-ngram-table --loop-adapter /m/Qwen4-35B-A3B-Loop.safetensors \
              --draft 2 --mmproj /m/mmproj.gguf --image-min-tokens 1024 --image-max-tokens 4096"
         );
         assert!(made.env.is_empty());
@@ -648,6 +674,24 @@ mod tests {
         let (kept, left) = sort_extra("--lora a.gguf --lora-scaled 'b c.gguf' 0.5 --no-rebalance -fa on --temp=0.6 --top-k -1");
         assert_eq!(kept, ["--lora", "a.gguf", "--lora-scaled", "b c.gguf", "0.5", "--no-rebalance", "--temp", "0.6", "--top-k", "-1"]);
         assert_eq!(left, ["-fa on"]);
+    }
+
+    #[test]
+    fn the_table_stays_on_the_disk_unless_said_otherwise() {
+        let of = |settings: &ModelSettings| ask(Path::new("/m/a.gguf"), settings, &[], None, 1);
+        let has = |made: &Ask| made.args.iter().filter(|arg| *arg == OFFLOAD_TABLE).count();
+        let made = of(&ModelSettings::default());
+        assert_eq!(has(&made), 1);
+        assert_eq!(has(&of(&ModelSettings { autumn_table_offload: "off".into(), ..ModelSettings::default() })), 0);
+        // An engine that was built before it had the option is not given it.
+        let folder = std::env::temp_dir().join(format!("natter-autumn-build-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (old, new) = (folder.join("old"), folder.join("new"));
+        std::fs::write(&old, b"\x7fELF --chat-template").unwrap();
+        std::fs::write(&new, b"\x7fELF\0--offload-ngram-table\0").unwrap();
+        assert_eq!((has(&made.clone().for_build(&new)), has(&made.clone().for_build(&old))), (1, 0));
+        assert!(made.for_build(&old).notes.iter().any(|note| note.contains("Build it again")));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

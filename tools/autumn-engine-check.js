@@ -144,6 +144,10 @@ async function check() {
   });
   var tipNow = by('mKv').closest('.fld').getAttribute('data-tip') || by('mKv').closest('.fld').title;
   if (tipNow !== 'Autumn Engine has nothing like this setting') { faults.push('the KV type row says "' + tipNow + '"'); }
+  if (by('mTable').disabled || [...by('mTable').options].map(function (o) { return o.value; }).join() !== 'on,off') { faults.push('the n-gram table is not On or Off for Autumn Engine'); }
+  by('mTable').value = 'off';
+  move('mTable');
+  if (readModel().autumn_table_offload !== 'off') { faults.push('Off for the n-gram table is not kept: ' + readModel().autumn_table_offload); }
   ['mCtx', 'mTemp', 'mTopK', 'mSpec', 'mDraftTokens', 'mBudget', 'mLoop', 'mTemplate', 'mExtra'].forEach(function (id) {
     if (by(id).disabled) { faults.push(id + ' is greyed out for Autumn Engine'); }
   });

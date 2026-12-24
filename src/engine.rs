@@ -17796,7 +17796,7 @@ fn start_on_autumn(
 pub fn autumn_ask(model: &ModelInfo, settings: &ModelSettings, gpus: &[Gpu], port: u16) -> crate::autumn::Ask {
     let cards = crate::gpu::selected(gpus, &settings.gpu_enabled);
     let projector = settings.vision.then(|| llama::find_mmproj(&model.path)).flatten();
-    crate::autumn::ask(&model.path, settings, &cards, projector.as_deref(), port)
+    crate::autumn::ask(&model.path, settings, &cards, projector.as_deref(), port).for_build(&crate::autumn::binary())
 }
 
 // What Strata is asked to run for a model with its settings. `cards` carry the choices of the

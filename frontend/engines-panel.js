@@ -607,7 +607,7 @@
 
   // ------------------------------------------------------------ the n-gram/lookup table
   //
-  // One field for both engines, in the words of the one chosen. A model keeps a value for each,
+  // One field for the engines, in the words of the one chosen. A model keeps a value for each,
   // so changing the engine and back loses nothing.
   var TABLE = {
     '': { key: 'table_offload', words: 'Whether the table some models have stays on the disk (-lzm). On '
@@ -616,12 +616,19 @@
     strata: { key: 'strata_table_offload', words: 'How the table some models have is read (--ple-io). '
         + 'Direct reads it from the SSD as it is needed, Mmap maps the file, RAM locks the whole table '
         + 'in memory.',
-      values: [['direct', 'Direct'], ['mmap', 'Mmap'], ['ram', 'RAM']] }
+      values: [['direct', 'Direct'], ['mmap', 'Mmap'], ['ram', 'RAM']] },
+    autumn: { key: 'autumn_table_offload', words: 'Whether the table some models have stays on the disk '
+        + '(--offload-ngram-table). On reads it from the SSD as it is needed, Off holds it in memory when it fits.',
+      values: [['on', 'On'], ['off', 'Off']] }
   };
+  function tableOf() {
+    var engine = byId('mEngine').value;
+    return TABLE[engine] ? engine : '';
+  }
 
   function drawTable(s) {
     var field = byId('mTable');
-    var engine = byId('mEngine').value === 'strata' ? 'strata' : '';
+    var engine = tableOf();
     var one = TABLE[engine];
     field.replaceChildren.apply(field, one.values.map(function (value) {
       var option = document.createElement('option');
@@ -645,7 +652,7 @@
       var shows = field.dataset.engine;
       if (shows === undefined) { return; }
       s[TABLE[shows].key] = field.value;
-      if (shows !== (byId('mEngine').value === 'strata' ? 'strata' : '')) { drawTable(s); }
+      if (shows !== tableOf()) { drawTable(s); }
     },
     // Ask what becomes of the extra arguments and underline them by it. `ask` gives nothing for
     // a model on llama.cpp.

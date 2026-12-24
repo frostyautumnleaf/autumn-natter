@@ -262,6 +262,8 @@ pub fn engine_steps(setting: i64) -> Option<usize> {
 pub const TABLE_OFFLOAD: &[&str] = &["on", "auto", "off"];
 /// The same for Strata.
 pub const STRATA_TABLE_OFFLOAD: &[&str] = &["direct", "mmap", "ram"];
+/// The same for Autumn Engine.
+pub const AUTUMN_TABLE_OFFLOAD: &[&str] = &["on", "off"];
 
 /// A value of a setting that is one of a few words: the word itself, or the first of them for a
 /// word that is none of them.
@@ -351,9 +353,10 @@ pub struct ModelSettings {
     pub engine: String,
     // Whether the n-gram or lookup table some models have is read from the disk as it is needed
     // instead of being held in memory. Each engine has its own words for it, so a model keeps one
-    // for each: `-lzm` of llama.cpp, and `--ple-io` of Strata.
+    // for each: `-lzm` of llama.cpp, `--ple-io` of Strata, and `--offload-ngram-table` of Autumn Engine.
     pub table_offload: String,
     pub strata_table_offload: String,
+    pub autumn_table_offload: String,
     // Index inside the model load mode list in llama.rs.
     pub load_index: usize,
     pub extra_args: String,
@@ -419,6 +422,7 @@ impl Default for ModelSettings {
             send_default_args: true,
             table_offload: TABLE_OFFLOAD[0].to_string(),
             strata_table_offload: STRATA_TABLE_OFFLOAD[0].to_string(),
+            autumn_table_offload: AUTUMN_TABLE_OFFLOAD[0].to_string(),
             vram_budget: 90.0,
             gpu_enabled: Vec::new(),
         }
