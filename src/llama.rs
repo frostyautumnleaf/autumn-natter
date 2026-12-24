@@ -1450,7 +1450,7 @@ pub fn build_args(
 // A chat template that raises an error over a message of the system after the first, or that
 // leaves such a message out, changed to write it where it stands. Nothing for a template that
 // needs no change, or whose form is not one this knows.
-fn late_system_template(template: &str) -> Option<String> {
+pub(crate) fn late_system_template(template: &str) -> Option<String> {
     // Qwen3.5 and Qwen3.8 refuse one; the message's words are in `content` there.
     const RAISE: &str = "{{- raise_exception('System message must be at the beginning.') }}";
     const WRITE: &str = "{{- '<|im_start|>system\\n' + content + '<|im_end|>\\n' }}";

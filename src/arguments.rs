@@ -652,6 +652,8 @@ const AUTUMN: &[Described] = &[
     (&["--snapshots"], "N", AUTUMN_GENERAL, "How many earlier points of conversations are kept in memory for each chat of --parallel, so that a chat goes on from there instead of being read again (default: 4; 0 = none).", ""),
     (&["--max-queue"], "N", AUTUMN_GENERAL, "How many requests may wait while one is answered (default: 64, at least 1). More are refused with error 503.", ""),
     (&["--effort"], "off|low|medium|high|xhigh", AUTUMN_GENERAL, "How much the model thinks when a request does not say (default: high). off = no thinking. On Qwen4 medium means high; on Qwen3.8 high means xhigh.", ""),
+    (&["--chat-template"], "JINJA", AUTUMN_GENERAL, "A chat template (Jinja) in place of the one inside the model: how a conversation is written for the model. The text itself, in quotes. A template that cannot be read stops the start and names the line.", "The Chat template field of the Model tab is passed with this argument, and one written here counts instead of it."),
+    (&["--chat-template-file"], "FILE", AUTUMN_GENERAL, "The same, read from a file (.jinja).", "It counts instead of the Chat template field of the Model tab."),
     (&["--reasoning-budget"], "N", AUTUMN_GENERAL, "After N tokens of thinking the model is made to give its answer, when a request names no number (default: 0, no limit).", "Natter sends the reasoning budget of the Model tab with every request when one is set there, and it wins over this one."),
     (&["--alias"], "NAME", AUTUMN_GENERAL, "The name the model has in the engine's answers (default: the name of its file).", ""),
     (&["--host"], "ADDRESS", AUTUMN_GENERAL, "The address the engine listens on (default: 127.0.0.1).", FIXED),

@@ -139,12 +139,12 @@ async function check() {
   move('mEngine');
   await wait(80);
   if (readModel().engine !== 'autumn') { faults.push('choosing it does not set the engine: ' + readModel().engine); }
-  ['mKv', 'mLoad', 'mBatch', 'mUbatch', 'mTemplate'].forEach(function (id) {
+  ['mKv', 'mLoad', 'mBatch', 'mUbatch'].forEach(function (id) {
     if (!by(id).disabled || !by(id).closest('.fld').classList.contains('dim')) { faults.push(id + ' is not greyed out for Autumn Engine'); }
   });
   var tipNow = by('mKv').closest('.fld').getAttribute('data-tip') || by('mKv').closest('.fld').title;
   if (tipNow !== 'Autumn Engine has nothing like this setting') { faults.push('the KV type row says "' + tipNow + '"'); }
-  ['mCtx', 'mTemp', 'mTopK', 'mSpec', 'mDraftTokens', 'mBudget', 'mLoop', 'mExtra'].forEach(function (id) {
+  ['mCtx', 'mTemp', 'mTopK', 'mSpec', 'mDraftTokens', 'mBudget', 'mLoop', 'mTemplate', 'mExtra'].forEach(function (id) {
     if (by(id).disabled) { faults.push(id + ' is greyed out for Autumn Engine'); }
   });
   by('mEngine').value = '';

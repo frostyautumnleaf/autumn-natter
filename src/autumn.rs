@@ -324,6 +324,8 @@ pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--alias", 1),
     ("--api-key", 1),
     ("--effort", 1),
+    ("--chat-template", 1),
+    ("--chat-template-file", 1),
     ("--temp", 1),
     ("--top-p", 1),
     ("--top-k", 1),
@@ -384,6 +386,12 @@ pub fn sort_extra(text: &str) -> (Vec<String>, Vec<String>) {
             _ => (word.as_str(), None),
         };
         match OPTIONS.iter().find(|(known, _)| *known == name) {
+            // llama.cpp also takes the name of one of its own templates here (`chatml`); the engine takes the text of one.
+            Some(_) if name == "--chat-template" && !inline.or(words.get(at).map(String::as_str)).unwrap_or("").contains('{') => {
+                let value = if inline.is_none() { words.get(at).filter(|next| is_value(next)) } else { None };
+                at += usize::from(value.is_some());
+                left.push(value.map_or_else(|| word.clone(), |value| format!("{word} {value}")));
+            }
             Some((_, takes)) => {
                 kept.push(name.to_string());
                 let mut wanted = *takes;
@@ -461,6 +469,12 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     if settings.parallel > 1 {
         args.extend(["--parallel".into(), settings.parallel.min(MOST_PARALLEL).to_string()]);
     }
+    // The user's own chat template, changed as for llama.cpp when it takes system messages only at the head of a chat:
+    // a tool that is switched on in the middle of one is told in such a message.
+    let template = settings.chat_template.trim();
+    if !template.is_empty() {
+        args.extend(["--chat-template".into(), llama::late_system_template(template).unwrap_or_else(|| template.to_string())]);
+    }
     let adapter = settings.loop_adapter.trim();
     if !adapter.is_empty() {
         args.extend(["--loop-adapter".into(), adapter.to_string()]);
@@ -531,9 +545,6 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     }
     if settings.mmproj_cpu && settings.vision {
         missing.push("pictures read on the processor (they are read on the cards)");
-    }
-    if !settings.chat_template.trim().is_empty() {
-        missing.push("a chat template of your own");
     }
     if !settings.reasoning_message.trim().is_empty() {
         missing.push("reasoning budget message");
@@ -637,6 +648,25 @@ mod tests {
         let (kept, left) = sort_extra("--lora a.gguf --lora-scaled 'b c.gguf' 0.5 --no-rebalance -fa on --temp=0.6 --top-k -1");
         assert_eq!(kept, ["--lora", "a.gguf", "--lora-scaled", "b c.gguf", "0.5", "--no-rebalance", "--temp", "0.6", "--top-k", "-1"]);
         assert_eq!(left, ["-fa on"]);
+    }
+
+    #[test]
+    fn a_chat_template_of_ones_own_goes_along() {
+        let of = |settings: &ModelSettings| ask(Path::new("/m/a.gguf"), settings, &[], None, 1);
+        let holds = |made: &Ask, text: &str| made.args.windows(2).any(|pair| pair[0] == "--chat-template" && pair[1] == text);
+        let template = "{% for m in messages %}{{ m.content }}{% endfor %}";
+        let made = of(&ModelSettings { chat_template: format!("  {template}\n"), ..ModelSettings::default() });
+        assert!(holds(&made, template));
+        assert!(!made.notes.iter().any(|note| note.contains("template")));
+        assert!(!of(&ModelSettings::default()).args.iter().any(|arg| arg.starts_with("--chat-template")));
+        // One that takes a message of the system only at the head is changed, as it is for llama.cpp.
+        let strict = "<|im_start|>{{- raise_exception('System message must be at the beginning.') }}";
+        let made = of(&ModelSettings { chat_template: strict.into(), ..ModelSettings::default() });
+        assert!(holds(&made, &llama::late_system_template(strict).unwrap()));
+        // In the extra arguments the names of llama.cpp's own templates mean nothing to the engine.
+        let (kept, left) = sort_extra("--chat-template chatml --seed 3 --chat-template '{{ messages }}' --chat-template-file 'my file'");
+        assert_eq!(kept, ["--seed", "3", "--chat-template", "{{ messages }}", "--chat-template-file", "my file"]);
+        assert_eq!(left, ["--chat-template chatml"]);
     }
 
     #[test]
