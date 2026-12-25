@@ -31,6 +31,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/tasks-panel.js"),
+            include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
@@ -197,7 +198,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     }
     let mut previews = Vec::new();
     if cards && snap.generating && !snap.summarising {
-        for (slot, one) in snap.live_tools.iter().enumerate() {
+        for (slot, one) in snap.live_tools.iter().filter(|one| !crate::progress_list::is_tool(&one.name)).enumerate() {
             let mut block = corporate::streaming_block(&one.name, &format!("stream:{}", one.index),
                 &one.call_id, &one.command, &one.target);
             let summary = live_summary(snap, one);
@@ -242,7 +243,9 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             } else {
                 String::new()
             };
-            let mut activity = (cards && m.role == "Tool" && !m.tool_name.is_empty()
+            // A change of the progress list is seen in the list, so its call is drawn nowhere.
+            let quiet = crate::progress_list::is_tool(&m.tool_name);
+            let mut activity = (cards && m.role == "Tool" && !m.tool_name.is_empty() && !quiet
                 && !matches!(m.tool_name.as_str(), corporate::NAME | corporate::FINISH_NAME))
                 .then(|| tool_activity(m, work.get(m.id.as_str()).copied(), snap.generating));
             if let Some(block) = &mut activity {
@@ -302,6 +305,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 // Which tool this run was: the page puts the marker and the text of that tool
                 // on the header of the block.
                 "tool_name": m.tool_name,
+                "quiet": quiet,
                 // The `reason_summary` of a terminal run, which heads its block.
                 "summary": summary_line,
                 "mono": m.mono,
@@ -388,6 +392,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     let live_tools: Vec<Value> = snap
         .live_tools
         .iter()
+        .filter(|one| !crate::progress_list::is_tool(&one.name))
         .map(|one| {
             json!({
                 "name": one.name,
@@ -427,6 +432,21 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             "planned": snap.planned,
             // The seed of an evaluation chat, and the words of the banner over it.
             "evaluation": snap.evaluation.map(|seed| json!({ "seed": seed, "words": crate::evaluation::banner_words(seed) })),
+            // The list of its own work the model shows at the end of the chat. The time of an item
+            // is how long it was worked on until this moment; the page counts on from there while
+            // the answer is being written.
+            "progress_list": snap.progress_list.as_ref().map(|list| {
+                let now = store::now_millis();
+                json!({
+                    "done": list.done(),
+                    "items": list.items.iter().map(|one| json!({
+                        "number": one.number,
+                        "text": one.text,
+                        "status": one.status.word(),
+                        "ms": one.ms(now),
+                    })).collect::<Vec<Value>>(),
+                })
+            }),
             // What the chat leads when it is an orchestrator.
             "orchestra": snap.orchestra.as_ref().map(|set| json!({
                 "players": set.players,

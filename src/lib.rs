@@ -73,6 +73,7 @@ pub mod page_proxy;
 pub mod planning;
 pub mod mcp;
 pub mod proglog;
+pub mod progress_list;
 pub mod prompts;
 pub mod rag;
 pub mod remote;

@@ -24,9 +24,9 @@ use serde_json::{json, Value};
 use crate::config::ModelSettings;
 use crate::tools::extract_object;
 
-// The parts of the tools a player does not have. What speaks to the user, names the chat or hands
-// work on is the orchestrator's, and the one screen of the computer cannot be shared by several.
-pub const NOT_FOR_PLAYERS: [&str; 7] = ["ask", "suggest", "hand_out", "title", "tasks", "subchats", "computer_use"];
+// The parts of the tools a player does not have. What speaks to the user, names the chat, shows the
+// user how far the work is or hands work on is the orchestrator's, and the one screen of the computer cannot be shared by several.
+pub const NOT_FOR_PLAYERS: [&str; 8] = ["ask", "suggest", "hand_out", "title", "tasks", "progress", "subchats", "computer_use"];
 
 pub const COMMAND_WORD: &str = "/orchestrate";
 pub const COMMAND_WORDS: &str = "Make this chat the orchestrator of several players: chats that work on parts of your request at the same time and write back and forth with it. Write /orchestrate, how many players write at once, how many tokens of context each one gets, and what you want, such as /orchestrate 3 32768 Compare these three libraries. The model gives every player its role, rules and task, judges what they send back and answers you. /orchestrate off turns it off.";

@@ -16,6 +16,7 @@ use crate::cropimage;
 use crate::download;
 use crate::editfile;
 use crate::goal;
+use crate::progress_list;
 use crate::search;
 use crate::steps;
 use crate::suggest;
@@ -146,6 +147,9 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         suggest::NAME => ["Offering a next step", "Offered a next step", "Offering next steps", "Offered next steps"],
         steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
         crate::chat_title::NAME => ["Naming the chat", "Named the chat", "Naming the chat", "Named the chat"],
+        progress_list::SHOW_NAME => ["Setting up the progress list", "Set up the progress list", "Setting up the progress list", "Set up the progress list"],
+        progress_list::UPDATE_NAME => ["Updating the progress list", "Updated the progress list", "Updating the progress list", "Updated the progress list"],
+        progress_list::CLEAR_NAME => ["Clearing the progress list", "Cleared the progress list", "Clearing the progress list", "Cleared the progress list"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
         viewpage::NAME => ["Looking at a page", "Viewed a page", "Looking at pages", "Viewed pages"],
         cropimage::NAME => ["Cropping an image", "Cropped image", "Cropping images", "Cropped images"],

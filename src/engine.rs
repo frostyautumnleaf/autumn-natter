@@ -33,6 +33,7 @@ use crate::llama::{self, ModelInfo, Server, ToolCall};
 use crate::markdown;
 use crate::mcp;
 use crate::migrate;
+use crate::progress_list;
 use crate::proglog;
 use crate::corporate;
 use crate::planning;
@@ -498,6 +499,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(crate::chat_title::partial_words(raw), "the chat"),
+        ),
+        name if progress_list::is_tool(name) => (
+            tools::live_arguments(raw),
+            String::new(),
+            progress_list::partial_words(name),
         ),
         name if crate::orchestra::is_tool(name) => (
             tools::live_arguments(raw),
@@ -1389,6 +1395,45 @@ fn goal_in_prompt(chat: &Chat) -> Option<String> {
         .then(|| closed.clone())
 }
 
+// The progress list of a chat: what the newest message that holds one says. An empty one is none.
+fn progress_of(chat: &Chat) -> Option<&progress_list::List> {
+    chat.messages.iter().rev().find_map(|one| one.progress_list.as_ref()).filter(|list| !list.is_empty())
+}
+
+fn progress_of_mut(chat: &mut Chat) -> Option<&mut progress_list::List> {
+    chat.messages.iter_mut().rev().find_map(|one| one.progress_list.as_mut()).filter(|list| !list.is_empty())
+}
+
+// The same while the user lets the model keep one. A list the model cannot change any more would
+// stand there untrue.
+fn progress_shown(chat: &Chat) -> Option<&progress_list::List> {
+    progress_of(chat).filter(|_| chat.meta.code_enabled && chat.meta.tools.progress)
+}
+
+// What the model is told of the progress list behind the result of the call `id`: see
+// `progress_list::note_after`.
+fn progress_note(chat: &Chat, id: &str) -> Option<String> {
+    let at = chat.messages.iter().position(|one| one.id == id)?;
+    let name = &chat.messages[at].tool_name;
+    if progress_list::is_tool(name) {
+        return None;
+    }
+    let calls = |after: &dyn Fn(&Message) -> bool| {
+        chat.messages[..=at].iter().rev().take_while(|one| !after(one))
+            .filter(|one| one.role == "Tool" && !one.cancelled && one.tool_name != crate::chat_title::NAME)
+            .count()
+    };
+    let quiet = calls(&|one| one.progress_list.is_some());
+    progress_list::note_after(progress_of(chat), name, quiet, calls(&|one| one.role == "You"))
+}
+
+// The progress list a new message of the user holds. With the tool switched off the list ends there,
+// so the model is not told of something it cannot change.
+fn progress_after_user(chat: &Chat) -> Option<progress_list::List> {
+    let held = progress_of(chat)?;
+    Some(if progress_shown(chat).is_some() { held.after_user() } else { progress_list::List::default() })
+}
+
 // The criteria of the active goal as they stood at the summary at `cut`: every call that registered
 // or changed them before it, played again in order. Calls made after the summary are sent as they are.
 fn criteria_behind(chat: &Chat, cut: usize) -> Option<Vec<String>> {
@@ -1639,6 +1684,8 @@ pub struct Snap {
     pub planned: bool,
     // The current goal of this chat and the time it began, if there is one.
     pub goal: Option<String>,
+    // The progress list of the open chat, while there is one to show.
+    pub progress_list: Option<progress_list::List>,
     pub goal_started: i64,
     pub goal_paused: bool,
     // Which of the tools of the program the model may reach in the open chat. The badge of the
@@ -2242,6 +2289,25 @@ impl State {
         self.settle_results_in(chat, &[]);
         self.live_mut(chat).generating = false;
         self.busy = self.any_generating();
+        self.rest_progress_in(chat);
+    }
+
+    // The clock of the progress list of a chat stands still while nothing works on it, and goes on
+    // with the next request.
+    fn rest_progress_in(&mut self, chat: &str) {
+        let rested = self
+            .chat_of_mut(chat)
+            .and_then(progress_of_mut)
+            .is_some_and(|list| list.pause(store::now_millis()));
+        if rested {
+            self.persist_in(chat);
+        }
+    }
+
+    fn work_progress_in(&mut self, chat: &str) {
+        if let Some(list) = self.chat_of_mut(chat).and_then(progress_of_mut) {
+            list.go_on(store::now_millis());
+        }
     }
 
     // Reach the state of one chat with the fields of that chat in front. The entry of the chat
@@ -4142,7 +4208,9 @@ impl State {
         // The tool of the summary writes text, not a run: the heading it names is in the short,
         // and no block of a call means it. The tool that closes the block of the answer is
         // drawn nowhere either.
-        if !self.corporate_on_in(chat_id) {
+        // A change of the progress list is seen in the list itself, and is no work of its own: the
+        // heading stays on what the model is doing.
+        if !self.corporate_on_in(chat_id) || progress_list::is_tool(&call.name) {
             return;
         }
         let args: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
@@ -4452,8 +4520,11 @@ impl State {
             .as_ref()
             .filter(|one| one.id == id)
             .map(|one| one.watch.elapsed().as_millis().max(1) as u64);
+        let offered = self.offered_now_in(chat_id).iter().any(|one| crate::toolnotes::name_of(one) == progress_list::SHOW_NAME);
         if let Some(chat) = self.chat_of_mut(chat_id) {
+            let note = progress_note(chat, id).filter(|_| offered).unwrap_or_default();
             if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
+                message.model_note = note;
                 if message.tool_name == tools::TOOL_NAME {
                     message.took_ms = took.unwrap_or(0);
                 }
@@ -4822,8 +4893,14 @@ impl State {
         }
         let mut list = list.as_array().cloned().unwrap_or_default();
         // A subchat has no name of its own to give: the chat that made it is named by the user's
-        // work, and the name of a subchat is its task.
-        list.retain(|one| held.is_none_or(|c| c.meta.subchat.is_none()) || crate::toolnotes::name_of(one) != crate::chat_title::NAME);
+        // work, and the name of a subchat is its task. The progress the user watches is that of the
+        // chat they are in, of which a subchat is one step.
+        if held.is_some_and(|c| c.meta.subchat.is_some()) {
+            list.retain(|one| {
+                let name = crate::toolnotes::name_of(one);
+                name != crate::chat_title::NAME && !progress_list::is_tool(name)
+            });
+        }
         // A subchat does not hand tasks on, and has the two tools of its own: the head it shares
         // with the main chat lists the first two, and these are added to it as a late tool is.
         if held.is_some_and(|c| c.meta.subchat.is_some()) {
@@ -4947,6 +5024,7 @@ impl State {
                 tools: current.to_vec(),
                 tasks: chat.meta.tools.tasks,
                 title: chat.meta.tools.title && chat.meta.subchat.is_none(),
+                progress: chat.meta.tools.progress && chat.meta.subchat.is_none(),
                 media: chat.meta.tools.media,
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none(),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
@@ -4971,6 +5049,9 @@ impl State {
                 }
                 if !base.title && new.iter().any(|name| name == crate::chat_title::NAME) {
                     texts.push(crate::chat_title::late_prompt().to_string());
+                }
+                if !base.progress && new.contains(progress_list::SHOW_NAME) {
+                    texts.push(progress_list::system_prompt());
                 }
                 if !base.media && new.iter().any(|name| media::is_tool(name)) {
                     texts.push(media::system_prompt().to_string());
@@ -5042,6 +5123,9 @@ impl State {
         }
         if base.map_or(chat.meta.tools.title && chat.meta.subchat.is_none(), |base| base.title) {
             header.push(crate::chat_title::system_prompt().to_string());
+        }
+        if base.map_or(chat.meta.tools.progress && chat.meta.subchat.is_none(), |base| base.progress) {
+            header.push(progress_list::system_prompt());
         }
         if base.map_or(chat.meta.tools.media, |base| base.media) {
             header.push(media::system_prompt().to_string());
@@ -5169,7 +5253,13 @@ impl State {
         let mut summary_out: Option<usize> = None;
         // The words of a turn that go together with the call that follows them: the place of the call, the words, the thinking.
         let mut held: Option<(usize, Value, String)> = None;
+        // The progress list as it stood at each message. It is read from the messages above, so what
+        // is sent once stays as it was.
+        let mut progress: Option<&progress_list::List> = None;
         for (place, message) in chat.messages.iter().enumerate() {
+            if let Some(list) = &message.progress_list {
+                progress = Some(list).filter(|one| !one.is_empty());
+            }
             // The first message of the user always goes; the text a summary implies does not, except the carried part.
             if let Some(where_it_stands) = cut {
                 if place != 0 && place < carried_from.min(where_it_stands) {
@@ -5195,6 +5285,9 @@ impl State {
                     if let Some(criteria) = criteria_behind(chat, place) {
                         said = format!("{said}\n\n{}", crate::goal::criteria_words(&criteria));
                     }
+                    if let Some(list) = progress {
+                        said = format!("{said}\n\n{}", progress_list::with_summary(list));
+                    }
                     out.push(json!({
                         "role": "user",
                         "content": said,
@@ -5206,8 +5299,15 @@ impl State {
                 // the conversation.
                 "You" => {
                     // A change of the tools since the last answer, in the words of the program.
-                    if let Some(notice) = &message.tool_notice {
-                        out.push(json!({ "role": "system", "content": notice.words }));
+                    // The progress list goes with it, so the model knows how far it was.
+                    let words: Vec<String> = message
+                        .tool_notice
+                        .iter()
+                        .map(|notice| notice.words.clone())
+                        .chain(message.progress_list.as_ref().and(progress).map(progress_list::with_message))
+                        .collect();
+                    if !words.is_empty() {
+                        out.push(json!({ "role": "system", "content": words.join("\n\n") }));
                     }
                     out.push(json!({
                         "role": "user",
@@ -5334,12 +5434,16 @@ impl State {
                     // The text of the result, and after it the image a tool opened, when
                     // there is one and this model can be shown an image. With neither the entry
                     // is the plain text, as it always was.
+                    let mut said = message.tool.clone();
+                    if !message.model_note.is_empty() {
+                        said = format!("{said}\n\n{}", message.model_note);
+                    }
                     let content = if message.attachments.is_empty() {
-                        Value::String(message.tool.clone())
+                        Value::String(said)
                     } else {
                         attach::parts_at(
                             &shelf,
-                            &message.tool,
+                            &said,
                             &message.attachments,
                             vision_on,
                         )
@@ -6118,6 +6222,7 @@ impl State {
             evaluation: chat.and_then(|c| c.meta.evaluation),
             orchestra: chat.and_then(|c| c.meta.orchestra.clone()),
             goal: chat.and_then(|c| c.meta.goal.clone()),
+            progress_list: chat.and_then(progress_shown).cloned(),
             goal_started: chat
                 .map(|c| {
                     if c.meta.goal.is_some() && c.meta.goal_started <= 0 {
@@ -9966,6 +10071,7 @@ impl Snap {
             evaluation: None,
             orchestra: None,
             goal: None,
+            progress_list: None,
             goal_started: 0,
             goal_paused: false,
             ask: None,
@@ -14338,6 +14444,7 @@ fn run_turn(
                     body: text.clone(),
                     attachments: kept.clone(),
                     when: store::now_secs(),
+                    progress_list: progress_after_user(chat),
                     ..Default::default()
                 });
             }
@@ -14599,6 +14706,7 @@ fn run_turn(
         // the conversation, and a call cut in half cannot be mended.
         let (history, thought, compaction_on, (tools_listed, tools_shown), tools_unheard) = {
             let Ok(mut guard) = state.lock() else { return Ended::Halted };
+            guard.work_progress_in(chat);
             if !resuming {
                 let current = guard.offered_now_in(chat);
                 guard.settle_tools_in(chat, &current);
@@ -14716,6 +14824,7 @@ fn run_turn(
             if !made {
                 guard.live_mut(chat).generating = false;
                 guard.busy = guard.any_generating();
+                guard.rest_progress_in(chat);
                 if guard.handoff_owed_in(chat) {
                     guard.set_status(
                         "The handoff summary was not written. Start it again from its place in the chat",
@@ -15979,6 +16088,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         name if media::is_tool(name) => Some("media"),
         name if tasks::is_tool(name) => Some("tasks"),
         crate::chat_title::NAME => Some("title"),
+        name if progress_list::is_tool(name) => Some("progress"),
         _ => None,
     }
 }
@@ -16103,6 +16213,7 @@ fn tool_group_word(part: &str) -> String {
         "suggest" => String::from("Suggest next steps"),
         "media" => String::from("Media management"),
         "tasks" => String::from("Track tasks"),
+        "progress" => String::from("Show progress"),
         "title" => String::from("Name the chat"),
         // The name of the line of the menu of the tools, which is what the sentence about a tool that
         // was not let through names.
@@ -16280,6 +16391,10 @@ fn offered(
         // tasks with no way of reading it is a list nobody works through.
         if switches.tasks {
             list.extend(tasks::definitions());
+        }
+        // The progress list is set up, changed and cleared by three tools under one line.
+        if switches.progress {
+            list.extend(progress_list::definitions());
         }
         // The naming of the chat sits beside the tasks, behind the badge and a line of its own.
         if switches.title {
@@ -16652,6 +16767,7 @@ fn run_program_tool(
         suggest::NAME => "Offering a next step",
         steps::NAME => "Writing the steps of the work",
         crate::chat_title::NAME => "Naming the chat",
+        name if progress_list::is_tool(name) => "Showing how far the work is",
         planning::INIT_NAME => "Writing the plan",
         planning::EDIT_NAME => "Changing the plan",
         planning::READ_NAME => "Reading the plan",
@@ -17209,6 +17325,20 @@ fn run_program_tool(
         let ok = made.report.ok && !guard.is_subchat(chat);
         if let (true, Some(title)) = (ok, made.title) {
             guard.edit_chat(chat, |one| one.meta.title = title);
+        }
+        guard.finish_tool_in(chat, &message_id, &made.report.output, made.report.ok);
+        return;
+    }
+    // The progress list. The call works on the list as the chat holds it now, and the list it leaves
+    // rides on the message of the run.
+    if progress_list::is_tool(&call.name) {
+        let Ok(mut guard) = state.lock() else { return };
+        let made = {
+            let held = guard.chat_of(chat).and_then(progress_of);
+            progress_list::run(&call.name, &call.arguments, held, store::now_millis())
+        };
+        if let (Some(list), Some(message)) = (made.list, guard.chat_of_mut(chat).and_then(|one| one.messages.iter_mut().find(|m| m.id == message_id))) {
+            message.progress_list = Some(list);
         }
         guard.finish_tool_in(chat, &message_id, &made.report.output, made.report.ok);
         return;
@@ -19640,7 +19770,7 @@ mod tests {
         state.start_chat();
     }
 
-    // A fresh install has only track tasks, name the chat, offer files and the step-by-step list on. What the
+    // A fresh install has only track tasks, show progress, name the chat, offer files and the step-by-step list on. What the
     // user then moves in the badges of a new chat is kept in a file, so the next chat of the
     // same run and the first chat of the next run open as the last chat was left, while each
     // chat keeps its own copy.
@@ -19654,7 +19784,7 @@ mod tests {
             engine.snapshot().tool_switches.words().into_iter().filter(|(_, on)| *on).map(|(part, _)| part).collect()
         };
         let first = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&first), ["tasks", "title", "hand_out", "steps"], "a fresh install");
+        assert_eq!(on(&first), ["tasks", "progress", "title", "hand_out", "steps"], "a fresh install");
         assert!(first.snapshot().code_enabled, "the badge of the tools is on over them");
         assert!(!first.snapshot().search_enabled);
         first.set_tool_switch("commands", true);
@@ -19666,7 +19796,7 @@ mod tests {
         let mine = first.snapshot().tool_switches;
         assert!(mine.commands && !mine.steps && mine.browser_use);
         let second = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&second), ["commands", "tasks", "title", "hand_out"], "the next run");
+        assert_eq!(on(&second), ["commands", "tasks", "progress", "title", "hand_out"], "the next run");
         assert!(second.snapshot().tool_switches.browser_use);
         assert!(second.snapshot().search_enabled);
         open_a_chat(&second);
@@ -19688,7 +19818,7 @@ mod tests {
         // With no file the program starts as just installed.
         let _ = std::fs::remove_file(&file);
         let fresh = Engine::start_with_memory(Config::default(), Some(file.clone()));
-        assert_eq!(on(&fresh), ["tasks", "title", "hand_out", "steps"]);
+        assert_eq!(on(&fresh), ["tasks", "progress", "title", "hand_out", "steps"]);
         let _ = std::fs::remove_file(&file);
     }
 
@@ -20802,6 +20932,211 @@ mod tests {
         );
         assert!(state.system_head(state.chat_of(&chat).unwrap()).contains("name_chat"));
         assert!(store::ToolSwitches::fresh().title && store::ToolSwitches::default().title);
+    }
+
+    // One call of a tool of the progress list in the open chat.
+    #[cfg(test)]
+    fn call_progress(engine: &Engine, name: &str, arguments: &str) {
+        let (chat, workdir) = {
+            let state = engine.state.lock().unwrap();
+            (state.open_id(), state.workdir_for(state.chat().expect("a chat stands open")))
+        };
+        run_program_tool(
+            &ToolCall { id: store::new_id(), name: name.to_string(), arguments: arguments.to_string() },
+            "",
+            0,
+            &engine.state,
+            &workdir,
+            &std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            &chat,
+        );
+    }
+
+    // The list as the page is given it: the number and the status of every item.
+    #[cfg(test)]
+    fn progress_drawn(engine: &Engine) -> Vec<String> {
+        let state = crate::web::state(&engine.snapshot(), None);
+        state["chat"]["progress_list"]["items"]
+            .as_array()
+            .map(|all| all.iter().map(|one| format!("{} {}", one["number"], one["status"].as_str().unwrap())).collect())
+            .unwrap_or_default()
+    }
+
+    // The progress list belongs to the chat: the page is given it as it stands, a restart finds it
+    // again, and its calls are drawn nowhere else.
+    #[test]
+    fn the_progress_list_belongs_to_the_chat_and_is_stored_with_it() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        assert!(progress_drawn(&engine).is_empty());
+        call_progress(&engine, progress_list::SHOW_NAME, r#"{"items":["Read","Write","Test"]}"#);
+        call_progress(&engine, progress_list::UPDATE_NAME, r#"{"done":[1]}"#);
+        let shown = ["1 done", "2 in_progress", "3 to_do"];
+        assert_eq!(progress_drawn(&engine), shown);
+        // A call that failed leaves the list as it was.
+        call_progress(&engine, progress_list::UPDATE_NAME, r#"{"done":[7]}"#);
+        assert_eq!(progress_drawn(&engine), shown);
+        let snap = engine.snapshot();
+        assert!(snap.messages.last().unwrap().failed);
+        let state = crate::web::state(&snap, None);
+        let rows = state["messages"].as_array().unwrap();
+        assert!(rows.iter().filter(|one| one["role"] == "Tool").all(|one| one["quiet"] == true && one["activity"].is_null()));
+        assert!(snap.live_work.is_empty(), "no card of the corporate display");
+        // Stored with the chat.
+        let id = engine.state.lock().unwrap().open_id();
+        let stored = engine.state.lock().unwrap().store.load_chat(&id).expect("the chat is on disk");
+        assert_eq!(progress_of(&stored).unwrap().now().unwrap().text, "Write");
+        // The switch of the user hides it, and gives it back.
+        engine.set_tool_switch("progress", false);
+        assert!(progress_drawn(&engine).is_empty());
+        engine.set_tool_switch("progress", true);
+        assert_eq!(progress_drawn(&engine), shown);
+        call_progress(&engine, progress_list::CLEAR_NAME, "{}");
+        assert!(progress_drawn(&engine).is_empty());
+    }
+
+    // What the model is told of the list, and that no request changes a word of what was sent
+    // before it: a server keeps its work on a conversation only as far as the words are the same.
+    #[test]
+    fn the_model_is_told_the_progress_list_and_nothing_sent_before_changes() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        let sent = || engine.state.lock().unwrap().build_history().as_array().unwrap().clone();
+        let user = |words: &str| {
+            let mut state = engine.state.lock().unwrap();
+            let id = state.open_id();
+            let held = progress_after_user(state.chat().unwrap());
+            add_message(&mut state, "You", words);
+            state.chat_of_mut(&id).unwrap().messages.last_mut().unwrap().progress_list = held;
+        };
+        let told = |item: &Value| item["content"].as_str().unwrap_or_default().to_string();
+        user("Build it");
+        // Without a list, the model is asked for one after the second call.
+        let asked: Vec<bool> = (1..=3)
+            .map(|n| {
+                let mut state = engine.state.lock().unwrap();
+                let mut call = cut_call(tools::TOOL_NAME, "{\"command\":\"ls\"}");
+                call.id = format!("look-{n}");
+                let ran = state.begin_tool(&call, "ls", "", 0);
+                state.finish_tool(&ran, "notes.txt", true);
+                drop(state);
+                told(sent().last().unwrap()).contains("The user sees no progress list")
+            })
+            .collect();
+        assert_eq!(asked, [false, true, false]);
+        let mut before = sent();
+        let mut grew = |after: Vec<Value>| {
+            assert_eq!(after[..before.len()], before[..], "words that were sent changed");
+            before = after.clone();
+            after
+        };
+        call_progress(&engine, progress_list::SHOW_NAME, r#"{"items":["Read","Write","Test"]}"#);
+        grew(sent());
+        // The clock moves without a change of the words.
+        let chat = engine.state.lock().unwrap().open_id();
+        engine.state.lock().unwrap().rest_progress_in(&chat);
+        engine.state.lock().unwrap().work_progress_in(&chat);
+        grew(sent());
+        // After some calls of other tools the model is reminded, once.
+        for n in 1..=progress_list::REMIND_AFTER + 1 {
+            let mut state = engine.state.lock().unwrap();
+            let mut call = cut_call(tools::TOOL_NAME, "{\"command\":\"ls\"}");
+            call.id = format!("call-{n}");
+            let ran = state.begin_tool(&call, "ls", "", 0);
+            state.finish_tool(&ran, "notes.txt", true);
+            drop(state);
+            let last = told(grew(sent()).last().unwrap());
+            assert_eq!(last.contains("[Progress list: item 1, \"Read\""), n == progress_list::REMIND_AFTER, "{n}: {last}");
+        }
+        let page = crate::web::state(&engine.snapshot(), None);
+        assert!(!page.to_string().contains("[Progress list:"), "the user does not see it");
+        call_progress(&engine, progress_list::UPDATE_NAME, r#"{"done":[1]}"#);
+        grew(sent());
+        // An open list goes with the next message of the user, in front of it.
+        user("And the colours?");
+        let now = grew(sent());
+        let note = &now[now.len() - 2];
+        assert_eq!(note["role"], "system");
+        assert!(told(note).contains("1. [done] Read\n2. [in progress] Write\n3. [to do] Test"), "{note}");
+        // A summary removes the calls, and holds the list as it stood there.
+        let mark = engine.state.lock().unwrap().begin_summary();
+        engine.state.lock().unwrap().finish_summary(&mark, "Item one was read.", 3000, 300, "");
+        let after = sent();
+        let block = told(after.last().unwrap());
+        assert!(block.contains("Item one was read.") && block.contains("2. [in progress] Write") && block.contains("You are on item 2."), "{block}");
+        before = after;
+        let mut grew = |after: Vec<Value>| {
+            assert_eq!(after[..before.len()], before[..], "words that were sent changed");
+            before = after.clone();
+            after
+        };
+        call_progress(&engine, progress_list::UPDATE_NAME, r#"{"done":[2,3]}"#);
+        grew(sent());
+        assert_eq!(progress_drawn(&engine), ["1 done", "2 done", "3 done"], "a finished list stays until the user writes");
+        user("Thanks");
+        let now = grew(sent());
+        assert_eq!(now[now.len() - 2]["role"], "tool", "a finished list is told no more");
+        assert!(progress_drawn(&engine).is_empty());
+        // With the switch off, an open list ends with the next message.
+        call_progress(&engine, progress_list::SHOW_NAME, r#"{"items":["More"]}"#);
+        engine.set_tool_switch("progress", false);
+        user("Stop it");
+        engine.set_tool_switch("progress", true);
+        assert!(progress_drawn(&engine).is_empty());
+    }
+
+    // The tools are on in a new chat, the head of the chat says how they are used, and the line of
+    // the drop-down takes all three out.
+    #[test]
+    fn the_progress_list_is_on_in_a_new_chat_and_has_one_switch() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        assert!(store::ToolSwitches::fresh().progress && store::ToolSwitches::default().progress);
+        // A chat written before the switch existed has it on.
+        assert!(serde_json::from_str::<store::ToolSwitches>("{}").unwrap().progress);
+        let count = || {
+            let state = engine.state.lock().unwrap();
+            let list = state.offered_now_in(&state.open_id());
+            list.iter().filter(|one| progress_list::is_tool(&crate::toolnotes::name_of(one))).count()
+        };
+        assert_eq!(count(), 3);
+        {
+            let state = engine.state.lock().unwrap();
+            assert!(state.system_head(state.chat().unwrap()).contains(&progress_list::system_prompt()));
+        }
+        for name in [progress_list::SHOW_NAME, progress_list::UPDATE_NAME, progress_list::CLEAR_NAME] {
+            assert_eq!(group_of(name), Some("progress"));
+        }
+        engine.set_tool_switch("progress", false);
+        assert_eq!(count(), 0);
+        // A player answers to its orchestrator, so its work has no list.
+        assert!(crate::orchestra::NOT_FOR_PLAYERS.contains(&"progress"));
+    }
+
+    // The clock of an item runs only while an answer is written.
+    #[test]
+    fn the_clock_of_the_progress_list_rests_with_the_answer() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        call_progress(&engine, progress_list::SHOW_NAME, r#"{"items":["Read","Write"]}"#);
+        let running = || engine.snapshot().progress_list.unwrap().items[0].since_ms > 0;
+        assert!(running());
+        let mut state = engine.state.lock().unwrap();
+        let chat = state.open_id();
+        state.live_mut(&chat).generating = true;
+        state.finish_answer(&chat);
+        drop(state);
+        assert!(!running());
+        engine.state.lock().unwrap().work_progress_in(&chat);
+        assert!(running());
     }
 
     // The list of the steps of the work hangs on the run that made it, and the state carries it
@@ -25533,7 +25868,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let cfg = Config {
             chat_end_marker: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
-            chat_compact_reserve: 1100,
+            chat_compact_reserve: 900,
             ..Default::default()
         };
         state.cfg = cfg;
@@ -25590,7 +25925,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let cfg = Config {
             chat_end_marker: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
-            chat_compact_reserve: 1100,
+            chat_compact_reserve: 900,
             ..Default::default()
         };
         state.cfg = cfg;
@@ -28295,7 +28630,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(main.iter().any(|name| name == crate::chat_title::NAME) || !state.chat_of(&parent).unwrap().meta.tools.title);
         assert!(!own.iter().any(|name| name == crate::chat_title::NAME), "a subchat does not name itself");
         // The other tools are the chat's, so a subchat can search and read as the chat can.
-        for name in main.iter().filter(|name| !crate::subchat::is_tool(name) && *name != crate::chat_title::NAME) {
+        assert!(!own.iter().any(|name| progress_list::is_tool(name)), "a subchat shows no progress of its own");
+        for name in main.iter().filter(|name| !crate::subchat::is_tool(name) && !progress_list::is_tool(name) && *name != crate::chat_title::NAME) {
             assert!(own.contains(name), "{name} is in both lists");
         }
         // The two tools of the subchat reach the model as late tools, in a notice before its first

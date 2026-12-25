@@ -38,6 +38,11 @@ pub fn now_secs() -> i64 {
 
 }
 
+// The same in thousandths of a second, for what is counted while it runs.
+pub fn now_millis() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
 // Turn seconds into a short text for the chat list. A time from today shows as hours and
 // minutes. An older time shows the date.
 pub fn format_when(secs: i64) -> String {
@@ -340,6 +345,10 @@ pub struct ToolSwitches {
     // a fresh install and a chat written before the line existed alike. See `crate::chat_title`.
     #[serde(default = "switch_on")]
     pub title: bool,
+    // The model may show the user a list of its own work at the end of the chat, and marks an item
+    // when it is done. On everywhere, as the name of the chat is. See `crate::progress_list`.
+    #[serde(default = "switch_on")]
+    pub progress: bool,
 }
 
 // The switch of a tool that nothing has touched yet.
@@ -367,13 +376,15 @@ impl Default for ToolSwitches {
             summarise: true,
             tasks: false,
             title: true,
+            progress: true,
         }
     }
 }
 
 impl ToolSwitches {
     // The switches of a program that was just installed: only the lines of the last
-    // section of the drop-down - track tasks, name the chat, offer files and offer a step-by-step list - are on.
+    // section of the drop-down - track tasks, show progress, name the chat, offer files and offer a
+    // step-by-step list - are on.
     // `Default` is something else on purpose: it is what a chat written before the switches
     // existed reads as, and that chat proposed every tool it knew.
     pub fn fresh() -> Self {
@@ -395,6 +406,7 @@ impl ToolSwitches {
             summarise: false,
             tasks: true,
             title: true,
+            progress: true,
         }
     }
 
@@ -417,6 +429,7 @@ impl ToolSwitches {
             "media" => self.media = on,
             "tasks" => self.tasks = on,
             "title" => self.title = on,
+            "progress" => self.progress = on,
             "summarise" => self.summarise = on,
             _ => return false,
         }
@@ -436,6 +449,7 @@ impl ToolSwitches {
             ("summarise", self.summarise),
             // The last section of the drop-down.
             ("tasks", self.tasks),
+            ("progress", self.progress),
             ("title", self.title),
             ("hand_out", self.hand_out),
             ("steps", self.steps),
@@ -487,6 +501,7 @@ impl ToolSwitches {
             "media" => self.media,
             "summarise" => self.summarise,
             "tasks" => self.tasks,
+            "progress" => self.progress,
             "title" => self.title,
             _ => true,
         }
@@ -840,6 +855,15 @@ pub struct Message {
     // model has stopped writing: see `crate::steps`.
     #[serde(default)]
     pub steps: Option<crate::steps::Plan>,
+    // The progress list as it stood behind this message: on a call that changed it, and on a
+    // message of the user written while there was one. The newest of them is the list of the chat,
+    // and an empty one says that there is none any more. See `crate::progress_list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_list: Option<crate::progress_list::List>,
+    // Words of the program that go to the model behind the result of this call. The user is not
+    // shown them. They are kept, so what was sent once is sent the same again.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_note: String,
     // A message of the role "Summary" only. The space the conversation took when the
     // handoff summary was requested, in tokens.
     #[serde(default)]

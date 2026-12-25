@@ -85,6 +85,7 @@ choices you make there are what the next new chat starts with.
 | **Media management** | Probe, cut, join and caption video; layer text, tables, charts and shapes into infographics and animations; render MP4, WebM, MOV, GIF or PNG. Needs `ffmpeg` for some jobs. |
 | **Manually summarise** | Put the conversation into a handoff summary on its own word. |
 | **Track tasks** | Keep a task list per working folder that outlives the chat, and check it before ending an answer. |
+| **Show progress** | Show what it is doing as a list that is always the last thing of the chat, and mark each item when it is done. The list belongs to the chat and stays through a summary and a restart. |
 | **Name the chat** | Give the chat a short one-line name, first thing in a new chat. |
 | **Offer files** | Offer files it made as download blocks under the answer. |
 | **Offer step-by-step list** | Show the steps of the work in a block, one at a time. |
@@ -94,8 +95,8 @@ choices you make there are what the next new chat starts with.
 | **Agentic: Computer use** | With a vision model, see screenshots and control the mouse and keyboard. See below. |
 | **MCP servers** | The servers of [MCP](#mcp-servers) you added, each with its own switch. |
 
-A fresh install starts with Track tasks, Name the chat, Offer files and Offer step-by-step list on, and every
-tool that touches your computer off.
+A fresh install starts with Track tasks, Show progress, Name the chat, Offer files and Offer step-by-step
+list on, and every tool that touches your computer off.
 
 ### Computer use
 

@@ -30,6 +30,9 @@ pub struct Base {
     // Whether the first message of the system tells the model to name the chat.
     #[serde(default)]
     pub title: bool,
+    // Whether it says how the progress list is used.
+    #[serde(default)]
+    pub progress: bool,
     #[serde(default)]
     pub media: bool,
     // Whether the first message of the system says what subchats are for.

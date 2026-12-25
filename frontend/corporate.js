@@ -68,6 +68,21 @@ function corporateDisclosure(key, main) {
   return node;
 }
 
+// Words that come into sight from the first letter to the last, as the line through a finished item
+// of the progress list is drawn. Words that only grew, as those of a call still being written do, go
+// on where they were. A heading that is there when a chat is opened does not move; one that comes
+// into a chat that stands open does (`headingsMove`).
+let headingsMove = false;
+function textAppears(node, words, moving = headingsMove, before = node.textContent) {
+  if (node.textContent !== words) { node.textContent = words; }
+  if (!words || before === words || (before ? words.startsWith(before) : !moving)) { return; }
+  if (!node.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { return; }
+  const at = place => ({ maskImage: 'linear-gradient(90deg, #000 47%, transparent 57%)',
+    maskSize: '220% 100%', maskRepeat: 'no-repeat', maskPosition: place });
+  node._appears?.cancel();
+  node._appears = node.animate([at('100% 0'), at('0% 0')], { duration: 450, easing: 'ease' });
+}
+
 function corporateToolTitle(one) {
   return (one.head || 'Working').replace(/^Looked at (a picture|pictures)/,
     one.image_count > 1 || /^Looked at pictures/.test(one.head) ? 'Viewed images' : 'Viewed image');
@@ -104,12 +119,15 @@ function corporateTitleWords(title, words, file) {
   title.append(words.slice(0, at), part, words.slice(at + name.length));
 }
 
-function corporateEntry(node, one) {
+function corporateEntry(node, one, inner) {
   node.classList.toggle('did', Boolean(one.done && !one.failed));
   const header = node.firstElementChild;
   const body = node.lastElementChild;
   const arrow = header.firstElementChild;
-  const title = make('span', 'wbtitle');
+  // The heading is the same node for as long as the row stands, so its motion is not cut short.
+  const title = header.querySelector('.wbtitle') || make('span', 'wbtitle');
+  const before = title.textContent;
+  title.replaceChildren();
   header.replaceChildren(arrow);
   body.replaceChildren();
   function detail(tag, style, text) {
@@ -123,6 +141,8 @@ function corporateEntry(node, one) {
   }
   corporateTitleWords(title, corporateToolTitle(one), one.file);
   header.append(title);
+  // The rows inside a row are made again with it, so a heading among them is never new.
+  textAppears(title, title.textContent, headingsMove && !inner, before);
   if ((one.tool === 'create_file' || one.tool === 'edit_file') && (one.adds || one.cuts)) {
     for (const [style, count] of [['wplus', '+' + (one.adds || 0)], ['wminus', '-' + (one.cuts || 0)]]) {
       const number = make('span', style);
@@ -146,7 +166,7 @@ function corporateEntry(node, one) {
   detail('pre', 'wout', one.output);
   for (const [index, child] of (one.sub || []).entries()) {
     const nested = corporateDisclosure(node.dataset.foldKey + '/' + index, false);
-    corporateEntry(nested, child);
+    corporateEntry(nested, child, true);
     body.append(nested);
   }
   arrow.style.visibility = body.childElementCount ? '' : 'hidden';
@@ -328,7 +348,7 @@ function updateCorporateCard(card, part) {
   const summary = [part.summary, part.legacyTitle].find(head => head && head !== 'Done' && head !== 'Thinking');
   const title = part.thinking ? 'Thinking' : (!part.active && summary) || latest || 'Working';
   const label = header.lastElementChild;
-  if (label.textContent !== title) { label.textContent = title; }
+  textAppears(label, title);
   corporateMainMark(header, body, title);
 
   const hasDetails = body.childElementCount > 0;
@@ -430,6 +450,13 @@ function workingDuration(key, active, messages) {
 function workingLabel(key, active, messages) {
   return (active ? 'Working for ' : 'Worked for ')
     + spanWords(workingDuration(key, active, messages));
+}
+
+// The time in the heading goes on every second; only its words are news.
+function workingState(status, label) {
+  const words = text => text.replace(/ for .*$/, '');
+  const before = status.textContent;
+  textAppears(status, label, headingsMove, words(before) === words(label) ? label : before);
 }
 
 function updateWorkingClock() {
@@ -559,7 +586,7 @@ function hasToolActivity(messages, state) {
   if (state.running || state.summarising || (state.tool_previews || []).length) { return true; }
   return messages.some(message => {
     const head = String(message.work_head || '').trim();
-    return message.role === 'Tool' || message.role === 'Summary'
+    return (message.role === 'Tool' && !message.quiet) || message.role === 'Summary'
       || (message.tools || []).length > 0
       || hasRecordedActivity(message.work)
       || (head && head !== 'Done' && head !== 'Thinking' && !head.startsWith('Thought for '));
@@ -576,6 +603,8 @@ function directEntry(messages, from) {
   const direct = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
+    // A call of the progress list is seen in the list, which stands at the end of the chat.
+    if (message.quiet) { continue; }
     if (message.id !== 'live' || String(message.body || '').length > 0
         || String(message.reasoning || '').trim()) {
       direct.push({ kind: 'message', message, index: from + index });
@@ -596,6 +625,7 @@ function thoughtEntry(messages, key, from, to, active) {
   const entries = [{ kind: 'thought', key, active, thinking, ms, from, to: from }];
   let last = null;
   messages.forEach((message, index) => {
+    if (message.quiet) { return; }
     if (message.role !== 'Assistant') {
       entries.push({ kind: 'message', message, index: from + index });
       return;
@@ -650,7 +680,7 @@ function turnEntry(messages, key, from, to, active, processing, state) {
     // What is running now belongs to the turn being answered and to no earlier one.
     const now = active ? state : {};
     if (!hasToolActivity(messages, now)) {
-      return messages.some(message => message.role === 'Assistant'
+      return messages.some(message => (message.role === 'Assistant' || message.quiet)
           && String(message.reasoning || '').trim())
         ? thoughtEntry(messages, key, from, to, active)
         : directEntry(messages, from);
@@ -668,7 +698,7 @@ function turnEntry(messages, key, from, to, active, processing, state) {
     for (let n = messages.length - 1; n >= 0; n--) {
       const one = messages[n];
       if (one.role !== 'Assistant' && one.role !== 'Tool') { continue; }
-      if (one.role === 'Tool' && ANSWER_END_TOOLS.has(one.tool_name)) { closing.unshift(one); continue; }
+      if (one.role === 'Tool' && (one.quiet || ANSWER_END_TOOLS.has(one.tool_name))) { closing.unshift(one); continue; }
       if (one.role === 'Assistant' && one.id !== 'live' && !one.stopped
           && String(one.body || '').trim()) { finalAt = n; }
       break;
@@ -726,14 +756,15 @@ function turnEntry(messages, key, from, to, active, processing, state) {
 function moveChildren(parent, wanted, keepPlan) {
   const retained = new Set(wanted);
   for (const child of Array.from(parent.children)) {
-    if (keepPlan && (child.id === 'planask' || child.id === 'modelload' || child.id === 'newmark')) { continue; }
+    if (keepPlan && ['planask', 'modelload', 'newmark', 'progresslist'].includes(child.id)) { continue; }
     if (!retained.has(child)) { child.remove(); }
   }
   for (let n = 0; n < wanted.length; n++) {
     const node = wanted[n];
     const others = Array.from(parent.children)
-      .filter(child => !(keepPlan && (child.id === 'planask' || child.id === 'newmark')));
-    const anchor = others[n] || (keepPlan && parent.querySelector(':scope > #planask')) || null;
+      .filter(child => !(keepPlan && ['planask', 'newmark', 'progresslist'].includes(child.id)));
+    const anchor = others[n] || (keepPlan && (parent.querySelector(':scope > #planask')
+      || parent.querySelector(':scope > #progresslist'))) || null;
     if (anchor !== node) { parent.insertBefore(node, anchor || null); }
   }
 }
@@ -894,7 +925,7 @@ function workingLatest(header, body, shown) {
   const latest = header.querySelector('.work-turn-latest');
   const words = titles.length ? titles[titles.length - 1].textContent : '';
   if (latest.textContent !== words) {
-    latest.textContent = words;
+    textAppears(latest, words);
     latest.title = words;
   }
 }
@@ -916,7 +947,7 @@ function workingNode(box, item, state) {
   }
   node.classList.toggle('corp-work-turn', Boolean(chatting.corporate));
   node.classList.toggle('processing', Boolean(chatting.corporate && item.processing));
-  status.textContent = label;
+  workingState(status, label);
   node.firstElementChild.setAttribute('aria-label', status.textContent +
     (node.classList.contains('shut') ? ', expand work' : ', collapse work'));
   node.dataset.from = String(item.from);
@@ -954,7 +985,7 @@ function thoughtNode(box, item) {
   header.tabIndex = -1;
   header.removeAttribute('aria-expanded');
   header.setAttribute('aria-label', label);
-  header.querySelector('.work-turn-state').textContent = label;
+  workingState(header.querySelector('.work-turn-state'), label);
   node.lastElementChild.replaceChildren();
   workingLatest(header, node.lastElementChild, false);
   const current = header.querySelector('.work-turn-mark');
@@ -1102,6 +1133,7 @@ function drawWorkingThread(state, items) {
   box.dataset.key = 'working:' + mode;
   const plan = workingPlan(items, state);
   const ordered = [];
+  headingsMove = !fresh;
   for (const item of plan) {
     if (item.kind === 'message') {
       ordered.push(workingSingleNode(box, 'message:' + item.message.id,
@@ -1133,6 +1165,7 @@ function drawWorkingThread(state, items) {
       }
     }
   }
+  headingsMove = false;
   moveChildren(box, ordered, true);
   newMarks.draw(state, items);
   if (fresh) { el.thread.scrollTop = 0; stick = true; }

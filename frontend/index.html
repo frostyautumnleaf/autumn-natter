@@ -4408,11 +4408,12 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=3"></script>
-<script src="corporate.js?v=26"></script>
+<script src="corporate.js?v=27"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=13"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=2"></script>
+<script src="progress-list.js?v=1"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
@@ -4743,6 +4744,7 @@ function draw(s) {
 
   keepSelection(function () { drawThread(s); });
   drawPlanAsks(s);
+  if (window.autumnProgress) { window.autumnProgress.draw(s); }
   if (window.autumnHeading) { window.autumnHeading.draw(s); }
 }
 
@@ -6044,6 +6046,9 @@ var TOOL_LINES = [
    'compaction'],
   ['tasks', 'Track tasks',
    'The model may keep a list of tasks for the working directory of the chat: create a task, view every task, view one task with its content, change the name, summary or content of a task, add to its content, complete a task, and cancel or delete a task only when you request it. Each task has a UUID index, and every tool of the suite names the task by that index. The list belongs to the working directory and not to the chat, so two chats of one repository share it, and it is kept in the tasks database of the program: nothing is written into the working directory. While this line is on, the model is set to view the tasks before it ends an answer, so that no task is left open without a word about it.',
+   '', 'offer'],
+  ['progress', 'Show progress',
+   'When a request takes several steps, the model shows you a list of what it is doing. The list is always the last thing of the chat, marks each item when it is done, and shows ten items at once. The model can add, replace and delete items, and clear the list. It belongs to this chat and stays through a summary, a restart and a change of the model. A finished list goes with your next message; an unfinished one stays.',
    '', 'offer'],
   ['title', 'Name the chat',
    'The model gives the chat a short, one-line name that sums up what it is about. In a new chat it does this as the very first thing it does, so the side bar shows a real name instead of the first words of your message; after that it renames the chat only when the subject has clearly changed. The name is written to the chat at once and you can still rename the chat yourself at any time.',
@@ -9430,7 +9435,8 @@ function liveMessage(s) {
 // assistant message still being written.
 function threadItems() {
   var s = cur || {};
-  var items = (s.messages || []).slice();
+  // A call of the progress list is seen in the list itself. Only a thought that led to it is drawn.
+  var items = (s.messages || []).filter(function (m) { return !m.quiet || m.reasoning; });
   // While the model loads there is no answer yet: the line about the load stands in its place.
   if (s.generating && !s.summarising && !s.loading) {
     items.push(liveMessage(s));
@@ -9484,8 +9490,9 @@ function corporateGreyed(on) {
 }
 
 function fill(turn, m) {
-  turn.className = 'turn ' + roleClass(m) + (m.failed ? ' bad' : '');
+  turn.className = 'turn ' + roleClass(m) + (m.failed && !m.quiet ? ' bad' : '');
   turn.innerHTML = '';
+  turn.hidden = !!m.quiet && !m.reasoning;
   if (m.role === 'Note') {
     // A note from the program is in the middle, between two hairlines, with no bubble around
     // it.
@@ -9500,7 +9507,11 @@ function fill(turn, m) {
     if (window.autumnHeading) { window.autumnHeading.summary(turn, m, handoffOf(m.id)); }
     return;
   }
-  if (m.role === 'Tool' && m.tool !== '') {
+  if (m.quiet) {
+    var alone = make('div', 'plain');
+    if (m.reasoning) { alone.appendChild(thinkingBox(m)); }
+    turn.appendChild(alone);
+  } else if (m.role === 'Tool' && m.tool !== '') {
     // A turn that only requested a command has no text of its own. Its thinking is above the
     // command it led to. With the Chatting setting on, the block of the run is inside the
     // thinking panel that led to it, so the thought and its tool read as one part. A train of
@@ -9880,7 +9891,7 @@ function groupParts(items, from, to) {
     var m = items[n];
     if (m.id === 'live') { continue; }
     if (m.reasoning) { parts.push({ kind: 'thought', m: m }); }
-    if (m.role === 'Tool') { parts.push({ kind: 'tool', m: m }); }
+    if (m.role === 'Tool' && !m.quiet) { parts.push({ kind: 'tool', m: m }); }
   }
   return parts;
 }
@@ -10396,7 +10407,7 @@ function drawPlanAsks(s) {
   // questions in it, is created over.
   if (stood && stood.dataset.ask === String(one.id)
       && stood.dataset.shape === planShape(one.items)) {
-    if (el.col.lastChild !== stood) { el.col.appendChild(stood); }
+    if (stood.nextSibling !== byId('progresslist')) { el.col.insertBefore(stood, byId('progresslist')); }
     planReady(stood, one.id, one.items.length);
     return;
   }
@@ -10490,7 +10501,7 @@ function drawPlanAsks(s) {
   note.textContent = 'Choose what you like of every question, then send the whole of it.';
   foot.appendChild(note);
   box.appendChild(foot);
-  el.col.appendChild(box);
+  el.col.insertBefore(box, byId('progresslist'));
   // The send marker starts at once on what the user had ticked before this block was created,
   // and sleeps for good once the answers went.
   planReady(box, one.id, items.length);
@@ -10590,7 +10601,7 @@ function showModelLoad(s) {
   if (node.lastChild.textContent !== words) { node.lastChild.textContent = words; }
   if (node.parentNode !== el.col) {
     var asking = byId('planask');
-    el.col.insertBefore(node, asking && asking.parentNode === el.col ? asking : null);
+    el.col.insertBefore(node, asking && asking.parentNode === el.col ? asking : byId('progresslist'));
     if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
   }
 }
@@ -10602,7 +10613,7 @@ function threadTurns(box) {
   var out = [];
   for (var n = 0; n < box.children.length; n++) {
     var id = box.children[n].id;
-    if (id !== 'planask' && id !== 'modelload' && id !== 'newmark') { out.push(box.children[n]); }
+    if (['planask', 'modelload', 'newmark', 'progresslist'].indexOf(id) < 0) { out.push(box.children[n]); }
   }
   return out;
 }

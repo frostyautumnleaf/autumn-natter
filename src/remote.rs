@@ -377,6 +377,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
+        ("GET", "/progress-list.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/progress-list.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/players-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/players-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
