@@ -310,7 +310,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "summary": summary_line,
                 "mono": m.mono,
                 "failed": m.failed,
-                // How long a terminal command ran, for the Background tasks tab.
+                // How long a terminal command ran, for the Terminal tasks tab.
                 "took_ms": m.took_ms,
                 // Tokens of the whole answer, on its last message alone.
                 "tokens": reply_tokens[i],
@@ -1563,7 +1563,7 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         // The user truncated the call of a tool that is running, from the header of its block.
         // The command that was started is stopped, and everything it had printed by then still
         // goes back to the model.
-        // What the running command has printed so far, for the Background tasks tab.
+        // What the running command has printed so far, for the Terminal tasks tab.
         "/api/running_output" | "running_output" => engine.running_output(),
         "/api/tool_cancel" | "tool_cancel" => {
             engine.cancel_running_tool();

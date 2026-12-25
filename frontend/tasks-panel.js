@@ -1,4 +1,4 @@
-// The Background tasks tab of the general sidebar: the terminal calls of the chat that is open,
+// The Terminal tasks tab of the general sidebar: the terminal calls of the chat that is open,
 // the one running first and the finished ones under it, newest first. It is opened from the New
 // tab page, and the tab itself belongs to the sidebar, in agentic-browser.js.
 (function () {
@@ -213,7 +213,7 @@
       sidebar.select(there.id);
       return;
     }
-    var record = sidebar.add({ label: 'Background tasks', icon: 'tasks', tasks: true,
+    var record = sidebar.add({ label: 'Terminal tasks', icon: 'tasks', tasks: true,
       onSelect: function () { draw(); tick(); },
       onClose: function () { view = null; } }, inPlaceOf);
     var page = el('div', 'bt');

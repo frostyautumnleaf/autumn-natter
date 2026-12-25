@@ -181,7 +181,7 @@
     var tasks = press('fp-act', '', null, function () {
       if (window.autumnTasks) { window.autumnTasks.open(record.id); }
     });
-    tasks.textContent = 'Background tasks';
+    tasks.textContent = 'Terminal tasks';
     tasks.style.padding = '0 14px';
     page.append(box, results, said, tasks);
     var record = sidebar.add({ label: 'New tab', icon: '', fresh: true, closable: false, input: input });

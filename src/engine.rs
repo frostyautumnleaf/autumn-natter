@@ -8773,7 +8773,7 @@ impl Engine {
     }
 
     // What the command running in the open chat has printed so far, and how long it has run, for
-    // the Background tasks tab. Nothing when no call is running.
+    // the Terminal tasks tab. Nothing when no call is running.
     pub fn running_output(&self) -> Value {
         const MOST: usize = 16 * 1024;
         let Ok(state) = self.state.lock() else {
@@ -19627,7 +19627,7 @@ mod tests {
             .all(|one| one["summary"] == "" && one["answer_head"] != "Compare two files"));
     }
 
-    // The Background tasks tab reads what a running command has printed, and how long a
+    // The Terminal tasks tab reads what a running command has printed, and how long a
     // finished one took.
     #[test]
     fn a_command_is_read_while_it_runs_and_timed_when_it_ends() {
