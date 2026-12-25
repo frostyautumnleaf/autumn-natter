@@ -4368,6 +4368,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
+<script src="changed-files.js?v=1"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
 <script src="welcome.js?v=3"></script>
@@ -4645,6 +4646,7 @@ function draw(s) {
   var live = !!s.generating || anythingToSend();
   el.send.className = 'send' + (s.generating ? ' stop' : '') + (live ? ' live' : '');
 
+  if (window.autumnChanges) { window.autumnChanges.told(s); }
   keepSelection(function () { drawThread(s); });
   drawPlanAsks(s);
   if (window.autumnProgress) { window.autumnProgress.draw(s); }
@@ -11244,7 +11246,8 @@ function chatAnswers(items) {
           if (list && list.steps && list.steps.length) { plan = list; }
         }
         out.push({ from: begin, to: n, writing: writing, gifts: held, shown: shown,
-          asks: asks, plan: plan, last: n === items.length });
+          asks: asks, plan: plan, changed: window.autumnChanges ? window.autumnChanges.gather(items, begin, n) : null,
+          last: n === items.length });
       }
       begin = n + 1;
     }
@@ -11278,8 +11281,10 @@ function endPlan(items, rows, generating) {
     var held = null;
     if (one && !one.writing && row.from >= one.from && row.to === one.to) {
       var asks = (one.last && !generating) ? one.asks : [];
-      if (one.plan || one.gifts.length || one.shown.length || asks.length) {
-        held = { plan: one.plan, gifts: one.gifts, shown: one.shown, asks: asks };
+      // The files are named when all of them are changed, and not between two steps of the work.
+      var changed = (one.last && generating) ? null : one.changed;
+      if (one.plan || changed || one.gifts.length || one.shown.length || asks.length) {
+        held = { plan: one.plan, changed: changed, gifts: one.gifts, shown: one.shown, asks: asks };
       }
     }
     plan.push(held);
@@ -11296,9 +11301,9 @@ var END_MARK = 'M2.2 9.2h3.3l1.1 2h2.8l1.1-2h3.3'
 // skipped. A row that was created again has lost them with the rest of its text, so what is in
 // the row is checked and not only what the row stated it was made of last.
 //
-// The three types are inside one block of their own, in the order the chat reads them: the
-// button that opens the window over the files that were shown, the files that may be taken, and
-// the paths for what comes next. They remain one under the other, so no two of them are ever
+// They are inside one block of their own, in the order the chat reads them: the files the answer
+// changed, the button that opens the window over the files that were shown, the files that may be
+// taken, and the paths for what comes next. They remain one under the other, so no two of them are ever
 // given the same place, whatever arrived last.
 function placeEnd(turn, one) {
   if (!turn) { return; }
@@ -11306,6 +11311,7 @@ function placeEnd(turn, one) {
     one.plan ? String(one.plan.title || '') + '/' + (one.plan.steps || []).map(function (s) {
       return String(s.label || '');
     }).join('|') : '',
+    one.changed ? window.autumnChanges.key(one.changed) : '',
     (one.gifts || []).map(function (f) {
       return String(f.path) + ':' + String(f.size);
     }).join('|'),
@@ -11331,6 +11337,7 @@ function placeEnd(turn, one) {
     var made = stepsBlock(one.plan, keep);
     if (made) { box.appendChild(made); }
   }
+  if (one.changed) { box.appendChild(window.autumnChanges.block(one.changed, cur && cur.chat && cur.chat.id || '')); }
   if (one.shown && one.shown.length) { box.appendChild(shownRow(one.shown)); }
   if (one.gifts && one.gifts.length) { box.appendChild(giftRow(one.gifts)); }
   if (one.asks && one.asks.length) { box.appendChild(suggestRow(one.asks)); }

@@ -32,6 +32,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/progress-list.js"),
+            include_str!("../frontend/changed-files.js"),
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
@@ -346,6 +347,10 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                     "path": one.path,
                     "size": one.size,
                 })).collect::<Vec<Value>>(),
+                // The files the answer changed on the disk up to this call. The page draws them as
+                // a branch at the end of the answer, and asks for the lines of a file when it is
+                // opened.
+                "changes": m.changes,
                 // The web sites one run of the search tool brought to the model. The page draws
                 // the sites of a whole answer as pills in the card under it.
                 "sources": m.sources.iter().map(|one| json!({
@@ -1274,8 +1279,12 @@ pub fn gift_value(engine: &crate::engine::Engine, asked: &str) -> Value {
 }
 
 // What the general sidebar asks of the folder of a chat: `list` a folder, `read` a file,
-// `search` by name, or `diff` a file against the last commit.
+// `search` by name, or `diff` a file against the last commit. `changed` asks for the lines one
+// answer of the chat changed in a file, which are kept by the program and not in the folder.
 pub fn workspace_value(engine: &crate::engine::Engine, what: &str, chat: &str, asked: &str) -> Value {
+    if what == "changed" {
+        return crate::changes::lines(chat, asked);
+    }
     let Some(root) = engine.folder_of(chat) else {
         return refused("Open a chat or a repository to see its files");
     };

@@ -116,6 +116,14 @@ CREATE TABLE IF NOT EXISTS plans (
     text     TEXT NOT NULL DEFAULT '',
     updated  INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS changes (
+    chat_id TEXT NOT NULL,
+    set_id  TEXT NOT NULL,
+    path    TEXT NOT NULL,
+    lines   TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (set_id, path)
+);
+CREATE INDEX IF NOT EXISTS changes_of_chat ON changes (chat_id);
 "
         }
         Kind::Contexts => {

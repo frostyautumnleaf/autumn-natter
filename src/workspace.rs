@@ -4,7 +4,8 @@
 //! Every path comes from a page, possibly one on another computer of the network, so every one is
 //! held inside the folder after links are followed. The folder is also written to by the model,
 //! so nothing here runs a git command that would obey the settings of the repository: only
-//! `rev-parse` and `cat-file`, which run no filter, hook or helper. The comparison is made here.
+//! `rev-parse` and `cat-file`, and `ls-files` and `check-ignore` for `crate::changes`, which run no
+//! filter, hook or helper. The comparison is made here.
 
 use std::fs;
 use std::io::Read;
@@ -196,16 +197,20 @@ pub fn search(root: &Path, query: &str) -> Value {
     json!({ "ok": true, "files": found.into_iter().map(|(_, path)| path).collect::<Vec<_>>() })
 }
 
-fn git(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let made = Command::new("git")
-        .arg("--no-pager")
+/// Git at work in `folder`, kept from running or fetching anything the repository names.
+pub(crate) fn git_command(folder: &Path) -> Command {
+    let mut made = Command::new("git");
+    made.arg("--no-pager")
         .args(["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"])
         .arg("-C")
         .arg(folder)
-        .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .output()
-        .ok()?;
+        .env("GIT_NO_LAZY_FETCH", "1");
+    made
+}
+
+fn git(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let made = git_command(folder).args(args).output().ok()?;
     made.status.success().then_some(made.stdout)
 }
 
@@ -322,7 +327,7 @@ pub fn compare(old: &[&str], new: &[&str]) -> Vec<Line> {
 }
 
 // The lines that changed, with a few kept lines about them. A gap is marked with `@`.
-fn about_changes(lines: Vec<Line>) -> Vec<Line> {
+pub(crate) fn about_changes(lines: Vec<Line>) -> Vec<Line> {
     const AROUND: usize = 3;
     let changed: Vec<bool> = lines.iter().map(|line| line.kind != ' ').collect();
     let near = |at: usize| {

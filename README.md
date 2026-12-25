@@ -98,6 +98,9 @@ choices you make there are what the next new chat starts with.
 A fresh install starts with Track tasks, Show progress, Name the chat, Offer files and Offer step-by-step
 list on, and every tool that touches your computer off.
 
+An answer that changed files ends with a branch of them: every file with its added and removed lines, by folder. Click a
+file to read the lines. Changes made by commands count too, except files git ignores and folders of more than 40,000 files.
+
 ### Computer use
 
 Enable it in the Agentic section with a vision-enabled model. On Linux you also choose a target for the chat:

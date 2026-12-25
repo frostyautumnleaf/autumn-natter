@@ -2426,6 +2426,7 @@ impl State {
         let Some(place) = self.subchats.iter().position(|one| one.meta.id == sub) else { return };
         self.subchats.remove(place);
         self.live_drop(sub);
+        crate::changes::drop_chat(sub);
         crate::agentic::close_computer_workspace(sub);
         if let Some(slot) = self.context_slot.remove(sub) {
             if self.context_holds.get(&slot).is_some_and(|held| held == sub) {
@@ -4166,6 +4167,33 @@ impl State {
         self.persist_in(chat_id);
         self.touch();
         id
+    }
+
+    // What the answer changed on the disk so far goes with the newest call that changed something.
+    fn set_changes_in(&mut self, chat_id: &str, call_id: &str, set: crate::changes::Set) {
+        let Some(chat) = self.chat_of_mut(chat_id) else { return };
+        for message in chat.messages.iter_mut() {
+            if message.changes.as_ref().is_some_and(|one| one.id == set.id) {
+                message.changes = None;
+            }
+        }
+        if !set.files.is_empty() {
+            let run = chat.messages.iter_mut().rev().find(|m| m.role == "Tool" && m.call_id == call_id);
+            if let Some(message) = run {
+                message.changes = Some(set);
+            }
+        }
+        self.persist_in(chat_id);
+        self.touch();
+    }
+
+    // What the next answer of a chat changes is counted from now on.
+    fn begin_changes_in(&self, chat_id: &str) {
+        let carried: Vec<&str> = self
+            .chat_of(chat_id)
+            .map(|chat| chat.messages.iter().filter_map(|m| m.changes.as_ref()).map(|one| one.id.as_str()).collect())
+            .unwrap_or_default();
+        crate::changes::begin(chat_id, &carried);
     }
 
     // The same for the chat that is left open.
@@ -10649,6 +10677,7 @@ fn run_retry(
     // The retried answer is new work the same way, and the space is weighed afresh.
     if let Ok(mut guard) = state.lock() {
         guard.live_mut(chat).room_spent = false;
+        guard.begin_changes_in(chat);
     }
     let mut turn = Turn::Retry;
     let mut goings_on = 0usize;
@@ -10724,6 +10753,7 @@ fn spawn_turn(
             }
             Turn2::Player(turn) => run_player(&st, &srv, &cancel, &chat, turn),
         }
+        crate::changes::rest(&chat);
         let _ = tx.send(Job::Done(chat));
     });
 }
@@ -14464,6 +14494,7 @@ fn run_turn(
             // A message of the user begins a turn of its own, so the marker of an answer that
             // never came to its end is no longer wanted: the user has written past it.
             state.clear_stopped_marks_in(chat, );
+            state.begin_changes_in(chat);
         }
         if lost > 0 {
             let text = format!(
@@ -15866,6 +15897,8 @@ fn run_turn(
         let mut settled = false;
         // True when the model let the plan go in this step of the answer.
         let mut letting = false;
+        // The call that is running, and what it may change on the disk.
+        let mut touched: Option<(String, crate::changes::Touch)> = None;
         // The criteria of a goal are registered first. A model that writes them in the same step as
         // its first command writes them last, and the command was refused for the want of what
         // stands behind it; the history keeps each call beside its own result, so the order the
@@ -15873,6 +15906,9 @@ fn run_turn(
         let mut ordered: Vec<&ToolCall> = step_runs.iter().collect();
         ordered.sort_by_key(|call| call.name != crate::goal::CRITERIA_NAME);
         for call in ordered {
+            // What the call before this one changed on the disk is noted before anything else runs.
+            note_changes(state, chat, &workdir, &mut touched);
+            touched = changes_ahead(state, chat, &workdir, call);
             // The model requests the size of the context to be made now. The summary is written
             // here, in the middle of the answer, as it is when the writing is stopped under the
             // weight of the conversation: the answer remains aside while the text is written,
@@ -16013,6 +16049,7 @@ fn run_turn(
                 letting = true;
             }
         }
+        note_changes(state, chat, &workdir, &mut touched);
         // A subchat that asked its question or finished is at its end for now: the main chat
         // is the one to go on, and nothing is asked of the model behind the call.
         if settled {
@@ -16045,6 +16082,29 @@ fn run_turn(
         guard.set_status("The model is reading the tool result");
     };
     outcome
+}
+
+// Look at what a call may change before it runs. Nothing returns for a call that changes no file.
+fn changes_ahead(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, call: &ToolCall) -> Option<(String, crate::changes::Touch)> {
+    if !tool_allowed_in(state, chat, &call.name) {
+        return None;
+    }
+    // The players of an orchestra write at any time, not only while a call waits for them.
+    let (jailed, whole) = state.lock().ok().and_then(|guard| {
+        guard.chat_of(chat).map(|one| (one.meta.sandbox_enabled, one.meta.orchestra.is_some()))
+    })?;
+    let touch = crate::changes::touch_of(&call.name, &call.arguments, workdir, jailed)?;
+    crate::changes::before(chat, workdir, &touch, whole);
+    Some((call.id.clone(), touch))
+}
+
+// Look again after the call, and put what the answer changed so far on the message of the call.
+fn note_changes(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, touched: &mut Option<(String, crate::changes::Touch)>) {
+    let Some((call, touch)) = touched.take() else { return };
+    let Some(set) = crate::changes::after(chat, workdir, &touch) else { return };
+    if let Ok(mut guard) = state.lock() {
+        guard.set_changes_in(chat, &call, set);
+    }
 }
 
 // The text of the header of the block of a handoff summary. The reason the model gave with the
@@ -24483,6 +24543,101 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             }
             assert_eq!(roles, expected, "{name}");
         }
+    }
+
+    // The files an answer changed go with the newest call that changed something, whether a file tool
+    // or a command did it, and every answer has a set of its own.
+    #[cfg(unix)]
+    #[test]
+    fn the_files_an_answer_changed_go_with_its_newest_call() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-llama/changes");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        // The model does what the message says, a call at a time: DO and a list of names and arguments.
+        let old = "        delta = {'content': words}\n        if call:\n";
+        assert!(FAKE_SERVER.contains(old));
+        let server = FAKE_SERVER.replace(old, r#"        said = [str(one.get('content')) for one in messages if one.get('role') == 'user' and 'DO [' in str(one.get('content'))][-1]
+        todo = json.JSONDecoder().raw_decode(said[said.rindex('DO [') + 3:])[0]
+        done = 0
+        for one in messages:
+            done = 0 if one.get('role') == 'user' else done + (one.get('role') == 'tool')
+        delta = {'content': words}
+        call = done < len(todo)
+        if call:
+            delta = {'tool_calls': [{'index': 0, 'id': 'c%d' % len(messages), 'type': 'function',
+                     'function': {'name': todo[done][0], 'arguments': json.dumps(todo[done][1])}}]}
+        elif False:
+"#);
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, server).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        engine.set_code(true);
+        for part in ["commands", "files"] {
+            engine.set_tool_switch(part, true);
+        }
+        // The data folder of the tests has no whole path, which the sandbox asks for.
+        engine.set_sandbox(false);
+        let answer = |calls: Value, answers: usize| {
+            engine.prompt(format!("DO {calls}"), Vec::new());
+            let until = Instant::now() + Duration::from_secs(40);
+            let done = || {
+                let snap = engine.snapshot();
+                !snap.generating && snap.messages.iter().filter(|one| one.role == "Assistant").count() >= answers
+            };
+            while Instant::now() < until && !done() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            engine.snapshot()
+        };
+        let sets = |snap: &Snap| -> Vec<(usize, Vec<(String, usize, usize)>)> {
+            snap.messages
+                .iter()
+                .enumerate()
+                .filter_map(|(at, one)| Some((at, one.changes.as_ref()?)))
+                .map(|(at, set)| (at, set.files.iter().map(|one| (one.path.clone(), one.add, one.cut)).collect()))
+                .collect()
+        };
+        let file = |path: &str, add: usize, cut: usize| (String::from(path), add, cut);
+        let first = answer(json!([
+            [editfile::CREATE_NAME, { "path": "a.txt", "text": "one\ntwo\n" }],
+            [tools::TOOL_NAME, { "command": "echo three >> a.txt; echo b > b.txt" }],
+            [tools::TOOL_NAME, { "command": "ls" }],
+        ]), 1);
+        let roles: Vec<(&str, &str)> = first.messages.iter().map(|one| (one.role.as_str(), one.tool.as_str())).collect();
+        assert_eq!(sets(&first), [(2, vec![file("a.txt", 3, 0), file("b.txt", 1, 0)])], "{roles:?} {}", first.status);
+        let second = answer(json!([[editfile::EDIT_NAME, { "path": "a.txt", "old_string": "two", "new_string": "2" }]]), 2);
+        let made = sets(&second);
+        assert_eq!((made.len(), &made[1].1), (2, &vec![file("a.txt", 1, 1)]), "{}", second.status);
+        // The page is given the lines of either answer until the chat is removed.
+        let set = |at: usize| second.messages[made[at].0].changes.clone().unwrap().id;
+        let chat = second.chat_id.clone();
+        let lines = |at: usize| crate::web::workspace_value(&engine, "changed", &chat, &format!("{}\na.txt", set(at)));
+        assert_eq!(lines(0)["lines"].as_array().map(Vec::len), Some(3));
+        assert_eq!(lines(1)["lines"][1], json!(["-", 2, null, "two"]));
+        engine.create_repository(String::from("Moved To"));
+        let moved = repo_named(&engine, "Moved To");
+        engine.move_chat(chat.clone(), moved);
+        assert_eq!(lines(0)["ok"], json!(true), "the lines stay with a chat that moved");
+        engine.remove_chat(chat.clone());
+        let until = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < until && lines(0)["ok"] == json!(true) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!((lines(0)["ok"].clone(), lines(1)["ok"].clone()), (json!(false), json!(false)));
+        engine.shutdown();
     }
 
     // A computer that takes the models of a host does all of its own work and sends the host only the asks: the

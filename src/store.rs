@@ -860,6 +860,10 @@ pub struct Message {
     // and an empty one says that there is none any more. See `crate::progress_list`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress_list: Option<crate::progress_list::List>,
+    // What the answer changed on the disk up to this call. Only the newest call of an answer that
+    // changed something carries it. See `crate::changes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changes: Option<crate::changes::Set>,
     // Words of the program that go to the model behind the result of this call. The user is not
     // shown them. They are kept, so what was sent once is sent the same again.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1348,6 +1352,7 @@ impl Store {
 
     pub fn delete_player(&self, parent: &str, id: &str) {
         self.delete_row(&players_place(parent), id);
+        crate::changes::drop_chat(id);
     }
 
     fn save_chat_at(&self, chat: &Chat, place: &str) -> Result<(), String> {
@@ -1461,11 +1466,12 @@ impl Store {
     // Take one chat away for good.
     pub fn delete_chat(&self, repo_id: &str, id: &str) {
         self.delete_row(repo_id, id);
-        // The plan of the chat goes with it. A plan is read by nothing once the conversation it
-        // was written for is removed, and a row of plans that no chat names is text kept for
-        // nothing.
-        if !id.is_empty() {
+        // The plan of the chat goes with it, and the lines its answers changed. They are read by
+        // nothing once the conversation they were written for is removed, and rows that no chat
+        // names are text kept for nothing. A chat that moved is only gone from its older place.
+        if !id.is_empty() && self.load_chat(id).is_none() {
             crate::planning::drop_plan(id);
+            crate::changes::drop_chat(id);
         }
     }
 
