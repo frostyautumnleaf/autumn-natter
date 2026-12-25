@@ -933,13 +933,13 @@ pub const THEME_PANELS: &str = "panels";
 pub const THEME_BARK: &str = "bark";
 pub const THEME_LEDGER: &str = "ledger";
 
-// The skin a set of settings opens in when the user has chosen none: the dark one, because the
-// program is looked at in the evening as often as in the day, and a pale page sent into a dark
-// room costs the eye more than the other way about. It is the skin of a first run only - the
-// word is written into the settings with the first save, and a theme the user chose is kept
-// through every later read of them. It says nothing of the skin a settings file falls back to
-// when its word of a theme is none of the ten: that remains the pale one, see `theme_word`.
-pub const THEME_DEFAULT: &str = THEME_DARK;
+// The skin a set of settings opens in when the user has chosen none: Bark, the warm dark one,
+// for a pale page sent into a dark room costs the eye more than the other way about. It is the
+// skin of a first run only - the word is written into the settings with the first save, and a
+// theme the user chose is kept through every later read of them. It says nothing of the skin a
+// settings file falls back to when its word of a theme is none of the ten: that remains the pale
+// one, see `theme_word`.
+pub const THEME_DEFAULT: &str = THEME_BARK;
 
 // The text of the ten themes, in the order the settings panel and the marker of the browser
 // page step through them.
@@ -1686,11 +1686,13 @@ mod tests {
         assert_eq!(theme_word("shiny_and_blue", true), "light");
         let fresh = Config::default();
         assert_eq!(theme_word(&fresh.theme, fresh.dark_mode), THEME_DEFAULT);
-        // The skin of a first run is the dark one, and the switch of the two that was before the
-        // third says the same: a settings file of this program read by an older program opens in
-        // the same skin as it does here.
-        assert_eq!(THEME_DEFAULT, THEME_DARK);
-        assert!(fresh.dark_mode, "the old switch is in step with the skin of a first run");
+        // The skin of a first run is Bark. The switch of the two that was before the third is on
+        // for the dark theme alone, as it is when a theme is chosen.
+        assert_eq!(THEME_DEFAULT, THEME_BARK);
+        assert!(!fresh.dark_mode, "the old switch is in step with the skin of a first run");
+        // A settings file that names a theme keeps it.
+        let held: Config = serde_json::from_str(&serde_json::to_string(&Config { theme: String::from(THEME_DARK), ..Config::default() }).unwrap()).unwrap();
+        assert_eq!(held.theme, THEME_DARK);
         // The ten themes are stepped through from the pale one, whatever the skin of a first run
         // is: the menu of the settings panel and the marker of the browser page turn in the same
         // order they always have.

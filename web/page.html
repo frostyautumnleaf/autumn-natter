@@ -4354,7 +4354,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="progress-list.js?v=1"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
-<script src="welcome.js?v=2"></script>
+<script src="welcome.js?v=3"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
@@ -4740,7 +4740,7 @@ function readChatting(s) {
   corporateGreyed(chatting.corporate);
   // The first-run screen remains until the user has stated how they want it, and then it is
   // removed for good.
-  if (chatting.welcomed === false) { showWelcome(); } else { hideWelcome(); }
+  if (chat.welcomed === false) { showWelcome(); } else { hideWelcome(); }
   // The seamless chat is a look over the whole thread, so it is on the page itself and not on
   // one part of it.
   document.body.classList.toggle('seamless', chatting.seamless);
@@ -9377,7 +9377,7 @@ function hasSavedWorkCard(items) {
 var corporateLocks = ['fFoldThink', 'fGrowThink', 'fToolsInThink', 'fFoldTools', 'fSeamless'];
 
 
-// The first-run screen is in welcome.js: nine pages, with the leaves of the chat falling behind them.
+// The first-run screen is in welcome.js: ten pages, with the leaves of the chat falling behind them.
 // These two are what the rest of this page calls.
 function showWelcome() { window.autumnWelcome.show(); }
 function hideWelcome() { window.autumnWelcome.hide(); }

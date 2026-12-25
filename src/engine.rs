@@ -25276,7 +25276,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         setup();
         let engine = Engine::start(Config::default());
         assert_eq!(engine.snapshot().theme, config::THEME_DEFAULT);
-        assert!(engine.snapshot().dark_mode, "the old switch is in step with it");
+        assert!(!engine.snapshot().dark_mode, "the old switch is on for the dark theme alone");
         // The third theme is on a dark ground, but it is not the dark theme, so the old switch
         // stays off: a program written for two themes reads the pale one, which is an honest
         // fall back.

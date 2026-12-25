@@ -1,29 +1,50 @@
 'use strict';
-// The first-run screen: nine pages, one question on each, with the leaves of the chat falling behind
+// The first-run screen: ten pages, one question on each, with the leaves of the chat falling behind
 // them. It stands over the window when the program is started for the first time, asks the choices
 // the program has to ask, and writes them into the settings whole when the user presses Start. The
 // pages are drawn here for the window and for the page of the remote mode alike; the page that
 // loads this file gives it `showWelcome` and `hideWelcome` and the helpers named below.
 //
 // What it needs of the page: `make`, `byId`, `getConfig`, `post`, `poll`, `chooseTheme`,
-// `showPixelArt`, `themeWord`, `pixelArt`, `cur`, `reduce`, and the leaves of the chat
+// `chooseThemeArt`, `themeWord`, `pixelArt`, `cur`, `reduce`, and the leaves of the chat
 // (`fall`, `fallTones`, `fallFrame`), which this screen uses so its leaves fall as the chat's do.
 (function () {
-  var TOTAL = 9;
+  var TOTAL = 10;
   var LEAF = '<svg viewBox="0 0 128 128" aria-hidden="true"><defs><linearGradient id="wzLeaf" x1="18" y1="14" x2="104" y2="98" gradientUnits="userSpaceOnUse">'
     + '<stop offset="0" stop-color="#ED7401"/><stop offset=".4" stop-color="#DF6101"/><stop offset=".74" stop-color="#C53C01"/><stop offset="1" stop-color="#AC4422"/></linearGradient></defs>'
     + '<path d="M64 86 C63 96 62 106 59 115" stroke="#AC4422" stroke-width="4.4" stroke-linecap="round" fill="none"/>'
     + '<path d="M64 14 C72 16 84 24 92 34 C90 40 84 42 78 44 C88 48 104 50 112 58 C110 64 100 66 92 68 C100 74 96 84 98 90 C94 96 78 100 70 96 C67 94 65 91 64 88 C63 91 61 94 58 96 C50 100 34 96 30 90 C32 84 28 74 36 68 C28 66 18 64 16 58 C24 50 40 48 50 44 C44 42 38 40 36 34 C44 24 56 16 64 14 Z" fill="url(#wzLeaf)"/>'
     + '<g stroke="#AF2600" stroke-linecap="round" opacity=".55" fill="none"><path d="M64 86 L64 21" stroke-width="2.4"/><path d="M64 74 L89 37 M64 74 L39 37 M64 79 L107 58 M64 79 L21 58 M64 84 L95 88 M64 84 L33 88" stroke-width="1.9"/></g></svg>';
-  var THEMES = [['light', 'Light', '#faf2e6'], ['dark', 'Dark', '#0a0400'], ['silver', 'Silver', '#1f1f1f'],
-    ['corporate', 'Corporate', '#080808'], ['neon', 'Neon', '#05060f'],
-    ['quiet', 'Quiet', '#181818'], ['terminal', 'Terminal', '#0f0f0f'], ['panels', 'Panels', '#262626'],
-    ['bark', 'Bark', '#2a2521'], ['ledger', 'Ledger', '#17181a']];
+  // Each theme with its ground, its bubble, its words, its quiet words and its accent, for a small picture of it.
+  var THEMES = [
+    ['light', 'Light', '#faf2e6', '#fbe6d1', '#241b12', '#7c6b58', '#ed7401'],
+    ['dark', 'Dark', '#0a0400', '#2c221a', '#f2ebe2', '#a4998c', '#ed7401'],
+    ['silver', 'Silver', '#1f1f1f', '#343434', '#ffffff', '#ababab', '#6f6f6f'],
+    ['corporate', 'Corporate', '#080808', '#1c1c1c', '#ffffff', '#a8a8a8', '#8a8a8a'],
+    ['neon', 'Neon', '#05060f', '#141833', '#e9f4ff', '#8ea2c6', '#22c8ff'],
+    ['quiet', 'Quiet', '#181818', '#262626', '#ededed', '#989898', '#cfcfcf'],
+    ['terminal', 'Terminal', '#0f0f0f', '#191919', '#e6e6e6', '#8f8f8f', '#c6c6c6'],
+    ['panels', 'Panels', '#1f1f1f', '#333333', '#f0f0f0', '#a5a5a5', '#d2d2d2'],
+    ['bark', 'Bark', '#1a1715', '#2a2521', '#efeae4', '#a39a90', '#d3cbc2'],
+    ['ledger', 'Ledger', '#17181a', '#25272a', '#eceef0', '#989ca2', '#cdd0d4']];
+  // The tools that only work inside the chat, by the names the Tools menu gives them.
+  var HELPERS = [
+    ['progress', 'Show progress', 'A list of what the model is doing, at the end of the chat'],
+    ['tasks', 'Track tasks', 'A task list of the work folder that outlives the chat'],
+    ['title', 'Name the chat', 'A short name for the side bar'],
+    ['hand_out', 'Offer files', 'Files it made, as download blocks'],
+    ['steps', 'Step-by-step list', 'Instructions for you, one step at a time'],
+    ['suggest', 'Suggest next steps', 'Up to three buttons under an answer'],
+    ['ask', 'Ask questions', 'It may stop and ask you, with answers to choose from'],
+    ['picture', 'View images', 'Look at an image in the work folder and enlarge parts of it'],
+    ['media', 'Media management', 'Cut and join videos, make infographics']];
+  var FALLS = [['leaves', 'Leaves'], ['rain', 'Rain'], ['none', 'Nothing']];
   var CONTEXTS = [[8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [131072, '128K']];
 
   var W = null;        // what the screen holds: the page, the choices, the config it was started from
   var root = null;     // the screen
   var sky = null;      // the leaves behind it
+  var over = false;    // the first run is done, and a state from before that must not open it again
 
   var CSS = '.wz { position: fixed; inset: 0; z-index: 90; display: flex; align-items: center; justify-content: center; padding: 16px; overflow: hidden;'
     + ' background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.45; }'
@@ -86,14 +107,34 @@
     + '.wz-val { min-width: 62px; text-align: right; font-weight: 650; color: var(--ink, var(--accent)); font-variant-numeric: tabular-nums; }'
     + '.wz-note { display: flex; gap: 9px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); color: var(--text); }'
     + '.wz-note b { color: var(--ink, var(--accent)); }'
-    + '.wz-swatches { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; align-items: center; }'
-    + '.wz-sw { width: 30px; height: 30px; border-radius: 50%; border: 1px solid var(--line-strong, var(--line)); cursor: pointer; padding: 0; }'
-    + '.wz-sw.on { outline: 3px solid var(--accent); outline-offset: 3px; }'
+    + '.wz-themes { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }'
+    + '.wz-theme { font: inherit; font-size: 12.5px; color: var(--dim); background: none; border: 0; padding: 0; cursor: pointer; display: flex; flex-direction: column; gap: 5px; align-items: center; min-width: 0; }'
+    + '.wz-theme:hover, .wz-theme.on { color: var(--text); }'
+    + '.wz-theme.on { font-weight: 600; }'
+    + '.wz-shot { width: 100%; height: 58px; padding: 8px; border-radius: 9px; border: 1px solid var(--line-strong, var(--line)); display: flex; flex-direction: column; gap: 5px; }'
+    + '.wz-shot i { display: block; height: 4px; border-radius: 3px; }'
+    + '.wz-shot i:first-child { height: 11px; border-radius: 5px; align-self: flex-end; }'
+    + '.wz-theme:hover .wz-shot { border-color: var(--accent); }'
+    + '.wz-theme.on .wz-shot { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }'
+    + '.wz-two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 26px; border-top: 1px solid var(--line); }'
+    + '.wz-h { font-weight: 650; margin-bottom: -6px; }'
+    + '.wz-picks { display: flex; flex-wrap: wrap; gap: 7px; }'
+    + '.wz-pick { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 99px; border: 1px solid var(--line); background: none; color: var(--dim); cursor: pointer; }'
+    + '.wz-pick:hover { border-color: var(--accent); color: var(--text); }'
+    + '.wz-pick.on { background: var(--accent-soft); border-color: var(--accent-line, var(--accent)); color: var(--text); font-weight: 500; }'
+    + '.wz-pick.on::before { content: "\\2713"; margin-right: 6px; }'
+    + '.wz code { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12.5px; padding: 2px 7px; border-radius: 6px; background: var(--surface-2); border: 1px solid var(--line); color: var(--text); overflow-wrap: anywhere; }'
+    + '.wz-cmd { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }'
+    + '.wz-cmd code { flex: 0 0 auto; }'
+    + '.wz-cmd small { color: var(--dim); }'
+    + '.wz-ways { margin: 0; padding: 0; list-style: none; counter-reset: way; display: flex; flex-direction: column; gap: 11px; }'
+    + '.wz-ways li { counter-increment: way; display: flex; gap: 11px; align-items: baseline; }'
+    + '.wz-ways li::before { content: counter(way); flex: 0 0 auto; width: 21px; height: 21px; line-height: 21px; border-radius: 50%; text-align: center; font-size: 12px; font-weight: 650; background: var(--accent-soft); color: var(--ink, var(--accent)); }'
     + '.wz-chips { display: flex; flex-wrap: wrap; gap: 7px; }'
     + '.wz-chips span { padding: 4px 12px; border-radius: 99px; background: var(--surface-2); border: 1px solid var(--line); }'
     + '.wz-chips span b { color: var(--dim); font-weight: 500; margin-right: 5px; }'
     + '.wz-err { color: var(--ink-fail, #b04a35); }'
-    + '@media (max-width: 560px) { .wz-cards { grid-template-columns: 1fr; } .wz-body, .wz-top, .wz-nav { padding-left: 18px; padding-right: 18px; } .wz-range input { width: 110px; } }';
+    + '@media (max-width: 560px) { .wz-cards, .wz-two { grid-template-columns: 1fr; } .wz-themes { gap: 10px 6px; } .wz-theme { font-size: 11px; } .wz-shot { padding: 6px; } .wz-row:has(.wz-seg) { flex-wrap: wrap; } .wz-seg { flex-wrap: wrap; border-radius: 16px; } .wz-body, .wz-top, .wz-nav { padding-left: 18px; padding-right: 18px; } .wz-range input { width: 110px; } }';
 
   function el(tag, cls, html) {
     var node = document.createElement(tag);
@@ -115,7 +156,7 @@
   function startChoices(cfg, revisit) {
     cfg = cfg || {};
     var tools = (window.cur && window.cur.tool_switches) || {};
-    return {
+    var s = {
       page: 1,
       models_dir: cfg.models_dir || '',
       repositories_dir: cfg.repositories_dir || '',
@@ -127,7 +168,6 @@
       search: !!(window.cur && window.cur.search),
       browser_use: tools.browser_use === true,
       subchats: tools.subchats === true,
-      offer: tools.hand_out !== false,
       display: cfg.chat_display === 'corporate' ? 'corporate' : 'plain',
       grow_thinking: cfg.chat_grow_thinking !== false,
       tools_in_thinking: cfg.chat_tools_in_thinking !== false,
@@ -138,15 +178,17 @@
       compact_reserve: cfg.chat_compact_reserve || 10240,
       date_new_chat: cfg.chat_date_new_chat !== false,
       context_files: cfg.chat_context_files !== false,
-      theme: window.themeWord || 'light',
+      theme: window.themeWord || 'bark',
       theme_pixel: !!window.pixelArt,
       grid: cfg.chat_grid !== false,
       // The leaves are on from the first start: they are what makes the chat the chat.
-      leaves: revisit ? cfg.chat_background === 'leaves' : true,
+      falls: revisit ? (cfg.chat_background || 'none') : 'leaves',
       width: cfg.chat_width || 780,
       share: !!cfg.upnp_enabled,
       port: cfg.remote_port || 8723
     };
+    HELPERS.forEach(function (one) { s[one[0]] = tools[one[0]] === true; });
+    return s;
   }
 
   // ------------------------------------------------------------------ the pieces of a page
@@ -241,7 +283,40 @@
     return button;
   }
 
-  // ------------------------------------------------------------------ the nine pages
+  // The tools inside the chat, as words to switch on and off.
+  function picks(items) {
+    var box = el('div', 'wz-picks');
+    items.forEach(function (item) {
+      var button = el('button', 'wz-pick' + (W.s[item[0]] ? ' on' : ''), item[1]);
+      button.type = 'button';
+      button.title = item[2];
+      button.setAttribute('aria-pressed', String(!!W.s[item[0]]));
+      button.addEventListener('click', function () {
+        W.s[item[0]] = !W.s[item[0]];
+        button.classList.toggle('on', W.s[item[0]]);
+        button.setAttribute('aria-pressed', String(W.s[item[0]]));
+      });
+      box.appendChild(button);
+    });
+    return box;
+  }
+
+  // Each theme as a small picture of a chat in its colours, with its name under it.
+  function themes() {
+    var box = el('div', 'wz-themes');
+    THEMES.forEach(function (t) {
+      var bar = function (wide, colour) { return '<i style="width:' + wide + '%;background:' + colour + '"></i>'; };
+      var button = el('button', 'wz-theme' + (W.s.theme === t[0] ? ' on' : ''),
+        '<span class="wz-shot" style="background:' + t[2] + '">' + bar(46, t[3]) + bar(34, t[6]) + bar(86, t[4]) + bar(62, t[5]) + '</span>' + t[1]);
+      button.type = 'button';
+      button.setAttribute('aria-pressed', String(W.s.theme === t[0]));
+      button.addEventListener('click', function () { W.s.theme = t[0]; chooseTheme(t[0]); if (window.fallTones) { fallTones(); } draw(); });
+      box.appendChild(button);
+    });
+    return box;
+  }
+
+  // ------------------------------------------------------------------ the ten pages
 
   var PAGES = [
     function welcome(body) {
@@ -249,39 +324,42 @@
       body.appendChild(el('div', 'wz-mark', LEAF));
       body.appendChild(el('h1', '', W.revisit ? 'Your choices' : 'Welcome to Autumn Natter'));
       body.appendChild(el('div', 'wz-sub', W.revisit
-        ? 'Go through the pages and change what you like. Nothing changes until you press Save on the last page.'
-        : 'Eight quick pages, about a minute. Every choice can be changed later in Settings, and your choices are saved when you press Start.'));
+        ? 'Go through the pages and change what you like. The theme changes as you click it, everything else when you save on the last page.'
+        : 'A few quick steps, about a minute. Every choice can be changed later, and Skip setup leaves things as they are.'));
     },
     function places(body) {
-      body.appendChild(title('Where should things live?', 'Step 2 of 8. The defaults are fine for most people.'));
-      body.appendChild(folder('models_dir', 'Models folder', 'where your model files are kept', 'the folder of the models'));
+      body.appendChild(title('Where should things live?', 'The defaults are fine for most people.'));
+      body.appendChild(folder('models_dir', 'Models folder', 'where you put your model files (GGUF)', 'the folder of the models'));
       body.appendChild(folder('repositories_dir', 'Repositories folder', 'where your work folders are made. Empty uses the usual place.', 'the usual place'));
-      body.appendChild(note('<span><b>Data folder:</b> chosen by the program. Chats, settings and the MCP database live there. You can move it under Settings.</span>'));
+      body.appendChild(note('<b>The program downloads no chat model for you.</b> Put one in the models folder and pick it in the top bar. Chats and settings are kept in the data folder, which you can move under Settings, Program.'));
     },
     function memory(body) {
-      body.appendChild(title('How much should the model remember?', 'Step 3 of 8. Applies to models you have not set up yet.'));
+      body.appendChild(title('How much should the model remember?', 'Applies to models you have not set up yet.'));
       var l = list();
       l.appendChild(row('Context size', 'How much of a chat the model can read at once. More uses more memory.',
         seg('ctx', CONTEXTS.map(function (c) { return [c[0], c[1]]; }))));
       l.appendChild(row('Keep llama.cpp up to date', 'Install a newer build when the program starts and one is out.', toggle('llama_auto_update')));
       body.appendChild(l);
-      body.appendChild(note('You choose the engine for each model, llama.cpp or Strata, under Settings, Model.'));
+      body.appendChild(note('The instructions for the tools alone can take 7K. With tools on, take 32K or more if your memory allows it.'));
+      body.appendChild(note('Every model can have its own engine, llama.cpp' + (window.cur && window.cur.autumn_engine_offered ? ', Strata or Autumn Engine' : ' or Strata')
+        + ', and its own settings, under Settings, Model.'));
     },
     function tools(body) {
-      body.appendChild(title('What may the model do?', 'Step 4 of 8. These become the starting choices for every new chat.'));
-      var l = list();
-      l.appendChild(row('Run terminal commands', 'Commands the model writes, run on this computer.', toggle('commands')));
-      l.appendChild(row('Run them in a sandbox', 'The command sees only the work folder, with no network.', toggle('sandbox')));
-      l.appendChild(row('Change and make files', 'Edit files in the work folder.', toggle('files')));
-      l.appendChild(row('Search the web', 'Read pages from the internet. Never touches your files.', toggle('search')));
-      l.appendChild(row('Use a browser', 'Open pages and click through them, shown in the side bar.', toggle('browser_use')));
+      body.appendChild(title('What may the model do?', 'How a new chat starts. Its Tools menu changes it any time.'));
+      var l = el('div', 'wz-two');
+      l.appendChild(row('Terminal commands', 'Run commands and whole scripts.', toggle('commands')));
+      l.appendChild(row('Sandbox', window.cur && window.cur.sandbox_available === false ? 'Not possible here: bubblewrap is missing.' : 'Commands see the work folder only, no network.', toggle('sandbox')));
+      l.appendChild(row('File management', 'Make and change files in the work folder.', toggle('files')));
+      l.appendChild(row('Search', 'Search the web and read pages.', toggle('search')));
+      l.appendChild(row('Browser use', 'Open pages and click, in the side bar.', toggle('browser_use')));
       l.appendChild(row('Subchats', 'Hand long reading jobs to a helper chat.', toggle('subchats')));
-      l.appendChild(row('Offer files and next steps', 'Download blocks and suggestion buttons under an answer.', toggle('offer')));
       body.appendChild(l);
-      body.appendChild(note('<b>Computer use</b>, controlling the mouse and keyboard, is not offered here. Turn it on from the Tools menu when you want it.'));
+      body.appendChild(el('div', 'wz-h', 'Inside the chat'));
+      body.appendChild(picks(HELPERS));
+      body.appendChild(note('<b>Computer use</b>, control of your mouse and keyboard, is left out here on purpose. It is in the Tools menu when you want it.'));
     },
     function display(body) {
-      body.appendChild(title('How should the work be shown?', 'Step 5 of 8. You can change this later in Settings.'));
+      body.appendChild(title('How should the work be shown?', 'What the model does between its messages.'));
       var cards = el('div', 'wz-cards');
       var redraw = function () { draw(); };
       cards.appendChild(card('display', 'plain', MINI_PLAIN + '<b>Plain</b><small>Every thought and every command, search and edit, in its own block.</small>', redraw));
@@ -294,7 +372,7 @@
       body.appendChild(l);
     },
     function memoryLong(body) {
-      body.appendChild(title('A chat that runs long', 'Step 6 of 8. Summaries cost the model a little of its room.'));
+      body.appendChild(title('A chat that runs long', 'A summary makes room, and nothing leaves the chat you see.'));
       var l = list();
       l.appendChild(row('Summarise a chat when its room runs low', 'The conversation is written into a short handoff summary and the chat goes on.', toggle('summary', function () { draw(); })));
       if (W.s.summary) {
@@ -309,47 +387,57 @@
       body.appendChild(l);
     },
     function look(body) {
-      body.appendChild(title('Choose the look', 'Step 7 of 8. Light, dark, or one of eight more.'));
-      var swatches = el('div', 'wz-swatches');
-      THEMES.forEach(function (t) {
-        var b = el('button', 'wz-sw' + (W.s.theme === t[0] ? ' on' : ''));
-        b.type = 'button'; b.title = t[1]; b.style.background = t[2];
-        b.addEventListener('click', function () { W.s.theme = t[0]; chooseTheme(t[0]); if (window.fallTones) { fallTones(); } draw(); });
-        swatches.appendChild(b);
-      });
-      var themeRow = el('div', 'wz-row');
-      themeRow.style.borderBottom = '0'; themeRow.style.borderTop = '0'; themeRow.style.paddingTop = '0';
-      themeRow.appendChild(el('span', '', '<b>Theme</b>'));
-      themeRow.appendChild(swatches);
-      body.appendChild(themeRow);
+      body.appendChild(title('Choose the look', 'A click shows it at once.'));
+      body.appendChild(themes());
       var l = list();
-      l.appendChild(row('Pixel-art look', 'The theme drawn with square pixels instead of smooth edges.', toggle('theme_pixel', function (on) { showPixelArt(on); })));
+      l.appendChild(row('Pixel-art look', 'The theme drawn with square pixels instead of smooth edges.', toggle('theme_pixel', function (on) { chooseThemeArt(on); })));
       l.appendChild(row('Soft gradient and grid behind the chat', 'A faint grid on a gradient instead of a solid colour.', toggle('grid')));
-      l.appendChild(row('Falling leaves while the model writes', 'Autumn leaves drift behind the chat, as they do here.', toggle('leaves')));
+      l.appendChild(row('Behind the chat', 'What falls while the model writes. The leaves fall as they do here.', seg('falls', FALLS)));
       l.appendChild(row('Width of the chat', 'How wide the text column is.', range('width', 780, 1600, 20, function (v) { return v + ' px'; })));
       body.appendChild(l);
     },
     function share(body) {
-      body.appendChild(title('Use it from other devices?', 'Step 8 of 8. Off keeps everything on this computer.'));
-      var cards = el('div', 'wz-cards');
-      var redraw = function () { W.s.share = W.s.share === true; draw(); };
-      var off = card('share', false, '<b>Only this computer</b><small>Nothing is reachable from the network. The safest choice.</small>', redraw);
-      var on = card('share', true, '<b>Share on my network</b><small>Open the chat in a browser on a phone or another computer on your network.</small>', redraw);
-      cards.appendChild(off); cards.appendChild(on);
-      body.appendChild(cards);
+      var there = typeof window.ask === 'function';   // this is the page in a browser already
+      body.appendChild(title('Use it from other devices?', 'A phone or another computer can use the chat in its browser.'));
+      body.appendChild(el('ol', 'wz-ways', (there
+        ? '<li><span>Open the address of this page on the other device.</span></li>'
+        : '<li><span>Start the program on this computer with <code>./autumn-natter --remote</code></span></li><li><span>Open the address it prints on the other device. The browser warns once, because the program made its certificate itself.</span></li>')
+        + '<li><span>The page shows a code. Type it in the terminal where the program runs, and that browser is let in from then on.</span></li>'));
       var l = list();
-      l.appendChild(row('Port', 'Used only when sharing is on.', numberWithUnit('port', 1, 65535, '')));
+      l.appendChild(row('Port', 'The number at the end of the address.', numberWithUnit('port', 1, 65535, '')));
+      l.appendChild(row('Reach it from outside your network', 'Asks your router to open the port to the internet. Leave it off if you are not sure.', toggle('share')));
       body.appendChild(l);
-      body.appendChild(note('<b>Sharing has no password.</b> Anyone on your network could use the chat, so turn it on only on a network you trust.'));
+      body.appendChild(note('Everything between the browser and the program is encrypted.' + (there ? '' : ' The connect button at the top right does the reverse: it uses a model that runs on another computer.')));
+    },
+    function commands(body) {
+      body.appendChild(title('Good to know', 'Type <code>/</code> at the start of a message for the commands.'));
+      var given = (window.cur && window.cur.commands) || [];
+      if (given.length) {
+        var box = el('div', 'wz-two');
+        given.forEach(function (one) {
+          var line = el('div', 'wz-cmd', '<code></code><small></small>');
+          line.firstChild.textContent = one.name;
+          line.lastChild.textContent = one.short;
+          box.appendChild(line);
+        });
+        body.appendChild(box);
+      }
+      var l = list();
+      l.style.borderTop = '0';
+      l.appendChild(row('The row over the chat', 'Names the message whose answer you are reading. Click it to search all your messages, answers and summaries.', el('span')));
+      l.appendChild(row('The list at the end of the chat', 'What the model is doing now, when a request takes several steps. Finished steps are struck out.', el('span')));
+      l.appendChild(row('The side bar', 'Your repositories and chats. Each repository has its own work folder.', el('span')));
+      body.appendChild(l);
     },
     function ready(body) {
-      body.appendChild(title('You are ready', 'Here is what will be set. You can change all of it later in Settings.'));
+      body.appendChild(title('You are ready', 'Here is what will be set. You can change all of it later.'));
       var s = W.s;
       var chips = [['Engine updates', s.llama_auto_update ? 'on' : 'off'], ['Context', CONTEXTS.filter(function (c) { return c[0] === s.ctx; }).map(function (c) { return c[1]; })[0] || s.ctx],
         ['Commands', s.commands ? (s.sandbox ? 'sandboxed' : 'not sandboxed') : 'off'], ['Files', s.files ? 'on' : 'off'], ['Web search', s.search ? 'on' : 'off'], ['Browser', s.browser_use ? 'on' : 'off'],
+        ['Subchats', s.subchats ? 'on' : 'off'], ['Inside the chat', HELPERS.filter(function (one) { return s[one[0]]; }).map(function (one) { return one[1]; }).join(', ') || 'nothing'],
         ['Work shown', s.display === 'corporate' ? 'Corporate' : 'Plain'], ['Summaries', s.summary ? (s.compact_by === 'tokens' ? s.compact_reserve + ' tokens left' : 'at ' + s.compact_percent + '%') : 'off'],
-        ['Theme', THEMES.filter(function (t) { return t[0] === s.theme; })[0][1] + (s.theme_pixel ? ', pixel art' : '')], ['Leaves', s.leaves ? 'on' : 'off'],
-        ['Sharing', s.share ? 'port ' + s.port : 'this computer only']];
+        ['Theme', THEMES.filter(function (t) { return t[0] === s.theme; })[0][1] + (s.theme_pixel ? ', pixel art' : '')], ['Behind the chat', FALLS.filter(function (f) { return f[0] === s.falls; }).map(function (f) { return f[1]; })[0]],
+        ['Browser page', 'port ' + s.port + (s.share ? ', open to the internet' : '')]];
       body.appendChild(el('div', 'wz-chips', chips.map(function (c) { return '<span><b>' + c[0] + '</b>' + c[1] + '</span>'; }).join('')));
       var error = el('div', 'wz-err');
       error.id = 'wzError';
@@ -364,10 +452,11 @@
     return box;
   }
 
+  // The first page and the last are no steps.
   function title(text, sub) {
     var box = el('div');
     box.appendChild(el('h1', '', text));
-    box.appendChild(el('div', 'wz-sub', sub));
+    box.appendChild(el('div', 'wz-sub', (W.page > 1 && W.page < TOTAL ? 'Step ' + (W.page - 1) + ' of ' + (TOTAL - 2) + '. ' : '') + sub));
     return box;
   }
 
@@ -438,7 +527,7 @@
       if (!fall.tones) { fallTones(); }
       // The leaves fall while the choice of them is on, and the last of them fall out of the window
       // when it is turned off.
-      var more = fallFrame(sky, !!(W && W.s.leaves), Math.max(1 / 240, Math.min(0.05, gone)));
+      var more = fallFrame(sky, !!(W && W.s.falls === 'leaves'), Math.max(1 / 240, Math.min(0.05, gone)));
       if (more) { sky.raf = requestAnimationFrame(step); } else { sky.last = 0; sky.idle = true; }
     };
     sky.step = step;
@@ -482,7 +571,7 @@
     cfg.dark_mode = s.theme === 'dark';
     cfg.theme_pixel = !!s.theme_pixel;
     cfg.chat_grid = !!s.grid;
-    cfg.chat_background = s.leaves ? 'leaves' : 'none';
+    cfg.chat_background = s.falls;
     cfg.chat_width = s.width;
     cfg.upnp_enabled = !!s.share;
     cfg.remote_port = s.port;
@@ -496,8 +585,8 @@
     var s = W.s;
     var sent = [];
     sent.push(['/api/code', { on: true }]);
-    [['commands', s.commands], ['files', s.files], ['browser_use', s.browser_use], ['subchats', s.subchats], ['hand_out', s.offer], ['suggest', s.offer]]
-      .forEach(function (one) { sent.push(['/api/tool_switch', { part: one[0], on: !!one[1] }]); });
+    ['commands', 'files', 'browser_use', 'subchats'].concat(HELPERS.map(function (one) { return one[0]; }))
+      .forEach(function (part) { sent.push(['/api/tool_switch', { part: part, on: !!s[part] }]); });
     sent.push(['/api/search', { on: !!s.search }]);
     if (window.cur && window.cur.sandbox_available !== false && (!!window.cur.sandbox) !== !!s.sandbox) { sent.push(['/api/sandbox', { on: !!s.sandbox }]); }
     return sent;
@@ -515,6 +604,7 @@
     }).then(function () {
       if (!skipped) { applyTools().forEach(function (one) { window.post(one[0], one[1]); }); }
       var after = W && W.after;
+      over = true;
       hide();
       window.poll();
       if (after) { after(); }
@@ -531,7 +621,7 @@
   // `options.config` is those settings; `options.onDone` is called once they are written.
   function show(options) {
     options = options || {};
-    if (root) { return; }
+    if (root || (over && !options.revisit)) { return; }
     addStyle();
     root = el('div', 'wz');
     root.id = 'welcome';
@@ -562,5 +652,10 @@
     W = null;
   }
 
-  window.autumnWelcome = { show: show, hide: hide };
+  window.autumnWelcome = {
+    show: show,
+    // The page asks for this with every state of a program that was set up before. A screen that
+    // the user opened again from the settings stays until they are done with it.
+    hide: function () { if (!W || !W.revisit) { hide(); } }
+  };
 })();

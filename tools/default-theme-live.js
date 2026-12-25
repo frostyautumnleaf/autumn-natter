@@ -9,7 +9,7 @@
 //   mkdir -p /tmp/an-fresh && autumn-natter --remote --port 8799 --data-dir /tmp/an-fresh
 //   AN_URL=http://127.0.0.1:8799 node tools/default-theme-live.js
 //
-// and read the two images it writes beside it: `default-run-dark.png`, the page as a first run
+// and read the two images it writes beside it: `default-run-bark.png`, the page as a first run
 // paints it, and `default-chosen-light.png`, the same page after the pale theme was chosen.
 //
 // With no AN_URL the check records it and leaves: the item is of a program that is running, and
@@ -47,7 +47,7 @@ async function main() {
 
   const first = await told('state');
   console.log('  a first run says its theme is "' + first.theme + '"');
-  if (first.theme !== 'dark') { note('a first run opened in "' + first.theme + '", not in dark'); }
+  if (first.theme !== 'bark') { note('a first run opened in "' + first.theme + '", not in bark'); }
 
   const browser = await puppeteer.launch({
     headless: 'shell',
@@ -62,11 +62,11 @@ async function main() {
   await sleep(1200);
   if (faults.length) { note('page faults: ' + faults.join(' | ')); }
 
-  // The page as a first run paints it: the dark ground, and the word of the theme on the marker
+  // The page as a first run paints it: the ground of Bark, and the word of the theme on the marker
   // of the themes.
   const painted = await page.evaluate(function () {
     return {
-      dark: document.body.classList.contains('dark'),
+      bark: document.body.classList.contains('look-bark'),
       silver: document.body.classList.contains('silver'),
       corporate: document.body.classList.contains('corporate'),
       neon: document.body.classList.contains('neon'),
@@ -76,12 +76,12 @@ async function main() {
           || document.querySelector('#themebtn').title || '') : '',
     };
   });
-  console.log('  the page paints the dark skin: ' + painted.dark + ', ground ' + painted.ground
+  console.log('  the page paints Bark: ' + painted.bark + ', ground ' + painted.ground
     + ', the marker of the themes says "' + painted.said + '"');
-  if (!painted.dark) { note('the page of a first run is not painted in the dark skin'); }
-  if (!/dark/i.test(painted.said)) { note('the marker of the themes does not say dark: "'
+  if (!painted.bark) { note('the page of a first run is not painted in Bark'); }
+  if (!/bark/i.test(painted.said)) { note('the marker of the themes does not say Bark: "'
     + painted.said + '"'); }
-  await page.screenshot({ path: path.join(__dirname, 'default-run-dark.png') });
+  await page.screenshot({ path: path.join(__dirname, 'default-run-bark.png') });
 
   // A theme the user chooses is kept, and rules from then on. The pale theme is chosen because it
   // is the skin the program is cut for and no longer starts in: were the default still only
@@ -94,21 +94,21 @@ async function main() {
   await sleep(1200);
   const chosen = await page.evaluate(function () {
     return {
-      dark: document.body.classList.contains('dark'),
+      bark: document.body.classList.contains('look-bark'),
       ground: getComputedStyle(document.body).backgroundColor,
     };
   });
   const after = await told('state');
-  console.log('  after the pale theme was chosen: dark skin ' + chosen.dark + ', ground '
+  console.log('  after the pale theme was chosen: Bark ' + chosen.bark + ', ground '
     + chosen.ground + '; the program says "' + after.theme + '"');
-  if (chosen.dark) { note('the page is left in the dark skin after the pale theme was chosen'); }
+  if (chosen.bark) { note('the page is left in Bark after the pale theme was chosen'); }
   if (after.theme !== 'light') { note('the program did not keep the theme that was chosen: "'
     + after.theme + '"'); }
   await page.screenshot({ path: path.join(__dirname, 'default-chosen-light.png') });
 
   await browser.close();
   console.log(trouble ? 'ERRORS: ' + trouble
-    : 'ok: a first run opens dark, and a theme chosen by hand is kept over it');
+    : 'ok: a first run opens in Bark, and a theme chosen by hand is kept over it');
   process.exit(trouble ? 1 : 0);
 }
 

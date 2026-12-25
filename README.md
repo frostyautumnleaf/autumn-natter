@@ -25,7 +25,7 @@ conversation leaves the machine unless you give the model a tool that reaches th
 - <img src="assets/readme/snowflake.svg" width="20" height="20" alt="" /> **Long chats that do not run out.** When the context window fills, the model writes a handoff summary and the chat goes on from it. Nothing is removed from what you see.
 - <img src="assets/readme/model.svg" width="20" height="20" alt="" /> **The settings of every model, on a page.** Context size, sampling, speculative decoding, checkpoints, chat template, extra arguments, and the exact command line the next answer will run.
 - <img src="assets/readme/gpu.svg" width="20" height="20" alt="" /> **Every graphics card accounted for.** Cards are read from the machine and each can be turned on or off, with a video memory budget and a split across the enabled ones.
-- <img src="assets/readme/settings.svg" width="20" height="20" alt="" /> **A look of your own.** Ten themes (light, dark, silver, corporate, neon, quiet, terminal, panels, bark, ledger), a pixel-art form of any of them, a soft gradient and grid behind the chat, and autumn leaves that fall while the model writes. A short welcome flow sets the common choices on first start.
+- <img src="assets/readme/settings.svg" width="20" height="20" alt="" /> **A look of your own.** Ten themes (light, dark, silver, corporate, neon, quiet, terminal, panels, bark, ledger; a fresh install starts in bark), a pixel-art form of any of them, a soft gradient and grid behind the chat, and autumn leaves that fall while the model writes. A short welcome flow sets the common choices on first start.
 - <img src="assets/readme/code.svg" width="20" height="20" alt="" /> **The same program in a browser.** `--remote` serves the whole interface, settings included, to your network with no window at all.
 - <img src="assets/readme/warning.svg" width="20" height="20" alt="" /> **Faults stated plainly.** A failed summary, a missing sandbox, a context that ran out mid-command: the block says what happened and what to do next.
 
@@ -42,8 +42,8 @@ your system, and a model file. Then:
 install a ready-made llama.cpp build for your computer from its settings (see [Engines](#engines)). Put your
 model files (GGUF) in the models folder, pick one in the top bar, and write a message. On the first start the
 welcome flow asks where things live, how much context to give models, what the model may do, how the work is
-shown, how long chats are summed up, the theme, and whether to share the chat on your network. Every answer
-is a setting you can change later.
+shown, how long chats are summed up, the theme, and the port for other devices, and it lists the commands.
+Every answer is a setting you can change later.
 
 | Command | What it does |
 | :-- | :-- |
