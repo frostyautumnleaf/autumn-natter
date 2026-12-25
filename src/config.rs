@@ -264,6 +264,8 @@ pub const TABLE_OFFLOAD: &[&str] = &["on", "auto", "off"];
 pub const STRATA_TABLE_OFFLOAD: &[&str] = &["direct", "mmap", "ram"];
 /// The same for Autumn Engine.
 pub const AUTUMN_TABLE_OFFLOAD: &[&str] = &["on", "off"];
+/// Where Autumn Engine keeps the parts of a model beside the cards (`--load-mode`), the first one being where it starts.
+pub const AUTUMN_LOAD_MODES: &[&str] = &["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"];
 
 /// A value of a setting that is one of a few words: the word itself, or the first of them for a
 /// word that is none of them.
@@ -359,6 +361,8 @@ pub struct ModelSettings {
     pub autumn_table_offload: String,
     // Index inside the model load mode list in llama.rs.
     pub load_index: usize,
+    // The load mode for Autumn Engine, which has words of its own: one of AUTUMN_LOAD_MODES.
+    pub autumn_load_mode: String,
     pub extra_args: String,
     // Send the arguments this program builds from the fields above. With the switch off, only
     // the text that connect the program to a server go out: the model, the address
@@ -417,6 +421,7 @@ impl Default for ModelSettings {
             engine: String::new(),
             // mmap keeps the model in the file cache.
             load_index: 1,
+            autumn_load_mode: AUTUMN_LOAD_MODES[0].to_string(),
             extra_args: String::new(),
             // The arguments of this program go out unless the user reports otherwise.
             send_default_args: true,

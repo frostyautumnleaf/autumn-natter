@@ -325,6 +325,9 @@ pub(crate) const OPTIONS: &[(&str, usize)] = &[
     ("--api-key", 1),
     ("--effort", 1),
     (OFFLOAD_TABLE, 0),
+    (LOAD_MODE, 1),
+    ("-lm", 1),
+    ("--ram-budget", 1),
     ("--chat-template", 1),
     ("--chat-template-file", 1),
     ("--temp", 1),
@@ -370,6 +373,8 @@ pub struct Ask {
 
 // Asked for unless the settings say otherwise, so an engine built before it had the option has to do without.
 const OFFLOAD_TABLE: &str = "--offload-ngram-table";
+// Given when the Model tab names a load mode of its own.
+const LOAD_MODE: &str = "--load-mode";
 
 impl Ask {
     /// For the engine at `binary`, which may be older than this program: what it cannot know is taken out and said.
@@ -382,6 +387,14 @@ impl Ask {
             self.notes.push(
                 "This build of Autumn Engine is from before it could leave the n-gram table on the disk, so the table is held in \
                  memory. Build it again from newer sources to change that"
+                    .into(),
+            );
+        }
+        if let Some(at) = self.args.iter().position(|arg| arg == LOAD_MODE).filter(|_| !knows(LOAD_MODE)) {
+            self.args.drain(at..(at + 2).min(self.args.len()));
+            self.notes.push(
+                "This build of Autumn Engine is from before it had load modes, so the one of the Model tab is not applied. Build \
+                 it again from newer sources to change that"
                     .into(),
             );
         }
@@ -501,6 +514,11 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     if config::one_of(&settings.autumn_table_offload, config::AUTUMN_TABLE_OFFLOAD) == "on" {
         args.push(OFFLOAD_TABLE.into());
     }
+    // Where the parts beside the cards are kept; without the argument the engine chooses by the memory there is.
+    let load = config::one_of(&settings.autumn_load_mode, config::AUTUMN_LOAD_MODES);
+    if load != config::AUTUMN_LOAD_MODES[0] {
+        args.extend([LOAD_MODE.into(), load.to_string()]);
+    }
     let adapter = settings.loop_adapter.trim();
     if !adapter.is_empty() {
         args.extend(["--loop-adapter".into(), adapter.to_string()]);
@@ -562,9 +580,6 @@ pub fn ask(model: &Path, settings: &ModelSettings, cards: &[Gpu], projector: Opt
     }
     if settings.batch_size != first.batch_size || settings.ubatch_size != first.ubatch_size {
         missing.push("the batch sizes");
-    }
-    if settings.load_index != first.load_index {
-        missing.push("model load mode");
     }
     if settings.split_mode != GpuSplitMode::Layer {
         missing.push("the split mode");
@@ -692,6 +707,30 @@ mod tests {
         assert_eq!((has(&made.clone().for_build(&new)), has(&made.clone().for_build(&old))), (1, 0));
         assert!(made.for_build(&old).notes.iter().any(|note| note.contains("Build it again")));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_load_mode_is_passed_when_one_is_chosen() {
+        let of = |settings: &ModelSettings| ask(Path::new("/m/a.gguf"), settings, &[], None, 1);
+        let mode = |made: &Ask| made.args.iter().position(|arg| arg == LOAD_MODE).map(|at| made.args[at + 1].clone());
+        // The engine chooses by itself, and what is set for llama.cpp is not its business.
+        assert_eq!(mode(&of(&ModelSettings { load_index: 4, ..ModelSettings::default() })), None);
+        let made = of(&ModelSettings { autumn_load_mode: "dio".into(), ..ModelSettings::default() });
+        assert_eq!(mode(&made).as_deref(), Some("dio"));
+        assert!(!made.notes.iter().any(|note| note.contains("load mode")));
+        assert_eq!(mode(&of(&ModelSettings { autumn_load_mode: "nonsense".into(), ..ModelSettings::default() })), None);
+        // An engine that was built before it had the option is not given it, nor its value.
+        let folder = std::env::temp_dir().join(format!("natter-autumn-load-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = folder.join("old");
+        std::fs::write(&old, b"\x7fELF --offload-ngram-table").unwrap();
+        let without = made.clone().for_build(&old);
+        assert!(!without.args.iter().any(|arg| arg == LOAD_MODE || arg == "dio"));
+        assert!(without.notes.iter().any(|note| note.contains("load modes")));
+        std::fs::remove_dir_all(&folder).unwrap();
+        // One among the extra arguments goes along, under either name.
+        let (kept, left) = sort_extra("-lm dio --ram-budget 40");
+        assert_eq!((kept.join(" ").as_str(), left.len()), ("-lm dio --ram-budget 40", 0));
     }
 
     #[test]

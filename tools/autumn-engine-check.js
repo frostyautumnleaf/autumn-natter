@@ -139,7 +139,7 @@ async function check() {
   move('mEngine');
   await wait(80);
   if (readModel().engine !== 'autumn') { faults.push('choosing it does not set the engine: ' + readModel().engine); }
-  ['mKv', 'mLoad', 'mBatch', 'mUbatch'].forEach(function (id) {
+  ['mKv', 'mBatch', 'mUbatch'].forEach(function (id) {
     if (!by(id).disabled || !by(id).closest('.fld').classList.contains('dim')) { faults.push(id + ' is not greyed out for Autumn Engine'); }
   });
   var tipNow = by('mKv').closest('.fld').getAttribute('data-tip') || by('mKv').closest('.fld').title;
@@ -148,6 +148,18 @@ async function check() {
   by('mTable').value = 'off';
   move('mTable');
   if (readModel().autumn_table_offload !== 'off') { faults.push('Off for the n-gram table is not kept: ' + readModel().autumn_table_offload); }
+  // The load mode has the words of Autumn Engine, and the one of llama.cpp stays what it was.
+  if (by('mLoad').disabled || [...by('mLoad').options].map(function (o) { return o.value; }).join() !== 'auto,none,mmap,mlock,mmap+mlock,dio') { faults.push('the load modes are not those of Autumn Engine'); }
+  if (by('mLoad').value !== 'auto') { faults.push('the load mode starts at ' + by('mLoad').value); }
+  by('mLoad').value = 'dio';
+  move('mLoad');
+  if (readModel().autumn_load_mode !== 'dio' || readModel().load_index !== 1) { faults.push('the load mode is not kept: ' + readModel().autumn_load_mode + ', ' + readModel().load_index); }
+  by('mEngine').value = '';
+  move('mEngine');
+  if (readModel().load_index !== 1 || readModel().autumn_load_mode !== 'dio' || by('mLoad').options.length !== 2) { faults.push('back on llama.cpp the load mode is ' + readModel().load_index + ' of ' + by('mLoad').options.length); }
+  by('mEngine').value = 'autumn';
+  move('mEngine');
+  if (readModel().autumn_load_mode !== 'dio' || by('mLoad').value !== 'dio') { faults.push('the load mode of Autumn Engine is forgotten: ' + by('mLoad').value); }
   ['mCtx', 'mTemp', 'mTopK', 'mSpec', 'mDraftTokens', 'mBudget', 'mLoop', 'mTemplate', 'mExtra'].forEach(function (id) {
     if (by(id).disabled) { faults.push(id + ' is greyed out for Autumn Engine'); }
   });

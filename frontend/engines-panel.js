@@ -642,8 +642,48 @@
     byId('mTableWords').textContent = one.words;
   }
 
+  // ------------------------------------------------------------ the load mode
+  //
+  // The list of the program for llama.cpp, kept as a place in it. Autumn Engine has its own words,
+  // kept apart, so changing the engine and back loses nothing. Strata has none: its row is greyed out.
+  var LOADS = [['auto', 'auto'], ['none', 'none'], ['mmap', 'mmap'], ['mlock', 'mlock'],
+    ['mmap+mlock', 'mmap+mlock'], ['dio', 'directio']];
+  var loadNames = [];
+  function drawLoad(s) {
+    var field = byId('mLoad');
+    var autumn = byId('mEngine').value === 'autumn';
+    var values = autumn ? LOADS : loadNames.map(function (name, at) { return [String(at), name]; });
+    field.replaceChildren.apply(field, values.map(function (value) {
+      var option = document.createElement('option');
+      option.value = value[0];
+      option.textContent = value[1];
+      return option;
+    }));
+    var held = autumn ? s.autumn_load_mode : String(s.load_index || 0);
+    field.value = values.some(function (value) { return value[0] === held; }) ? held : (values[0] || [''])[0];
+    field.dataset.engine = autumn ? 'autumn' : '';
+    byId('mLoadWords').textContent = autumn
+      ? 'Where the parts of the model that do not fit on the cards are kept (--load-mode). Auto holds them in memory '
+        + 'when they fit beside your other programs, and otherwise reads the rarely used ones from the SSD as they '
+        + 'are needed, which is what directio always does.'
+      : 'Loads the model into memory, from disk, or both.';
+  }
+
   window.autumnEngines = {
     table: drawTable,
+    loads: function (s, names) {
+      loadNames = names;
+      drawLoad(s);
+    },
+    // As readTable: into the value of the engine the field shows, and then shown for the one chosen.
+    readLoad: function (s) {
+      var field = byId('mLoad');
+      var shows = field.dataset.engine;
+      if (shows === undefined) { return; }
+      if (shows === 'autumn') { s.autumn_load_mode = field.value; }
+      else { s.load_index = parseInt(field.value, 10) || 0; }
+      if (shows !== (byId('mEngine').value === 'autumn' ? 'autumn' : '')) { drawLoad(s); }
+    },
     arguments: readArguments,
     // The field is read into the value of the engine it shows, and then shown for the engine
     // chosen, which may have changed since.

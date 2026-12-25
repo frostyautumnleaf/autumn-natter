@@ -190,8 +190,9 @@ limits), the thinking budget and the cards that are switched on are told to it i
 goes with every request. Several chats can be answered at the same time, each with the whole context size, by **Parallel
 chats** or by `/orchestrate`. A **Chat template** of your own is used in place of the model's; one that cannot be read
 stops the start and names the line. The n-gram table some models have stays on the SSD (`--offload-ngram-table`) unless
-**Offload n-gram/lookup table** is Off. The KV cache type, batch sizes and load mode have nothing like them there and are
-greyed out. Extra arguments the engine knows, such as `--lora`, pass as they are; ones
+**Offload n-gram/lookup table** is Off. **Model load mode** has the engine's own words (`--load-mode`): on auto a model that
+does not fit in memory is still run, its rarely used parts read from the SSD as they are needed. The KV cache type and
+batch sizes have nothing like them there and are greyed out. Extra arguments the engine knows, such as `--lora`, pass as they are; ones
 written for llama.cpp, such as `-t` or `-dev`, are left out, and the command line in the Model tab names them.
 
 ## MCP servers

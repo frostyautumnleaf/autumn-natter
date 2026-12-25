@@ -4008,7 +4008,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">Lower precision uses less memory for the conversation, and makes answers slightly worse.</span>
           <div class="ctl"><select id="mKv"></select></div></div>
         <div class="fld"><span class="lbl">Model load mode</span>
-          <span class="sub">Loads the model into memory, from disk, or both.</span>
+          <span class="sub" id="mLoadWords">Loads the model into memory, from disk, or both.</span>
           <div class="ctl"><select id="mLoad"></select></div></div>
         <div class="fld"><span class="lbl">Offload n-gram/lookup table</span>
           <span class="sub" id="mTableWords"></span>
@@ -4374,7 +4374,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="welcome.js?v=3"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
-<script src="engines-panel.js?v=7"></script>
+<script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=3"></script>
 <script src="commands.js?v=2"></script>
 <script>'use strict';
@@ -16476,7 +16476,7 @@ function fillModelForm(given) {
   byId('mEngine').value = s.engine || '';
   window.autumnEngines.table(s);
   setChoices('mKv', (mdl && mdl.kinds) || [], s.kv_index);
-  setChoices('mLoad', (mdl && mdl.loads) || [], s.load_index);
+  window.autumnEngines.loads(s, (mdl && mdl.loads) || []);
   byId('mCheckpoints').value = s.ctx_checkpoints;
   byId('mCacheRam').value = s.cache_ram;
   byId('mCachePrompt').checked = s.cache_prompt !== false;
@@ -16570,7 +16570,7 @@ function readModel() {
   s.engine = byId('mEngine').value;
   window.autumnEngines.readTable(s);
   s.kv_index = selIndex('mKv');
-  s.load_index = selIndex('mLoad');
+  window.autumnEngines.readLoad(s);
   s.spec_index = selIndex('mSpec');
   s.ctx_checkpoints = intOf('mCheckpoints', s.ctx_checkpoints);
   s.cache_ram = intOf('mCacheRam', s.cache_ram);
@@ -16689,7 +16689,7 @@ function chatWidthOf(value) {
 // The settings of the tab an engine is never given, greyed out while it is the engine chosen.
 // The same names are in the notes of `strata_args.rs` and `autumn.rs`.
 var STRATA_HAS_NONE = ['mLoad', 'mNoShift', 'mNgramMin', 'mUbatch', 'mReasonMsg'];
-var AUTUMN_HAS_NONE = ['mKv', 'mLoad', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
+var AUTUMN_HAS_NONE = ['mKv', 'mCheckpoints', 'mCacheRam', 'mCachePrompt', 'mNoShift',
   'mNgramMatch', 'mNgramMin', 'mBatch', 'mUbatch', 'mReasonMsg', 'mMmprojCpu', 'mVram',
   'mSplitMode'];
 // The tooltip of a row: the page keeps tooltips in `data-tip` (see tipTake), so a tooltip that is
