@@ -132,6 +132,12 @@ async function main() {
     var again = document.querySelector('.tip.on');
     out.shownAgain = !!again && again.textContent === out.holds;
 
+    // The chat scrolls while an answer is written. A part outside it does not move with it, so its
+    // tooltip stays.
+    el.thread.dispatchEvent(new Event('scroll'));
+    await rest(60);
+    out.keptOverChat = !!document.querySelector('.tip.on');
+
     // A scroll puts the tooltip away while the pointer still rests on the part. Nothing may be
     // in the `title` afterwards, for the `mouseover` that took the text away does not come
     // again until the pointer leaves and enters.
@@ -152,6 +158,10 @@ async function main() {
       var second = document.querySelector('.tip.on');
       out.eyeWords = second ? second.textContent : '';
       out.eyeShown = !!second && second.textContent.length > 0;
+      // The eye icon is in the chat and goes with it.
+      el.thread.dispatchEvent(new Event('scroll'));
+      await rest(60);
+      out.eyeWent = !document.querySelector('.tip.on');
       for (var n = eye; n && n !== document.body; n = n.parentNode) {
         if (n.getAttribute && String(n.getAttribute('title') || '').trim()) { out.eyeTitled = true; }
       }
@@ -180,6 +190,8 @@ async function main() {
     throw new Error('the part was hovered again and no tooltip of the page appeared, '
       + 'which is the error in the grey box taking over');
   }
+  if (!tip.keptOverChat) { throw new Error('a scroll of the chat put away the tooltip of a part outside it'); }
+  if (tip.eyeFound && !tip.eyeWent) { throw new Error('the tooltip of a part of the chat was on after the chat was scrolled'); }
   if (!tip.hiddenAfterScroll) { throw new Error('the tooltip was on after the conversation was scrolled'); }
   if (tip.titleAfterScroll !== null) {
     throw new Error('a scroll gave the text back to the part: ' + JSON.stringify(tip.titleAfterScroll));

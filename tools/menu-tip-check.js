@@ -2,7 +2,8 @@
 //
 // What is checked, for every menu of the page: with the menu open, a line of it shows its own tooltip where it has one
 // and no tooltip where it has none, never the one of the part that opened the menu; the part that opened it shows none
-// either, for it would lie over the menu; and with the menu closed again its tooltip is back.
+// either, for it would lie over the menu; and with the menu closed again its tooltip is back. And a pointer that comes
+// straight from a message of the chat, whose buttons fold away behind it, gets the tooltip of the part it comes to.
 //
 //   node menu-tip-check.js        AN_PAGE=web/page.html node menu-tip-check.js
 const path = require('path');
@@ -72,8 +73,7 @@ async function face(browser, file, menus) {
     for (let n = 0; n < 30 && await tip() !== words; n++) { await sleep(60); }
     return tip();
   };
-  // The empty part of the side bar: a pointer that leaves the chat folds the buttons of a message away, and the scroll
-  // that comes of it takes a tooltip with it.
+  // The empty part of the side bar has no tooltip of its own.
   const away = async () => { await page.mouse.move(150, 760); await sleep(60); };
   const place = (sel) => page.evaluate((sel) => {
     const seen = [...document.querySelectorAll(sel)].find((n) => n.getClientRects().length);
@@ -121,6 +121,12 @@ async function face(browser, file, menus) {
     const again = await put(await place(press), at.words);
     if (again !== at.words) { faults.push(what + ': closed again, its tooltip is not back: ' + JSON.stringify(again)); }
     await away();
+  }
+  const bar = await place('#repoChoice');
+  for (let n = 0; n < 2; n++) {
+    await page.mouse.move(700, 300 + 120 * n); await sleep(350);
+    const got = await put(bar, bar.words);
+    if (got !== bar.words) { faults.push('straight from a message to the repositories: shows ' + JSON.stringify(got)); }
   }
   // A menu added later under a part with a tooltip has to be known to the tooltips.
   const unknown = await page.evaluate(() => [...document.querySelectorAll('[data-tip] [role="listbox"], [data-tip] [role="menu"]')].filter((n) => !n.matches(TIP_MENUS)).map((n) => n.id || n.className));

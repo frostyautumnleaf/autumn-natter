@@ -18718,8 +18718,14 @@ document.addEventListener('mouseout', function (event) {
 }, true);
 
 // A scroll, a click or a key hides the tooltip, because the part it described has moved under
-// it or the user has moved on.
-window.addEventListener('scroll', tipPutBack, true);
+// it or the user has moved on. A scroll of a list the part is not in moves nothing under it: the
+// chat goes on scrolling while an answer is written, and gives way a little as the pointer leaves
+// a message and its buttons fold away.
+window.addEventListener('scroll', function (event) {
+  var moved = event.target;
+  if (tipOwner && moved && moved.nodeType === 1 && !moved.contains(tipOwner)) { return; }
+  tipPutBack();
+}, true);
 window.addEventListener('resize', tipPutBack, true);
 document.addEventListener('click', tipPutBack, true);
 document.addEventListener('keydown', tipPutBack, true);
