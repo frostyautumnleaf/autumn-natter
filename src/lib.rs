@@ -77,6 +77,7 @@ pub mod prompts;
 pub mod rag;
 pub mod remote;
 pub mod search;
+mod shell;
 pub mod store;
 pub mod steps;
 pub mod strata_args;

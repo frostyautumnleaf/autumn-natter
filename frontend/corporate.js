@@ -73,6 +73,18 @@ function corporateToolTitle(one) {
     one.image_count > 1 || /^Looked at pictures/.test(one.head) ? 'Viewed images' : 'Viewed image');
 }
 
+// The line that stands for a whole script in a heading: the first one that says something, with a
+// mark when more follow. The reason a model gave for its command is a line of its own at the end.
+function commandHead(text) {
+  const lines = String(text || '').replace(/\nreason: [^\n]*$/, '').split('\n')
+    .map(function (line) { return line.trim(); }).filter(Boolean);
+  const first = lines.findIndex(function (line) {
+    return !/^(#!|(set|shopt) [-+][^;&|]*$|#[^\p{L}]*$)/u.test(line);
+  });
+  const at = Math.max(first, 0);
+  return (lines[at] || '') + (at < lines.length - 1 ? ' …' : '');
+}
+
 // The time a command ran, as short as it can be said: 0.3 s, 12 s, 2 min 5 s.
 function commandSpan(ms) {
   const seconds = ms / 1000;

@@ -77,7 +77,7 @@ choices you make there are what the next new chat starts with.
 
 | Tool | What the model can do |
 | :-- | :-- |
-| **Terminal commands** | Run one shell command per call in the working folder, with the output written back into the block. A stopped command keeps the output it had produced. |
+| **Terminal commands** | Run one shell command or a whole script with loops, conditions and functions per call in the working folder, with the output written back into the block. Bash runs it where it is installed, and `sh` where it is not. A stopped command keeps the output it had produced, and a failed one ends with its exit code. |
 | **File management** | Change or create files. Every change in a call is matched against the file as it was before, and the batch is written together or not at all. |
 | **View images** | Look at an image in the working folder or on the web, and crop parts out of one to see a detail enlarged (the crops come back upright, in pixels of the original from its top-left corner). An image open in a sidebar tab opens in a zoomable pop-up when clicked, and "Select area" crops it to attach to your message (with its coordinates as a note for the model) or to look at enlarged. |
 | **Ask questions** | Stop and ask you a question, with up to five answers to choose from. |

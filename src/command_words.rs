@@ -5,6 +5,9 @@
 //! Nothing is run or expanded here. The command is only read, and a command this does not know
 //! is named by its program.
 
+use crate::shell::{self, Link, Node, Step};
+use std::collections::{HashMap, HashSet};
+
 /// The heading of a command while it runs, and once it returned.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Said {
@@ -34,10 +37,10 @@ fn deed(doing: &str, done: &str, object: &str) -> Option<Deed> {
 /// The command in words, or nothing when none of it is understood, so the caller shows the
 /// command itself.
 pub fn describe(command: &str) -> Option<Said> {
-    let deeds: Vec<Deed> = pipelines(&without_heredocs(command))
-        .iter()
-        .filter_map(|pipeline| deed_of(pipeline))
-        .collect();
+    let script = shell::parse(command)?;
+    let mut pipelines = Pipelines::default();
+    pipelines.read(&script);
+    let deeds: Vec<Deed> = pipelines.all.iter().filter_map(|pipeline| deed_of(pipeline)).collect();
     if !deeds.iter().any(|one| one.known) {
         return None;
     }
@@ -66,39 +69,17 @@ fn sentence(deeds: &[Deed], done: bool) -> String {
     }
 }
 
-// The text of a here-document is data for a program and not commands of the shell.
-fn without_heredocs(command: &str) -> String {
-    let mut out = Vec::new();
-    let mut waiting: Vec<String> = Vec::new();
-    for line in command.lines() {
-        if let Some(end) = waiting.first() {
-            if line.trim() == end {
-                waiting.remove(0);
-            }
-            continue;
-        }
-        out.push(line);
-        let mut rest = line;
-        while let Some(at) = rest.find("<<") {
-            rest = &rest[at + 2..];
-            // `<<<` hands over a word, and no lines follow it.
-            if rest.starts_with('<') {
-                rest = &rest[1..];
-                continue;
-            }
-            let word: String = rest
-                .trim_start_matches('-')
-                .trim_start()
-                .trim_start_matches(['\'', '"', '\\'])
-                .chars()
-                .take_while(|c| c.is_alphanumeric() || *c == '_')
-                .collect();
-            if word.chars().next().is_some_and(|c| !c.is_ascii_digit()) {
-                waiting.push(word);
-            }
-        }
-    }
-    out.join("\n")
+/// The line that stands for a whole script in a heading: the first one that says something, with
+/// a mark when more follow.
+pub fn headline(command: &str) -> String {
+    let lines: Vec<&str> = command.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let sets_up = |line: &str| {
+        let option = ["set ", "shopt "].iter().any(|word| line.strip_prefix(word).is_some_and(|rest| rest.starts_with(['-', '+'])));
+        line.starts_with("#!") || option && !line.contains([';', '&', '|']) || line.starts_with('#') && !line.contains(char::is_alphabetic)
+    };
+    let at = lines.iter().position(|line| !sets_up(line)).unwrap_or(0);
+    let first = lines.get(at).copied().unwrap_or_default();
+    if at + 1 < lines.len() { format!("{first} …") } else { String::from(first) }
 }
 
 // One program with its words, and the file its output was sent to.
@@ -108,154 +89,74 @@ struct Simple {
     into: Option<String>,
 }
 
-// The pipelines of a command, each as the programs it joins.
-#[allow(unused_assignments)]
-fn pipelines(command: &str) -> Vec<Vec<Simple>> {
-    let mut all: Vec<Vec<Simple>> = Vec::new();
-    let mut pipeline: Vec<Simple> = Vec::new();
-    let mut now = Simple::default();
-    let mut word = String::new();
-    let mut started = false;
-    // What the next word is, after a redirection: a file written to, or one to pass over.
-    let mut redirect: Option<bool> = None;
-    let mut chars = command.chars().peekable();
-    let mut quote: Option<char> = None;
-    let mut inside = 0usize;
+// The pipelines of a script, each as the programs it joins, in the order they are written. What
+// is inside a block, and what a function does where it is first called, stands among them.
+#[derive(Default)]
+struct Pipelines<'a> {
+    all: Vec<Vec<Simple>>,
+    now: Vec<Simple>,
+    functions: HashMap<&'a str, &'a [Step]>,
+    called: HashSet<&'a str>,
+}
 
-    macro_rules! end_word {
-        () => {
-            if started {
-                let said = std::mem::take(&mut word);
-                match redirect.take() {
-                    Some(true) if said != "/dev/null" => now.into = Some(said),
-                    Some(_) => {}
-                    None => now.words.push(said),
-                }
-                started = false;
-            }
-        };
-    }
-    macro_rules! end_simple {
-        () => {
-            end_word!();
-            if !now.words.is_empty() || now.into.is_some() {
-                pipeline.push(std::mem::take(&mut now));
-            }
-        };
-    }
-    macro_rules! end_pipeline {
-        () => {
-            end_simple!();
-            if !pipeline.is_empty() {
-                all.push(std::mem::take(&mut pipeline));
-            }
-        };
+impl<'a> Pipelines<'a> {
+    fn end(&mut self) {
+        if !self.now.is_empty() {
+            self.all.push(std::mem::take(&mut self.now));
+        }
     }
 
-    while let Some(c) = chars.next() {
-        if let Some(open) = quote {
-            if c == open {
-                quote = None;
-            } else if c == '\\' && open == '"' {
-                match chars.next() {
-                    Some(next @ ('"' | '\\' | '$' | '`')) => word.push(next),
-                    Some(next) => {
-                        word.push('\\');
-                        word.push(next);
+    fn read(&mut self, script: &'a [Step]) {
+        for step in script {
+            if step.link != Link::Pipe {
+                self.end();
+            }
+            let into = step
+                .redirects
+                .iter()
+                .filter(|one| one.op.starts_with('>') && one.word != "/dev/null" && !one.word.chars().all(|c| c.is_ascii_digit()))
+                .map(|one| one.word.clone())
+                .next_back();
+            if let Node::Simple { words, .. } = &step.node {
+                let name = words.first().map_or("", |word| word.text.as_str());
+                if let Some(body) = self.functions.get(name).copied() {
+                    // A function that was called before says nothing new.
+                    if self.called.insert(name) {
+                        self.end();
+                        self.read(body);
                     }
-                    None => {}
+                } else if !words.is_empty() || into.is_some() {
+                    self.now.push(Simple { words: words.iter().map(|word| word.text.clone()).collect(), into });
                 }
-            } else {
-                word.push(c);
+                continue;
             }
-            continue;
-        }
-        // What is inside $( ) belongs to the word it stands in.
-        if inside > 0 {
-            match c {
-                '(' => inside += 1,
-                ')' => inside -= 1,
-                _ => {}
-            }
-            word.push(c);
-            continue;
-        }
-        match c {
-            '\'' | '"' => {
-                quote = Some(c);
-                started = true;
-            }
-            '\\' => match chars.next() {
-                Some('\n') | None => {}
-                Some(next) => {
-                    word.push(next);
-                    started = true;
-                }
-            },
-            '$' if chars.peek() == Some(&'(') => {
-                chars.next();
-                word.push_str("$(");
-                inside = 1;
-                started = true;
-            }
-            '#' if !started => {
-                while chars.peek().is_some_and(|next| *next != '\n') {
-                    chars.next();
-                }
-            }
-            ' ' | '\t' | '\r' => {
-                end_word!();
-            }
-            '\n' | ';' | '(' | ')' => {
-                end_pipeline!();
-            }
-            '|' => {
-                if chars.peek() == Some(&'|') {
-                    chars.next();
-                    end_pipeline!();
-                } else {
-                    end_simple!();
-                }
-            }
-            '&' => {
-                if chars.peek() == Some(&'>') {
-                    chars.next();
-                    end_word!();
-                    redirect = Some(true);
-                } else {
-                    if chars.peek() == Some(&'&') {
-                        chars.next();
+            self.end();
+            match &step.node {
+                Node::If { arms, other } => {
+                    for (test, body) in arms {
+                        self.read(test);
+                        self.read(body);
                     }
-                    end_pipeline!();
+                    self.read(other);
                 }
+                Node::Loop { test, body } => {
+                    self.read(test);
+                    self.read(body);
+                }
+                Node::For { body, .. } | Node::Group(body) | Node::Subshell(body) => self.read(body),
+                Node::Case { arms, .. } => arms.iter().for_each(|(_, body)| self.read(body)),
+                Node::Function { name, body } => {
+                    self.functions.insert(name, body);
+                }
+                Node::Simple { .. } | Node::Test(_) | Node::Arithmetic => {}
             }
-            '>' | '<' => {
-                // The number before it, as in 2>, names a stream and is no word.
-                if started && word.chars().all(|digit| digit.is_ascii_digit()) {
-                    word.clear();
-                    started = false;
-                }
-                end_word!();
-                while chars.peek().is_some_and(|next| matches!(next, '>' | '<' | '-')) {
-                    chars.next();
-                }
-                if chars.peek() == Some(&'&') {
-                    chars.next();
-                    while chars.peek().is_some_and(|next| next.is_ascii_digit()) {
-                        chars.next();
-                    }
-                } else {
-                    redirect = Some(c == '>');
-                }
-            }
-            _ => {
-                word.push(c);
-                started = true;
+            self.end();
+            if into.is_some() {
+                self.now.push(Simple { words: Vec::new(), into });
             }
         }
+        self.end();
     }
-    end_pipeline!();
-    all
 }
 
 // The program a simple command runs and what it was given, with what only wraps it taken off.
@@ -268,8 +169,11 @@ fn program(simple: &Simple) -> Option<(String, &[String])> {
         });
         match first.as_str() {
             _ if assignment => words = &words[1..],
-            "sudo" | "doas" | "env" | "nohup" | "time" | "nice" | "stdbuf" | "command" | "exec"
-            | "then" | "do" | "else" | "elif" | "if" | "while" | "until" | "!" | "{" | "}" => {
+            // `command -v x` only asks where a program is.
+            "command" if words.get(1).is_some_and(|word| word == "-v" || word == "-V") => {
+                return Some(("which".into(), &words[2..]));
+            }
+            "sudo" | "doas" | "env" | "nohup" | "time" | "nice" | "stdbuf" | "command" | "exec" => {
                 words = &words[1..];
                 while words.first().is_some_and(|word| word.starts_with('-')) {
                     words = &words[1..];
@@ -478,8 +382,8 @@ fn deed_of(pipeline: &[Simple]) -> Option<Deed> {
         match name.as_str() {
             "cd" | "pushd" | "popd" | "export" | "set" | "unset" | "true" | "false" | ":"
             | "sleep" | "source" | "." | "test" | "[" | "[[" | "read" | "local" | "shift"
-            | "return" | "exit" | "wait" | "trap" | "done" | "fi" | "esac" | "for" | "case"
-            | "break" | "continue" | "shopt" | "ulimit" | "umask" => return None,
+            | "return" | "exit" | "wait" | "trap" | "break" | "continue" | "shopt" | "ulimit"
+            | "umask" | "declare" | "typeset" | "readonly" | "let" | "mapfile" | "readarray" => return None,
             "echo" | "printf" | "yes" => match &simple.into {
                 Some(file) => return deed("writing", "wrote", &short(file)),
                 None => at += 1,
@@ -731,5 +635,36 @@ mod tests {
         assert_eq!(describe("cd /tmp"), None);
         assert_eq!(describe(""), None);
         assert_eq!(done("frobnicate; git status"), "Ran frobnicate, checked for changes");
+    }
+
+    #[test]
+    fn a_script_is_said_by_what_it_does_inside() {
+        assert_eq!(done("for f in *.rs; do grep -n todo \"$f\"; done"), "Searched for todo");
+        assert_eq!(done("for f in a b\ndo\n  wc -l $f\ndone"), "Counted lines in files");
+        assert_eq!(done("if [ -f go.mod ]; then go test ./...; else cargo test; fi"), "Ran the tests, and 1 more");
+        assert_eq!(done("if ! git diff --quiet; then git add -A; git commit -m x; fi"), "Reviewed the changes, staged changes, and 1 more");
+        assert_eq!(done("while read -r f; do rm \"$f\"; done < old.txt"), "Removed files");
+        assert_eq!(done("case $1 in\n  rm) git status;;\n  ls|cat) git log;;\nesac"), "Checked for changes, read the commit history");
+        assert_eq!(done("build() {\n  cargo build\n}\nbuild\nbuild\ngit status"), "Built the project, checked for changes");
+        // What a function would do says nothing until it is called.
+        assert_eq!(done("clean() { rm -rf target; }\ngit status"), "Checked for changes");
+        assert_eq!(done("list=(rm mv)\n[[ $a == b ]] && git status\n(( n = 1 + 2 ))"), "Checked for changes");
+        assert_eq!(done("for i in 1 2; do echo $i; done > numbers.txt"), "Wrote numbers.txt");
+        assert_eq!(done("if command -v curl >/dev/null; then echo yes; fi"), "Located curl");
+        assert_eq!(done("f() { f; git status; }; f"), "Checked for changes");
+        // Half of a script, as it is while it is written.
+        assert_eq!(done("for f in *.rs; do grep -n todo \"$f"), "Searched for todo");
+        assert_eq!(describe("for i in 1 2 3; do echo $i; done"), None);
+    }
+
+    #[test]
+    fn a_script_is_headed_by_the_line_that_says_something() {
+        assert_eq!(headline("ls -la"), "ls -la");
+        assert_eq!(headline(""), "");
+        assert_eq!(headline("#!/bin/bash\nset -euo pipefail\n\n# Count the pictures\nn=0"), "# Count the pictures …");
+        assert_eq!(headline("# ------\nshopt -s nullglob\nfor i in 1 2; do\n  echo $i\ndone"), "for i in 1 2; do …");
+        assert_eq!(headline("set -e; ls"), "set -e; ls");
+        assert_eq!(headline("\n  echo a\n"), "echo a");
+        assert_eq!(headline("set -e"), "set -e");
     }
 }

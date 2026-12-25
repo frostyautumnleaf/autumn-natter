@@ -119,7 +119,7 @@
 
   function fill(one, m) {
     var running = runningOf(m);
-    var title = m.summary || String(m.body || '').split('\n')[0] || 'A command';
+    var title = m.summary || commandHead(m.body) || 'A command';
     write(one.words, title);
     one.title.title = title;
     write(one.command, '$ ' + (m.body || ''));

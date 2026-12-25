@@ -29,8 +29,22 @@ use crate::util;
 // Name the model uses to request a terminal run.
 pub const TOOL_NAME: &str = "run_terminal";
 
-// The shell a command is handed to, both inside the sandbox and outside it.
+// The shell every system has. The check of the sandbox runs in it, and the commands of a model
+// where there is no bash.
 const SHELL: &str = "/bin/sh";
+
+// Where bash is looked for, before the path of the programs. The bash of macOS itself is from
+// 2007, so one the user installed is taken before it.
+const BASH_PATHS: [&str; 6] = if cfg!(target_os = "macos") {
+    ["/opt/homebrew/bin/bash", "/usr/local/bin/bash", "/opt/local/bin/bash", "/run/current-system/sw/bin/bash", "/bin/bash", "/usr/bin/bash"]
+} else {
+    ["/bin/bash", "/usr/bin/bash", "/usr/local/bin/bash", "/run/current-system/sw/bin/bash", "/opt/homebrew/bin/bash", "/opt/local/bin/bash"]
+};
+
+// The longest command that is handed to the shell as an argument. Linux takes no argument of more
+// than 128 KiB, so a longer one is written into a file.
+#[cfg(unix)]
+const LONGEST_ARGUMENT: usize = 100_000;
 
 // The path of the programs inside the sandbox. It holds the usual places and nothing of the
 // user, for The environment of the host is removed inside the sandbox.
@@ -136,9 +150,7 @@ impl Access {
 // line about a sandbox that is not there has turned a model away from a command it should have
 // run.
 pub fn definition(sandbox: bool, access: Access) -> Value {
-    let mut reach = String::from(
-        "Run one shell command in the working directory of the chat and return its output. ",
-    );
+    let mut reach = String::from(shell(sandbox).said());
     if sandbox {
         reach.push_str(
             "The sandbox shows a command only this directory and the installed programs. `/tmp/` is `./tmp/`, and is kept for later commands. ",
@@ -169,7 +181,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
                 "properties": {
                     "command": {
                         "type": "string",
-                        "description": "The shell command."
+                        "description": "The command or the script."
                     }
                 },
                 "required": ["command"]
@@ -225,6 +237,74 @@ impl Outcome {
         }
         self.output.clone()
     }
+}
+
+// The shell the commands of a model run in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Shell {
+    path: String,
+    kind: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Bash,
+    // A bash before version 4, as macOS has it.
+    OldBash,
+    // The plain shell of the system, whichever that is.
+    Plain,
+    Cmd,
+}
+
+impl Shell {
+    // The head of the text of the tool. It says what the shell can do and what it cannot, because
+    // a model writes bash unless it is told otherwise.
+    fn said(&self) -> &'static str {
+        match self.kind {
+            Kind::Bash => "Run one shell command or a whole bash script in the working directory of the chat and return its output. Loops, conditions, functions and several lines are fine. ",
+            Kind::OldBash => "Run one shell command or a whole bash script in the working directory of the chat and return its output. Loops, conditions, functions and several lines are fine. This is bash 3.2: no `declare -A`, `mapfile` or `${x,,}`. ",
+            Kind::Plain => "Run one shell command or a whole sh script in the working directory of the chat and return its output. Loops, conditions, functions and several lines are fine. This is plain sh, not bash: no arrays, `[[ ]]` or `{1..9}`. ",
+            Kind::Cmd => "Run one shell command in the working directory of the chat and return its output. The shell is cmd.exe. For loops and conditions, use `powershell -NoProfile -Command`. ",
+        }
+    }
+
+    // The name the shell gives itself in its messages.
+    #[cfg(unix)]
+    fn name(&self) -> &'static str {
+        if self.kind == Kind::Plain { "sh" } else { "bash" }
+    }
+}
+
+// The shell of a chat, with the sandbox or without it. The computer is asked once.
+fn shell(sandbox: bool) -> &'static Shell {
+    static PLAIN: OnceLock<Shell> = OnceLock::new();
+    static JAILED: OnceLock<Shell> = OnceLock::new();
+    if cfg!(windows) {
+        return PLAIN.get_or_init(|| Shell { path: "cmd.exe".into(), kind: Kind::Cmd });
+    }
+    (if sandbox { &JAILED } else { &PLAIN }).get_or_init(|| {
+        let named = std::env::var_os("PATH").unwrap_or_default();
+        let places = BASH_PATHS.iter().map(PathBuf::from).chain(std::env::split_paths(&named).map(|one| one.join("bash")));
+        find_shell(places, sandbox)
+    })
+}
+
+// The first bash of these places that starts, or the plain shell. The sandbox shows only the
+// folders of the programs, so for it the program itself has to be in one of them.
+fn find_shell(places: impl Iterator<Item = PathBuf>, sandbox: bool) -> Shell {
+    let inside = |place: &Path| PROGRAM_PATHS.iter().chain(&EXTRA_PROGRAM_PATHS).any(|root| place.starts_with(root));
+    for place in places.filter(|place| place.is_absolute()) {
+        let Ok(real) = place.canonicalize() else { continue };
+        if sandbox && !inside(&real) {
+            continue;
+        }
+        let path = if sandbox && !inside(&place) { real } else { place }.display().to_string();
+        let made = util::capture(&path, &["-c", "echo \"$BASH_VERSINFO\""], Duration::from_secs(5));
+        if let Some(version) = made.out.lines().last().and_then(|line| line.trim().parse::<u32>().ok()) {
+            return Shell { path, kind: if version < 4 { Kind::OldBash } else { Kind::Bash } };
+        }
+    }
+    Shell { path: SHELL.into(), kind: Kind::Plain }
 }
 
 // Where bwrap is. None means the sandbox cannot be used. The answer is kept, so the computer is
@@ -563,7 +643,7 @@ fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
         "/tmp".into(),
         "--setenv".into(),
         "SHELL".into(),
-        SHELL.into(),
+        shell(true).path.clone(),
         "--setenv".into(),
         "LANG".into(),
         "C.UTF-8".into(),
@@ -700,68 +780,16 @@ fn jail_failure(capture: &util::Capture) -> Option<String> {
 // that reaches further than the chat should.
 const FETCH_NAMES: [&str; 3] = ["wget", "curl", "fetch"];
 
-// The text of a command, cut at every marker that starts another one: `ls; wget x` is two
-// parts, and either of them may be the one that fetches. The markers of
-// a pair, as `&&` and `||`, cut at one of them and not at the other, which makes
-// no difference to the parts that come out.
-fn parts(command: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut one = String::new();
-    for c in command.chars() {
-        if c == ';' || c == '\n' || c == '|' || c == '&' || c == '(' || c == ')' {
-            if !one.trim().is_empty() {
-                out.push(one.trim().to_string());
-            }
-            one = String::new();
-            continue;
-        }
-        one.push(c);
-    }
-    if !one.trim().is_empty() {
-        out.push(one.trim().to_string());
-    }
-    out
-}
-
-// The name of the program one part of a command runs, with the wrappers and the variables of
-// the part passed over. `sudo /usr/bin/wget`, `FOO=1 wget` and `time -p curl` all name the
-// program that does the work.
-fn head_word(part: &str) -> (String, Vec<String>) {
-    // The text that may remains before the program of a part without being it.
-    let skip = ["sudo", "command", "env", "time", "nohup", "nice", "stdbuf", "doas"];
-    let mut words: Vec<String> = Vec::new();
-    for word in part.split_whitespace() {
-        if words.is_empty() {
-            // A variable set for one command alone, as `PIP_NO_INPUT=1 pip install x`, reports
-            // nothing of what the command runs.
-            if let Some((name, rest)) = word.split_once('=') {
-                if !name.is_empty() && !rest.is_empty() {
-                    continue;
-                }
-            }
-            let bare = word.rsplit('/').next().unwrap_or(word);
-            if bare.is_empty() || skip.contains(&bare) {
-                continue;
-            }
-        }
-        words.push(word.to_string());
-    }
-    let head = words.first().cloned().unwrap_or_default();
-    let bare = head.rsplit('/').next().unwrap_or(&head).to_string();
-    (bare, words)
-}
-
-// True when the command requests one of the programs that fetch a page of the web.
+// True when the command requests one of the programs that fetch a page of the web, wherever in a
+// script that stands.
 pub fn uses_fetch(command: &str) -> bool {
-    parts(command).iter().any(|part| {
-        let (head, _) = head_word(part);
-        FETCH_NAMES.contains(&head.as_str())
-    })
+    crate::destructive::runs(command, &|name, _| FETCH_NAMES.contains(&name))
 }
 
 // True when the part names pip: the program of that name, or `-m pip` of an interpreter.
 fn names_pip(words: &[String], head: &str) -> bool {
-    if head == "pip" || head == "pip3" || head.ends_with("pip3") || head.ends_with("pip") {
+    // `pip3.12` is the pip of one Python.
+    if head.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').ends_with("pip") {
         return true;
     }
     words
@@ -772,14 +800,9 @@ fn names_pip(words: &[String], head: &str) -> bool {
 // True when the command asks pip to write: to install, to remove, or to build a wheel. `pip
 // list` and `pip freeze` read and are skipped.
 pub fn uses_pip(command: &str) -> bool {
-    parts(command).iter().any(|part| {
-        let (head, words) = head_word(part);
-        if !names_pip(&words, &head) {
-            return false;
-        }
-        words.iter().any(|word| {
-            word == "install" || word == "uninstall" || word == "wheel" || word == "download"
-        })
+    crate::destructive::runs(command, &|name, words| {
+        names_pip(words, name)
+            && words.iter().any(|word| matches!(word.as_str(), "install" | "uninstall" | "wheel" | "download"))
     })
 }
 
@@ -832,8 +855,9 @@ pub fn run_watched(
     if command.trim().is_empty() {
         return Outcome {
             ok: false,
-            output: "The model requested an empty command".to_string(),
-            sandboxed: false,
+            output: "The call held no command that could be read. Send it as {\"command\": \"...\"}, with each line break written as \\n and each quote as \\\".".to_string(),
+            // Nothing ran, so there is nothing to say of a sandbox that was not used.
+            sandboxed: sandbox,
             timed_out: false,
         };
     }
@@ -853,7 +877,7 @@ pub fn run_watched(
             return Outcome {
                 ok: false,
                 output: reason,
-                sandboxed: false,
+                sandboxed: true,
                 timed_out: false,
             };
         }
@@ -864,8 +888,7 @@ pub fn run_watched(
         if sandbox {
             return run_jailed(command, workdir, access, watch);
         }
-        let capture = util::capture_watch_in(SHELL, &["-c", command, "natter"], Some(workdir), watch);
-        finish(capture, false)
+        run_plain(shell(false), command, workdir, watch)
     }
     #[cfg(not(unix))]
     {
@@ -912,6 +935,61 @@ pub fn run_watched(
     }
 }
 
+// A command that is too long for an argument, written into a file. The file goes when the command
+// is over.
+#[cfg(unix)]
+struct ScriptFile(PathBuf);
+
+#[cfg(unix)]
+impl Drop for ScriptFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+// What `SHELL` is told so that the errors of a command stand in its output where they happened, and
+// not behind everything else. What bwrap has to say of itself remains apart from it.
+#[cfg(unix)]
+const TOGETHER: &str = "exec \"$@\" 2>&1";
+
+// The arguments that make `SHELL` hand a command to a shell. `room` is the folder a long one is
+// written into, and `seen` is the name the shell knows that folder by.
+#[cfg(unix)]
+fn shell_args(shell: &Shell, command: &str, room: &Path, seen: &str) -> Result<(Vec<String>, Option<ScriptFile>), String> {
+    let mut args: Vec<String> = vec!["-c".into(), TOGETHER.into(), "sh".into(), shell.path.clone()];
+    if command.len() <= LONGEST_ARGUMENT {
+        args.extend(["-c".into(), command.into(), shell.name().into()]);
+        return Ok((args, None));
+    }
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = format!(".natter-{}.sh", crate::store::new_id());
+    let place = room.join(&name);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&place)
+        .and_then(|mut file| file.write_all(command.as_bytes()))
+        .map_err(|problem| format!("The command did not run: it is too long, and could not be written into a file: {problem}"))?;
+    args.push(format!("{seen}/{name}"));
+    Ok((args, Some(ScriptFile(place))))
+}
+
+// Run one command with no sandbox around it.
+#[cfg(unix)]
+fn run_plain(shell: &Shell, command: &str, workdir: &Path, watch: &util::Watch) -> Outcome {
+    let room = std::env::temp_dir();
+    let (args, _file) = match shell_args(shell, command, &room, &room.display().to_string()) {
+        Ok(made) => made,
+        Err(output) => return Outcome { ok: false, output, sandboxed: false, timed_out: false },
+    };
+    let mut program = Command::new(SHELL);
+    // A bash that is handed a command reads the file this names first, which is the user's own.
+    program.args(args).current_dir(workdir).env_remove("BASH_ENV");
+    finish(util::capture_command(program, watch), false)
+}
+
 // Run one command inside the sandbox. When the sandbox cannot be had, the command does not run
 // at all: a chat that requested the sandbox is never given a plain run behind its back.
 #[cfg(unix)]
@@ -931,10 +1009,14 @@ fn run_jailed(command: &str, workdir: &Path, access: Access, watch: &util::Watch
         return failed(String::from("bubblewrap (bwrap) was not found"));
     };
     let mut args = jail_args(workdir, access);
+    let shell = shell(true);
+    let (run, _file) = match shell_args(shell, command, Path::new(&jail_tmp(workdir)), "/tmp") {
+        Ok(made) => made,
+        Err(output) => return Outcome { ok: false, output, sandboxed: true, timed_out: false },
+    };
     args.push("--".into());
     args.push(SHELL.into());
-    args.push("-c".into());
-    args.push(command.to_string());
+    args.extend(run);
     let program = bwrap.display().to_string();
     let capture = util::capture_watch_in(&program, &args, Some(workdir), watch);
     if let Some(problem) = jail_failure(&capture) {
@@ -953,12 +1035,23 @@ fn finish(capture: util::Capture, sandboxed: bool) -> Outcome {
             timed_out: true,
         };
     }
+    // The code stands behind the output as well: the output alone does not say that the command
+    // failed when the last line of it reads like any other.
+    let code = match capture.code {
+        134 => "134, aborted".to_string(),
+        137 => "137, killed".to_string(),
+        139 => "139, segmentation fault".to_string(),
+        143 => "143, terminated".to_string(),
+        code => code.to_string(),
+    };
     if output.trim().is_empty() {
         output = if capture.ok {
             "(no output)".to_string()
         } else {
-            format!("The command failed with exit code {}", capture.code)
+            format!("The command failed with exit code {code}")
         };
+    } else if !capture.ok && capture.code >= 0 {
+        output.push_str(&format!("\n(exit code {code})"));
     }
     Outcome {
         ok: capture.ok,
@@ -1120,7 +1213,8 @@ pub fn parse_arguments(raw: &str) -> (String, String) {
     }
     // Cut a JSON object out of a fenced block, if the model added one.
     let cleaned = extract_object(text).unwrap_or(text);
-    if let Ok(value) = serde_json::from_str::<Value>(cleaned) {
+    let read = serde_json::from_str::<Value>(cleaned).ok().or_else(|| serde_json::from_str(&mended(cleaned)).ok());
+    if let Some(value) = read {
         let command = value
             .get("command")
             .and_then(|c| c.as_str())
@@ -1143,18 +1237,51 @@ pub fn parse_arguments(raw: &str) -> (String, String) {
             }
         }
     }
+    // An object that is broken or was cut off is no command. A part of a script must never run as
+    // if it were all of it.
+    if text.strip_prefix('{').is_some_and(|rest| rest.trim_start().starts_with(['"', '}']) || rest.trim().is_empty()) {
+        return (String::new(), String::new());
+    }
     // Not JSON. Take the text itself, without a code fence.
-    let mut plain = text.to_string();
-    for fence in ["```json", "```", "~~~"] {
-        if let Some(rest) = plain.strip_prefix(fence) {
-            plain = rest.trim_start().to_string();
-        }
-        if let Some(rest) = plain.strip_suffix(fence) {
-            plain = rest.trim_end().to_string();
+    (without_fence(text), String::new())
+}
+
+// The text without the code fence a model put around it.
+fn without_fence(text: &str) -> String {
+    let mut plain = text.trim();
+    for fence in ["```json", "```bash", "```shell", "```sh", "```", "~~~"] {
+        plain = plain.strip_prefix(fence).unwrap_or(plain).trim_start();
+        plain = plain.strip_suffix(fence).unwrap_or(plain).trim_end();
+    }
+    plain.to_string()
+}
+
+// The text of an object with what small models get wrong in a script put right: a line break or a
+// tab that stands in a text as it is, and a backslash of the shell that was not doubled.
+fn mended(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(one) = chars.next() {
+        match one {
+            '"' => {
+                quoted = !quoted;
+                out.push(one);
+            }
+            '\n' if quoted => out.push_str("\\n"),
+            '\r' if quoted => out.push_str("\\r"),
+            '\t' if quoted => out.push_str("\\t"),
+            '\\' if quoted => {
+                out.push('\\');
+                match chars.peek() {
+                    Some('"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' | 'u') => out.extend(chars.next()),
+                    _ => out.push('\\'),
+                }
+            }
+            _ => out.push(one),
         }
     }
-    let line = plain.lines().next().unwrap_or("").trim().to_string();
-    (line, String::new())
+    out
 }
 
 // Read the arguments of a call that is still being written. The model sends them piece by
@@ -1175,14 +1302,7 @@ pub fn partial_arguments(raw: &str) -> (String, String) {
     if text.is_empty() || text.starts_with('{') {
         return (String::new(), String::new());
     }
-    let mut plain = text.to_string();
-    for fence in ["```json", "```", "~~~"] {
-        if let Some(rest) = plain.strip_prefix(fence) {
-            plain = rest.trim_start().to_string();
-        }
-    }
-    let line = plain.lines().next().unwrap_or("").trim().to_string();
-    (line, String::new())
+    (without_fence(text), String::new())
 }
 
 // The text of one named part of an object that may not be finished. The name is searched for,
@@ -1237,8 +1357,10 @@ pub fn partial_text(text: &str, wanted: &str) -> String {
                     None => return out,
                 }
             }
-            // The markers of a quote, a backslash and the rest mean the character itself.
-            other => out.push(other),
+            // The markers of a quote, a backslash and a slash mean the character itself.
+            '"' | '\\' | '/' => out.push(next),
+            // No marker of JSON, so the backslash is one of the text.
+            other => out.extend(['\\', other]),
         }
     }
     out
@@ -2326,6 +2448,330 @@ mod tests {
             made.output.trim_end().ends_with("4000"),
             "the end of the output is not there"
         );
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // A command that fetches or installs is found wherever a script keeps it, just as it is
+    // found on its own.
+    #[test]
+    fn a_fetch_and_an_install_are_found_inside_a_script() {
+        for command in [
+            "if true; then curl https://example.com; fi",
+            "if false; then :; elif curl -f https://example.com; then ls; else wget x; fi",
+            "if ! curl -sf https://example.com; then echo down; fi",
+            "for u in a b; do curl \"$u\"; done",
+            "for ((i=0;i<3;i++)); do wget \"x$i\"; done",
+            "while ! wget -q x; do sleep 1; done",
+            "until curl -s x; do sleep 1; done",
+            "case $1 in get) curl x;; esac",
+            "case $1 in\n  get)\n    curl x\n    ;;\nesac",
+            "get() { curl \"$1\"; }; get https://example.com",
+            "function get {\n  wget x\n}\nget",
+            "{ curl x; }",
+            "( curl x )",
+            "x=$(curl x)",
+            "echo \"$(curl x)\"",
+            "echo \"`curl x`\"",
+            "diff <(curl a) b",
+            "while read -r l; do echo $l; done < <(curl x)",
+            "cat <<EOF\n$(curl x)\nEOF",
+            "bash <<'EOF'\ncurl x\nEOF",
+            "cat > get.sh <<'EOF'\ncurl x\nEOF\nbash get.sh",
+            "bash -c 'curl x'",
+            "sh -c \"if true; then curl x; fi\"",
+            "eval 'curl x'",
+            "nice -n 5 curl x",
+            "timeout 5 curl x",
+            "echo a | xargs -n1 curl",
+            "cmd=curl; $cmd x",
+            "cmd=(curl -s x); \"${cmd[@]}\"",
+            "for c in 'curl x' ls; do $c; done",
+            "find . -name x -exec curl {} \\;",
+            "(( 1 << 2 ))\ncurl x",
+            "trap 'curl x' EXIT",
+            "[[ -f x ]] || curl -o x y",
+            "exec curl x",
+            "python3 -c \"import os; os.system('curl x')\"",
+        ] {
+            assert!(uses_fetch(command), "not found: {command}");
+        }
+        for command in [
+            "if ! python3 -c 'import rich'; then pip install rich; fi",
+            "for p in rich requests; do pip install \"$p\"; done",
+            "for p in rich; do python3 -m pip install $p; done",
+            "need() { pip install \"$1\"; }; need rich",
+            "case $x in a) pip3 install x;; esac",
+            "x=$(pip install y)",
+            "bash -c 'pip install x'",
+            "xargs pip install < requirements.txt",
+            "act=install; pip $act x",
+            "bash <<EOF\npip install x\nEOF",
+        ] {
+            assert!(uses_pip(command), "not found: {command}");
+        }
+    }
+
+    // Naming one of the programs is no use of it, in a script either.
+    #[test]
+    fn a_script_that_only_names_a_program_is_let_through() {
+        for command in [
+            "for t in curl wget git; do command -v \"$t\" >/dev/null && echo \"$t\"; done",
+            "tools=(curl wget)\nfor t in \"${tools[@]}\"; do which \"$t\"; done",
+            "if command -v curl >/dev/null; then echo yes; fi",
+            "case \"$tool\" in\n  curl) echo one ;;\n  wget|fetch) echo two ;;\nesac",
+            "for t in curl; do if [[ $t == curl ]]; then echo yes; fi; done",
+            "echo \"use:\ncurl x\"",
+            "cat > README.md <<'EOF'\nRun this:\n\ncurl https://example.com\npip install x\nEOF",
+            "for f in *.txt; do grep -c curl \"$f\"; done",
+            "x=curl; echo \"$x\"",
+            "# curl x\nls",
+        ] {
+            assert!(!uses_fetch(command), "found: {command}");
+            assert!(!uses_pip(command), "found: {command}");
+        }
+        assert!(!uses_pip("for p in a b; do pip show \"$p\"; done"));
+        assert!(!uses_pip("if pip list | grep -q rich; then echo yes; fi"));
+    }
+
+    // Every way of a shell to repeat, to choose and to name something, with what it has to print.
+    // The first list is for every shell, the second for bash.
+    #[cfg(unix)]
+    const SCRIPTS: [(&str, &str); 22] = [
+        ("if [ 1 -gt 2 ]; then echo a; elif [ 2 -gt 1 ]; then echo b; else echo c; fi", "b"),
+        ("if false\nthen\n  echo a\nelse\n  echo c\nfi", "c"),
+        ("case apple.txt in *.md) echo md;; *.txt|*.log) echo text;; *) echo other;; esac", "text"),
+        ("case x in\n  y)\n    echo y\n    ;;\n  *)\n    echo rest\n    ;;\nesac", "rest"),
+        ("for i in 1 2 3; do echo $i; done", "1\n2\n3"),
+        ("for i in 1 2 3 4\ndo\n  [ $i = 2 ] && continue\n  [ $i = 4 ] && break\n  echo $i\ndone", "1\n3"),
+        ("i=0; while [ $i -lt 3 ]; do i=$((i+1)); echo $i; done", "1\n2\n3"),
+        ("i=3\nuntil [ $i -eq 0 ]\ndo\n  echo $i\n  i=$((i-1))\ndone", "3\n2\n1"),
+        ("greet() { echo \"hello $1\"; return 3; }; greet world; echo $?", "hello world\n3"),
+        ("twice() {\n  echo $(( $1 * 2 ))\n}\nx=$(twice 21)\necho \"$x\"", "42"),
+        ("printf 'a\\nb\\n' | while read -r l; do echo \"<$l>\"; done", "<a>\n<b>"),
+        ("while IFS=: read -r a b; do echo \"$b-$a\"; done <<EOF\n1:2\n3:4\nEOF", "2-1\n4-3"),
+        ("x=5\ncat <<EOF\n$x $((x+1))\nEOF", "5 6"),
+        ("cat <<'EOF'\n$x `ls` \"q\" 'r' \\n\nEOF", "$x `ls` \"q\" 'r' \\n"),
+        ("echo \"it's\" 'a \"b\"' \\$HOME 'c\\d' \"\\\"e\\\"\" ä€", "it's a \"b\" $HOME c\\d \"e\" ä€"),
+        ("echo $(( (3 + 4) * 2 % 5 ))", "4"),
+        ("for a in 1 2; do for b in x y; do if [ $b = x ]; then echo $a$b; fi; done; done", "1x\n2x"),
+        ("touch 'one two.tmp' three.tmp; for f in *.tmp; do echo \"[$f]\"; rm \"$f\"; done", "[one two.tmp]\n[three.tmp]"),
+        ("x=a.tar.gz; echo ${x%%.*} ${x#*.} ${y:-none}", "a tar.gz none"),
+        ("(cd / && pwd); { echo a; echo b; } | sort -r", "/\nb\na"),
+        ("set -e; trap 'echo end' EXIT; echo start", "start\nend"),
+        ("# a comment, isn't it\necho a # b\n\n\necho c", "a\nc"),
+    ];
+
+    #[cfg(unix)]
+    const BASH_SCRIPTS: [(&str, &str); 14] = [
+        ("for ((i=0; i<3; i++)); do echo $i; done", "0\n1\n2"),
+        ("for i in {1..3}; do echo -n $i; done; echo", "123"),
+        ("a=(x \"y z\" w); a+=(v); for e in \"${a[@]}\"; do echo \"$e\"; done; echo ${#a[@]}", "x\ny z\nw\nv\n4"),
+        ("[[ abc == a* && 5 -gt 3 ]] && echo yes", "yes"),
+        ("if [[ v12 =~ ^v([0-9]+)$ ]]; then echo ${BASH_REMATCH[1]}; fi", "12"),
+        ("while read -r l; do n=$((n+1)); done < <(printf '1\\n2\\n'); echo $n", "2"),
+        ("paste -d- <(printf 'a\\nb\\n') <(printf 'c\\nd\\n')", "a-c\nb-d"),
+        ("function f { local x=1; ((x+=2)); echo $x; }; f", "3"),
+        ("cat <<< \"here ${HOME:+there}\"", "here there"),
+        ("n=0; while true; do ((n++)); ((n==2)) && continue; ((n>4)) && break; echo $n; done", "1\n3\n4"),
+        ("x=hello; echo ${x:1:3} ${x/l/L} ${x//l/L}", "ell heLlo heLLo"),
+        ("set -o pipefail; false | true; echo $?", "1"),
+        ("echo $'a\\tb'; echo \"$0\"", "a\tb\nbash"),
+        ("select x in a b; do echo $x; break; done <<< 2 2>/dev/null", "b"),
+    ];
+
+    // The shells of this computer that a script is tried in, and whether the sandbox is around it.
+    #[cfg(unix)]
+    fn tried(command: &str, workdir: &Path, time: Duration, in_sh: bool) -> Vec<(String, Outcome)> {
+        let mut out = Vec::new();
+        for jailed in [false, true] {
+            if jailed && jail_check().is_err() {
+                eprintln!("the sandbox of this box is not usable");
+                continue;
+            }
+            let made = run_watched(command, workdir, jailed, Access::default(), &util::Watch::new(time));
+            out.push((format!("{} jailed {jailed}", shell(jailed).path), made));
+        }
+        if in_sh {
+            let plain = Shell { path: SHELL.into(), kind: Kind::Plain };
+            out.push(("plain sh".into(), run_plain(&plain, command, workdir, &util::Watch::new(time))));
+        }
+        out
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_runs_with_its_loops_and_conditions() {
+        let workdir = room_of("scripts");
+        let mut wrong = Vec::new();
+        for (command, wanted) in SCRIPTS.iter().chain(&BASH_SCRIPTS) {
+            let for_bash = BASH_SCRIPTS.iter().any(|(one, _)| one == command);
+            if for_bash && shell(false).kind == Kind::Plain {
+                continue;
+            }
+            for (kind, made) in tried(command, &workdir, Duration::from_secs(20), !for_bash) {
+                if !made.ok || made.output != *wanted {
+                    wrong.push(format!("{kind}: {command}\n gave {:?}\n not {wanted:?}", made.output));
+                }
+            }
+        }
+        // A list with keys came with bash 4.
+        if shell(false).kind == Kind::Bash {
+            let made = run("declare -A m=([a]=1 [b]=2)\nfor k in \"${!m[@]}\"; do echo $k=${m[$k]}; done | sort", &workdir, false, Access::default(), Duration::from_secs(20));
+            if made.output != "a=1\nb=2" {
+                wrong.push(made.output);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&workdir);
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    // What went wrong is told with the line it went wrong in, the output up to there and the code.
+    #[cfg(unix)]
+    #[test]
+    fn a_script_that_fails_says_where_and_how() {
+        let workdir = room_of("failures");
+        let time = Duration::from_secs(20);
+        for (kind, made) in tried("echo one\necho two\nif true; then\n  echo three\ndone\necho four", &workdir, time, true) {
+            assert!(!made.ok, "{kind}");
+            assert!(made.output.starts_with("one\ntwo\n"), "{kind}: {}", made.output);
+            assert!(made.output.contains('5') && made.output.to_lowercase().contains("syntax error"), "{kind}: {}", made.output);
+            assert!(made.output.ends_with("\n(exit code 2)"), "{kind}: {}", made.output);
+        }
+        for (kind, made) in tried("set -e\nfor i in 1 2 3; do\n  echo $i\n  [ $i -lt 2 ]\ndone", &workdir, time, true) {
+            assert_eq!(made.output, "1\n2\n(exit code 1)", "{kind}");
+        }
+        for (kind, made) in tried("for i in 1 2; do echo $i; done; exit 7", &workdir, time, true) {
+            assert_eq!(made.output, "1\n2\n(exit code 7)", "{kind}");
+        }
+        for (kind, made) in tried("[ 1 = 2 ]", &workdir, time, true) {
+            assert_eq!(made.output, "The command failed with exit code 1", "{kind}");
+        }
+        for (kind, made) in tried("echo a; kill -9 $$; echo b", &workdir, time, true) {
+            assert_eq!(made.output, "a\n(exit code 137, killed)", "{kind}");
+        }
+        for (kind, made) in tried("echo a\nnosuchprogram x\necho b", &workdir, time, true) {
+            // The error stands between the two, where it happened.
+            let lines: Vec<&str> = made.output.lines().collect();
+            assert!(made.ok && lines.len() == 3, "{kind}: {}", made.output);
+            assert!(lines[0] == "a" && lines[1].contains("nosuchprogram") && lines[2] == "b", "{kind}: {}", made.output);
+        }
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // A loop with no end is stopped with what it printed, and nothing it started is left, whatever
+    // group the shell put that into.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loop_with_no_end_leaves_nothing_behind() {
+        let workdir = room_of("endless");
+        let scripts = [
+            "echo start; while true; do sleep SECONDS; done",
+            "echo start\nwhile :\ndo\n  :\ndone",
+            "echo start; set -m; sleep SECONDS & sleep SECONDS & while :; do sleep 0.01; done",
+            "echo start; (while :; do sleep SECONDS; done) & until false; do sleep SECONDS; done",
+            "echo start; f() { sleep SECONDS | cat; f; }; f",
+        ];
+        std::thread::scope(|scope| {
+            for (n, script) in scripts.iter().enumerate() {
+                let workdir = &workdir;
+                scope.spawn(move || {
+                    // The number makes the programs of this test known among all of the computer.
+                    let mark = format!("{}{n}", 7_000_000 + std::process::id());
+                    let command = script.replace("SECONDS", &mark);
+                    for (kind, made) in tried(&command, workdir, Duration::from_millis(700), true) {
+                        assert!(made.timed_out && !made.ok, "{kind}: {script}");
+                        assert!(made.output.starts_with("start"), "{kind}: {script}: {}", made.output);
+                        std::thread::sleep(Duration::from_millis(100));
+                        let left: Vec<String> = std::fs::read_dir("/proc")
+                            .unwrap()
+                            .flatten()
+                            .filter_map(|one| std::fs::read(one.path().join("cmdline")).ok())
+                            .map(|line| String::from_utf8_lossy(&line).replace('\0', " "))
+                            .filter(|line| line.contains(&mark))
+                            .collect();
+                        assert!(left.is_empty(), "{kind}: {script} left {left:?}");
+                    }
+                });
+            }
+        });
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // A script longer than the system takes as one argument runs from a file, which is removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_long_script_runs_as_well() {
+        let workdir = room_of("long");
+        let lines: String = (0..6_000).map(|n| format!("x=$((x+{n}))\n")).collect();
+        let script = format!("x=0\n{lines}if [ $x -gt 5 ]; then echo $x; fi\ncat > made.txt <<'EOF'\n{}\nEOF\nwc -c < made.txt | tr -d ' '", "é".repeat(90_000));
+        assert!(script.len() > 200_000);
+        for (kind, made) in tried(&script, &workdir, Duration::from_secs(60), true) {
+            assert_eq!(made.output, "17997000\n180001", "{kind}");
+        }
+        for (kind, made) in tried(&format!("{lines}\nfi"), &workdir, Duration::from_secs(60), true) {
+            assert!(made.output.contains("6002") && made.output.ends_with("(exit code 2)"), "{kind}: {}", made.output);
+        }
+        let left = std::fs::read_dir(workdir.join("tmp")).map(|all| all.count()).unwrap_or(0);
+        assert_eq!(left, 0, "the file of the script is still there");
+        let _ = std::fs::remove_dir_all(&workdir);
+    }
+
+    // The bash that is there is found, and without one the shell of the system is taken and named.
+    #[cfg(unix)]
+    #[test]
+    fn the_shell_is_the_one_the_model_is_told_of() {
+        let none = find_shell([PathBuf::from("/nowhere/bash"), PathBuf::from("bash")].into_iter(), false);
+        assert_eq!(none, Shell { path: "/bin/sh".into(), kind: Kind::Plain });
+        assert!(none.said().contains("plain sh"));
+        let room = room_of("shells");
+        let fake = |name: &str, says: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let place = room.join(name);
+            std::fs::write(&place, format!("#!/bin/sh\necho {says}\n")).unwrap();
+            std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o755)).unwrap();
+            place
+        };
+        let (broken, old, new) = (fake("broken", "''"), fake("old", "3"), fake("new", "5"));
+        assert_eq!(find_shell([broken.clone(), old.clone()].into_iter(), false).kind, Kind::OldBash);
+        assert_eq!(find_shell([broken.clone(), new.clone(), old.clone()].into_iter(), false).kind, Kind::Bash);
+        // The sandbox does not show this folder, so a bash in it is of no use there.
+        assert_eq!(find_shell([new, old].into_iter(), true).kind, Kind::Plain);
+        let _ = std::fs::remove_dir_all(&room);
+        for sandbox in [false, true] {
+            let said = definition(sandbox, Access::default())["function"]["description"].as_str().unwrap().to_string();
+            assert!(said.starts_with("Run one shell command or a whole ") && said.contains("oops, conditions, functions"), "{said}");
+            assert_eq!(said.contains("bash script"), shell(sandbox).name() == "bash", "{said}");
+        }
+    }
+
+    // A small model writes the line breaks and the backslashes of a script as they are. The script
+    // is read all the same, and one that was cut off is not run at all.
+    #[test]
+    fn a_script_is_read_out_of_a_call_with_mistakes_in_it() {
+        let command = |raw: &str| parse_arguments(raw).0;
+        let script = "for i in 1 2; do\n\techo \"$i\"\ndone";
+        assert_eq!(command(&json!({ "command": script }).to_string()), script);
+        assert_eq!(command("{\"command\": \"for i in 1 2; do\n\techo \\\"$i\\\"\ndone\"}"), script);
+        assert_eq!(command(r#"{"command": "echo \$x \(a\) \\d \n"}"#), "echo \\$x \\(a\\) \\d \n");
+        assert_eq!(partial_arguments(r#"{"command": "echo \$x \(a\) \\d"#).0, "echo \\$x \\(a\\) \\d");
+        // A script that came without an object around it is taken whole.
+        assert_eq!(command(script), script);
+        assert_eq!(command(&format!("```bash\n{script}\n```")), script);
+        assert_eq!(command("{ echo a; echo b; } | sort"), "{ echo a; echo b; } | sort");
+        for cut in ["{\"command\": \"rm -rf a\nls", "{\"command\": \"for i in 1 2; do", "{", "{\"comm", "{}", "{\"command\": \"echo \"hi\"\"}"] {
+            assert_eq!(command(cut), "", "{cut}");
+        }
+    }
+
+    // The start and the end of an endless output are kept, and never more than fits.
+    #[cfg(unix)]
+    #[test]
+    fn an_endless_output_does_not_fill_the_memory() {
+        let workdir = room_of("flood");
+        let made = run_watched("i=0; echo first; yes 0123456789012345678901234567890123456789 | head -c 60000000; echo last", &workdir, false, Access::default(), &util::Watch::new(Duration::from_secs(60)));
+        assert!(made.ok && made.output.starts_with("first\n") && made.output.ends_with("last"));
+        assert!(made.output.contains("MB are left out here.)"));
+        assert!(made.output.len() < 45_000_000, "{}", made.output.len());
         let _ = std::fs::remove_dir_all(&workdir);
     }
 }

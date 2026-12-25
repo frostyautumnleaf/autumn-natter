@@ -380,7 +380,7 @@ fn short_of(name: &str, args: &Value) -> String {
             .to_string()
     };
     match name {
-        tools::TOOL_NAME => one_line(text("command")),
+        tools::TOOL_NAME => one_line(command_words::headline(&text("command"))),
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | display::NAME => text("path"),
@@ -499,7 +499,8 @@ pub fn streaming_block(
         } else if what.is_empty() {
             String::from(doing_word(name))
         } else {
-            headed(doing_word(name), &one_line(String::from(what)))
+            let what = if name == tools::TOOL_NAME { command_words::headline(what) } else { String::from(what) };
+            headed(doing_word(name), &one_line(what))
         }
     } else {
         let doing = name.replace('_', " ");

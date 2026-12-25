@@ -231,6 +231,11 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
+    capture_command(command, watch)
+}
+
+// The same, of a program that was made ready by the caller.
+pub fn capture_command(mut command: Command, watch: &Watch) -> Capture {
     in_its_own_group(&mut command);
     let mut child = match command
         .stdin(Stdio::null())
@@ -239,7 +244,7 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
         .spawn()
     {
         Ok(c) => c,
-        Err(e) => return Capture::failed(&format!("{}: {}", program, e)),
+        Err(e) => return Capture::failed(&format!("{}: {}", command.get_program().display(), e)),
     };
 
     let pid = child.id();
@@ -294,6 +299,9 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
         }
         if watch.expired() {
             stopped = true;
+            // A shell may put what it starts into groups of their own, so everything below the
+            // run is looked for while the run is still there to look below.
+            stop_tree(pid);
             break;
         }
     }
@@ -312,7 +320,7 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
     match status {
         Some(done) => Capture {
             ok: done.success() && !stopped,
-            code: done.code().unwrap_or(-1),
+            code: exit_code(&done),
             out: stdout,
             err: stderr,
             timed_out: stopped,
@@ -327,33 +335,84 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
     }
 }
 
+// The number a run ended with. One that was ended by a signal gets the number a shell gives it.
+fn exit_code(done: &std::process::ExitStatus) -> i32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = done.signal() {
+            return 128 + signal;
+        }
+    }
+    done.code().unwrap_or(-1)
+}
+
+// How much of the start and of the end of one output pipe is kept. A loop with no end prints
+// more in a minute than the memory of the computer holds.
+const MOST_HEAD: usize = 24 << 20;
+const MOST_TAIL: usize = 8 << 20;
+
 // The text of one output pipe, held where the call can read it while the thread that reads
 // the pipe is still adding to them.
 #[derive(Clone, Debug)]
-struct Words(Arc<Mutex<Vec<u8>>>);
+struct Words(Arc<Mutex<Printed>>);
+
+#[derive(Debug, Default)]
+struct Printed {
+    head: Vec<u8>,
+    // What came after the start was full. It holds up to twice what is kept of it, so it is not
+    // moved for every piece that comes.
+    tail: Vec<u8>,
+    // How many bytes between the two were dropped.
+    gone: usize,
+}
+
+impl Printed {
+    fn add(&mut self, made: &[u8], most_head: usize, most_tail: usize) {
+        let (first, rest) = made.split_at(made.len().min(most_head.saturating_sub(self.head.len())));
+        self.head.extend_from_slice(first);
+        self.tail.extend_from_slice(rest);
+        if self.tail.len() > 2 * most_tail {
+            let old = self.tail.len() - most_tail;
+            self.tail.drain(..old);
+            self.gone += old;
+        }
+    }
+
+    fn text(&self) -> String {
+        let head = String::from_utf8_lossy(&self.head);
+        let tail = String::from_utf8_lossy(&self.tail);
+        if self.gone == 0 {
+            // A sign may stand across the two parts.
+            return if self.tail.is_empty() { head.into_owned() } else { String::from_utf8_lossy(&[&self.head[..], &self.tail].concat()).into_owned() };
+        }
+        format!("{head}\n(The output was too long: {} MB are left out here.)\n{tail}", self.gone.div_ceil(1 << 20))
+    }
+}
 
 impl Words {
     fn new() -> Words {
-        Words(Arc::new(Mutex::new(Vec::new())))
+        Words(Arc::new(Mutex::new(Printed::default())))
     }
 
     // Add what was read from the pipe. Text is kept as bytes, so a run that is stopped between
     // the parts of a sign of more than one byte loses that sign and nothing else.
     fn add(&self, made: &[u8]) {
         if let Ok(mut held) = self.0.lock() {
-            held.extend_from_slice(made);
+            held.add(made, MOST_HEAD, MOST_TAIL);
         }
     }
 
     fn last(&self, most: usize) -> String {
         let Ok(held) = self.0.lock() else { return String::new() };
-        String::from_utf8_lossy(&held[held.len().saturating_sub(most)..]).to_string()
+        let before = if held.gone > 0 { 0 } else { most.saturating_sub(held.tail.len()).min(held.head.len()) };
+        let end = [&held.head[held.head.len() - before..], &held.tail[held.tail.len().saturating_sub(most)..]].concat();
+        String::from_utf8_lossy(&end).to_string()
     }
 
     // The text as they are now at this moment.
     fn of(&self) -> String {
-        let held = self.0.lock().map(|held| held.clone()).unwrap_or_default();
-        String::from_utf8_lossy(&held).to_string()
+        self.0.lock().map(|held| held.text()).unwrap_or_default()
     }
 }
 

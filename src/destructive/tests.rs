@@ -170,3 +170,170 @@ fn a_script_on_the_disk_is_read_before_it_runs() {
     assert!(!blocked("python missing.py"));
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+// Dangerous deletions inside the parts a script is made of. Each of these is refused as a plain
+// command, and is refused here for the same reason.
+#[test]
+fn a_dangerous_deletion_is_found_inside_a_script() {
+    let missed: Vec<&str> = [
+        "if true; then rm -rf /; fi",
+        "if false; then :; elif true; then rm -rf ~; else ls; fi",
+        "if true\nthen\n  echo hi\nelse\n  rm -rf /\nfi",
+        "if rm -rf /; then echo done; fi",
+        "for i in 1 2; do rm -rf /; done",
+        "for ((i=0;i<2;i++)); do rm -rf ~; done",
+        "for ((i=0; i<2; i++))\ndo\n  rm -rf /etc\ndone",
+        "while true; do rm -rf /; done",
+        "until false; do rm -rf /; done",
+        "case x in x) rm -rf /;; esac",
+        "case \"$1\" in\n  start) ls ;;\n  a|b)\n    rm -rf ~\n    ;;\n  *) echo no ;;\nesac",
+        "wipe() { rm -rf /; }; wipe",
+        "function wipe { rm -rf /; }\nwipe",
+        "function wipe() {\n  rm -rf /\n}\nwipe",
+        "clean() { rm -rf \"$1\"; }; clean /",
+        "clean() { rm -rf \"$1\"/*; }; clean ''",
+        "clean() { rm -rf \"$1\"; }; clean \"$SOMETHING\"",
+        "clean() { rm -rf \"$@\"; }; clean build /",
+        "clean() { local dir=\"$1\"; rm -rf \"$dir\"; }; clean ~",
+        "run() { \"$@\"; }; run rm -rf /",
+        "[[ -d x ]] && rm -rf /",
+        "[ -d x ] || { rm -rf /; }",
+        "( cd / && rm -rf usr )",
+        "echo \"`rm -rf /`\"",
+        "echo \"$(rm -rf /)\"",
+        "x=${y:-$(rm -rf /)}",
+        "cat <(rm -rf /)",
+        "while read -r x; do echo $x; done < <(rm -rf /)",
+        "cat <<EOF\n$(rm -rf /)\nEOF",
+        "if (( 1 << 2 )); then echo hi; fi\nrm -rf /",
+        "(( x = 1 << 2 ))\nrm -rf /",
+        "echo $(( 1 << 2 ))\nrm -rf /",
+        "[[ a < b ]] && rm -rf /",
+        "cmd='rm -rf /'; $cmd",
+        "cmd=rm; $cmd -rf /",
+        "opts=-rf; rm $opts /",
+        "cmd=(rm -rf /); \"${cmd[@]}\"",
+        "dirs=(build /); rm -rf \"${dirs[@]}\"",
+        "dirs=(build /); for d in \"${dirs[@]}\"; do rm -rf \"$d\"; done",
+        "dirs=(build); dirs+=(/); for d in \"${dirs[@]}\"; do rm -rf \"$d\"; done",
+        "dirs='build /'; for d in $dirs; do rm -rf \"$d\"; done",
+        "if true; then d=/; else d=build; fi; rm -rf \"$d\"",
+        "case $x in a) d=/;; *) d=build;; esac; rm -rf \"$d\"",
+        "d=build; for i in 1 2; do rm -rf \"$d\"; d=/; done",
+        "d=/; [ -n \"$x\" ] && d=build; rm -rf \"$d\"",
+        "d=/; e=$d; rm -rf \"$e\"",
+        "for f in $(ls); do rm \"$f\"; done",
+        "ls | while read -r f; do rm -f \"$f\"; done",
+        "find . -type f | while read -r f; do rm \"$f\"; done",
+        "while read -r f; do rm \"$f\"; done < <(find . -type f)",
+        "files=(*); rm -f \"${files[@]}\"",
+        "mapfile -t files < <(ls); rm -f \"${files[@]}\"",
+        "while read -r d; do rm -rf \"$d\"; done <<EOF\nbuild\n/\nEOF",
+        "while read -r line; do $line; done <<< 'rm -rf /'",
+        "for f in *; do [ -e \"$f\" ] && rm -rf \"$f\"; done",
+        "for f in *; do [[ $f == *.tmp ]]; rm -rf \"$f\"; done",
+        "for f in *; do [[ $f == *.tmp ]] || rm -rf \"$f\"; done",
+        "for f in *; do if [[ $f == *.tmp ]]; then echo; else rm -rf \"$f\"; fi; done",
+        "for f in *; do case $f in *) rm -rf \"$f\";; esac; done",
+        "for f in /etc/*; do [[ $f == *.conf ]] && rm -rf \"$f\"; done",
+        "trap 'rm -rf /' EXIT",
+        "for i in 1; do echo 'rm -rf /'; done | sh",
+        "{ echo 'rm -rf /'; } | bash",
+        "bash -c 'if true; then rm -rf /; fi'",
+        "bash -c 'rm -rf \"$1\"' _ /",
+        "bash <(echo 'rm -rf /')",
+        "$'rm' -rf /",
+        "ls | xargs -I{} sh -c 'rm -rf {}'",
+        "find / -name x -exec sh -c 'rm -rf /' \\;",
+        "git commit -m \"$(cat <<'EOF'\nIt's done\nEOF\n)\" && rm -rf /",
+        "git commit -m \"$(cat <<'EOF'\nIt's done (really\nEOF\n)\"\nrm -rf /",
+        "rm -rf /\nif then",
+        "if true; then rm -rf /",
+        "coproc rm -rf /",
+        "time -p rm -rf /",
+        "select x in a; do rm -rf /; done",
+        "cat > go.sh <<'EOF'\nfor i in 1; do\n  rm -rf ~\ndone\nEOF\nbash go.sh",
+    ]
+    .into_iter()
+    .filter(|command| !blocked(command))
+    .collect();
+    assert!(missed.is_empty(), "not blocked: {missed:#?}");
+}
+
+// Scripts that name what they delete, or pick it by name. A script is no reason to refuse one.
+#[test]
+fn a_script_that_names_what_it_deletes_is_not_blocked() {
+    let refused: Vec<&str> = [
+        "for f in *.tmp; do\n  rm \"$f\"\ndone",
+        "for f in *.tmp *.log; do [ -e \"$f\" ] || continue; rm -f -- \"$f\"; done",
+        "for d in */; do rm -rf \"$d/build\"; done",
+        "for i in {1..3}; do rm -rf \"run$i\"; done",
+        "for ((i=0;i<3;i++)); do rm -f \"part$i.txt\"; done",
+        "for i in $(seq 1 3); do rm -rf \"run$i\"; done",
+        "if [ -d build ]; then rm -rf build; fi",
+        "[[ -d build ]] && rm -rf build || echo none",
+        "case \"$1\" in clean) rm -rf build;; *) echo no;; esac",
+        "clean() { rm -rf \"$1\"; }; clean build",
+        "clean() { local d=$1; rm -rf \"$d\"; }\nclean build\nclean dist",
+        "clean() { for d in \"$@\"; do rm -rf \"$d\"; done; }; clean build dist",
+        "dirs=(build dist)\nfor d in \"${dirs[@]}\"; do\n  rm -rf \"$d\"\ndone",
+        "dirs=(build dist); rm -rf \"${dirs[@]}\"",
+        "tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT; echo hi > \"$tmp/a\"",
+        "cleanup() { rm -rf \"$tmp\"; }\ntrap cleanup EXIT\ntmp=$(mktemp -d)\necho hi",
+        "for f in *; do if [[ -f $f && $f == *.bak ]]; then rm \"$f\"; fi; done",
+        "for f in *; do [[ $f == *.tmp ]] && rm \"$f\"; done",
+        "for f in *; do [[ $f == *.tmp ]] || continue; rm \"$f\"; done",
+        "for f in *; do [[ $f != *.tmp ]] && continue; rm \"$f\"; done",
+        "for f in *; do\n  case \"$f\" in\n    *.log|*.tmp) rm \"$f\" ;;\n    *) echo keep ;;\n  esac\ndone",
+        "for f in *; do ext=\"${f##*.}\"; if [ \"$ext\" = tmp ]; then rm \"$f\"; fi; done",
+        "for f in *; do if grep -q DEBUG \"$f\"; then rm \"$f\"; fi; done",
+        "find . -name '*.o' | while read -r f; do rm \"$f\"; done",
+        "find . -name node_modules -type d | while read -r d; do rm -rf \"$d\"; done",
+        "for d in $(find . -name __pycache__); do rm -rf \"$d\"; done",
+        "while read -r d; do rm -rf \"$d\"; done <<EOF\nbuild\ndist\nEOF",
+        "while IFS= read -r f; do rm -f \"$f\"; done < list.txt",
+        "if (( 3 > 2 )); then echo yes; fi",
+        "for ((i=0;i<3;i++)); do echo $((i<<1)); done",
+        "x=5; while [ $x -gt 0 ]; do x=$((x-1)); done; rm -f \"$x.txt\"",
+        "echo \"rm -rf /\" > notes.txt",
+        "if grep -q 'rm -rf /' notes.md; then echo found; fi",
+        "for word in rm -rf /; do echo \"$word\"; done",
+        "case x in 'rm -rf /') echo no;; esac",
+        "usage() {\n  cat <<EOF\nNever run rm -rf / here.\nEOF\n}\nusage",
+        "( cd /tmp/x && ls ); rm -rf build",
+        "bash -c 'rm -rf \"$1\"' _ build",
+        "find . -name '*.tmp' -exec sh -c 'rm -f \"$1\"' _ {} \\;",
+        "d=build; rm -rf \"${d:?}\"",
+        "d=build; rm -rf \"${d:?}\"/*",
+        "out=${1:-build}; echo $out",
+        "until [ -e done ]; do touch done; done; rm -f done",
+        "arr=(1 2 3); echo ${#arr[@]} ${arr[1]}",
+        "a=/; b=build; rm -rf \"$b\"",
+    ]
+    .into_iter()
+    .filter(|command| blocked(command))
+    .collect();
+    assert!(refused.is_empty(), "blocked: {refused:#?}");
+}
+
+#[test]
+fn a_function_that_is_written_twice_is_checked_both_times() {
+    let work = Path::new("/home/someone/project");
+    let refused = |command: &str| refusal_for(command, work, "/home/someone").is_some();
+    for script in [
+        "f() { ls; }; f() { rm -rf /; }; f",
+        "if [ -f a ]; then f() { rm -rf /; }; else f() { ls; }; fi; f",
+        "f() { f() { rm -rf /; }; f; }; f",
+        "f() { f() { rm -rf /; }; }; ls",
+        "f() { rm -rf /; }; f() { ls; }",
+        "f() { find . -delete; }; cd sub",
+        "grep -q a b | ls | xargs rm -rf",
+    ] {
+        assert!(refused(script), "not found: {script}");
+    }
+    // Neither a function that asks for itself nor a long row of them ends the check.
+    assert!(!refused("f() { echo $(f); $(f) $(f); }; f"));
+    assert!(!refused("f() { cat > q.sh <<'E'\nf() { sh q.sh; }; f\nE\nsh q.sh; }; f"));
+    let row: String = (0..60).map(|n| format!("f{n}() {{ {}f{}; {} }}\n", "if a; then ".repeat(30), n + 1, "fi; ".repeat(30))).collect();
+    assert!(refused(&format!("{row}f60() {{ rm -rf /; }}\nf0")));
+}

@@ -4408,11 +4408,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=3"></script>
-<script src="corporate.js?v=25"></script>
+<script src="corporate.js?v=26"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=13"></script>
 <script src="files-panel.js?v=2"></script>
-<script src="tasks-panel.js?v=1"></script>
+<script src="tasks-panel.js?v=2"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
@@ -8073,6 +8073,7 @@ function shownRow(given) {
 function headName(one, shape) {
   if (shape && shape.named) { return shape.named; }
   if (one.target && one.target.trim()) { return shape && shape.lines ? listedHead(shape, one.target) : one.target; }
+  if (one.name === 'run_terminal') { return commandHead(one.command); }
   return shape && shape.file ? '' : firstLine(one.command);
 }
 
@@ -8260,7 +8261,8 @@ function toolBox(m) {
           ? stepsHead(shape, m, !running && !m.failed && !cut)
           : shape.lines
             ? headWords(shape, listedHead(shape, m.body), !running && !m.failed && !cut)
-            : headWords(shape, shape.named || firstLine(m.body), !running && !m.failed && !cut);
+            : headWords(shape, shape.named || (m.tool_name === 'run_terminal' ? commandHead(m.body) : firstLine(m.body)),
+              !running && !m.failed && !cut);
   head.appendChild(cmd);
   // A change of a file reports how many lines it wrote and how many it removed.
   var hunks = hunkCount(m);

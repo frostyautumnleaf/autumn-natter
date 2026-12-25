@@ -16392,7 +16392,7 @@ fn run_command(
         let Ok(mut guard) = state.lock() else { return };
         let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
         guard.begin_running_in(chat, &id, &watch);
-        let text = format!("Running a command: {}", first_line(&command));
+        let text = format!("Running a command: {}", first_line(&crate::command_words::headline(&command)));
         guard.set_status(&text);
         id
     };
