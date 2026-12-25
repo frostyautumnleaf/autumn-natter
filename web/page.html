@@ -2324,7 +2324,23 @@ img.pic { animation: plate-in 180ms ease-out; }
 .setting-menu button:disabled { opacity: .5; cursor: default; }
 .sheet textarea { min-height: 84px; resize: vertical; line-height: 1.5; }
 .sheet input[type="number"] { width: 130px; font-size: 13px; font-variant-numeric: tabular-nums; }
-.sheet input[type="checkbox"] { width: 19px; height: 19px; accent-color: var(--accent); }
+/*
+ * A box to tick is drawn here and not by the browser: the one of the window puts its mark too far
+ * to the right, over the edge and the round corner of the box, at every size. The mark is two edges
+ * of a turned square, measured by the box, so it stays inside a box of any size. The pixel-art look
+ * has a box of its own, further down. */
+:where(body:not(.pixel)) input[type="checkbox"] {
+  appearance: none; -webkit-appearance: none; box-sizing: border-box; flex: none; position: relative;
+  width: 13px; height: 13px; border: 1px solid var(--faint); border-radius: 27%;
+  background: var(--surface-2); cursor: pointer;
+}
+:where(body:not(.pixel)) input[type="checkbox"]:checked { background: var(--accent); border-color: var(--accent); }
+:where(body:not(.pixel)) input[type="checkbox"]:checked::after {
+  content: ""; position: absolute; left: 50%; top: 44%; box-sizing: border-box; width: 36%; height: 66%;
+  border: solid var(--on-accent); border-width: 0 2px 2px 0; transform: translate(-50%, -50%) rotate(45deg);
+}
+:where(body:not(.pixel)) input[type="checkbox"]:disabled { opacity: .5; cursor: default; }
+.sheet input[type="checkbox"] { width: 19px; height: 19px; }
 .sheet input[type="range"] { flex: 1 1 auto; accent-color: var(--accent); }
 .sheet .txt:focus, .sheet select:focus, .sheet textarea:focus,
 .sheet input[type="checkbox"]:focus { border-color: var(--accent); box-shadow: var(--ring); }
