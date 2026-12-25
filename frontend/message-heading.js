@@ -305,6 +305,7 @@
     p.down = button('M4 6 8 10 12 6', 'Your next message (Alt+Down)', function () { step(1); });
     p.chip = make('button', 'mh-chip hidden');
     p.chip.type = 'button';
+    p.chip.setAttribute('aria-haspopup', 'listbox');
     p.chip.setAttribute('aria-expanded', 'false');
     p.chipSaid = make('span');
     p.chipLong = make('span', 'long');

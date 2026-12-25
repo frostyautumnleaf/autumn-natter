@@ -4374,7 +4374,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=7"></script>
-<script src="message-heading.js?v=2"></script>
+<script src="message-heading.js?v=3"></script>
 <script src="commands.js?v=2"></script>
 <script>'use strict';
 
@@ -18670,9 +18670,32 @@ function tipShow() {
   tipPlace(tipOwner);
 }
 
+// The menus of the page. A tooltip lies over what is next to the part it speaks of, which is where
+// the menu of that part opens.
+var TIP_MENUS = '.menu, .field-menu, .side-menu, .mh-list, .fp-menu, .imt-menu';
+
+// Whether the tooltip of a part would be in the way of an open menu: the part has the menu in it or
+// beside it, or opened it. A line of a menu is asked about its own menu with the pointer on it, and
+// its tooltip is its own, so it is shown.
+function tipUnderMenu(one, at) {
+  var inside = at.closest(TIP_MENUS);
+  if (inside) { return !inside.contains(one); }
+  var opened = '[aria-haspopup][aria-expanded="true"]';
+  if (one.matches(opened) || one.querySelector(opened)) { return true; }
+  var anchor = sideMenuFor && sideMenuFor.anchor;
+  if (anchor && (one.contains(anchor) || anchor.contains(one))) { return true; }
+  var menus = document.querySelectorAll(TIP_MENUS);
+  for (var n = 0; n < menus.length; n++) {
+    if ((one.contains(menus[n]) || menus[n].previousElementSibling === one)
+        && menus[n].getClientRects().length) { return true; }
+  }
+  return false;
+}
+
 document.addEventListener('mouseover', function (event) {
   var one = event.target && event.target.closest
     ? event.target.closest('[data-tip], [title]') : null;
+  if (one && tipUnderMenu(one, event.target)) { tipTake(one); one = null; }
   if (one === tipOwner) { return; }
   tipPutBack();
   if (!one) { return; }
