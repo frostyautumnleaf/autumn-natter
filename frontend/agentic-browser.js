@@ -956,6 +956,8 @@
     }
     try { Object.defineProperty(document, 'cookie', { get: liveCookies, set: setCookie, configurable: true }); } catch (_) {}
   }
+  // The page of a file in the side bar is given the same storage: showMadePage.
+  window.autumnFrameStorage = autumnFrameStorage;
 
   // Runs inside the preview. A command that holds an `agent` object goes to the page agent as it
   // is; a screenshot is drawn here, for a preview has no pixels to capture.

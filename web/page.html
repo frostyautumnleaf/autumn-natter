@@ -4348,7 +4348,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="../frontend/markdown.js?v=3"></script>
 <script src="../frontend/corporate.js?v=28"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=13"></script>
+<script src="agentic-browser.js?v=14"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
@@ -12050,6 +12050,14 @@ function withLocalLinks(html) {
   return at < 0 ? html + LOCAL_LINKS : html.slice(0, at) + LOCAL_LINKS + html.slice(at);
 }
 
+// The frame of a file has no storage of its own, and a page that reads localStorage there is stopped
+// at that line with nothing drawn. It is given one ahead of its own scripts, kept in the frame for as
+// long as the file is shown.
+function withStorage(html) {
+  if (!window.autumnFrameStorage) { return html; }
+  return '<script>(' + window.autumnFrameStorage.toString() + ')({url:""},function(){});<\/script>' + html;
+}
+
 // A page of html, made as the page it makes. The frame is put under a marker of nothing of its
 // own, so the page inside it can reach neither this page nor the chat, and the text of the file
 // is one press away.
@@ -12062,7 +12070,7 @@ function showMadePage(body, url) {
     var frame = make('iframe', 'look-frame');
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('title', 'The page of the file');
-    frame.srcdoc = withLocalLinks(words || '');
+    frame.srcdoc = withStorage(withLocalLinks(words || ''));
     body.appendChild(frame);
   }, function () {
     if (turn !== lookTurn) { return; }
