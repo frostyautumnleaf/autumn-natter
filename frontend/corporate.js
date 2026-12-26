@@ -11,30 +11,6 @@ const workStarted = new Map();
 const workElapsed = new Map();
 let workClock = 0;
 
-function processingMark() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 24 16');
-  svg.setAttribute('aria-hidden', 'true');
-  svg.setAttribute('class', 'brain-paper');
-  const brain = document.createElementNS(svg.namespaceURI, 'path');
-  brain.setAttribute('class', 'brain');
-  brain.setAttribute('d', 'M13 3.1c-.7-1.5-3.1-1.7-4.1-.3-1.9-.2-3.1 1.8-2.3 3.4-1.7 1.2-1.2 3.8.7 4.3.3 1.8 2.3 2.6 3.8 1.6 1.2 1 2.8.7 3.7-.3 1.5.8 3.3.1 3.6-1.5 1.9-.6 2.3-3.1.7-4.3.8-1.7-.5-3.6-2.3-3.4-1-1.5-3.4-1.2-4.1.3zM13 3.1v8.9M9.2 5.4c.8.1 1.2.7 1.1 1.5M16.8 5.4c-.8.1-1.2.7-1.1 1.5M9.5 9.3c.6-.5 1.3-.5 1.9 0M16.5 9.3c-.6-.5-1.3-.5-1.9 0');
-  svg.appendChild(brain);
-  for (const [name, x, y] of [['page-one', 1, 5], ['page-two', 3, 9]]) {
-    const group = document.createElementNS(svg.namespaceURI, 'g');
-    group.setAttribute('class', name);
-    const page = document.createElementNS(svg.namespaceURI, 'path');
-    page.setAttribute('class', 'page');
-    page.setAttribute('d', `M${x} ${y - 2}h4l2 2v5H${x}z`);
-    const lines = document.createElementNS(svg.namespaceURI, 'path');
-    lines.setAttribute('class', 'page-line');
-    lines.setAttribute('d', `M${x + 1} ${y + 1}h3M${x + 1} ${y + 2.5}h2`);
-    group.append(page, lines);
-    svg.appendChild(group);
-  }
-  return svg;
-}
-
 function corporateDisclosure(key, main) {
   const node = make('div', main ? 'work' : 'wblock');
   node.dataset.foldKey = key;
@@ -323,7 +299,6 @@ function corporateAnswer(run, state) {
 
 function updateCorporateCard(card, part) {
   const header = card.firstElementChild;
-  header.classList.remove('processing');
   header.classList.toggle('busy', Boolean(part.active));
   const body = card.lastElementChild;
   const old = new Map(Array.from(body.children, node => [node.dataset.foldKey, node]));
@@ -494,7 +469,7 @@ function workingDisclosure(key) {
   fold.textContent = '▾';
   const dots = make('span', 'dots work-turn-dots');
   dots.append(make('i'), make('i'), make('i'));
-  header.append(fold, dots, processingMark());
+  header.append(fold, dots);
   const status = make('span', 'work-turn-state');
   // While the work goes on: the heading of its newest block, so a shut block still says what is
   // being done.
@@ -530,8 +505,7 @@ function workingStretch(items, from, to, key, state, inFlight) {
   const close = (end, tag) => {
     if (end <= start) { return; }
     const last = inFlight && end === items.length;
-    plan.push(...workingEntry(items.slice(start, end), tag, start, end, last,
-      workResultProcessing(items.slice(start, end), state, last), state));
+    plan.push(...workingEntry(items.slice(start, end), tag, start, end, last, state));
   };
   for (let at = from; at < to; at++) {
     if (items[at].role !== 'Summary') { continue; }
@@ -566,14 +540,6 @@ function workingPlan(items, state) {
     plan.push(...workingStretch(items, from, at, 'turn:' + message.id, state, inFlight));
   }
   return plan;
-}
-
-function workResultProcessing(messages, state, active) {
-  if (!active || state.running || (state.tool_previews || []).length) { return false; }
-  if (messages.some(message => message.id === 'live' && (message.tools || []).length)) { return false; }
-  if (messages.some(message => message.role === 'Tool' && message.activity
-      && !message.activity.done)) { return false; }
-  return messages.some(message => message.role === 'Tool' && message.activity && message.activity.done);
 }
 
 function hasRecordedActivity(work) {
@@ -652,7 +618,7 @@ function thoughtEntry(messages, key, from, to, active) {
 // A note from the program that opens or closes a turn is read whether the work is open or shut,
 // so it stands outside the block. So does a summary that follows an answer with no calls, as one
 // asked for with /summarise does: writing it is no work of that answer.
-function workingEntry(messages, key, from, to, active, processing, state) {
+function workingEntry(messages, key, from, to, active, state) {
   let head = 0, tail = messages.length, apart = false;
   while (head < tail && messages[head].role === 'Note') { head++; }
   while (tail > head) {
@@ -662,12 +628,12 @@ function workingEntry(messages, key, from, to, active, processing, state) {
     else if (last.role !== 'Note') { break; }
     tail--;
   }
-  if (apart) { active = false; processing = false; }
+  if (apart) { active = false; }
   const note = (message, n) => ({ kind: 'message', message, index: from + n });
   return [
     ...messages.slice(0, head).map(note),
     ...(tail > head ? turnEntry(messages.slice(head, tail), key, from + head, from + tail,
-      active, processing, state) : []),
+      active, state) : []),
     ...messages.slice(tail).map((message, n) => note(message, tail + n))
   ];
 }
@@ -675,7 +641,7 @@ function workingEntry(messages, key, from, to, active, processing, state) {
 // The tools whose result is a block under the answer, and not a step of the work.
 const ANSWER_END_TOOLS = new Set(['offer_files', 'offer_suggestions', 'show_steps', 'display_files']);
 
-function turnEntry(messages, key, from, to, active, processing, state) {
+function turnEntry(messages, key, from, to, active, state) {
   if (chatting.corporate) {
     // What is running now belongs to the turn being answered and to no earlier one.
     const now = active ? state : {};
@@ -740,7 +706,7 @@ function turnEntry(messages, key, from, to, active, processing, state) {
     });
   }
   return [
-    { kind: 'working', key, active, processing, messages: work, from,
+    { kind: 'working', key, active, messages: work, from,
       to: finalAt >= 0 ? from + finalAt : to,
       ending: finalAt >= 0 ? null : ending },
     ...(final ? [{ kind: 'final', key: 'final:' + final.id, message: final,
@@ -756,7 +722,7 @@ function turnEntry(messages, key, from, to, active, processing, state) {
 function moveChildren(parent, wanted, keepPlan) {
   const retained = new Set(wanted);
   for (const child of Array.from(parent.children)) {
-    if (keepPlan && ['planask', 'modelload', 'newmark', 'progresslist'].includes(child.id)) { continue; }
+    if (keepPlan && ['planask', 'reading', 'reading-gone', 'newmark', 'progresslist'].includes(child.id)) { continue; }
     if (!retained.has(child)) { child.remove(); }
   }
   for (let n = 0; n < wanted.length; n++) {
@@ -946,7 +912,6 @@ function workingNode(box, item, state) {
       String(!node.classList.contains('shut')));
   }
   node.classList.toggle('corp-work-turn', Boolean(chatting.corporate));
-  node.classList.toggle('processing', Boolean(chatting.corporate && item.processing));
   workingState(status, label);
   node.firstElementChild.setAttribute('aria-label', status.textContent +
     (node.classList.contains('shut') ? ', expand work' : ', collapse work'));
@@ -977,7 +942,6 @@ function thoughtNode(box, item) {
   const label = (item.thinking ? 'Thinking' : 'Thought')
     + (item.ms ? ' for ' + spanWords(Math.max(1000, item.ms)) : '');
   node.classList.add('corp-work-turn', 'thought-only');
-  node.classList.remove('processing');
   node.dataset.active = String(item.thinking);
   node.dataset.from = String(item.from);
   node.dataset.to = String(item.to);
@@ -1382,8 +1346,7 @@ const newMarks = (() => {
 // ------------------------------------------------------------ the button back to the end
 //
 // While the user is up in the chat and it is no longer followed, a button over the composer takes
-// them to the end and takes the following up again. It stands over everything in the dock, and
-// moves higher while the circle of the processing is there.
+// them to the end and takes the following up again. It stands over everything in the dock.
 const toBottom = (() => {
   let button = null;
   const style = document.createElement('style');
@@ -1393,14 +1356,12 @@ const toBottom = (() => {
       border: 1px solid var(--line-strong); border-radius: 50%; background: var(--surface);
       color: var(--text-2); box-shadow: var(--shadow-2); cursor: pointer;
       opacity: 0; visibility: hidden; transform: translate(-50%, 6px);
-      transition: opacity 180ms ease-out, transform 180ms ease-out, bottom 200ms ease-out, visibility 180ms; }
+      transition: opacity 180ms ease-out, transform 180ms ease-out, visibility 180ms; }
     .tobottom.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
     .tobottom:hover { color: var(--accent); border-color: var(--accent); }
     /* An even size, so the arrow lies on whole pixels inside the border. */
     .tobottom svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
       stroke-linecap: round; stroke-linejoin: round; }
-    /* The circle of the processing is some 64 pixels tall, from 10 above the box. */
-    .dock:has(.gauge.on) .tobottom { bottom: calc(100% + 84px + var(--queue-h, 0px)); }
     @media (prefers-reduced-motion: reduce) { .tobottom { transition: none; } }`;
   document.head.appendChild(style);
 

@@ -436,5 +436,5 @@
     if (state && state.generating) { answering = chat; } else if (answering !== chat) { answering = ''; }
   }
 
-  window.autumnChanges = { gather: gather, key: key, block: block, told: told };
+  window.autumnChanges = { gather: gather, key: key, block: block, told: told, blade: BLADE };
 })();

@@ -33,6 +33,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/changed-files.js"),
+            include_str!("../frontend/reading-status.js"),
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
@@ -625,7 +626,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "reasoning_done": snap.live_thought_done,
         "reasoning_phase_ms": snap.live_phase_ms,
         "thought_offsets": &snap.live_thought_offsets,
-        // How far the server is with the text it was sent. The meter above the chat composer is
+        // How far the server is with the text it was sent. The row of the reading in the chat is
         // made of these three: the number, whether it remains, and what the program is working
         // on. The page puts the text of the last one together, as it does for the names of the
         // thinking modes.
@@ -772,6 +773,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             // movement is all on the screen, so the engine only reports that the switch
             // remains.
             "send_anim": snap.chat_send_anim,
+            // Whether what the model reads is told in plain words, without the twig.
+            "simple_reading": snap.chat_simple_reading,
             // Whether the conversation a chat worked through is kept in a file, so that it does
             // not have to be read through again. The settings panel shows the switch; the
             // keeping itself is all behind the request, and the page has nothing else to do

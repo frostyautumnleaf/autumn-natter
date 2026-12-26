@@ -676,6 +676,10 @@ pub struct Config {
     // message where it always was, at once.
     #[serde(default = "on_by_default")]
     pub chat_send_anim: bool,
+    // Tell in plain words what the model reads before an answer, in place of the twig that grows
+    // where the answer will appear.
+    #[serde(default = "off_by_default")]
+    pub chat_simple_reading: bool,
     // Keep the conversation of a chat that the model has worked its way through in a file of
     // the program, so the chat does not have to be read through again when it returns: after
     // another chat took the model, or after the program was shut down and started again. What
@@ -1222,6 +1226,7 @@ impl Default for Config {
             chat_rain_splash: true,
             chat_cursor_digits: false,
             chat_send_anim: true,
+            chat_simple_reading: false,
             chat_context_files: true,
             chat_context_compression: false,
             chat_max_tool_steps: -1,
@@ -1848,7 +1853,7 @@ mod tests {
         assert!(cfg.chat_rain_splash);
         assert!(!cfg.chat_cursor_digits);
         assert!(cfg.chat_send_anim);
-        assert!(cfg.chat_send_anim);
+        assert!(!cfg.chat_simple_reading);
         assert!(cfg.chat_context_files);
         // The compressed form is requested, not given: a config that shows nothing keeps the
         // files as they have always been written.

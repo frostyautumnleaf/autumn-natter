@@ -42,20 +42,6 @@ const REMOTE = process.env.AN_PAGE ? path.resolve(process.env.AN_PAGE) : PAGE;
     }
     var other = said({ chat: { id: 'b' }, generating: false });
     if (other.shown) { faults.push('the speeds of one chat were shown for another'); }
-    // The meter of the prompt: the images one after another where the server tells which, then
-    // the text, each with a number of its own.
-    [[{ active: true, percent: 40, what: 'images', image: 2, images: 3 }, 'Processing image 2 of 3...', '40%'],
-      [{ active: true, percent: 0, what: 'images', image: 0, images: 2 }, 'Processing images...', '0%'],
-      [{ active: true, percent: 70, what: 'image', image: 1, images: 1 }, 'Processing image...', '70%'],
-      [{ active: true, percent: 5, what: 'text', image: 0, images: 0 }, 'Processing text...', '5%']
-    ].forEach(function (one) {
-      drawProgress({ progress: one[0] });
-      if (el.gaugeText.textContent !== one[1] || el.gaugeNum.textContent !== one[2] || !el.gauge.classList.contains('on')) {
-        faults.push('the meter reads: ' + el.gaugeText.textContent + ' ' + el.gaugeNum.textContent + ', not ' + one[1] + ' ' + one[2]);
-      }
-    });
-    drawProgress({ progress: { active: false } });
-    if (el.gauge.classList.contains('on')) { faults.push('the meter stayed after the prompt'); }
     return faults;
   });
   await browser.close();
@@ -63,5 +49,5 @@ const REMOTE = process.env.AN_PAGE ? path.resolve(process.env.AN_PAGE) : PAGE;
     console.error(out.join('\n'));
     process.exit(1);
   }
-  console.log('the speeds beside the context meter and the meter of the prompt read right');
+  console.log('the speeds beside the context meter read right');
 })().catch(function (e) { console.error(e); process.exit(1); });

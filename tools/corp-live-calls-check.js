@@ -147,7 +147,7 @@ const puppeteer = require('puppeteer');
       check(cards().length === 0 && thoughtBlock.classList.contains('thought-only')
         && thoughtBlock.querySelector('.work-turn-state').textContent.startsWith('Thinking'),
         'a turn that begins with a thought should begin as a thinking block');
-      check(dotsVisible() && !processingVisible(),
+      check(dotsVisible(),
         'thinking should show the main heading dots');
 
       const search = { id: 'search', tool: 'web_search', head: 'Searching the web for release notes' };
@@ -160,7 +160,7 @@ const puppeteer = require('puppeteer');
       if (thoughtBlock.classList.contains('shut')) {
         thoughtBlock.querySelector('.work-turn-head').click();
       }
-      check(heading() === search.head && dotsVisible() && !processingVisible(),
+      check(heading() === search.head && dotsVisible(),
         'writing a tool call should keep the main heading dots');
 
       const result = message('search', 'Tool', 'Release notes', {
@@ -175,13 +175,8 @@ const puppeteer = require('puppeteer');
       function dotsVisible() {
         return getComputedStyle(el.col.querySelector('.work-turn-dots')).display !== 'none';
       }
-      function processingVisible() {
-        var main = el.col.querySelector('.work-turn');
-        return main.classList.contains('processing')
-          && getComputedStyle(main.querySelector('.brain-paper')).display !== 'none';
-      }
-      check(processingVisible() && !dotsVisible(),
-        'the animated brain should show while the model processes the tool result');
+      check(dotsVisible(),
+        'the heading should show that the work goes on after the tool result');
 
       const next = message('second-search', 'Tool', 'More results', {
         activity: { ...search, id: 'second-search', head: 'Searched the web for patch numbers', done: true },
@@ -195,20 +190,20 @@ const puppeteer = require('puppeteer');
         'long thinking after an action should be named on its block');
       state.reasoning_phase_ms = 1000;
       drawThread(state);
-      check(heading() === next.activity.head && processingVisible() && !dotsVisible(),
-        'short reasoning after a search should keep the action heading and processing animation');
+      check(heading() === next.activity.head && dotsVisible(),
+        'short reasoning after a search should keep the action heading');
 
       state.live = 'I found the release notes.';
       state.reasoning_done = true;
       drawThread(state);
-      check(processingVisible() && el.col.querySelector('.work-turn').textContent.includes(state.live),
-        'the processing animation should remain until the turn finishes');
+      check(dotsVisible() && el.col.querySelector('.work-turn').textContent.includes(state.live),
+        'the dots should remain until the turn finishes');
       state.reasoning = '';
       state.reasoning_done = false;
       state.generating = false;
       drawThread(state);
-      check(!processingVisible() && !dotsVisible(),
-        'the processing animation should stop when the turn finishes');
+      check(!dotsVisible(),
+        'the dots should stop when the turn finishes');
 
       state.messages = [message('text-only-user', 'You', 'Say hello.')];
       state.live = '';

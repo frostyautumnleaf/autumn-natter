@@ -203,16 +203,12 @@ fs.mkdirSync(shotDir, { recursive: true });
       const header = main && main.querySelector('.work-turn-head');
       const latestActivityIcon = card && card.querySelector('.wmainmark');
       const turnIcon = header && header.querySelector('.work-turn-mark');
-      workCheck(main.classList.contains('processing'),
-        'the active turn did not show its response-processing icon');
       workCheck(turnIcon && latestActivityIcon
         && turnIcon.querySelector('path').getAttribute('d')
           === latestActivityIcon.querySelector('path').getAttribute('d'),
       'the Corporate work heading did not show its latest activity icon');
-      workCheck(getComputedStyle(header.querySelector('.brain-paper')).display !== 'none',
-        'the animated brain and paper icon is hidden');
-      workCheck(getComputedStyle(header.querySelector('.work-turn-dots')).display === 'none',
-        'the three dots remained beside the processing icon');
+      workCheck(getComputedStyle(header.querySelector('.work-turn-dots')).display !== 'none',
+        'the three dots of an active turn are hidden');
       workCheck(main.classList.contains('shut'), 'a new work block should start collapsed');
       header.click();
     });
@@ -288,20 +284,6 @@ fs.mkdirSync(shotDir, { recursive: true });
       workCheck(!main.classList.contains('shut'), 'the active Thinking block did not open');
     });
     await page.screenshot({ path: path.join(shotDir, 'corporate-thinking.png'), fullPage: true });
-
-    await page.evaluate(() => {
-      const tool = workMessage('plain-result', 'Tool', 'Search results', {
-        activity: { id: 'plain-result', head: 'Searched the web', tool: 'web_search',
-          done: true, failed: false, lines: [], output: 'Result' }
-      });
-      drawWorkState(workState([
-        workMessage('plain-result-user', 'You', 'Search in plain mode.'), tool
-      ], false, { generating: true, live: '' }));
-      const main = el.col.querySelector('.work-turn');
-      workCheck(!main.classList.contains('processing')
-        && getComputedStyle(main.querySelector('.brain-paper')).display === 'none',
-      'the Corporate processing icon appeared in plain mode');
-    });
 
     await page.evaluate(() => {
       const active = workState([
@@ -572,7 +554,7 @@ fs.mkdirSync(shotDir, { recursive: true });
     console.log(path.join(shotDir, 'direct-answer-corporate.png'));
     console.log(path.join(shotDir, 'plain-thought-tool-order.png'));
     console.log(path.join(shotDir, 'plain-no-duplicate-thought.png'));
-    console.log('Working blocks, final response placement, thought deduplication, cancellation colour, and Corporate response animation passed');
+    console.log('Working blocks, final response placement, thought deduplication, and cancellation colour passed');
   } finally {
     await browser.close();
   }

@@ -5,7 +5,7 @@
 //   AN_URL=https://<address>:<port> AN_COOKIE=<cookie> AN_TEXT=<a long text file> AN_IMAGE=<a picture> node tools/stream-live.js
 //
 // The page is looked at twenty times a second. What is checked: the meter climbs in steps instead of standing still,
-// says "Processing image..." before "Processing text...", the speeds move, and the text of a call grows.
+// names each image before the text, the speeds move, and the text of a call grows.
 const fs = require('fs');
 const puppeteer = require('puppeteer');
 
@@ -25,13 +25,13 @@ async function main() {
   page.on('pageerror', (e) => is(false, 'the page faulted:', String(e)));
   if (COOKIE) { const [name, ...value] = COOKIE.split('='); await page.setCookie({ name, value: value.join('='), url: URL, secure: true, httpOnly: true, sameSite: 'Strict' }); }
   await page.goto(URL + '/', { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('#gauge', { timeout: 15000 });
+  await page.waitForFunction(() => window.autumnReading, { timeout: 15000 });
   await sleep(700);
   await page.evaluate(() => {
     window.seen = [];
     setInterval(() => {
-      const on = el.gauge.classList.contains('on');
-      window.seen.push({ t: performance.now(), meter: on ? el.gaugeText.textContent + ' ' + el.gaugeNum.textContent : '',
+      const row = document.querySelector('.rd:not(.leaves)');
+      window.seen.push({ t: performance.now(), meter: row ? row.querySelector('.rd-said').firstChild.textContent + ' ' + row.querySelector('.rd-num').textContent : '',
         read: document.querySelector('#rate .rate-read').textContent, write: document.querySelector('#rate .rate-write').textContent,
         call: ink.toolHost ? ink.toolHost.textContent.length : 0 });
     }, 50);
@@ -56,17 +56,17 @@ async function main() {
   const few = (list) => list.filter((_, n) => n % Math.ceil(list.length / 8) === 0).map((one) => one[1]);
 
   const long = fs.readFileSync(process.env.AN_TEXT, 'utf8').slice(0, Number(process.env.AN_CHARS) || 100000);
-  let s = await run(Date.now() + '\n' + long + '\n\nWhat is this text about? Two sentences.', [], { name: 'meter-text', when: () => el.gauge.classList.contains('on') && parseInt(el.gaugeNum.textContent, 10) > 40 });
-  is(s.meter.length > 20 && s.meter.every((one) => /^Processing text/.test(one[1])) && longest(s.meter) < 1500, 'the meter of a long text climbs:', [s.meter.length, few(s.meter)]);
+  let s = await run(Date.now() + '\n' + long + '\n\nWhat is this text about? Two sentences.', [], { name: 'meter-text', when: () => parseInt((document.querySelector('.rd-num') || {}).textContent, 10) > 40 });
+  is(s.meter.length > 20 && s.meter.every((one) => /^(Loading the model|Reading text)/.test(one[1])) && longest(s.meter) < 1500, 'the meter of a long text climbs:', [s.meter.length, few(s.meter)]);
   is(s.read.length > 10, 'the speed of the reading moves:', [s.read.length, few(s.read)]);
   is(s.write.length > 3, 'the speed of the writing moves:', [s.write.length, few(s.write)]);
 
   const image = fs.readFileSync(process.env.AN_IMAGE);
   const mime = image[0] === 0x89 ? 'image/png' : 'image/jpeg';
   const file = { name: mime === 'image/png' ? 'picture.png' : 'picture.jpg', mime, data: 'data:' + mime + ';base64,' + image.toString('base64') };
-  s = await run('What do these images show? Two sentences. ' + Date.now(), [file, Object.assign({}, file, { name: 'second-' + file.name })], { name: 'meter-image', when: () => el.gauge.classList.contains('on') && /image 2/.test(el.gaugeText.textContent) });
+  s = await run('What do these images show? Two sentences. ' + Date.now(), [file, Object.assign({}, file, { name: 'second-' + file.name })], { name: 'meter-image', when: () => /image 2/.test((document.querySelector('.rd-said') || {}).textContent) });
   const words = [...new Set(s.meter.map((one) => one[1].replace(/ \d+%$/, '')))];
-  is(words.join('|').replace('Processing images...|', '') === 'Processing image 1 of 2...|Processing image 2 of 2...|Processing text...', 'the meter names what is read:', words);
+  is(words.join('|').replace('Reading 2 images|', '') === 'Reading image 1 of 2|Reading image 2 of 2|Reading text', 'the meter names what is read:', words);
   is(s.meter.length > 8, 'and climbs in each:', [s.meter.length, s.meter.map((one) => one[1]).slice(0, 14)]);
 
   // AN_DIR: a directory the model may write a file into

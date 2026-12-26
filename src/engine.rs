@@ -1782,6 +1782,8 @@ pub struct Snap {
     // movement is only on the screen, so the engine only reports the page that the switch
     // remains.
     pub chat_send_anim: bool,
+    // Whether what the model reads is told in plain words, without the twig. Only the page draws it.
+    pub chat_simple_reading: bool,
     // Whether the conversation that the model has worked its way through is kept in a file of
     // the program, so that a chat coming back is not read through again. The settings panel
     // reads it, and the page has nothing of its own to do with it: the keeping is all behind
@@ -6333,6 +6335,7 @@ impl State {
             chat_rain_splash: self.cfg.chat_rain_splash,
             chat_cursor_digits: self.cfg.chat_cursor_digits,
             chat_send_anim: self.cfg.chat_send_anim,
+            chat_simple_reading: self.cfg.chat_simple_reading,
             chat_context_files: self.cfg.chat_context_files,
             chat_context_compression: self.cfg.chat_context_compression,
             mcp: self.mcp_snap(),
@@ -10054,6 +10057,7 @@ impl Snap {
             chat_rain_splash: true,
             chat_cursor_digits: false,
             chat_send_anim: true,
+            chat_simple_reading: false,
             chat_context_files: true,
             chat_context_compression: false,
             chat_paste_limit: 6000,

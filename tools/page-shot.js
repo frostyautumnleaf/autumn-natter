@@ -76,7 +76,7 @@
 // a name that ends in -pale draws the pale one. AN_SCROLL=top puts the conversation at
 // the top instead of the end.
 //   AN_PROGRESS=42 AN_WHAT=image node page-shot.js processing p.png
-//   AN_PROGRESS and AN_WHAT mean the meter above the chat composer.
+//   AN_PROGRESS and AN_WHAT mean how far the reading of the message is, and of what.
 //   AN_PASTE=1 hangs an image and a text file on the chat composer, as the
 //   user's Ctrl+V would, so the blocks over the text can be checked.
 //   AN_DROP=1 hangs them as a file let go over the box would, which is the
@@ -900,8 +900,8 @@ function scene(name, dark, theme) {
     start.context = { used: '5,980', total: '8,192', ratio: 0.73 };
   }
   if (name === 'processing') {
-    // The text of the answer has not begun, so the meter above the chat composer is the only
-    // item that shows the program is at work.
+    // The text of the answer has not begun, so the row of the reading is the only item that
+    // shows the program is at work.
     start.home = false;
     start.chat = { id: 'c1', title: 'Memory of the conversation' };
     start.chats = chats(3, 1);
@@ -1382,7 +1382,7 @@ async function main() {
     state.thinking.preserve_available = false;
     delete state.thinking.preserve;
   }
-  // AN_PROGRESS=<0..100> puts the meter above the chat composer at that number, and AN_WHAT
+  // AN_PROGRESS=<0..100> puts the reading of the message at that number, and AN_WHAT
   // reports what the program is working on: text, image or images.
   if (process.env.AN_PROGRESS !== undefined) {
     state.progress = {

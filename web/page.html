@@ -936,14 +936,10 @@ body.dark .work-turn { --work-text: #ffffff; }
 .work-turn-head .work-turn-dots { display: none; align-items: center; justify-content: center;
   width: 12px; height: 12px; flex: 0 0 auto; gap: 3px; }
 .work-turn.corp-work-turn[data-active="true"] .work-turn-dots { display: inline-flex; }
-.work-turn.corp-work-turn.processing[data-active="true"] .work-turn-dots { display: none; }
 .work-turn-head .work-turn-dots i { width: 3.5px; height: 3.5px; border-radius: 50%;
   background: var(--ink); animation: nod 1.1s ease-in-out infinite; }
 .work-turn-head .work-turn-dots i:nth-child(2) { animation-delay: .15s; }
 .work-turn-head .work-turn-dots i:nth-child(3) { animation-delay: .3s; }
-.work-turn-head .brain-paper { display: none; width: 30px; height: 18px; flex: 0 0 auto;
-  overflow: visible; color: var(--ink); }
-.work-turn.processing .brain-paper { display: inline-flex; }
 .work-turn.shut > .work-turn-head .work-turn-fold { transform: rotate(-90deg); }
 .work-turn.shut > .work-turn-body { display: none; }
 .work-turn.thought-only > .work-turn-head { cursor: default; }
@@ -971,14 +967,6 @@ body.dark .work-turn { --work-text: #ffffff; }
   display: inline-flex; align-items: center; justify-content: center; width: 13px; }
 .work > .whead .wmainmark { width: 13px; height: 13px; stroke: var(--dim); flex: 0 0 auto; }
 .work > .whead .wmainmark.bulb { stroke: var(--ink); }
-.brain-paper .brain { fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linecap: round;
-  stroke-linejoin: round; }
-.brain-paper .page { fill: var(--bg); stroke: currentColor; stroke-width: .9; }
-.brain-paper .page-line { fill: none; stroke: currentColor; stroke-width: .55; }
-.brain-paper .page-one { animation: paper-in 1.35s ease-in-out infinite; }
-.brain-paper .page-two { animation: paper-in 1.35s ease-in-out .42s infinite; }
-@keyframes paper-in { 0% { opacity: .25; transform: translateX(-2px); }
-  55% { opacity: 1; } 100% { opacity: .1; transform: translateX(8px); } }
 .work .wfold { display: inline-flex; width: 13px; height: 13px; align-items: center;
   justify-content: center; line-height: 1; }
 .work.shut > .wbody { display: none; }
@@ -1628,54 +1616,9 @@ body.home .dock { width: min(var(--colw, var(--col)), 100%); margin: 0 auto;
 .commands li.on, .commands li:hover { background: var(--hover); }
 .commands .cmd { font-weight: 600; color: var(--accent); }
 .commands .cdesc { color: var(--dim); font-size: 11.5px; }
-/*
- * The prompt processing meter the server does with the text it was sent. It hangs above the
- * box, over the bottom of the chat, so the chat composer never has to move for it. The number
- * is in the middle of a ring, and the ring fills with the number. A faint arc goes round under
- * it, so the meter still reports that the program is at work while one batch of text takes its
- * time. It has no background of its own, so the ring and the text remains over the chat
- * directly. */
-.gauge {
-  /*
-   * The widget is above the box. The list of messages waiting is above the box too, and is not
-   * to be covered: the height of that list is written into --queue-h by the page, and the
-   * widget is above both. */
-  position: absolute; bottom: calc(100% + 10px + var(--queue-h, 0px)); left: 50%; z-index: 5;
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  transform: translate(-50%, 6px); opacity: 0; visibility: hidden; pointer-events: none;
-  transition: opacity 200ms ease-out, transform 200ms ease-out, visibility 200ms;
-}
-.gauge.on { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
-.gauge .ring { position: relative; display: block; width: 44px; height: 44px; }
-.gauge .ring svg { display: block; width: 44px; height: 44px; transform: rotate(-90deg); }
-.gauge .track { fill: none; stroke: var(--line); stroke-width: 3; }
-.gauge .sweep {
-  fill: none; stroke: var(--accent); stroke-width: 3; stroke-linecap: round;
-  stroke-dasharray: 119.4; stroke-dashoffset: 119.4;
-  transition: stroke-dashoffset 260ms cubic-bezier(.32, .72, .24, 1);
-}
-.gauge .spin {
-  fill: none; stroke: var(--accent-line); stroke-width: 3; stroke-linecap: round;
-  stroke-dasharray: 15 104.4;
-  transform-box: fill-box; transform-origin: center;
-  animation: gauge-round 1.5s linear infinite;
-}
-@keyframes gauge-round { to { transform: rotate(360deg); } }
-.gauge .num {
-  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-  font-size: 11.5px; font-weight: 650; color: var(--ink); font-variant-numeric: tabular-nums;
-}
-.gauge .what { font-size: 11px; color: var(--dim); white-space: nowrap; }
 /* The marker of adding, the words, and the marker of sending or stopping, in one row. The last is
  * drawn on a phone, and elsewhere only while there is an answer to stop. They keep
  * to the foot of the row as the words take more lines. */
-/* The line where the answer will be, while its model is still loading. */
-#modelload { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 14px;
-  font-variant-numeric: tabular-nums; }
-#modelload .load-spin { flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%;
-  border: 2px solid var(--line-strong); border-top-color: var(--accent);
-  animation: modelload-spin 800ms linear infinite; }
-@keyframes modelload-spin { to { transform: rotate(360deg); } }
 .draft-row { display: flex; align-items: flex-end; gap: 4px; padding: 6px 8px; }
 /* The plus stays beside the first line of the message however many lines follow: its holder is as
  * tall as a line of the draft with its padding, at the top of the row. */
@@ -2465,8 +2408,7 @@ pre.code.line {
   .steps .srail { scroll-behavior: auto; }
   .ask { animation: none; }
   .look { animation: none; }
-  .caret, .ink, .link.fade, .state.run, .state.write,
-  .gauge .spin { animation: none; }
+  .caret, .ink, .link.fade, .state.run, .state.write { animation: none; }
   img.pic { animation: none; }
   .flycard { display: none; }
   .turn.landed { animation: none; }
@@ -3539,20 +3481,6 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     </div>
 
     <div class="box" id="box">
-      <!--   How far the server is with the text it was sent. The number is in the middle of a ring that
-        fills with it, and the text under the ring say what is worked through now. It is above the
-        bottom of the chat, so the chat composer keeps the place it had. -->
-      <div class="gauge" id="gauge" aria-hidden="true">
-        <span class="ring">
-          <svg viewBox="0 0 44 44" aria-hidden="true">
-            <circle class="track" cx="22" cy="22" r="19"></circle>
-            <circle class="spin" cx="22" cy="22" r="19"></circle>
-            <circle class="sweep" id="gaugeArc" cx="22" cy="22" r="19"></circle>
-          </svg>
-          <span class="num" id="gaugeNum">0%</span>
-        </span>
-        <span class="what" id="gaugeText">Processing text...</span>
-      </div>
       <!--   The files the user has attached to the message that has not been sent yet. A block is above
         the text for each of them, and the marker on a block takes that file away again. -->
       <!--   The list of commands. It shows over the box when the writer types a slash with nothing before
@@ -3849,6 +3777,10 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Carry a sent message into the chat</span>
           <span class="sub">Your message leaves the composer as a small card, moves across the chat and unfolds into the message itself. The message is sent at once either way: this only changes how it appears. Turn this off to put the message in the chat the moment you send it. A system that requests reduced motion gets none of this.</span>
           <div class="ctl"><input id="fSendAnim" type="checkbox"></div></div>
+
+        <div class="fld"><span class="lbl">Simple reading status</span>
+          <span class="sub">Before the first word of an answer, a twig grows where the answer will appear, with a leaf for every part that is read, and your message shows what is being read. Turn this on for a plain line of words in place of the twig. Your message shows what is being read either way.</span>
+          <div class="ctl"><input id="fSimpleReading" type="checkbox"></div></div>
 
         <div class="fld"><span class="lbl">A question of the model waits</span>
           <span class="sub">How long the model waits for your answer to a question before it continues without one and is informed that you did not reply. Questions of this type are the ordinary ones: the model could go on, but would rather ask.</span>
@@ -4362,13 +4294,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 </div>
 
 <script src="../frontend/markdown.js?v=3"></script>
-<script src="../frontend/corporate.js?v=28"></script>
+<script src="../frontend/corporate.js?v=29"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=14"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
-<script src="changed-files.js?v=1"></script>
+<script src="changed-files.js?v=2"></script>
+<script src="reading-status.js?v=1"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
 <script src="welcome.js?v=3"></script>
@@ -4415,7 +4348,7 @@ var ids = ['model', 'modelChoice', 'modelChoiceText', 'modelMenu', 'kind', 'repo
   'ask', 'asktitle', 'askwait', 'askchoices', 'askdraft', 'asksend', 'asknote',
   'viewer', 'lookname', 'lookkind', 'lookturn', 'lookprev', 'lookcount', 'looknext',
   'lookraw', 'lookzoom', 'lookselect', 'lookclose', 'lookbody',
-  'box', 'dock', 'gauge', 'gaugeNum', 'gaugeText', 'gaugeArc',
+  'box', 'dock',
   'commands', 'cmtags'];
 var el = {};
 for (var i = 0; i < ids.length; i++) { el[ids[i]] = document.getElementById(ids[i]); }
@@ -4609,7 +4542,6 @@ function draw(s) {
   el.title.classList.toggle('none', blank);
 
   drawContext(s);
-  drawProgress(s);
   drawBadges(s);
   window.dispatchEvent(new CustomEvent('autumn-agentic-state', { detail: s }));
   // The question the model has put to the user is above the chat composer, and the wait it set
@@ -5629,37 +5561,6 @@ function drawContext(s) {
     said += ' The context is nearly full.';
   }
   el.ctx.title = said;
-}
-
-// The ring of the meter, in the units of the drawing: the circle is 19 wide and its ring is
-// therefore a little under 120.
-var ARC = 119.4;
-
-// What the program is working on, in the text the user sees. The engine keeps the short name,
-// as it does for the names of the thinking modes.
-var PROGRESS_WORDS = {
-  text: 'Processing text...', image: 'Processing image...',
-  images: 'Processing images...'
-};
-
-// The meter above the chat composer: how far the server is with the text it was sent. The
-// engine reports when it remains, so a chat that is only reading its own text, or a command
-// that is running, has no meter.
-function drawProgress(s) {
-  var made = s.progress || {};
-  var on = !!made.active;
-  if (on) {
-    var percent = Math.max(0, Math.min(100, Math.round(Number(made.percent) || 0)));
-    el.gaugeNum.textContent = percent + '%';
-    el.gaugeArc.style.strokeDashoffset = (ARC * (1 - percent / 100)).toFixed(1);
-    el.gaugeText.textContent = made.what === 'images' && made.image
-      ? 'Processing image ' + made.image + ' of ' + made.images + '...'
-      : PROGRESS_WORDS[made.what] || PROGRESS_WORDS.text;
-  }
-  if (on !== el.gauge.classList.contains('on')) {
-    el.gauge.classList.toggle('on', on);
-    el.gauge.setAttribute('aria-hidden', on ? 'false' : 'true');
-  }
 }
 
 // The three markers of the chat: the tool, the sandbox, and the thinking. The thinking modes in
@@ -9346,7 +9247,7 @@ function threadItems() {
   var s = cur || {};
   // A call of the progress list is seen in the list itself. Only a thought that led to it is drawn.
   var items = (s.messages || []).filter(function (m) { return !m.quiet || m.reasoning; });
-  // While the model loads there is no answer yet: the line about the load stands in its place.
+  // While the model loads there is no answer yet: the row about the load stands in its place.
   if (s.generating && !s.summarising && !s.loading) {
     items.push(liveMessage(s));
   } else if (chatting.corporate && s.running
@@ -10511,30 +10412,6 @@ function closePlan() {
   byId('planOverlay').classList.add('hidden');
 }
 
-// Where the answer will be, a line says that the model is loading, and how far it is where the
-// engine tells. The node is kept from one look to the next, so its circle turns on smoothly.
-function showModelLoad(s) {
-  var node = byId('modelload');
-  if (!s.loading) {
-    if (node) { node.remove(); }
-    return;
-  }
-  if (!node) {
-    node = make('div', 'turn t-ai');
-    node.id = 'modelload';
-    node.setAttribute('role', 'status');
-    node.append(make('span', 'load-spin'), make('span', 'load-words'));
-  }
-  var percent = s.loading.percent;
-  var words = 'The model is loading...' + (typeof percent === 'number' ? ' ' + percent + '%' : '');
-  if (node.lastChild.textContent !== words) { node.lastChild.textContent = words; }
-  if (node.parentNode !== el.col) {
-    var asking = byId('planask');
-    el.col.insertBefore(node, asking && asking.parentNode === el.col ? asking : byId('progresslist'));
-    if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
-  }
-}
-
 // The turns of the conversation, in the order they remain. The questions of the plan are at the
 // end of the same space, and are not a turn: the places of the turns are counted with them left
 // out, so a row is never drawn over a question.
@@ -10542,7 +10419,7 @@ function threadTurns(box) {
   var out = [];
   for (var n = 0; n < box.children.length; n++) {
     var id = box.children[n].id;
-    if (['planask', 'modelload', 'newmark', 'progresslist'].indexOf(id) < 0) { out.push(box.children[n]); }
+    if (['planask', 'reading', 'reading-gone', 'newmark', 'progresslist'].indexOf(id) < 0) { out.push(box.children[n]); }
   }
   return out;
 }
@@ -10579,6 +10456,7 @@ function drawThread(s) {
   foldsFollowSettings();
   var items = threadItems();
   if (!items.length) {
+    window.autumnReading.draw(s, items);
     stopInk();
     // Nothing is written, so there is no end to go to: the button back to the end goes with the
     // chat the user was up in, and the chat that comes starts at its end.
@@ -10600,7 +10478,7 @@ function drawThread(s) {
     return;
   }
   drawWorkingThread(s, items);
-  showModelLoad(s);
+  window.autumnReading.draw(s, items);
 }
 
 // Send the blocks of code of a part of the chat back to their first line, when the user never
@@ -16418,6 +16296,7 @@ function loadProgram() {
     byId('fCursorDigits').checked = cfg.chat_cursor_digits === true;
     byId('fChatGrid').checked = cfg.chat_grid !== false;
     byId('fSendAnim').checked = cfg.chat_send_anim !== false;
+    byId('fSimpleReading').checked = cfg.chat_simple_reading === true;
     // The note is what the program found when it asked its own sandbox whether it keeps what it
     // promises.
     byId('fSandbox').textContent = (cur && cur.sandbox_note)
@@ -17093,6 +16972,7 @@ function readProgram() {
   cfg.chat_cursor_digits = byId('fCursorDigits').checked;
   cfg.chat_grid = byId('fChatGrid').checked;
   cfg.chat_send_anim = byId('fSendAnim').checked;
+  cfg.chat_simple_reading = byId('fSimpleReading').checked;
   return cfg;
 }
 
