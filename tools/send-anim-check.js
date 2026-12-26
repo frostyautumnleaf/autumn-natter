@@ -1,458 +1,276 @@
-// Check the journey of a sent message: the copy out of the box, the squeeze,
-// the curve up the chat, and the message unfolding into its place.
+// Check what is seen when a message is sent: the words leave the box to the right, and the message
+// opens at its place in the chat (frontend/send-message.js).
 //
-// The page is loaded as it is now, with no engine under it. The state of the
-// chat is written manually, so the message that arrives after a send is the one
-// the check puts there.
+// The program is played by this script: it takes the message, and has it in the chat a while later.
 //
-//   node send-anim-check.js                     the desktop face
-//   AN_PAGE=web/page.html AN_FETCH=1 node send-anim-check.js    the browser face
-//
-// Twelve items are checked:
-//   * a send makes a copy of the text over the box, and the box is empty;
-//   * the copy squeezes itself small while it waits for its message;
-//   * the message that arrives is in the chat but is not seen, so the
-//     text is read once and not twice over;
-//   * the copy is carried up the chat, and it comes to rest on the bubble of
-//     that message;
-//   * the copy goes, the message is let through, and nothing is left over;
-//   * with the setting off no copy is created at all, and a message of another
-//     chat is never taken for the one the copy is looking for;
-//   * a message that is put by for later while the model is writing makes no
-//     copy at all; it goes to the program, and its row is above the box;
-//   * the copy is as wide as its own text, and as wide as the bubble it lands
-//     on, so the message does not shrink when the copy is removed;
-//   * the copy goes up the chat and into the corner the messages of the user
-//     are in, and not away from it;
-//   * a copy that cannot read the text it carries still takes the message that
-//     arrived;
-//   * a page that is not seen gets no journey at all;
-//   * a page that is given no steps still lets its message through when the
-//     bound of the journey comes, so no message is held out of sight by a
-//     journey that stopped.
-const fs = require('fs');
+//   node send-anim-check.js      AN_PAGE=../web/page.html for one page
 const path = require('path');
 const puppeteer = require('puppeteer');
 
-const PAGE = path.join(__dirname, '..', 'frontend', 'index.html');
-const REMOTE = process.env.AN_PAGE ? path.resolve(process.env.AN_PAGE) : PAGE;
+const root = path.join(__dirname, '..');
+const PAGES = process.env.AN_PAGE ? [path.resolve(process.env.AN_PAGE)]
+  : [path.join(root, 'frontend', 'index.html'), path.join(root, 'web', 'page.html')];
+const THEMES = ['flat look-bark', 'flat look-quiet', 'flat look-terminal', 'flat look-panels', 'flat look-ledger', 'dark', 'silver', 'corporate', 'neon', '', 'dark pixel'];
+const LONG = 'Please go through the plan for the garden once more. The maple stays where it is, but the hedge along the street has to go, because the city wants to widen the path in spring.\n\nTwo things are still open: how much water the new beds need in a dry summer, and whether the shed can stay on the north side.\n\nKeep it short enough that I can read it to the others on Friday.';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// The program: `late` is how long it takes to have a message in the chat.
+function setUp() {
+  const said = (id, role, body, more) => Object.assign({ id, role, body, when: '09:00', when_full: 'today at 09:00', tool: '', mono: false, failed: false, reasoning: '', reasoning_ms: 0 }, more);
+  const line = 'A line of the answer that goes on for a while, so that it takes a good part of the width of the chat, and then some more of it.';
+  let count = 0;
+  const pic = (colour) => { const c = document.createElement('canvas'); c.width = c.height = 200; const x = c.getContext('2d'); x.fillStyle = colour; x.fillRect(0, 0, 200, 200); return c.toDataURL(); };
+  window.__pics = () => [{ name: 'one.png', mime: 'image/png', kind: 'image', data: pic('#b84a20'), url: pic('#b84a20'), text: '' },
+    { name: 'notes.txt', mime: 'text/plain', kind: 'text', data: '', url: '', text: 'x' }];
+  let state = null, rules = {}, version = 0;
+  window.__chat = (what, more) => {
+    rules = Object.assign({ late: 40, refuse: false, read: 0, word: '' }, more);
+    const id = what === 'first' ? '' : 'c' + (++count);
+    state = { rev: ++version, chatting: Object.assign({ send_anim: true, corporate: true }, rules.chatting), chat: { id, title: 'A chat' }, home: what === 'first', greeting: 'Good evening', model: { name: 'A model', kind: 'Ready' }, context: { total: 32000 }, repository: {}, generating: false, live: '', reasoning: '',
+      messages: what === 'one' ? [said('a1', 'You', 'What is at the beginning?'), said('a4', 'Assistant', line)] : what === 'full' ? [said('a1', 'You', 'What is at the beginning?'), said('a2', 'Assistant', [line, line, line].join('\n\n')), said('a3', 'You', 'And then?'), said('a4', 'Assistant', [line, line, line, line].join('\n\n'))] : [] };
+    window.__posts = [];
+    show(); setChatWidth();
+    el.thread.scrollTop = el.thread.scrollHeight; stick = true;
+    el.draft.value = ''; heldFiles = []; drawParts(); grow();
+  };
+  const show = () => { cur = Object.assign({}, state, { messages: state.messages.slice() }); readChatting(cur); drawHome(cur); window.autumnCommands.draw(cur); drawThread(cur); window.autumnHeading.draw(cur); };
+  window.__state = (more) => { Object.assign(state, more); show(); };
+  window.post = post = (name, body, onResult) => {
+    window.__posts.push({ name, body });
+    if (name !== '/api/send') { return; }
+    const chat = state.chat.id, late = rules.late;
+    setTimeout(() => {
+      if (state.chat.id !== chat) { return; }
+      if (state.home) { state = Object.assign({}, state, { home: false, chat: { id: 'c' + (++count), title: 'New chat' } }); }
+      if (rules.refuse) { state.messages = state.messages.concat([said('n' + count, 'Note', 'Choose a model in the top bar first')]); }
+      if (onResult) { onResult(rules.broken ? { ok: false, status: 'gone' } : { ok: true, sent: !rules.refuse }); }
+      show();
+      if (rules.refuse || rules.broken) { return; }
+      setTimeout(() => {
+        const files = (body.attachments || []).map((one, n) => ({ id: 'f' + count + '-' + n + '-' + Date.now(), name: one.name, mime: one.mime, image: /^image/.test(one.mime) }));
+        state = Object.assign({}, state, { generating: true, messages: state.messages.concat([said('m' + (++count), 'You', String(body.text).replace(/^\/plan /, ''), { attachments: files, tokens: 0 })]) });
+        show();
+        if (rules.read) { state.progress = { active: true, percent: 20 }; show(); setTimeout(() => { state.progress = { active: true, percent: 60 }; show(); }, 200); }
+        if (rules.word) { setTimeout(() => { state.live = rules.word; state.progress = null; show(); }, rules.wordAt || 100); }
+      }, late);
+    }, 5);
+  };
+  // What is seen, frame by frame.
+  window.__film = (text, files, ms) => new Promise((done) => {
+    const frames = [], t0 = performance.now();
+    el.draft.value = text; heldFiles = files || []; drawParts(); grow();
+    const seen = () => {
+      const rows = [...el.col.querySelectorAll(':scope > .turn.t-you')], last = rows[rows.length - 1], bubble = last && last.querySelector('.bubble');
+      const clip = bubble ? /inset\((.*?)\)/.exec(getComputedStyle(bubble).clipPath) : null, r = bubble && bubble.getBoundingClientRect();
+      const ghost = document.querySelector('.sent-words > div'), body = bubble && bubble.querySelector('.body'), skin = document.querySelector('.sent-box');
+      const older = [...el.col.children].filter((one) => one.dataset.mid === 'a4')[0];
+      return { t: performance.now() - t0, mid: last ? last.dataset.mid : '', shown: clip ? 1 - Math.max(0, parseFloat(clip[1].split(' ')[3])) / r.width : bubble ? 1 : 0,
+        top: r ? Math.round(r.top) : null, right: r ? Math.round(r.right) : null, vis: bubble ? getComputedStyle(bubble).visibility : '', words: body ? body.textContent : '',
+        ghost: ghost ? Number(getComputedStyle(ghost).opacity) : 0, mine: rows.filter((one) => /^(live-sent|m)/.test(one.dataset.mid)).length,
+        box: Math.round((skin || el.box).getBoundingClientRect().top), dock: Math.round(el.box.getBoundingClientRect().bottom), older: older ? Math.round(older.getBoundingClientRect().top) : null,
+        pics: bubble ? [...bubble.querySelectorAll('img.pic')].filter((one) => one.complete && one.naturalWidth && getComputedStyle(one).opacity === '1').length : 0,
+        dim: !!(bubble && bubble.querySelector('.rd-off')), row: !!document.getElementById('reading'), over: document.getElementById('msghead').offsetHeight };
+    };
+    frames.push(seen());
+    send();
+    frames.push(seen());
+    const step = () => { frames.push(seen()); if (performance.now() - t0 < ms) { requestAnimationFrame(step); } else { done(frames); } };
+    requestAnimationFrame(step);
+  });
+  window.__left = () => ({ nodes: document.querySelectorAll('.sent-words, .sent-parts, .sent-box, .box.sent, #draft.sent').length, room: el.col.style.paddingBottom,
+    running: document.getAnimations().filter((a) => a.effect && a.effect.target && a.effect.target.closest && a.effect.target.closest('.bubble, .dock') && !(a instanceof CSSAnimation) && !(a instanceof CSSTransition)).length,
+    draft: el.draft.value, files: heldFiles.length, home: document.body.classList.contains('home'), pics: Object.keys(typeof attPics === 'undefined' ? attUrls : attPics).filter((one) => /^live-sent/.test(one)).length,
+    wide: document.documentElement.scrollWidth > innerWidth });
+}
 
 (async () => {
-  const shell = process.env.AN_SHELL_BIN;
-  const browser = await puppeteer.launch({
-    headless: 'shell',
-    executablePath: shell || undefined,
-    args: ['--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu']
-  });
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1440, height: 900 });
+  const browser = await puppeteer.launch({ headless: 'shell', executablePath: process.env.AN_SHELL_BIN || undefined, args: ['--no-sandbox', '--disable-dev-shm-usage', '--allow-file-access-from-files'] });
   const faults = [];
-  page.on('pageerror', (e) => faults.push(String(e)));
-  page.on('console', (m) => {
-    // The request of a page that remains without an engine cannot go anywhere: the page takes
-    // the failure in its stride, and the browser records it.
-    if (m.type() === 'error' && !/Fetch API cannot load|ERR_|Failed to fetch|favicon/.test(m.text())) {
-      faults.push(m.text());
+  let checks = 0;
+  async function load(file, name, width) {
+    const page = await browser.newPage();
+    page.on('pageerror', (e) => faults.push(name + ': the page failed: ' + e.message));
+    await page.setViewport({ width, height: 760 });
+    await page.evaluateOnNewDocument(() => {
+      window.fetch = () => new Promise(() => {});
+      window.__TAURI__ = { core: { invoke: () => new Promise(() => {}) }, event: { listen: () => Promise.resolve(() => {}) } };
+    });
+    await page.goto('file://' + file, { waitUntil: 'domcontentloaded' });
+    await sleep(300);
+    // The browser page asks the program for its scripts; opened as a file it has none beside it.
+    for (const [part, script] of [['autumnWelcome', 'welcome.js'], ['autumnHeading', 'message-heading.js'], ['autumnProgress', 'progress-list.js'], ['autumnChanges', 'changed-files.js'],
+      ['autumnReading', 'reading-status.js'], ['autumnSend', 'send-message.js'], ['autumnCommands', 'commands.js']]) {
+      if (!await page.evaluate((part) => !!window[part], part)) { await page.addScriptTag({ path: path.join(root, 'frontend', script) }); }
     }
-  });
-  await page.goto('file://' + REMOTE);
-  await wait(400);
+    await page.evaluate(setUp);
+    await page.evaluate(() => { document.body.className = 'flat look-bark'; });
+    // The side bar slides away with its class.
+    await sleep(600);
+    return page;
+  }
 
-  const trouble = [];
-  const note = (what) => { trouble.push(what); console.log('  ERROR: ' + what); };
-
-  // The chat before the send: one message of the user and one answer, so the thread is not
-  // empty and the box has its usual space.
-  await page.evaluate(() => {
-    cur = { chatting: { send_anim: true }, chat: { id: 'chat-one', title: 'A chat',
-      home: false }, messages: [
-        { id: 'm1', role: 'You', body: 'What is at the beginning?', when: '09:00',
-          when_full: 'today at 09:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 },
-        { id: 'm2', role: 'Assistant', body: 'A line, and then another.', when: '09:01',
-          when_full: 'today at 09:01', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 }
-      ] };
-    readChatting(cur);
-    drawThread(cur);
-    el.draft.value = 'And what is at the end?';
-    grow();
-  });
-  await wait(150);
-
-  // 1: the send. The copy is taken while the box still holds the text, so it is above the place
-  // they were written on, and the box is emptied.
-  const made = await page.evaluate(() => {
-    send();
-    const card = document.querySelector('.flycard');
-    if (!card) { return { missing: 'the send made no copy of the text' }; }
-    const box = el.draft.getBoundingClientRect();
-    const r = card.getBoundingClientRect();
-    const style = getComputedStyle(card);
-    return {
-      emptied: el.draft.value === '',
-      over: Math.abs(r.left - box.left) < 4 && Math.abs(r.top - box.top) < 4,
-      words: card.textContent,
-      still: style.pointerEvents,
-      one: document.querySelectorAll('.flycard').length
+  // The movement itself, in one page after the other: the frames of the browser count.
+  async function moves(file) {
+    const name = path.basename(file), page = await load(file, name, 1100);
+    const ok = (good, what, saw) => { checks++; if (!good) { faults.push(name + ': ' + what + (saw === undefined ? '' : ', but ' + JSON.stringify(saw))); } };
+    const film = async (what, rules, text, pics, ms, top) => {
+      await page.evaluate((w, r) => window.__chat(w, r), what, rules || {});
+      await sleep(what === 'first' ? 480 : 80);
+      if (top) { await page.evaluate(() => { el.thread.scrollTop = 0; stick = true; }); }
+      const all = await page.evaluate((t, p, m) => window.__film(t, p ? window.__pics() : [], m), text, !!pics, ms || 800);
+      return { before: all[0], frames: all.slice(1), end: all[all.length - 1], left: await page.evaluate(() => window.__left()) };
     };
-  });
-  if (made.missing) { note(made.missing); await browser.close(); process.exit(1); }
-  if (!made.emptied) { note('the box kept its text after the send'); }
-  if (!made.over) { note('the copy is not over the box'); }
-  if (made.words !== 'And what is at the end?') { note('the copy holds other words'); }
-  if (made.still !== 'none') { note('the copy catches the pointer: pointer-events ' + made.still); }
-  if (made.one !== 1) { note('there are ' + made.one + ' copies over the page'); }
-  console.log('made:', JSON.stringify(made));
-
-  // 2: the squeeze, while the copy waits for its message.
-  await wait(240);
-  const squeezed = await page.evaluate(() => {
-    const card = document.querySelector('.flycard');
-    if (!card) { return { missing: 'the copy went before its message came' }; }
-    const m = new DOMMatrixReadOnly(getComputedStyle(card).transform);
-    const r = card.getBoundingClientRect();
-    return { sx: m.a, top: r.top, height: r.height, landing: document.querySelectorAll('.landing').length };
-  });
-  if (squeezed.missing) { note(squeezed.missing); }
-  else if (!(squeezed.sx > 0.2 && squeezed.sx < 0.75)) {
-    note('the copy did not squeeze itself small: scale ' + squeezed.sx);
-  }
-  if (squeezed.landing) { note('a message was held back before one arrived'); }
-  console.log('squeezed:', JSON.stringify(squeezed));
-
-  // 3: the message arrives. It is in the chat, and it is not seen.
-  await page.evaluate(() => {
-    cur.messages.push({ id: 'm3', role: 'You', body: 'And what is at the end?',
-      when: '09:02', when_full: 'today at 09:02', tool: '', mono: false, failed: false,
-      reasoning: '', reasoning_ms: 0 });
-    drawThread(cur);
-  });
-  const held = await page.evaluate(() => {
-    const turn = document.querySelector('.turn[data-mid="m3"]');
-    if (!turn) { return { missing: 'the message that arrived is not in the chat' }; }
-    const bubble = turn.querySelector('.bubble');
-    return {
-      landing: turn.classList.contains('landing'),
-      seen: getComputedStyle(turn).visibility,
-      room: bubble ? bubble.getBoundingClientRect().height > 10 : false,
-      flying: !!document.querySelector('.flycard')
+    const calm = (saw, what, pics) => {
+      const f = saw.frames;
+      ok(f.length > 12, what + ': too few frames to tell', f.length);
+      ok(f[0].mine === 1 && f[0].mid.startsWith('live-sent'), what + ': the message is in the chat at once', f[0]);
+      ok(f.every((one) => one.mine === 1), what + ': the message is there once, all the time', f.find((one) => one.mine !== 1));
+      ok(f.every((one, n) => !n || one.shown >= f[n - 1].shown - 0.02), what + ': it only ever opens further', f.map((one) => one.shown.toFixed(2)).join(' '));
+      ok(f.some((one) => one.shown > 0.05 && one.shown < 0.95), what + ': it is seen opening', f.map((one) => one.shown.toFixed(2)).join(' '));
+      ok(f.filter((one) => one.t > 420).every((one) => one.shown === 1), what + ': it is open after its time');
+      ok(f.every((one) => Math.abs(one.right - f[0].right) <= 1), what + ': it stays at its place', [f[0].right, saw.end.right]);
+      ok(f.every((one, n) => !n || one.ghost <= f[n - 1].ghost + 0.01) && f.filter((one) => one.t > 230).every((one) => one.ghost < 0.45), what + ': the words leave the box and do not come back');
+      ok(/^m/.test(saw.end.mid), what + ': the message of the program took the place', saw.end.mid);
+      ok(!saw.left.nodes && !saw.left.running && !saw.left.draft && !saw.left.files && !saw.left.pics && !saw.left.wide, what + ': nothing is left over', saw.left);
+      // The first is before anything is painted.
+      if (pics) { ok(f.slice(1).every((one) => one.pics === 1), what + ': the picture is there all the time', f.map((one) => one.pics).join('')); }
     };
-  });
-  if (held.missing) { note(held.missing); }
-  else {
-    if (!held.landing) { note('the message the copy is on its way to was not held back'); }
-    if (held.seen !== 'hidden') { note('the message is seen while the copy is coming'); }
-    if (!held.room) { note('the message that is held back took no space in the chat'); }
-    if (!held.flying) { note('the copy was removed before it reached its message'); }
-  }
-  console.log('held:', JSON.stringify(held));
+    const still = (saw, what) => { const tops = saw.frames.map((one) => one.top); ok(Math.max(...tops) - Math.min(...tops) <= 1, what + ': the message does not jump', [Math.min(...tops), Math.max(...tops)]); };
 
-  // 4: the copy is on its way up the chat. Halfway through the journey it is above the box and
-  // under its message.
-  await wait(200);
-  const midway = await page.evaluate((was) => {
-    const card = document.querySelector('.flycard');
-    const turn = document.querySelector('.turn[data-mid="m3"]');
-    if (!card) { return { missing: 'the copy went before it reached its message' }; }
-    const c = card.getBoundingClientRect();
-    const b = turn.querySelector('.bubble').getBoundingClientRect();
-    const box = el.draft.getBoundingClientRect();
-    const m = new DOMMatrixReadOnly(getComputedStyle(card).transform);
-    return { above: c.top < box.top - 4, rising: c.top > b.top - 40,
-      growing: m.a > was + 0.02, sx: m.a,
-      top: Math.round(c.top), bubbleTop: Math.round(b.top), boxTop: Math.round(box.top) };
-  }, squeezed.sx || 0.4);
-  if (midway.missing) { note(midway.missing); }
-  else {
-    if (!midway.above) { note('the copy did not leave the box: top ' + midway.top); }
-    if (!midway.growing) { note('the copy did not grow as it came: scale ' + midway.sx); }
-  }
-  console.log('midway:', JSON.stringify(midway));
+    let saw = await film('full', {}, 'And which of the two is easier to look after?');
+    calm(saw, 'one line'); still(saw, 'one line');
+    ok(Math.abs(saw.frames[0].older - saw.before.older) <= 1, 'the chat begins to move from where it was', [saw.before.older, saw.frames[0].older]);
+    ok(saw.end.older < saw.before.older - 40, 'the chat makes room', [saw.before.older, saw.end.older]);
+    ok(saw.frames.every((one, n) => !n || one.older <= saw.frames[n - 1].older + 1), 'the chat moves one way only', saw.frames.map((one) => one.older).join(' '));
 
-  // 5: the copy is removed, the message is let through, and nothing is left over.
-  await wait(700);
-  const landed = await page.evaluate(() => {
-    const turn = document.querySelector('.turn[data-mid="m3"]');
-    return {
-      cards: document.querySelectorAll('.flycard').length,
-      landing: turn ? turn.classList.contains('landing') : null,
-      landed: turn ? turn.classList.contains('landed') : null,
-      seen: turn ? getComputedStyle(turn).visibility : null,
-      words: turn ? turn.querySelector('.bubble').textContent : '',
-      flying: !!window.fly
-    };
-  });
-  if (landed.cards) { note('the copy is still over the page after it landed'); }
-  if (landed.landing) { note('the message is still held back after the copy landed'); }
-  if (!landed.landed) { note('the message did not unfold into its place'); }
-  if (landed.seen !== 'visible') { note('the message is not seen after it landed'); }
-  if (landed.words !== 'And what is at the end?') { note('the message lost its text'); }
-  if (landed.flying) { note('the page still thinks a copy is on its way'); }
-  console.log('landed:', JSON.stringify(landed));
+    // The reading of the message opens a row under it, which must not push it up.
+    saw = await film('full', { read: 1 }, 'And which of the two is easier to look after?', false, 1300);
+    calm(saw, 'read'); still(saw, 'read');
+    ok(saw.end.row && saw.left.room === '', 'the row about the reading took the space that was kept', [saw.end.row, saw.left.room]);
+    ok(saw.frames.filter((one) => one.shown < 1).every((one) => !one.dim) && saw.end.dim, 'it opens bright and is dimmed after that');
+    saw = await film('full', { read: 1, chatting: { simple_reading: true } }, 'And which of the two is easier to look after?', false, 1300);
+    calm(saw, 'read, simple'); still(saw, 'read, simple');
+    // An answer that is there at once.
+    saw = await film('full', { word: 'The field maple.', wordAt: 60 }, 'And which of the two is easier to look after?', false, 1000);
+    calm(saw, 'quick answer');
+    ok(saw.left.room === '', 'the space that was kept is given up', saw.left.room);
 
-  // 6a: with the setting off no copy is created, and the message is at once.
-  const off = await page.evaluate(() => {
-    chatting.send_anim = false;
-    startFly('Words with no journey');
-    const card = document.querySelector('.flycard');
-    return { card: !!card, fly: !!window.fly };
-  });
-  if (off.card) { note('a copy was created though the setting remains off'); }
-  if (off.fly) { note('the page is still waiting for a journey that was not made'); }
-  console.log('off:', JSON.stringify(off));
+    saw = await film('full', {}, LONG);
+    calm(saw, 'long'); still(saw, 'long');
+    ok(Math.abs(saw.frames[0].box - saw.before.box) <= 1 && saw.end.box > saw.before.box + 60, 'the box gives up its height from where it was', [saw.before.box, saw.frames[0].box, saw.end.box]);
+    ok(saw.frames.every((one, n) => !n || one.box >= saw.frames[n - 1].box - 1), 'the box only ever gets lower');
+    saw = await film('full', {}, 'Which of these is the maple?', true);
+    calm(saw, 'pictures', true); still(saw, 'pictures');
+    saw = await film('full', {}, '', true);
+    calm(saw, 'pictures alone', true);
 
-  // 6b: a message of another chat is never taken for the one the copy searches for. The copy is
-  // created here, the chat is turned over, and the copy is given up rather than flown into the
-  // text of a chat it was not made for.
-  const other = await page.evaluate(() => {
-    chatting.send_anim = true;
-    el.draft.value = 'Text for this chat only';
-    grow();
-    startFly('Text for this chat only');
-    cur = { chatting: { send_anim: true }, chat: { id: 'chat-two', title: 'Another chat',
-      home: false }, messages: [
-        { id: 'z1', role: 'You', body: 'Quite another thing', when: '10:00',
-          when_full: 'today at 10:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 }
-      ] };
-    drawThread(cur);
-    return { taken: document.querySelectorAll('.landing').length, cards: document.querySelectorAll('.flycard').length };
-  });
-  if (other.taken) { note('a message of another chat was held back for this copy'); }
-  console.log('other:', JSON.stringify(other));
+    // The first message of a chat: the box comes down from the middle.
+    saw = await film('first', {}, LONG, true);
+    calm(saw, 'first message', true);
+    ok(Math.abs(saw.frames[0].dock - saw.before.dock) <= 1 && saw.end.dock > saw.before.dock + 60, 'the box starts from where it was', [saw.before.dock, saw.frames[0].dock, saw.end.dock]);
+    ok(!saw.left.home, 'the first screen is left');
 
-  await wait(700);
-  const after = await page.evaluate(() => ({
-    cards: document.querySelectorAll('.flycard').length,
-    landing: document.querySelectorAll('.landing').length,
-    flying: !!window.fly,
-    seen: getComputedStyle(document.querySelector('.turn[data-mid="z1"]')).visibility
-  }));
-  if (after.cards) { note('the copy of the first chat was left over the page'); }
-  if (after.landing) { note('a message is still held back after the copy was given up'); }
-  if (after.seen !== 'visible') { note('the message of the other chat is not seen'); }
-  console.log('after:', JSON.stringify(after));
+    // The first message fills the page: its place is right from the start as well.
+    saw = await film('first', { read: 1 }, [LONG, LONG, LONG, LONG].join('\n\n'), false, 1300);
+    calm(saw, 'long first message'); still(saw, 'long first message');
 
-  // 7: a message that is put by for later while the model is writing is not carried anywhere
-  // and makes no copy: it goes to the program, which keeps the list, and the row of it is above
-  // the box. The list is kept by the program and not by the page, so the row is searched for
-  // after the state that carries it returns.
-  const queued = await page.evaluate(() => {
-    cur = { chatting: { send_anim: true }, generating: true, chat: { id: 'chat-two',
-      title: 'Another chat', home: false }, messages: [
-        { id: 'z1', role: 'You', body: 'Quite another thing', when: '10:00',
-          when_full: 'today at 10:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 } ] };
-    syncQueue({ queue: { items: [] } });
-    var posts = [];
-    var realPost = window.post;
-    window.post = function (path, body) { posts.push({ path: path, body: body }); };
-    el.draft.value = 'Words put by for later';
-    grow();
-    send();
-    window.post = realPost;
-    syncQueue({ queue: { items: [{ id: 'q1', text: 'Words put by for later', files: [] }] } });
-    queueOpen = true;
-    drawQueue();
-    var row = document.querySelector('#queuelist .qrow');
-    return { cards: document.querySelectorAll('.flycard').length,
-      fly: !!window.fly, posts: posts, inList: queue.length,
-      rows: document.querySelectorAll('#queuelist .qrow').length,
-      words: row ? row.textContent.replace(/\s+/g, ' ').trim() : '',
-      emptied: el.draft.value === '' };
-  });
-  const putBy = (queued.posts || []).filter((p) => p.path === '/api/queue_add');
-  if (queued.cards) { note('a message put by for later made a copy over the page'); }
-  if (queued.fly) { note('a message put by for later set a copy on its way'); }
-  if (putBy.length !== 1 || !putBy[0].body || putBy[0].body.text !== 'Words put by for later') {
-    note('the message put by did not go to the program: ' + JSON.stringify(queued.posts));
-  }
-  if (queued.inList !== 1 || queued.rows !== 1) {
-    note('the message put by was not in the list: ' + JSON.stringify(queued));
-  }
-  if (queued.words.indexOf('Words put by for later') < 0) {
-    note('the row of the list does not show the text put by: ' + queued.words);
-  }
-  if (!queued.emptied) { note('the box kept its text though the message was put by'); }
-  console.log('queued:', JSON.stringify(queued));
+    // A program that takes its time: the message waits in the chat, whole.
+    saw = await film('full', { late: 900 }, 'And which of the two is easier to look after?', true, 1500);
+    calm(saw, 'late', true); still(saw, 'late');
 
-  // 8 and 9: the copy is as wide as its own text, under the cap a bubble is under, and it goes
-  // up the chat and into the corner the messages of the user are in. A copy as wide as the chat
-  // read as a message that shrank when it landed, and a copy that drifted the wrong way read as
-  // a message going the wrong path.
-  const way = await page.evaluate(() => {
-    chatting.send_anim = true;
-    cur = { chatting: { send_anim: true }, chat: { id: 'chat-three', title: 'Third chat',
-      home: false }, messages: [
-        { id: 'k1', role: 'You', body: 'How wide is the copy of this text?', when: '11:00',
-          when_full: 'today at 11:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 },
-        { id: 'k2', role: 'Assistant', body: 'As wide as its text, and no wider.',
-          when: '11:01', when_full: 'today at 11:01', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 } ] };
-    readChatting(cur);
-    drawThread(cur);
-    var bubble = document.querySelector('.turn[data-mid="k1"] .bubble');
-    var b = bubble.getBoundingClientRect();
-    el.draft.value = 'How wide is the copy of this text?';
-    grow();
-    send();
-    var card = document.querySelector('.flycard');
-    if (!card) { return { missing: 'the send made no copy' }; }
-    var c = card.getBoundingClientRect();
-    var box = el.draft.getBoundingClientRect();
-    return {
-      words: Math.round(c.width), bubble: Math.round(b.width),
-      atRight: Math.round(b.right - c.right), boxRight: Math.round(box.right - c.right),
-      room: Math.round(b.right), startRight: Math.round(c.right), startTop: Math.round(c.top)
-    };
-  });
-  if (way.missing) { note(way.missing); }
-  else {
-    if (Math.abs(way.words - way.bubble) > 2) {
-      note('the copy is ' + way.words + ' wide and the message it is going to is ' + way.bubble);
+    // It may wait for minutes, while the model is busy elsewhere: it is not given back.
+    await page.evaluate(() => { window.__chat('full', { late: 100000 }); el.draft.value = 'Whenever you can'; send(); });
+    await sleep(100);
+    const waits = await page.evaluate(async () => { const was = performance.now; performance.now = () => was.call(performance) + 600000; window.__state({}); await new Promise((r) => setTimeout(r, 60)); performance.now = was;
+      return [el.draft.value, [...el.col.querySelectorAll('.turn.t-you .body')].pop().textContent]; });
+    ok(waits[0] === '' && waits[1] === 'Whenever you can', 'a message that has to wait stays in the chat', waits);
+
+    // A first message that the program words otherwise, and then the first screen again.
+    await page.evaluate(() => { window.__chat('first', {}); const was = window.autumnCommands.sending; window.autumnCommands.sending = () => '/goal'; el.draft.value = 'The shed is painted'; send(); window.autumnCommands.sending = was; });
+    await sleep(500);
+    const goal = await page.evaluate(async () => { const words = [...el.col.querySelectorAll('.turn.t-you .body')].map((one) => one.textContent).join('|'); window.__chat('first', {}); await new Promise((r) => setTimeout(r, 100)); return [words, document.body.classList.contains('home')]; });
+    ok(goal[0] === '/goal The shed is painted' && goal[1], 'a first message in other words, and the first screen after it', goal);
+
+    // Two at once.
+    await page.evaluate(() => { window.__chat('full', { late: 300 }); });
+    const two = await page.evaluate(async () => {
+      el.draft.value = 'One'; grow(); send(); el.draft.value = 'Two'; grow(); send();
+      const mine = () => [...el.col.querySelectorAll('.turn.t-you .body')].map((one) => one.textContent).slice(2).join();
+      const first = mine(); await new Promise((r) => setTimeout(r, 900)); return [first, mine()];
+    });
+    ok(two[0] === 'One,Two' && two[1] === 'One,Two', 'two messages one after the other', two);
+
+    // A command in front of the words is not a part of the message.
+    saw = await film('full', {}, 'Repaint the shed', false, 60);
+    await page.evaluate(() => { window.__chat('full', {}); });
+    const plan = await page.evaluate(async () => { const was = window.autumnCommands.sending; window.autumnCommands.sending = () => '/plan'; el.draft.value = 'Repaint the shed'; send(); window.autumnCommands.sending = was;
+      const words = () => [...el.col.querySelectorAll('.turn.t-you .body')].pop().textContent; const first = words(); await new Promise((r) => setTimeout(r, 600)); return [first, words(), window.__posts[0].body.text]; });
+    ok(plan[0] === 'Repaint the shed' && plan[1] === 'Repaint the shed' && plan[2] === '/plan Repaint the shed', 'a message with a command', plan);
+
+    // A message that does not go out is in the box again.
+    for (const [rules, what, where] of [[{ refuse: true }, 'refused', 'full'], [{ broken: true }, 'no answer', 'full'], [{ refuse: true }, 'refused on the first screen', 'first']]) {
+      saw = await film(where, rules, 'Is anybody there?', true, 600);
+      ok(saw.left.draft === 'Is anybody there?' && saw.left.files === 2 && saw.end.mine === 0 && !saw.left.nodes, what + ': the message is in the box again', [saw.left, saw.end.mine]);
     }
-  }
-  console.log('size:', JSON.stringify(way));
 
-  await wait(60);
-  // The message arrives, the copy takes it, and the journey is on its way.
-  await page.evaluate(() => {
-    cur.messages.push({ id: 'k3', role: 'You', body: 'How wide is the copy of this text?',
-      when: '11:02', when_full: 'today at 11:02', tool: '', mono: false, failed: false,
-      reasoning: '', reasoning_ms: 0 });
-    drawThread(cur);
-  });
-  await wait(240);
-  const going = await page.evaluate((was) => {
-    var card = document.querySelector('.flycard');
-    var bubble = document.querySelector('.turn[data-mid="k3"] .bubble');
-    if (!card || !bubble) { return { missing: 'the copy or its message was removed' }; }
-    var c = card.getBoundingClientRect();
-    var b = bubble.getBoundingClientRect();
-    var box = el.draft.getBoundingClientRect();
-    var near = Math.abs(b.right - c.right);
-    var far = Math.abs(was.room - was.startRight);
-    var out = { nearer: near < far, above: c.top < box.top - 4, near: Math.round(near),
-      far: Math.round(far), top: Math.round(c.top), startTop: was.startTop,
-      held: document.querySelectorAll('.landing').length };
-    dropFly();
-    return out;
-  }, way);
-  if (going.missing) { note(going.missing); }
-  else {
-    if (!going.nearer) {
-      note('the copy did not come to the corner its message is in: ' + going.near
-        + ' from it, was ' + going.far);
+    // Without the movement, and while the model is writing.
+    saw = await film('full', { chatting: { send_anim: false } }, LONG, true, 300);
+    ok(saw.frames.every((one) => one.shown === 1 && one.ghost === 0 && one.mine === 1 && one.pics === 1), 'turned off, the message is simply there');
+    await page.evaluate(() => { window.__chat('full', {}); window.__state({ generating: true }); });
+    const put = await page.evaluate(() => { el.draft.value = 'For later'; send(); return [window.__posts.map((one) => one.name).join(), document.querySelectorAll('.sent-words, [data-mid^="live-sent"]').length]; });
+    ok(put[0] === '/api/queue_add' && put[1] === 0, 'a message for later goes to the list', put);
+
+    // Another chat is opened before the program has the message.
+    await page.evaluate(() => { window.__chat('full', { late: 5000 }); el.draft.value = 'Only for the first chat'; send(); window.__chat('full', {}); });
+    await sleep(500);
+    ok(await page.evaluate(() => !document.querySelector('[data-mid^="live-sent"]') && !/Only for/.test(el.col.textContent)), 'a message stays in its chat');
+    // The message goes out even when it cannot be drawn.
+    ok(await page.evaluate(() => { window.__chat('full', {}); const was = drawThread, said = console.error; console.error = () => {}; drawThread = () => { throw new Error('no'); }; el.draft.value = 'All the same'; send(); drawThread = was; console.error = said;
+      return window.__posts.length === 1 && window.__posts[0].body.text === 'All the same'; }), 'a message that cannot be drawn is still sent');
+    // The second message brings the row over the chat, and that row comes with it.
+    saw = await film('one', { late: 120, read: 1 }, 'And the second one?', false, 1000);
+    ok(!saw.before.over && saw.frames.every((one) => one.over > 20), 'the row over the chat comes with the second message', [saw.before.over, saw.frames[0].over]);
+    calm(saw, 'second message'); still(saw, 'second message');
+    // The chat is followed, but was not at its end: it goes there at once and stays there.
+    saw = await film('full', { late: 60 }, 'From the top', false, 700, true);
+    calm(saw, 'from the top'); still(saw, 'from the top');
+    // The user reads further up: the chat stays where it is.
+    const up = await page.evaluate(async () => { window.__chat('full', {}); el.thread.scrollTop = 0; stick = false; const was = el.thread.scrollTop; el.draft.value = 'From above'; send(); await new Promise((r) => setTimeout(r, 500)); return [was, el.thread.scrollTop, el.col.style.paddingBottom]; });
+    ok(up[0] === up[1] && up[2] === '', 'a chat that is read further up does not move', up);
+    await page.close();
+  }
+
+  // Every theme, wide and narrow: the words leave from the very place they were written in, and
+  // the box looks as it did.
+  async function looks(file, width) {
+    const name = path.basename(file) + ' at ' + width, page = await load(file, name, width);
+    for (const theme of THEMES) {
+      await page.evaluate((t) => { document.body.className = t; window.__chat('full', { late: 30, read: 1 }); }, theme);
+      await sleep(350);
+      const saw = await page.evaluate(async (text) => {
+        el.draft.value = text; heldFiles = window.__pics(); drawParts(); grow(); await new Promise((r) => setTimeout(r, 40));
+        const at = (one) => { const r = one.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round); }, far = (a, b) => Math.max(...a.map((x, n) => Math.abs(x - b[n])));
+        const draft = at(el.draft), parts = at(el.parts.firstChild), box = at(el.box), colour = getComputedStyle(el.box).backgroundColor;
+        send();
+        const words = document.querySelector('.sent-words'), skin = document.querySelector('.sent-box'), style = getComputedStyle(words.firstChild), like = getComputedStyle(el.draft);
+        const out = { words: far(draft, at(words)), parts: far(parts, at(document.querySelector('.sent-parts > .part'))), box: far(box, at(skin)), colour: [colour, getComputedStyle(skin).backgroundColor],
+          font: style.fontSize === like.fontSize && style.fontFamily === like.fontFamily && style.lineHeight === like.lineHeight };
+        const top = () => Math.round([...el.col.querySelectorAll('.turn.t-you .bubble')].pop().getBoundingClientRect().top), first = top();
+        await new Promise((r) => setTimeout(r, 850));
+        out.jump = top() - first; out.left = window.__left(); out.row = !!document.getElementById('reading');
+        return out;
+      }, LONG);
+      checks++;
+      if (saw.words > 1 || saw.parts > 1 || saw.box > 1 || !saw.font || Math.abs(saw.jump) > 1 || saw.left.nodes || saw.left.wide || saw.left.room || !saw.row
+        || (saw.colour[0] !== saw.colour[1] && !/, 0\)$/.test(saw.colour[0]))) { faults.push(name + ' in ' + (theme || 'light') + ': ' + JSON.stringify(saw)); }
     }
-    if (!going.above) { note('the copy did not leave the box: top ' + going.top); }
-    if (!(going.top < going.startTop)) { note('the copy did not go up the chat'); }
+    await page.close();
   }
-  console.log('way:', JSON.stringify(going));
-
-  // 10: a copy that cannot read the text it carries still takes the message that arrived. The
-  // newest message that was not in the chat when the text was sent is the message they became.
-  const blind = await page.evaluate(() => {
-    var was = flyWordsMatch;
-    window.__match = was;
-    flyWordsMatch = function () { return false; };
-    cur = { chatting: { send_anim: true }, chat: { id: 'chat-four', title: 'Fourth chat',
-      home: false }, messages: [
-        { id: 'n1', role: 'You', body: 'A question with markers of **weight** in it',
-          when: '12:00', when_full: 'today at 12:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 } ] };
-    readChatting(cur);
-    drawThread(cur);
-    startFly('A question with markers of **weight** in it');
-    cur.messages.push({ id: 'n2', role: 'You', body: 'A question with markers of **weight** in it',
-      when: '12:01', when_full: 'today at 12:01', tool: '', mono: false, failed: false,
-      reasoning: '', reasoning_ms: 0 });
-    drawThread(cur);
-    return { flying: !!window.fly };
-  });
-  await wait(80);
-  const taken = await page.evaluate(() => {
-    var out = { held: document.querySelectorAll('.landing').length,
-      mid: window.fly ? window.fly.mid : '' };
-    dropFly();
-    flyWordsMatch = window.__match;
-    return out;
-  });
-  if (taken.held !== 1 || taken.mid !== 'n2') {
-    note('a copy that could not read its text did not take the message that arrived: '
-      + JSON.stringify(taken));
-  }
-  console.log('blind:', JSON.stringify({ start: blind, taken: taken }));
-
-  // 11: a page that is not seen gets no journey at all, for a page behind another is given no
-  // steps and a copy there would hold its message out of sight.
-  const hidden = await page.evaluate(() => {
-    dropFly();
-    var on = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
-    Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return true; } });
-    startFly('Words written while the window stood behind another');
-    var made = { card: document.querySelectorAll('.flycard').length, fly: !!window.fly };
-    Object.defineProperty(document, 'hidden', { configurable: true, get: on.get });
-    return made;
-  });
-  if (hidden.card || hidden.fly) { note('a copy was created for a page that is not seen'); }
-  console.log('hidden:', JSON.stringify(hidden));
-
-  // 12: a page that is given no steps at all still lets its message through. The bound is kept
-  // by a timer, and a copy that cannot be moved is given up when the bound comes, so no message
-  // is held out of sight by a journey that stopped.
-  const stalled = await page.evaluate(() => {
-    dropFly();
-    window.__raf = window.requestAnimationFrame;
-    window.requestAnimationFrame = function () { return 0; };
-    cur = { chatting: { send_anim: true }, chat: { id: 'chat-five', title: 'Fifth chat',
-      home: false }, messages: [
-        { id: 'p1', role: 'You', body: 'Words the page cannot carry', when: '13:00',
-          when_full: 'today at 13:00', tool: '', mono: false, failed: false,
-          reasoning: '', reasoning_ms: 0 } ] };
-    readChatting(cur);
-    drawThread(cur);
-    startFly('Words the page cannot carry');
-    cur.messages.push({ id: 'p2', role: 'You', body: 'Words the page cannot carry',
-      when: '13:01', when_full: 'today at 13:01', tool: '', mono: false, failed: false,
-      reasoning: '', reasoning_ms: 0 });
-    drawThread(cur);
-    return { card: document.querySelectorAll('.flycard').length,
-      held: document.querySelectorAll('.landing').length };
-  });
-  if (stalled.card !== 1 || stalled.held !== 1) {
-    note('the stalled journey did not hold its message back as it should: '
-      + JSON.stringify(stalled));
-  }
-  await wait(1000);
-  const stillHeld = await page.evaluate(() => ({
-    card: document.querySelectorAll('.flycard').length,
-    held: document.querySelectorAll('.landing').length
-  }));
-  if (!stillHeld.card || !stillHeld.held) {
-    note('the stalled journey gave up too soon: ' + JSON.stringify(stillHeld));
-  }
-  await wait(4400);
-  const freed = await page.evaluate(() => {
-    window.requestAnimationFrame = window.__raf;
-    var turn = document.querySelector('.turn[data-mid="p2"]');
-    return {
-      card: document.querySelectorAll('.flycard').length,
-      held: document.querySelectorAll('.landing').length,
-      flying: !!window.fly,
-      seen: turn ? getComputedStyle(turn).visibility : 'gone'
-    };
-  });
-  if (freed.card) { note('a copy was left over the page after its bound came'); }
-  if (freed.flying) { note('the page still waits for a journey whose bound came'); }
-  if (freed.held) { note('a message is still held back after the bound came'); }
-  if (freed.seen !== 'visible') { note('the message of a stalled journey is not seen: ' + freed.seen); }
-  console.log('stalled:', JSON.stringify({ at: stalled, after1s: stillHeld, atBound: freed }));
-
+  const all = [];
+  for (const file of PAGES) { all.push(looks(file, 1100), looks(file, 390)); }
+  await Promise.all(all);
+  for (const file of PAGES) { await moves(file); }
   await browser.close();
-  console.log(trouble.length ? 'FAIL ' + trouble.length + ' errors' : 'ok   the journey of a sent message');
-  process.exit(trouble.length ? 1 : 0);
+  if (faults.length) { console.error(faults.join('\n')); console.error(faults.length + ' of ' + checks + ' checks failed'); process.exit(1); }
+  console.log('a sent message goes into the chat as it should, ' + checks + ' checks');
 })().catch((e) => { console.error(e); process.exit(1); });

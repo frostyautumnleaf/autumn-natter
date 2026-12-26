@@ -6873,13 +6873,13 @@ impl Engine {
 
     // Ask the model something, with the files the user hung on the message beside the text. The
     // worker thread does the work. A message of nothing at all is refused; a message of files
-    // and no text is a real message.
-    pub fn prompt(&self, text: String, files: Vec<attach::Incoming>) {
+    // and no text is a real message. True when the message went out: then it will be in the chat.
+    pub fn prompt(&self, text: String, files: Vec<attach::Incoming>) -> bool {
         let Ok(mut state) = self.state.lock() else {
-            return;
+            return false;
         };
         let Some(sent) = Self::prepare_message(&mut state, text, files) else {
-            return;
+            return false;
         };
         // A message that got through reports that what was in the way of the chat is dealt
         // with, so a waiting list that was held back goes on again behind it.
@@ -6888,7 +6888,7 @@ impl Engine {
         // bar will have open when the worker takes the message up.
         let chat = state.open_id();
         drop(state);
-        let _ = self.jobs.send(Job::Prompt { chat, sent });
+        self.jobs.send(Job::Prompt { chat, sent }).is_ok()
     }
 
     // Clear the active goal and stop the current turn if it is still running.

@@ -744,7 +744,7 @@ function workingSingleNode(parent, key, message, index) {
     node.dataset.mid = message.id;
     if (message.id === 'live') { fillLive(node, message); }
     else { fill(node, message); }
-    claimFlyTurn(node, message.role === 'You' ? message : null);
+    if (message.role === 'You') { window.autumnSend.row(node, message); }
     node._workingStamp = JSON.stringify([roleStamp(message), message.role === 'Summary'
       && handoffOf(message.id)]);
   } else {
@@ -1132,7 +1132,8 @@ function drawWorkingThread(state, items) {
   headingsMove = false;
   moveChildren(box, ordered, true);
   newMarks.draw(state, items);
-  if (fresh) { el.thread.scrollTop = 0; stick = true; }
+  // A chat is shown from its top, but not the one that the message just sent has opened.
+  if (fresh && !window.autumnSend.opened(chat)) { el.thread.scrollTop = 0; stick = true; }
   else if (stick) { el.thread.scrollTop = el.thread.scrollHeight; stepHeadShown(); }
   toBottom.look();
 }

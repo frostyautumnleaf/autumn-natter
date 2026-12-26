@@ -617,29 +617,6 @@ body.home .gridbg, body.home .fall { display: none; }
   border: 1px solid var(--bubble-line); border-radius: var(--r-l) var(--r-l) 4px var(--r-l);
   white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5;
 }
-/*
- * The copy of the text that is on their way from the chat composer to the chat. It is above the
- * page, holds the text in the form of the bubble they are to become, and is moved along a curve
- * by the page. It is as wide as its own text and no wider, for the bubble it is going to is
- * measured that way too: a copy as wide as the chat would shrink when it landed. It catches
- * nothing the pointer does, for it is a look and not an item to press. */
-.flycard {
-  position: fixed; left: 0; top: 0; z-index: 55; pointer-events: none;
-  width: max-content;
-  padding: 11px 14px; background: var(--bubble);
-  border: 1px solid var(--bubble-line); border-radius: var(--r-l) var(--r-l) 4px var(--r-l);
-  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5;
-  max-height: 34vh; overflow: hidden; box-shadow: var(--shadow-2);
-  transform-origin: 0 0; will-change: transform, opacity;
-}
-/*
- * The message a copy is on its way to. It is where it will remain and keeps its space in the
- * chat, so nothing jumps, but it is not seen until the copy arrives: the text is read once, in
- * the message, and not twice over. */
-.turn.landing { visibility: hidden; }
-/* The message unfolding into its place as the copy is removed. */
-.turn.landed { animation: unfold 190ms ease-out; }
-@keyframes unfold { from { transform: scale(.94); opacity: .5; } to { transform: none; opacity: 1; } }
 .plain { min-width: 0; }
 .inline-code {
   padding: .08em .32em; border: 1px solid var(--code-line); border-radius: 4px;
@@ -2434,8 +2411,6 @@ pre.code.line {
   .look { animation: none; }
   .caret, .ink, .link.fade, .state.run, .state.write { animation: none; }
   img.pic { animation: none; }
-  .flycard { display: none; }
-  .turn.landed { animation: none; }
 }
 
 /*
@@ -2873,11 +2848,11 @@ body.look-quiet .send, body.look-panels .send { border-radius: 10px; }
 body.look-terminal .send { border-radius: 6px; }
 body.look-ledger .send, body.look-ledger .send.live:hover, body.look-ledger .send.stop:hover {
   background: none; color: var(--text); }
-body.flat .bubble, body.flat .flycard { border-radius: 14px; padding: 10px 14px;
+body.flat .bubble { border-radius: 14px; padding: 10px 14px;
   font-size: var(--prose); }
-body.look-terminal .bubble, body.look-terminal .flycard { border-radius: 7px; padding: 8px 12px; }
-body.look-bark .bubble, body.look-bark .flycard { border-radius: 18px; padding: 10px 16px; }
-body.look-ledger .bubble, body.look-ledger .flycard { border-width: 0 2px 0 0;
+body.look-terminal .bubble { border-radius: 7px; padding: 8px 12px; }
+body.look-bark .bubble { border-radius: 18px; padding: 10px 16px; }
+body.look-ledger .bubble { border-width: 0 2px 0 0;
   border-right-color: #5b5f66; border-radius: 0; padding: 2px 14px 2px 0; text-align: right; }
 
 /* The chat: space keeps the turns apart, and nothing is drawn between them. */
@@ -3807,8 +3782,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub" id="fChatWidthDesc">Sets the width of the conversation and composer. Widen the window for more room.</span>
           <div class="ctl"><input id="fChatWidth" type="range" min="780" max="780" value="780" aria-describedby="fChatWidthDesc" disabled></div></div>
 
-        <div class="fld"><span class="lbl">Carry a sent message into the chat</span>
-          <span class="sub">Your message leaves the composer as a small card, moves across the chat and unfolds into the message itself. The message is sent at once either way: this only changes how it appears. Turn this off to put the message in the chat the moment you send it. A system that requests reduced motion gets none of this.</span>
+        <div class="fld"><span class="lbl">Animate a sent message</span>
+          <span class="sub">The words leave the composer to the right, and your message opens from the right at its place in the chat. The message is sent at once either way: this only changes how it appears. Turn this off to have it there without any movement. A system that requests reduced motion gets none of this.</span>
           <div class="ctl"><input id="fSendAnim" type="checkbox"></div></div>
 
         <div class="fld"><span class="lbl">Simple reading status</span>
@@ -4356,18 +4331,19 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=3"></script>
-<script src="corporate.js?v=28"></script>
+<script src="corporate.js?v=29"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=14"></script>
 <script src="files-panel.js?v=2"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=2"></script>
-<script src="reading-status.js?v=1"></script>
+<script src="reading-status.js?v=2"></script>
+<script src="send-message.js?v=1"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=1"></script>
 <script src="engines-panel.js?v=8"></script>
-<script src="message-heading.js?v=3"></script>
+<script src="message-heading.js?v=4"></script>
 <script src="commands.js?v=2"></script>
 <script src="welcome.js?v=3"></script>
 <script src="image-tools.js?v=1"></script>
@@ -7277,15 +7253,16 @@ function slidePart(part, change) {
 }
 
 function drawHome(s) {
-  var home = !!s.home;
+  var home = !!s.home && !window.autumnSend.leaves();
   var was = document.body.classList.contains('home');
   el.greet.textContent = s.greeting || '';
   drawHomeNote(s);
   if (home === was) { return; }
-  slidePart(el.dock, function () {
+  function change() {
     document.body.classList.toggle('home', home);
     setChatWidth();
-  });
+  }
+  if (window.autumnSend.moving()) { change(); } else { slidePart(el.dock, change); }
 }
 
 // One quiet line under the greeting: which model answers, how much space it has, and where the
@@ -9356,6 +9333,8 @@ function threadItems() {
   var s = cur || {};
   // A call of the progress list is seen in the list itself. Only a thought that led to it is drawn.
   var items = (s.messages || []).filter(function (m) { return !m.quiet || m.reasoning; });
+  // A message that was just sent has a stand-in until the program has it in the chat.
+  items = window.autumnSend.items(s, items);
   // While the model loads there is no answer yet: the row about the load stands in its place.
   if (s.generating && !s.summarising && !s.loading) {
     items.push(liveMessage(s));
@@ -9486,7 +9465,8 @@ function fill(turn, m) {
 // the message remains, and that line opens when the pointer goes over the message. An answer
 // that is still arriving has no place in the chat yet, so it has no line and no marker.
 function actLine(m, counted) {
-  if (!m || !m.id || m.id === 'live') { return null; }
+  // The message itself, or the stand-in of one that is on its way.
+  if (!m || !m.id || /^live/.test(m.id)) { return null; }
   var line = make('div', 'stamp');
   var when = make('span', 'when');
   when.textContent = m.when || '';
@@ -10568,6 +10548,7 @@ function drawThread(s) {
   }
   drawWorkingThread(s, items);
   window.autumnReading.draw(s, items);
+  window.autumnSend.drawn(s, items);
 }
 
 // Send the blocks of code of a part of the chat back to their first line, when the user never
@@ -10950,7 +10931,7 @@ function suggestRow(asks) {
     (function (words, self) {
       self.addEventListener('click', function () {
         for (var k = 0; k < row.children.length; k++) { row.children[k].disabled = true; }
-        sendWords(words, self.getBoundingClientRect());
+        sendWords(words);
       });
     })(send, button);
     row.appendChild(button);
@@ -12770,6 +12751,9 @@ function messageBody(text, files) {
 }
 
 function send() {
+  // What the box and the chat look like, taken before anything of the box is changed: the text
+  // leaves from the very place it was written.
+  var was = window.autumnSend.look();
   // A command goes in front of the words. Some are carried out where they stand, and one that lacks something says so:
   // then there is nothing to send.
   var command = window.autumnCommands ? window.autumnCommands.sending() : '';
@@ -12779,9 +12763,6 @@ function send() {
   var words = text;
   if (command) { text = (text ? command + ' ' + text : command); }
   var files = heldFiles.slice();
-  // The place the text is in now, taken before the box is emptied: a copy of it is placed over
-  // the very place it was written.
-  var where = el.draft.getBoundingClientRect();
   el.draft.value = '';
   heldFiles = [];
   drawParts();
@@ -12793,279 +12774,23 @@ function send() {
     post('/api/queue_add', messageBody(text, files));
     return;
   }
-  // The text is carried into the chat as the request is sent. A message that waits its turn in
-  // the list is not carried: it is in the list over the box until the answer it waited for is
-  // over.
-  // A command alone puts no message in the chat, so there is nothing to carry.
-  if (words || files.length) { startFly(words, where); }
-  post('/api/send', messageBody(text, files));
+  // The message is in the chat as the request is sent. One that waits its turn in the list is
+  // not: it is in the list over the box until the answer it waited for is over.
+  // A command alone puts no message in the chat.
+  var told = words || files.length ? window.autumnSend.go(text, words, files, was) : null;
+  post('/api/send', messageBody(text, files), told);
 }
 
 // Text that was not in the box go out the same path as text that did: the list over the box
-// while the model is writing, the request otherwise. The copy of them is carried from the place
-// they were pressed on, which is where the user moving the pointer was. `where` is that place,
-// or nothing at all.
-function sendWords(text, where) {
+// while the model is writing, the request otherwise.
+function sendWords(text) {
   var words = String(text || '').trim();
   if (!words) { return; }
   if (cur && cur.generating) {
     post('/api/queue_add', messageBody(words, []));
     return;
   }
-  startFly(words, where);
-  post('/api/send', messageBody(words, []));
-}
-
-// ---------------------------------------------- the journey of a sent message
-//
-// The text you send does not simply appear at the end of the chat. A copy of it is taken out of
-// the box, squeezed to a small card, and carried along a curve to the message they became. That
-// message is in its place from the moment it arrives, but it is not seen until the copy reaches
-// it, so the text is read once and not twice over. The sending waits for none of this: the
-// request is sent at the same moment the copy is created, and all of the journey is on the
-// screen. The Chatting setting 'Carry a sent message into the chat' turns it off, and a
-// computer requested few moves is given none of it.
-var fly = null;              // the copy that is on its way, or nothing
-var FLY_HOLD = 150;          // how long the copy takes to squeeze itself small
-var FLY_RUN = 430;           // how long the journey from the box to the chat is
-var FLY_WAIT = 4000;         // how long the copy waits for its message to come
-var FLY_SMALL = 0.4;         // the size of the copy while it waits for its place
-// The longest a copy may live. A timer, and not the counting of the steps, holds to it, so a
-// page that stops counting its steps - a window behind another, a web view that gives the page
-// no more frames - cannot leave a copy over the box with its message held out of sight for
-// nothing.
-var FLY_LONGEST = FLY_WAIT + FLY_RUN + 500;
-
-// Whether the journey is removed through at all: the setting, and a computer that was not
-// requested few moves.
-function sendAnimOn() {
-  return chatting.send_anim !== false && !reduce;
-}
-
-// The copy is closed, and a message that was held back for it is let through. Every path out of
-// the journey goes through here, so a copy never is removed and leaves its message unseen, and
-// a message is never let through with a copy still over the page.
-function dropFly() {
-  if (!fly) { return; }
-  if (fly.timer) { clearTimeout(fly.timer); fly.timer = 0; }
-  if (fly.card && fly.card.parentNode) { fly.card.parentNode.removeChild(fly.card); }
-  if (fly.turn) { fly.turn.classList.remove('landing'); }
-  fly = null;
-}
-
-// A window that goes behind another stops counting the steps of the journey, and a copy left
-// over the box holds its message out of sight. The journey is given up when the page is not
-// seen, and the text is read in the chat.
-document.addEventListener('visibilitychange', function () {
-  if (document.hidden) { dropFly(); }
-});
-
-// True when another chat is under the copy. Text written for one chat are not carried into
-// another.
-function flyLeftChat() {
-  return !!fly && !!fly.chat && chatIdOf(cur) !== fly.chat;
-}
-
-// Whether this is the text the copy carries. The copy is only ever placed over the message it
-// was created from. The bubble holds the text without the markers they were written with - a
-// heading, an emphasis, a colour, a link all give their text and lose their markers - so the
-// text is compared both as it was written and as the page puts it on.
-function flyWordsMatch(words) {
-  if (!fly || !fly.text) { return true; }
-  var said = String(words || '');
-  if (!said) { return false; }
-  var bare = plain(fly.text);
-  var held = [fly.text, bare];
-  for (var n = 0; n < held.length; n++) {
-    var one = held[n];
-    if (said === one || one.slice(0, said.length) === said || said.slice(0, one.length) === one) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// The text leave the box: the copy is created, and the place it is going to is searched for
-// among the messages that arrive after it. `where` is the place the text was in the box, taken
-// before the box was emptied; when it is not given, the box is measured as it is now. Files
-// attached to the message are not copied; they arrive with the message itself.
-function startFly(text, where) {
-  dropFly();
-  if (!sendAnimOn() || !text || !el.draft || !el.col) { return; }
-  // A page that is not seen is given no steps, so a copy made here would remain over the box
-  // and hold its message out of sight. The text go straight to the chat.
-  if (document.hidden) { return; }
-  var box = where || el.draft.getBoundingClientRect();
-  if (box.width < 40 || box.height < 8) { return; }
-  var seen = {};
-  var turns = el.col.querySelectorAll('.turn.t-you');
-  for (var i = 0; i < turns.length; i++) {
-    if (turns[i].dataset.mid) { seen[turns[i].dataset.mid] = true; }
-  }
-  var card = make('div', 'flycard');
-  card.setAttribute('aria-hidden', 'true');
-  card.textContent = text;
-  // The copy is as wide as its own text, under the cap a bubble is under. The box it came out
-  // of is as wide as the chat, and the bubble it is going to is only as wide as its text: a
-  // copy cut to the width of the box read as a message that shrank when it came to its place.
-  var seat = el.col.querySelector('.turn');
-  var room = seat ? seat.clientWidth : Math.max(240, (el.col.clientWidth || box.width) - 52);
-  card.style.maxWidth = Math.max(160, Math.min(Math.round(room * 0.82), Math.round(box.width)))
-    + 'px';
-  document.body.appendChild(card);
-  fly = { card: card, text: text, chat: chatIdOf(cur), seen: seen,
-    mid: '', turn: null, x: box.left, y: box.top, w: card.offsetWidth || Math.round(box.width),
-    kx: box.left + (card.offsetWidth || Math.round(box.width)), ky: box.top,
-    s: 1, start: 0, s0: 1, born: Date.now(), timer: 0 };
-  // The bound is kept by a timer as well as by the steps, for the steps are the only item that
-  // would otherwise take a copy away, and a page that is given no frames takes none.
-  fly.timer = setTimeout(function () { dropFly(); }, FLY_LONGEST);
-  putFly(fly.x, fly.y, 1, 1);
-  requestAnimationFrame(flyStep);
-}
-
-// The copy is placed at this place, at this size, with this weight. It is moved by one
-// transform, so nothing else on the page is decompressed again while it flies. The place
-// requested is the corner the copy is placed on: its top right, for a message of the user
-// remains hard against the right of the chat.
-function putFly(x, y, s, o) {
-  if (!fly || !fly.card) { return; }
-  fly.card.style.transform = 'translate(' + Math.round(x) + 'px,' + Math.round(y) + 'px)'
-    + ' scale(' + s.toFixed(3) + ')';
-  fly.card.style.opacity = o >= 0.999 ? '' : o.toFixed(2);
-  fly.kx = x + fly.w * s;
-  fly.ky = y;
-}
-
-// The turn of one message, by its number.
-function turnByMid(mid) {
-  if (!mid || !el.col) { return null; }
-  var turns = el.col.querySelectorAll('.turn');
-  for (var i = turns.length - 1; i >= 0; i--) {
-    if (turns[i].dataset.mid === mid) { return turns[i]; }
-  }
-  return null;
-}
-
-// The thread points out a row as it is made. When it is a message of the user that was not
-// there before, and a copy is waiting, that message is the place the copy is going to: it is
-// held back from sight until the copy arrives.
-function claimFlyTurn(turn, m) {
-  if (!fly || fly.turn || flyLeftChat()) { return; }
-  if (!m || m.role !== 'You' || !m.id || fly.seen[m.id]) { return; }
-  if (!flyWordsMatch(m.body)) { return; }
-  fly.mid = m.id;
-  fly.turn = turn;
-  turn.classList.add('landing');
-}
-
-// The message a copy is on its way to, when the thread did not point it out as it arrived: the
-// newest message of the user that was not in the chat when the text was sent.
-function findFlyTurn() {
-  if (!fly || fly.turn || flyLeftChat()) { return; }
-  var turns = el.col.querySelectorAll('.turn.t-you');
-  var newest = null;
-  for (var i = turns.length - 1; i >= 0; i--) {
-    var mid = turns[i].dataset.mid;
-    if (!mid || fly.seen[mid]) { continue; }
-    if (!newest) { newest = turns[i]; }
-    var bubble = turns[i].querySelector('.bubble');
-    if (!bubble || !flyWordsMatch(bubble.textContent)) { continue; }
-    fly.mid = mid;
-    fly.turn = turns[i];
-    turns[i].classList.add('landing');
-    return;
-  }
-  // No turn carries the text of the copy. The newest turn that was not in the chat when the
-  // text was sent is the message they became: the page answers a request with the very text it
-  // was sent, and a marker the page took out of them is no reason to leave the copy over the
-  // box for nothing.
-  if (newest) {
-    fly.mid = newest.dataset.mid;
-    fly.turn = newest;
-    newest.classList.add('landing');
-  }
-}
-
-// The place the copy is going to: the bubble of the message, or all of the message when it has
-// no bubble. It is measured again on every step, for the chat is followed while the copy flies,
-// and the message moves with it.
-function flyPlace() {
-  if (!fly) { return null; }
-  if (!fly.turn || !fly.turn.parentNode) {
-    fly.turn = turnByMid(fly.mid);
-    if (fly.turn) { fly.turn.classList.add('landing'); }
-  }
-  if (!fly.turn || !fly.turn.parentNode) { return null; }
-  var bubble = fly.turn.querySelector('.bubble');
-  var r = (bubble || fly.turn).getBoundingClientRect();
-  return r.width > 3 ? r : null;
-}
-
-// One step of the journey. A step that errors gives the journey up rather than stop the
-// counting: a copy that cannot be moved must not stay over the box with its message held out of
-// sight behind it.
-function flyStep() {
-  if (!fly) { return; }
-  if (document.hidden) { dropFly(); return; }
-  try {
-    flyGo();
-  } catch (e) {
-    dropFly();
-  }
-}
-
-function flyGo() {
-  if (flyLeftChat()) { dropFly(); return; }
-  var now = Date.now();
-  if (!fly.turn) { findFlyTurn(); }
-  if (!fly.turn) {
-    if (now - fly.born > FLY_WAIT) { dropFly(); return; }
-    // The copy waits over the box, squeezing itself into a card of itself.
-    var k = Math.min(1, (now - fly.born) / FLY_HOLD);
-    fly.s = 1 - (1 - FLY_SMALL) * k;
-    putFly(fly.x, fly.y - 6 * k, fly.s, 1);
-    requestAnimationFrame(flyStep);
-    return;
-  }
-  var to = flyPlace();
-  if (!to) { dropFly(); return; }
-  if (!fly.start) { fly.start = now; fly.s0 = fly.s; }
-  var t = Math.min(1, (now - fly.start) / FLY_RUN);
-  var e = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
-  // The curve out of the box, read off the corner the copy is on: a little lift, then up the
-  // chat, then in and down onto the message.
-  var x0 = fly.kx, y0 = fly.ky;
-  var dx = to.right - x0, dy = to.top - y0;
-  var c1x = x0 + dx * 0.2, c1y = y0 - 26;
-  var c2x = x0 + dx * 0.7, c2y = to.top + 30;
-  var u = e, v = 1 - u;
-  var kx = v * v * v * x0 + 3 * v * v * u * c1x + 3 * v * u * u * c2x + u * u * u * to.right;
-  var ky = v * v * v * y0 + 3 * v * v * u * c1y + 3 * v * u * u * c2y + u * u * u * to.top;
-  fly.s = fly.s0 + (1 - fly.s0) * flyBack(t);
-  putFly(kx - fly.w * fly.s, ky, fly.s, t > 0.8 ? Math.max(0, 1 - (t - 0.8) / 0.2) : 1);
-  if (t >= 1) { landFly(); return; }
-  requestAnimationFrame(flyStep);
-}
-
-// How the copy grows back to the size of the message: it goes a little past the full size and
-// settles back onto it, which is what an un-squeeze looks like.
-function flyBack(t) {
-  var c = 1.2;
-  var p = t - 1;
-  return 1 + (c + 1) * p * p * p + c * p * p;
-}
-
-// The copy is on its message. The message is let through, unfolding into its place, and the
-// copy is removed over the same short time.
-function landFly() {
-  var f = fly;
-  fly = null;
-  if (f.timer) { clearTimeout(f.timer); }
-  if (f.card && f.card.parentNode) { f.card.parentNode.removeChild(f.card); }
-  if (!f.turn || !f.turn.parentNode) { return; }
-  f.turn.classList.remove('landing');
-  f.turn.classList.add('landed');
+  post('/api/send', messageBody(words, []), window.autumnSend.go(words, words, [], window.autumnSend.look(true)));
 }
 
 // Take the waiting list of the chat that is left open out of the state. The list belongs to the

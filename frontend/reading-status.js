@@ -67,10 +67,13 @@
     .rd-head.rd-own > .work-turn-latest, .rd-head.tight > .work-turn-latest, .rd-head.tight > .work-turn-state { display: none; }
 
     /* The message that is being read. */
-    .rd-msg .rd-off { color: var(--rd-off); }
+    .rd-msg .rd-off { color: var(--rd-off); animation: rd-dim 220ms ease-out; }
+    @keyframes rd-dim { from { color: var(--text); } }
     .bubble .part.image.rd-pic { position: relative; isolation: isolate; }
     .rd-pic > i { position: absolute; left: 0; top: 0; width: 120px; height: 120px; border-radius: 11px; pointer-events: none;
       clip-path: inset(calc(100% * var(--rd, 0)) 0 0 0); }
+    .rd-pic > .grey, .rd-pic > .veil { animation: rd-veil 220ms ease-out; }
+    @keyframes rd-veil { from { opacity: 0; } }
     .rd-pic > .grey { background: #808080; mix-blend-mode: saturation; }
     .rd-pic > .veil { background: color-mix(in srgb, var(--bg) 60%, transparent); }
     .rd-pic > .at { height: 2px; border-radius: 0; clip-path: none; top: calc(120px * var(--rd, 0) - 1px); background: var(--rd-tone); }
@@ -83,7 +86,7 @@
 
     /* The pen of a summary is there for the writing, and the reading comes before it. */
     body.rd-sums .sumwait { display: none; }
-    @media (prefers-reduced-motion: reduce) { .rd .sway, .rd .run { animation: none; } #reading.leaves, .rd-cap { transition: none; } }`;
+    @media (prefers-reduced-motion: reduce) { .rd .sway, .rd .run, .rd-msg .rd-off, .rd-pic > i { animation: none; } #reading.leaves, .rd-cap { transition: none; } }`;
   document.head.appendChild(style);
 
   function part(tag, cls, words) {
@@ -342,6 +345,8 @@
       var asking = document.getElementById('planask');
       el.col.insertBefore(node, asking && asking.parentNode === el.col ? asking : document.getElementById('progresslist'));
     }
+    // Its space was kept since the message was sent.
+    if (!head) { window.autumnSend.came(); }
     if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
     return { node: node, twig: made, said: said, num: num, simple: simple, head: head ? place.head : null, latest: null, load: now.load };
   }
@@ -455,7 +460,8 @@
     }
     told = now;
     var place = placeOf(s, last, simple);
-    mark(place.row || null, { body: shown.body, pics: now.pics.map(function (one, n) { return shown.pics[n] || 0; }), load: now.load });
+    // A message that was just sent opens bright, and is dimmed when it is there.
+    mark(!window.autumnSend.opening() && place.row || null, { body: shown.body, pics: now.pics.map(function (one, n) { return shown.pics[n] || 0; }), load: now.load });
     document.body.classList.toggle('rd-sums', !!s.summarising);
     if (time - began < WAIT && !view) {
       timer = setTimeout(function () { draw(cur, threadItems()); }, WAIT - (time - began) + 5);
@@ -471,7 +477,11 @@
       } else if (view.load && !now.load) { view.grown = 1; }
       view.load = now.load;
       view.node.classList.toggle('loads', now.load);
-      if (view.said.textContent !== now.words) { view.said.textContent = now.words; }
+      if (view.said.textContent !== now.words) {
+        view.said.textContent = now.words;
+        // In a narrow window the words are a line of their own under the twig.
+        if (stick) { el.thread.scrollTop = el.thread.scrollHeight; }
+      }
       view.node.setAttribute('aria-label', now.words);
       if (now.part === null) { view.node.removeAttribute('aria-valuenow'); }
       else { view.node.setAttribute('aria-valuenow', String(Math.round(now.part * 100))); }
@@ -484,5 +494,24 @@
     go();
   }
 
-  window.autumnReading = { draw: draw };
+  // The space the row takes under a message that was just sent, for the chat to keep it free until then.
+  function room(simple) {
+    if (simple) { return 24; }
+    var wide = el.col.clientWidth - 2 * parseFloat(getComputedStyle(el.col).paddingLeft || 0);
+    var node = part('div', 'turn t-ai rd' + (wide < 500 ? ' tight' : '')), inner = part('div', 'rd-in'), said = part('span', 'rd-said', 'Reading text');
+    inner.append(twig(80, 50, false, 0).node, said);
+    node.append(inner);
+    if (wide < 500) { inner.style.cssText = 'flex-direction:column;align-items:flex-start;gap:4px'; }
+    // The message it will stand under is not there yet.
+    var over = part('div', 'turn t-you');
+    el.col.append(over);
+    var before = el.col.offsetHeight;
+    el.col.append(node);
+    var taken = el.col.offsetHeight - before;
+    node.remove();
+    over.remove();
+    return Math.max(0, taken);
+  }
+
+  window.autumnReading = { draw: draw, room: room };
 })();

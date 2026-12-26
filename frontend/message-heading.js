@@ -81,7 +81,10 @@
     var out = { turns: [], sums: [], order: [] }, one = null, before = 0;
     var known = {};
     ((s && s.handoffs) || []).forEach(function (cut) { known[cut.id] = cut; });
-    ((s && s.messages) || []).forEach(function (m) {
+    // A message that was just sent counts at once, and not only when the program has it in the chat.
+    var all = (s && s.messages) || [];
+    if (window.autumnSend) { all = window.autumnSend.items(s, all); }
+    all.forEach(function (m) {
       if (m.role === 'You') {
         var files = fileWords(m.attachments);
         one = { id: m.id, body: m.body, said: '', files: files, when: m.when || '', day: dayOf(m.when_secs),

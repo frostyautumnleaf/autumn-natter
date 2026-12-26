@@ -670,10 +670,9 @@ pub struct Config {
     // The field is off until the user asks for it.
     #[serde(default = "off_by_default")]
     pub chat_cursor_digits: bool,
-    // Carry a message you sent into the chat with a little movement: the text leave the box, go
-    // over the chat and unfold into the message itself. The movement is only on the screen.
-    // Nothing about the sending waits for it, and a chat informed to stay still shows the
-    // message where it always was, at once.
+    // Show a message you sent with a little movement: its words leave the box to the right, and the
+    // message opens at its place in the chat. The movement is only on the screen. Nothing about the
+    // sending waits for it, and with this off the message is there at once.
     #[serde(default = "on_by_default")]
     pub chat_send_anim: bool,
     // Tell in plain words what the model reads before an answer, in place of the twig that grows

@@ -34,6 +34,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/changed-files.js"),
             include_str!("../frontend/reading-status.js"),
+            include_str!("../frontend/send-message.js"),
             include_str!("../frontend/subchat-panel.js"),
             include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
@@ -1410,8 +1411,8 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             if text.trim().is_empty() && files.is_empty() {
                 return refused("Nothing was written");
             }
-            engine.prompt(text, files);
-            done()
+            // The page has the message in the chat already, and takes it back when it did not go out.
+            json!({ "ok": true, "sent": engine.prompt(text, files) })
         }
         // The waiting list. A message written while the model is writing waits in the program
         // and not in the page: the list belongs to the chat, and the worker sends the messages
