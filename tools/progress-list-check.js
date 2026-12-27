@@ -6,8 +6,9 @@
 // What is checked, in each page and in both displays: the list is the last thing of the chat whatever
 // comes, ten items are seen at once, and its calls are drawn nowhere else; a finished item is struck
 // through and the list goes on by itself, but not while the user scrolls in it; items are replaced,
-// deleted and added in place; the clock stands while no answer is written; a finished list folds to
-// one line that opens again; another chat brings its own list. A heading of the corporate display
+// deleted and added in place; the clock stands while no answer is written; the circle of the current
+// one turns on under the pointer; a finished list folds to one line that opens again; another chat
+// brings its own list. A heading of the corporate display
 // moves when its words change, and not when a chat is opened or when its words only grow.
 const path = require('path');
 const puppeteer = require('puppeteer');
@@ -107,6 +108,15 @@ function setUp(corporate) {
     is('its calls are drawn nowhere else', await page.evaluate(() => /show_progress|update_progress|progress list,|no item 99/.test(el.col.textContent)), false);
     is('a thought before such a call is kept', await page.evaluate(() => el.col.querySelectorAll('.tool').length), corporate ? 0 : 1);
     await picture('open');
+    // The time of a message opens under the pointer and moves what stands below it, so it is aimed at twice.
+    for (let n = 0; n < 2; n++) {
+      const spot = await page.evaluate(() => { const at = document.querySelector('.pl-it.now .pl-mk').getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; });
+      await page.mouse.move(spot[0], spot[1]);
+      await sleep(300);
+    }
+    is('the circle turns on under the pointer', await page.evaluate(() => { const turn = document.querySelector('.pl-it.now .turn');
+      return [getComputedStyle(turn).visibility, turn.getAnimations().map((run) => run.animationName + ' ' + run.playState).join(), document.querySelectorAll('.pl [data-mk]').length]; }), ['visible', 'pl-turn running', 0]);
+    await page.mouse.move(2, 2);
 
     // An item is done: the same rows go on, and the list with them.
     await page.evaluate(() => { document.querySelector('.pl-it.now').dataset.mark = 'same'; window.__talk.push(window.__run('t2', 'Running the second test', false)); });

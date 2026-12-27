@@ -6,7 +6,8 @@
 // and not between two steps of the work; its counts, folders and leaves are those of the files; a
 // folder and a file open and close, and stay as they were left when the chat is drawn again; the
 // lines are asked for once, by the set and the path; one file, many files and files without lines;
-// it grows only when the answer has just ended; nothing is wider than the chat, in every theme.
+// it grows only when the answer has just ended; a leaf sways under the pointer and stays in sight;
+// nothing is wider than the chat, in every theme.
 const path = require('path');
 const puppeteer = require('puppeteer');
 
@@ -116,6 +117,17 @@ function setUp(corporate) {
     const leaves = await page.evaluate(() => Array.from(document.querySelectorAll('.cf-leaf')).slice(0, 3).map((one) => [getComputedStyle(one).color, one.querySelector('.blade').getBoundingClientRect().width]));
     is('more lines, a bigger leaf', leaves[0][1] > leaves[1][1] && leaves[1][1] > leaves[2][1], true);
     is('more taken out, another colour', new Set(leaves.map((one) => one[0])).size, 3);
+
+    // Under the pointer a leaf sways, and nothing else takes its place.
+    // The time of a message opens under the pointer and moves what stands below it, so it is aimed at twice.
+    for (let n = 0; n < 2; n++) {
+      const spot = await page.evaluate(() => { const at = document.querySelector('.cf-leaf').getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; });
+      await page.mouse.move(spot[0], spot[1]);
+      await sleep(300);
+    }
+    is('a leaf under the pointer', await page.evaluate(() => { const one = document.querySelector('.cf-leaf');
+      return [getComputedStyle(one.querySelector('.blade')).visibility, one.getAnimations().map((run) => run.animationName).join(), document.querySelectorAll('.cf [data-mk]').length]; }), ['visible', 'cf-sway', 0]);
+    await page.mouse.move(2, 2);
 
     // A folder, a file, and the lines of it.
     seen = await press('dir docs');

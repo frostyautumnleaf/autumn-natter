@@ -13349,7 +13349,10 @@ var markUnder = [];
 // What counts as an icon: an svg element, an element carrying the svg class, or the program
 // image. A bare svg counts when it is drawn at the size of a mark, which is how the buttons of
 // the side bar hold theirs: the svg in them carries no class. Drawings bigger than MARK_MAX are
-// illustrations, and the ring of the meter is a spinner rather than a mark.
+// illustrations, and the ring of the meter is a spinner rather than a mark. A drawing whose parts
+// stand in groups is no mark either: it moves of its own, as the leaf of a changed file, the circle
+// of the progress list and the quill of a summary do, and an act takes a drawing apart by its
+// strokes, which a group is not.
 var MARK_ICON = 'svg, .svg, img.mark';
 var MARK_CONTROL = 'button, a[href], label, summary, [role="button"], [role="menuitem"]';
 var MARK_MAX = 28;
@@ -13359,10 +13362,10 @@ var MARK_MAX = 28;
 // each of them already moves of its own when the thing it indicates opens. A hover over one of them
 // asks nothing of the program, so the hover of the control the marker stands in is asked of the
 // marks that are not markers: the head of a badge answers for the badge, its caret answers for
-// nothing. The caret of a folder in the list of files, of a command in the list of commands, and of
-// a summary in the chat are markers of the same kind.
+// nothing. The caret of a folder in the list of files, of a command in the list of commands, of a
+// changed file, and of a summary in the chat are markers of the same kind.
 var MARK_SILENT = '.arrow, .down, .qcaret, .chev, .fold, .sarrow > .svg, .sarrow > svg, .fp-chevron, '
-  + '.bt-title > svg, .turner > .svg';
+  + '.bt-title > svg, .cf-fold, .turner > .svg';
 
 function markSilent(el) {
   return !!(el.matches && el.matches(MARK_SILENT));
@@ -13370,7 +13373,7 @@ function markSilent(el) {
 
 function isMark(el) {
   if (!el || el.nodeType !== 1) { return false; }
-  if (markSilent(el)) { return false; }
+  if (markSilent(el) || el.querySelector(':scope > g:not(.mk-act)')) { return false; }
   if (el.matches('img.mark') || el.matches('.svg')) { return true; }
   if (!el.matches('svg')) { return false; }
   var box = el.getBoundingClientRect();

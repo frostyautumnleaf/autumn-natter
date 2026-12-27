@@ -8,6 +8,8 @@
 //     without one is only drawn over again (the name of that is 'redrawn'), and is named here with
 //     the place it stands in, so that it is given an act;
 //   * no two acts make the same movement;
+//   * a drawing whose parts stand in groups is left alone, for it moves of its own, and an act would
+//     put nothing in its place;
 //   * an act moves the parts of the drawing. Nothing moves the icon itself, and no act is the whole
 //     drawing pushed about as one piece, but for those that are one piece in the world too (ONE);
 //   * an act comes to an end by itself, within MOST milliseconds, and when the pointer has gone the
@@ -144,6 +146,11 @@ async function readActs(most, single, drawn) {
       faults.push(one.where + ': this drawing has no act in MARK_ACTS: ' + one.inner.slice(0, 110));
     }
   }
+  for (const inner of ['<g><path d="M3 8h10"/></g>', '<path d="M3 8h10"/><g><circle cx="8" cy="8" r="6"/></g>']) {
+    if (markFind(icon(inner).querySelector('g').firstChild).length) {
+      faults.push('a drawing with a group in it answers the pointer, and would be gone under it: ' + inner);
+    }
+  }
   const owners = new Map();
   const moves = new Map();
   let many = 0;
@@ -163,6 +170,7 @@ async function readActs(most, single, drawn) {
     if (markName(el) !== name) { faults.push(name + ' is not found by its own drawing'); continue; }
     markBegin(el);
     const on = markActing.get(el);
+    if (markFind(on.stage)[0] !== el) { faults.push(name + ' is no icon any more while it moves'); }
     if (el.getAnimations().length) { faults.push(name + ' moves the icon itself'); }
     if (!on.moves.length) { faults.push(name + ' moves nothing'); }
     for (const run of on.runs) {
