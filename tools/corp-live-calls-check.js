@@ -273,6 +273,26 @@ const puppeteer = require('puppeteer');
       alone.click();
       check(alone.tabIndex === -1 && !alone.hasAttribute('aria-expanded') && cards()[0].className === fold
         && !seen(cards()[0].lastElementChild) && !alone.querySelector('.wplus, .wbad'), 'a call with nothing under it must not open');
+
+      // Which cards are open is kept for each turn: an open one opens none of the turns after it or of another chat,
+      // and is still open when its chat is drawn again.
+      const turn = (n) => [message('fold-user' + n, 'You', 'Again.'), message('fold-call' + n, 'Tool', 'Result',
+        { activity: Object.assign({}, completed, { id: 'fold-call' + n }) }), message('fold-done' + n, 'Assistant', 'Done.')];
+      const folds = () => cards().map(card => card.classList.contains('shut') ? 'shut' : 'open').join();
+      state.messages = turn(1);
+      drawThread(state);
+      check(folds() === 'shut', 'a card opened in an earlier turn opened this one: ' + folds());
+      cards()[0].querySelector('.whead').click();
+      state.messages = state.messages.concat(turn(2));
+      drawThread(state);
+      check(folds() === 'open,shut', 'the card of the next turn must start closed: ' + folds());
+      const first = state.chat;
+      state.chat = { id: 'another chat', title: 'Another' };
+      drawThread(state);
+      check(folds() === 'shut,shut', 'a card opened in one chat opened one of another: ' + folds());
+      state.chat = first;
+      drawThread(state);
+      check(folds() === 'open,shut', 'a card must be as it was left when its chat is read again: ' + folds());
     });
     // Set AN_CORPORATE_FRAMES to the file written by the Rust lifecycle test.
     // Replay the persisted chat in a fresh document for the final frame.

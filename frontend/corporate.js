@@ -883,7 +883,9 @@ function workingRowsMatch(before, after) {
   return oldIds.includes('live') && newIds.some(id => id.startsWith('work:'));
 }
 
-function corporateWorkRows(body, messages, state) {
+// `turn` is the key of the turn in its chat. The runs are numbered anew in each turn, so what is kept of a block, which
+// is whether it is open, is kept under both.
+function corporateWorkRows(body, messages, state, turn) {
   const old = new Map(bodyKids(body).map(node => [node.dataset.workPart, node]));
   const keep = [];
   let answerIndex = 0;
@@ -899,7 +901,7 @@ function corporateWorkRows(body, messages, state) {
       old.delete(key);
       if (!node) { node = make('div', 'corp-work-run'); }
       node.dataset.workPart = key;
-      node.dataset.row = key;
+      node.dataset.row = turn + '/' + key;
       node.dataset.msgFrom = String(from);
       node.dataset.msgTo = String(at);
       updateCorporateAnswer(node, run, state);
@@ -963,7 +965,7 @@ function workingNode(box, item, state) {
   node.dataset.to = String(item.to);
   node.dataset.settled = String(item.messages.filter(message => message.id !== 'live').length);
   const body = node.lastElementChild;
-  if (chatting.corporate) { corporateWorkRows(body, item.messages, state); }
+  if (chatting.corporate) { corporateWorkRows(body, item.messages, state, key); }
   else { plainWorkRows(body, item.messages); }
   workingMainMark(node.firstElementChild, body, Boolean(chatting.corporate));
   workingLatest(node.firstElementChild, body, Boolean(chatting.corporate && item.active));
