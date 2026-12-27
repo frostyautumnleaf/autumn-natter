@@ -755,6 +755,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             // The colours the model requests: painted on the text while this is on, and read as
             // plain text while it remains off.
             "colour_text": snap.chat_colour_text,
+            // Whether a full path the model wrote as a link opens the file in the general sidebar.
+            "file_links": snap.chat_file_links,
             "seamless": snap.chat_seamless,
             // The corporate way of showing the work. The page hides the thoughts and the calls
             // when it remains, and draws one block for an answer instead.
@@ -1287,19 +1289,25 @@ pub fn gift_value(engine: &crate::engine::Engine, asked: &str) -> Value {
     }
 }
 
-// What the general sidebar asks of the folder of a chat: `list` a folder, `read` a file,
-// `search` by name, or `diff` a file against the last commit. `changed` asks for the lines one
-// answer of the chat changed in a file, which are kept by the program and not in the folder.
-pub fn workspace_value(engine: &crate::engine::Engine, what: &str, chat: &str, asked: &str) -> Value {
+// What the general sidebar asks of a folder (see `Engine::place_of` for how it is named): `list` a
+// folder, `read` a file, the `bytes` of one that is played, `search` by name, or `diff` a file
+// against the last commit. `follow` asks where a link in an answer leads. `changed` asks for the
+// lines one answer of the chat changed in a file, which are kept by the program and not in the
+// folder. `window` is true for the window of the program and false for a page over the network.
+pub fn workspace_value(engine: &crate::engine::Engine, what: &str, chat: &str, asked: &str, window: bool) -> Value {
     if what == "changed" {
         return crate::changes::lines(chat, asked);
     }
-    let Some(root) = engine.folder_of(chat) else {
-        return refused("Open a chat or a repository to see its files");
+    if what == "follow" {
+        return engine.follow_link(chat, asked, window).unwrap_or_else(|why| refused(&why));
+    }
+    let Some(root) = engine.place_of(chat, window) else {
+        return refused(if chat.contains(':') { "This folder is not there, or may not be shown here" } else { "Open a chat or a repository to see its files" });
     };
     match what {
         "list" => crate::workspace::list(&root, asked),
         "read" => crate::workspace::read(&root, asked),
+        "bytes" => crate::workspace::bytes(&root, asked),
         "search" => crate::workspace::search(&root, asked),
         "diff" => crate::workspace::diff(&root, asked),
         _ => refused("That is nothing the files can be asked"),

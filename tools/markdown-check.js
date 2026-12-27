@@ -307,7 +307,7 @@ const PAGE = process.env.AN_PAGE
     }
     // An address that is not one to follow is left as text, and made nothing.
     var BAD = ['[run](javascript:alert(1))', '[next](./other.html)',
-      '[up](../secret/one)', '[file](file:///etc/passwd)', '[data](data:text/html,x)',
+      '[up](../secret/one)', '[host](//example.com/x)', '[data](data:text/html,x)',
       '[go](javascript\u0009:alert(1))'];
     for (var b2 = 0; b2 < BAD.length; b2++) {
       var badBox = said(blocks(BAD[b2]));
@@ -315,6 +315,22 @@ const PAGE = process.env.AN_PAGE
         say('an address that is not one to follow was created a link: ' + BAD[b2]);
       }
     }
+    // The full path of a file is a link the general sidebar opens. It has no address, so the page itself goes nowhere.
+    var FILES = [['[a](/x/main.rs:12)', '/x/main.rs:12'], ['[a](</x/two words (1).md>)', '/x/two words (1).md'],
+      ['[a](/x/two words (1).md)', '/x/two words (1).md'], ['[a](file:///x/a.md)', 'file:///x/a.md'],
+      ['[a](~/a.md)', '~/a.md'], ['[a](C:\\w\\a.md "A title")', 'C:\\w\\a.md']];
+    FILES.forEach(function (one) {
+      var file = said(blocks(one[0])).querySelector('a.link.file');
+      if (!file || file.dataset.file !== one[1] || file.textContent !== 'a' || file.hasAttribute('href')) {
+        say('the path of a file was not made a link to it: ' + one[0] + ' ' + (file ? file.outerHTML : 'no link'));
+      }
+      chatting.files = false;
+      var off = said(blocks(one[0]));
+      if (off.querySelector('a') || off.textContent !== 'a (' + one[1] + ')') {
+        say('with the links to files off, a path was not left as text: ' + off.innerHTML);
+      }
+      chatting.files = true;
+    });
     var mailBox = said(blocks('Write to [the leaf](mailto:leaf@example.com).'));
     var mail = mailBox.querySelector('a.link');
     if (!mail || mail.getAttribute('href') !== 'mailto:leaf@example.com') {

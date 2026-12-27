@@ -772,6 +772,8 @@ a.link { color: var(--ink); overflow-wrap: anywhere;
   text-decoration: underline; text-decoration-thickness: 1px;
   text-decoration-color: var(--accent-line); text-underline-offset: 2px; }
 a.link:hover { text-decoration-color: currentColor; }
+/* A link to a file has no address, so it is given the hand of a link. */
+a.link.file { cursor: pointer; }
 /*
  * A link that arrived with an answer that is still coming fades in as the text about it do. The
  * class of it is not `.ink`, for text that has done fading is created plain text again, and a
@@ -3733,6 +3735,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld"><span class="lbl">Colour text the model requests</span>
           <span class="sub">The model can colour a few words of its answer: green, light green, red or light red. Turn this off to read the answer with no colour. The markers stay in the conversation that goes back to the model, and the model is informed nothing about the colours.</span>
           <div class="ctl"><input id="fColourText" type="checkbox"></div></div>
+        <div class="fld"><span class="lbl">Links to files</span>
+          <span class="sub">The model links the files and folders it names by their full path, and a press on such a link opens it in the general sidebar. A file that cannot be shown there has a button to open it with another program. Turn this off to show the path as text; the model is then told nothing about the links.</span>
+          <div class="ctl"><input id="fFileLinks" type="checkbox"></div></div>
         <div class="fld"><span class="lbl">Show the work</span>
           <span class="sub">How the model's work is presented. Plain mode shows thinking panels and each tool call in its own block. Corporate mode groups thinking and tool activity into cards between the model’s chat messages. Progress updates and final answers appear directly in the chat.</span>
           <div class="ctl"><select id="fDisplay">
@@ -4283,13 +4288,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 
-<script src="../frontend/markdown.js?v=4"></script>
-<script src="markdown-copy.js?v=1"></script>
-<script src="draft-markdown.js?v=1"></script>
+<script src="../frontend/markdown.js?v=5"></script>
+<script src="markdown-copy.js?v=2"></script>
+<script src="draft-markdown.js?v=2"></script>
 <script src="../frontend/corporate.js?v=30"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=14"></script>
-<script src="files-panel.js?v=2"></script>
+<script src="agentic-browser.js?v=15"></script>
+<script src="files-panel.js?v=3"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=2"></script>
@@ -4399,7 +4404,7 @@ var goalEditorChat = '';
 // a click. The number of characters where a paste of text into the chat composer turns into a
 // file of its own. It is in the Chatting section of the settings.
 var chatting = { thinking: true, grow: true, inThink: true, tools: true,
-  highlight: true, bold: true, colour: true, seamless: false, userline: true,
+  highlight: true, bold: true, colour: true, files: true, seamless: false, userline: true,
   send_anim: true, paste: 6000, width: 780, background: 'none',
   rainSplash: true, digits: false, grid: true };
 var stick = true;      // the words of the chat are followed while true
@@ -4670,6 +4675,10 @@ function readChatting(s) {
   var colour = chat.colour_text !== false;
   if (colour !== chatting.colour) { threadAgainForLook(); }
   chatting.colour = colour;
+  // The links to files, which change the text of an answer in the same way.
+  var files = chat.file_links !== false;
+  if (files !== chatting.files) { threadAgainForLook(); }
+  chatting.files = files;
   chatting.seamless = !!chat.seamless;
   // The corporate display hides the thoughts and the calls, so the settings that lay those
   // panels out have nothing left to say. It changes the text that is on the page as well, and
@@ -16013,6 +16022,7 @@ function loadProgram() {
     byId('fHighlight').checked = cfg.chat_highlight !== false;
     byId('fBoldMarkdown').checked = cfg.chat_bold_markdown !== false;
     byId('fColourText').checked = cfg.chat_colour_text !== false;
+    byId('fFileLinks').checked = cfg.chat_file_links !== false;
     byId('fSeamless').checked = !!cfg.chat_seamless;
     byId('fEndMarker').checked = cfg.chat_end_marker !== false;
     byId('fDisplay').value = cfg.chat_display === 'corporate' ? 'corporate' : 'plain';
@@ -16691,6 +16701,7 @@ function readProgram() {
   cfg.chat_highlight = byId('fHighlight').checked;
   cfg.chat_bold_markdown = byId('fBoldMarkdown').checked;
   cfg.chat_colour_text = byId('fColourText').checked;
+  cfg.chat_file_links = byId('fFileLinks').checked;
   cfg.chat_seamless = byId('fSeamless').checked;
   cfg.chat_end_marker = byId('fEndMarker').checked;
   cfg.chat_display = byId('fDisplay').value === 'corporate' ? 'corporate' : 'plain';
@@ -17922,6 +17933,10 @@ function sideOpenMenu(kind, item, where, anchor) {
     menu.appendChild(sideNode('div', 'sep'));
     menu.appendChild(sideItem('Work in this repository', function () {
       post('/api/select_repository', { id: item.id });
+    }));
+    // Its files, in the general sidebar. The chat that is open stays as it is.
+    menu.appendChild(sideItem('Open directory', function () {
+      window.autumnFiles.openFolder('repo:' + item.id, item.name);
     }));
     menu.appendChild(sideNode('div', 'sep'));
     // A repository holds the user's own work, so taking it away is asked for by name and not by

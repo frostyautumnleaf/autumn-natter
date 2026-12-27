@@ -192,6 +192,8 @@
   var ICONS = {
     globe: 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.4 3.2 2.4 8.4 0 11.6M8 2.2c-2.4 3.2-2.4 8.4 0 11.6',
     file: 'M4 2.2h5l3 3v8.6H4zM9 2.2v3h3',
+    // A folder in front of another.
+    folder: 'M2.5 5.5h4l1 1.2h4v6.5h-9zM5 5.5V3h4l1 1.2h3.5v6.3h-2',
     plus: 'M8 3v10M3 8h10',
     // Two terminal windows, one at work behind the other.
     tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',

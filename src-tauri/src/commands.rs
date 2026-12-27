@@ -866,7 +866,7 @@ pub async fn workspace(
     chat: String,
     path: String,
 ) -> Result<Value, String> {
-    Ok(web::workspace_value(&engine, &what, &chat, &path))
+    Ok(web::workspace_value(&engine, &what, &chat, &path, true))
 }
 
 // The editors on this computer that a file can be opened in, for the Open list of the sidebar.
@@ -924,7 +924,7 @@ pub async fn workspace_open(
     path: String,
     with: String,
 ) -> Result<Value, String> {
-    let root = engine.folder_of(&chat).ok_or("There is no folder to open from")?;
+    let root = engine.place_of(&chat, true).ok_or("There is no folder to open from")?;
     let file = autumn_natter_core::workspace::inside(&root, &path)?;
     let desktop = if cfg!(target_os = "macos") {
         "open"
@@ -933,10 +933,10 @@ pub async fn workspace_open(
     } else {
         "xdg-open"
     };
-    let folder = file.parent().unwrap_or(&root).to_path_buf();
+    let folder = if file.is_dir() { file.clone() } else { file.parent().unwrap_or(&root).to_path_buf() };
     let (program, target) = match with.as_str() {
         "folder" => (desktop.to_string(), folder),
-        "default" if runs_when_opened(&file) => {
+        "default" if !file.is_dir() && runs_when_opened(&file) => {
             return Err("This file would run when opened. Open its folder instead.".into())
         }
         "default" => (desktop.to_string(), file),

@@ -49,13 +49,36 @@ function stripOnce(text) {
 
 // The address of a link, or nothing when it is not an address to follow. Only
 // the addresses a user means to reach are let through: a web page, and a mail.
-// The rest - a script of its own, a file of the computer, a way from this page -
-// is left as text, so the user sees what was written and the program makes
-// nothing of it.
+// The rest - a script of its own, a way from this page - is left as text, so the
+// user sees what was written and the program makes nothing of it. The full path of
+// a file is a link of another kind, see FILE_PATH.
 function linkHref(address) {
   var path = String(address || '');
   if (/^https?:\/\//i.test(path) || /^mailto:/i.test(path)) { return path; }
   return '';
+}
+
+// The full path of a file or a folder of the computer. While the setting of the links to files is
+// on, a press on such a link opens the file in the general sidebar (see files-panel.js).
+var FILE_PATH = /^(?:file:\/\/|~\/|\/(?!\/)|[A-Za-z]:[\\/])/i;
+
+// The path of a link to a file, which begins behind the bracket. Between < and > it is all that is
+// between them. Without them it runs to the bracket that closes it, for a model writes the spaces
+// of a path as they are.
+function filePathAt(rest) {
+  var held = /^<([^<>\n]+)>/.exec(rest), path = held ? held[1] : '', n = held ? held[0].length : 0;
+  if (!FILE_PATH.test(held ? path : rest)) { return null; }
+  for (var deep = 0; !held && n < rest.length; n++) {
+    var ch = rest.charAt(n);
+    if (ch === ')' && !deep--) { break; }
+    if (ch === '(') { deep++; }
+  }
+  if (!held) {
+    path = rest.slice(0, n).replace(/\s+(?:"[^"]*"|'[^']*')\s*$/, '').trim();
+    return rest.charAt(n) === ')' ? { path: path, end: n + 1 } : null;
+  }
+  var ends = /^\s*(?:"[^"\n]*"|'[^'\n]*')?\s*\)/.exec(rest.slice(n));
+  return ends ? { path: path, end: n + ends[0].length } : null;
 }
 
 // A link at one place of one line of text: the text of it, its address, and
@@ -69,6 +92,13 @@ function linkAt(words, at) {
   // The address runs to the marker that ends it. A pair of markers of rounding
   // inside it belongs to the address, as a web page of a bookshop often has.
   var rest = words.slice(close + 2), address = '', deep = 0, n = 0;
+  var file = chatting.files || !asWritten ? filePathAt(rest) : null;
+  if (file) {
+    var name = words.slice(at + 1, close), end = close + 2 + file.end;
+    // With the links to files turned off, the path stands behind the words.
+    if (!chatting.files) { return { words: name, after: name ? ' (' + file.path + ')' : file.path, end: end }; }
+    return { words: name || file.path, href: file.path, file: true, end: end };
+  }
   for (n = 0; n < rest.length; n++) {
     var ch = rest.charAt(n);
     if (ch === ')') { if (!deep) { break; } deep--; }
@@ -283,7 +313,7 @@ function lineParts(line, out, style) {
       var foot = FOOT_MARK.exec(words.slice(n));
       if (foot) { take({ words: foot[1], foot: true, end: n + foot[0].length }); continue; }
       var link = linkAt(words, n);
-      if (link) { take({ words: plain(link.words), href: link.href, end: link.end }); continue; }
+      if (link) { take({ words: plain(link.words) + (link.after || ''), href: link.href, file: link.file, end: link.end }); continue; }
     }
     if (ch === '*' || ch === '_') {
       var bold = boldAt(words, n);
@@ -356,8 +386,18 @@ function linkShape(text) {
 // model wrote can come into the page as a tag. The address is in the tip of
 // the link, and the link is opened away from this page, so the chat is never
 // navigated away from and nothing is fetched for it.
-function linkNode(words, href, fade) {
+function linkNode(words, href, fade, file) {
   var link = make('a', 'link' + (fade && !reduce ? ' fade' : ''));
+  if (file) {
+    // No address, so nothing but the press on it leads anywhere: this page never goes to a file.
+    link.classList.add('file');
+    link.dataset.file = href;
+    link.setAttribute('role', 'link');
+    link.setAttribute('tabindex', '0');
+    link.setAttribute('title', 'Open ' + href + ' in the sidebar');
+    link.textContent = words;
+    return link;
+  }
   link.setAttribute('href', href);
   link.setAttribute('title', href);
   link.setAttribute('target', '_blank');
@@ -383,7 +423,7 @@ function inlineInto(node, parts, fade) {
     if (part.code) { made = inlineCodeNode(part.words, fade); }
     else if (part.math) { made = mathNode(part.words, part.display); }
     else if (part.foot) { made = make('sup', 'fnref'); made.textContent = part.words; }
-    else if (part.href) { made = linkNode(part.words, part.href, fade); }
+    else if (part.href) { made = linkNode(part.words, part.href, fade, part.file); }
     else if (fade && !reduce) { made = make('span', 'ink'); made.textContent = part.words; }
     else { made = document.createTextNode(part.words); }
     var around = [

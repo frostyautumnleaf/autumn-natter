@@ -349,8 +349,30 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 &query_value(&query, "what"),
                 &query_value(&query, "chat"),
                 &query_value(&query, "path"),
+                false,
             );
             let _ = request.respond(json_response(&value).with_header(header("cache-control", "no-store")));
+        }
+        // One of those files as it is, to be opened with a program of the other computer. It is
+        // sent as it is read, so its size does not matter.
+        ("GET", "/api/workspace_file") => {
+            let asked = query_value(&query, "path");
+            let found = engine
+                .place_of(&query_value(&query, "chat"), false)
+                .and_then(|root| crate::workspace::inside(&root, &asked).ok())
+                .filter(|path| path.is_file())
+                .and_then(|path| Some((path.file_name()?.to_string_lossy().into_owned(), std::fs::File::open(&path).ok()?)));
+            match found {
+                Some((name, file)) => {
+                    let _ = request.respond(Response::from_file(file)
+                        .with_header(content_type("application/octet-stream"))
+                        .with_header(header("content-disposition", &attachment(&name)))
+                        .with_header(header("cache-control", "no-store")));
+                }
+                None => {
+                    let _ = request.respond(json_status(404, "That file is not there"));
+                }
+            }
         }
         ("GET", "/tasks-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/tasks-panel.js"))
@@ -606,18 +628,17 @@ fn bytes_response(
     kind: &str,
     bytes: Vec<u8>,
 ) -> Response<std::io::Cursor<Vec<u8>>> {
-    let plain = plain_name(name);
-    let held = format!(
-        "attachment; filename=\"{}\"; filename*=UTF-8''{}",
-        plain,
-        percent_of(name)
-    );
     Response::from_data(bytes)
         .with_header(content_type(kind))
-        .with_header(header("content-disposition", &held))
+        .with_header(header("content-disposition", &attachment(name)))
         // The file is of this chat and of this moment: a page that kept an old copy of it would
         // hand out text that is no longer the work.
         .with_header(header("cache-control", "no-store"))
+}
+
+// The header that has a browser keep a file under this name.
+fn attachment(name: &str) -> String {
+    format!("attachment; filename=\"{}\"; filename*=UTF-8''{}", plain_name(name), percent_of(name))
 }
 
 // A name the plain way round in a header: the quotes and the markers that end a line are taken

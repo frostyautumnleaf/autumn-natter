@@ -20,6 +20,8 @@ const MOST_ENTRIES: usize = 2000;
 const MOST_TEXT: usize = 1_500_000;
 // The most bytes of one image that is shown.
 const MOST_IMAGE: u64 = 12 * 1024 * 1024;
+// The most bytes of one film, sound or document of pages that is shown.
+const MOST_MEDIA: u64 = 64 * 1024 * 1024;
 // The most files a search by name looks at, and gives back.
 const MOST_WALKED: usize = 40_000;
 const MOST_FOUND: usize = 60;
@@ -41,6 +43,61 @@ pub fn inside(root: &Path, asked: &str) -> Result<PathBuf, String> {
         return Err("That path leads out of the folder of the chat".into());
     }
     Ok(path)
+}
+
+/// What a link in an answer leads to: the file or the folder, followed through its links, and the
+/// line it points at. A model writes a path as it is, with `%20` for a space, as a `file://`
+/// address, or with a line behind it (`:12`, `:12-20`, `#L12`), so each reading is tried and the
+/// first that is there is taken. In a chat that is held in the sandbox (`jailed`), `/tmp` is a
+/// folder of the directory of the chat.
+pub fn follow(root: Option<&Path>, asked: &str, jailed: bool) -> Option<(PathBuf, Option<usize>)> {
+    let asked = asked.trim();
+    let bare = match asked.strip_prefix("file://") {
+        Some(rest) => {
+            let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+            // The address of `C:\x` is `file:///C:/x`.
+            if cfg!(windows) { rest.trim_start_matches('/') } else { rest }
+        }
+        None => asked,
+    };
+    let there = |name: &str| -> Option<PathBuf> {
+        if name.is_empty() {
+            return None;
+        }
+        if let (true, Some(root), Some(rest)) = (jailed, root, name.strip_prefix("/tmp/")) {
+            if let Ok(path) = root.join("tmp").join(rest).canonicalize() {
+                return Some(path);
+            }
+        }
+        let path = match name.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir()?.join(rest),
+            None => PathBuf::from(name),
+        };
+        if path.is_absolute() { path } else { root?.join(path) }.canonicalize().ok()
+    };
+    let plain = urlencoding::decode(bare).map(|one| one.into_owned()).unwrap_or_else(|_| bare.to_string());
+    let read = |name: &str| {
+        there(name)
+            .map(|path| (path, None))
+            .or_else(|| line_of(name).and_then(|(name, line)| Some((there(name)?, Some(line)))))
+    };
+    read(bare).or_else(|| read(&plain))
+}
+
+// The line behind a path, and the path without it.
+fn line_of(name: &str) -> Option<(&str, usize)> {
+    let (path, rest) = match name.rsplit_once("#L") {
+        Some(cut) => cut,
+        None => {
+            let last = name.rfind(['/', '\\']).map_or(0, |at| at + 1);
+            let colon = last + name[last..].find(':')?;
+            (&name[..colon], &name[colon + 1..])
+        }
+    };
+    let digits = rest.find(|one: char| !one.is_ascii_digit()).unwrap_or(rest.len());
+    let clean = rest.chars().all(|one| one.is_ascii_digit() || matches!(one, ':' | '-' | 'L' | 'C'));
+    let line = rest[..digits].parse().ok().filter(|line| *line > 0 && clean)?;
+    Some((path, line))
 }
 
 fn refused(why: impl Into<String>) -> Value {
@@ -84,6 +141,25 @@ fn image_kind(path: &Path) -> Option<&'static str> {
         "webp" => Some("image/webp"),
         "bmp" => Some("image/bmp"),
         "ico" => Some("image/x-icon"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+// The files a page plays or turns the pages of, rather than draws: how they are shown, and the
+// type of their bytes.
+fn media_kind(path: &Path) -> Option<(&'static str, &'static str)> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" => Some(("video", "video/mp4")),
+        "mov" => Some(("video", "video/quicktime")),
+        "webm" => Some(("video", "video/webm")),
+        "ogv" => Some(("video", "video/ogg")),
+        "mp3" => Some(("audio", "audio/mpeg")),
+        "wav" => Some(("audio", "audio/wav")),
+        "flac" => Some(("audio", "audio/flac")),
+        "ogg" | "oga" | "opus" => Some(("audio", "audio/ogg")),
+        "m4a" | "aac" => Some(("audio", "audio/mp4")),
+        "pdf" => Some(("document", "application/pdf")),
         _ => None,
     }
 }
@@ -104,7 +180,8 @@ fn text_of(path: &Path) -> Option<(String, bool)> {
     Some((String::from_utf8_lossy(&bytes).into_owned(), more))
 }
 
-/// One file: its text, or the bytes of an image, or word that it is neither.
+/// One file: its text, or the bytes of an image, or that it is played (`media`, whose bytes are
+/// asked for with `bytes`), or word that it is none of them.
 pub fn read(root: &Path, asked: &str) -> Value {
     let path = match inside(root, asked) {
         Ok(path) => path,
@@ -131,6 +208,13 @@ pub fn read(root: &Path, asked: &str) -> Value {
             }
         }
     }
+    if let Some((shape, _)) = media_kind(&path) {
+        // The time tells the page to ask for the bytes again when the file was made anew.
+        let written = about.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+        out["written"] = json!(written.map(|at| at.as_millis() as u64));
+        out["media"] = json!(shape);
+        return out;
+    }
     match text_of(&path) {
         Some((text, more)) => {
             out["text"] = json!(text);
@@ -139,6 +223,24 @@ pub fn read(root: &Path, asked: &str) -> Value {
         None => out["binary"] = json!(true),
     }
     out
+}
+
+/// The bytes of a file that is played, for the page to hold.
+pub fn bytes(root: &Path, asked: &str) -> Value {
+    let path = match inside(root, asked) {
+        Ok(path) => path,
+        Err(why) => return refused(why),
+    };
+    let Some((_, kind)) = media_kind(&path) else {
+        return refused("This file cannot be shown here");
+    };
+    if !fs::metadata(&path).is_ok_and(|about| about.is_file() && about.len() <= MOST_MEDIA) {
+        return refused("This file is too large to be shown here");
+    }
+    match fs::read(&path) {
+        Ok(bytes) => json!({ "ok": true, "data": format!("data:{kind};base64,{}", crate::util::b64(&bytes)) }),
+        Err(_) => refused("That file cannot be read"),
+    }
 }
 
 // How well a path answers a search: the lower the better, nothing when it does not. The letters
@@ -417,6 +519,55 @@ mod tests {
         let listed = list(&room, "src");
         assert_eq!(listed["entries"][0], json!({ "name": "deep", "dir": true }));
         assert_eq!(listed["entries"][1], json!({ "name": "a.rs", "dir": false }));
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    // A link names a file by its full path in every way a model writes one, and nothing that is not there.
+    #[test]
+    fn a_link_is_followed_to_the_file_and_the_line_it_names() {
+        let room = room("follow").canonicalize().unwrap();
+        for file in ["src/main.rs", "src/two words.md", "src/100%.txt", "src/a:7"] {
+            fs::write(room.join(file), "x").unwrap();
+        }
+        fs::create_dir_all(room.join("tmp")).unwrap();
+        fs::write(room.join("tmp/natter-only-here.png"), "x").unwrap();
+        let at = room.display().to_string();
+        let go = |asked: &str| follow(Some(&room), asked, false);
+        let main = room.join("src/main.rs");
+        assert_eq!(go(&format!("{at}/src/main.rs")), Some((main.clone(), None)));
+        for line in [":12", ":12:5", ":12-20", "#L12", "#L12-L20"] {
+            assert_eq!(go(&format!("{at}/src/main.rs{line}")), Some((main.clone(), Some(12))), "{line}");
+        }
+        assert_eq!(go(&format!("file://{at}/src/main.rs:3")), Some((main.clone(), Some(3))));
+        assert_eq!(go(&format!("{at}/src/two%20words.md")), Some((room.join("src/two words.md"), None)));
+        assert_eq!(go(&format!("{at}/src/two words.md:4")), Some((room.join("src/two words.md"), Some(4))));
+        assert_eq!(go(&format!("{at}/src/100%.txt")), Some((room.join("src/100%.txt"), None)));
+        // A file that is really called that is itself, and not a line of another.
+        assert_eq!(go(&format!("{at}/src/a:7")), Some((room.join("src/a:7"), None)));
+        assert_eq!(go(&format!("{at}/src")), Some((room.join("src"), None)));
+        for gone in ["", ":12", "/nowhere/at/all.rs", "/nowhere/at/all.rs:3"] {
+            assert_eq!(go(gone), None, "{gone}");
+        }
+        assert_eq!(go(&format!("{at}/src/main.rs:0")), None);
+        assert_eq!(go(&format!("{at}/src/main.rs:best")), None);
+        // The /tmp of the sandbox is a folder of the chat.
+        assert_eq!(follow(Some(&room), "/tmp/natter-only-here.png", true), Some((room.join("tmp/natter-only-here.png"), None)));
+        assert_eq!(go("/tmp/natter-only-here.png"), None);
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    #[test]
+    fn a_film_and_a_document_are_told_apart_from_files_that_cannot_be_shown() {
+        let room = room("media");
+        for (file, media) in [("a.mp4", "video"), ("a.MP3", "audio"), ("a.pdf", "document")] {
+            fs::write(room.join(file), [0u8, 1, 2]).unwrap();
+            assert_eq!(read(&room, file)["media"], media);
+            assert!(bytes(&room, file)["data"].as_str().unwrap().ends_with(";base64,AAEC"), "{file}");
+        }
+        fs::write(room.join("a.bin"), [0u8, 1, 2]).unwrap();
+        assert_eq!(read(&room, "a.bin")["binary"], true);
+        assert_eq!(bytes(&room, "a.bin")["ok"], false);
+        assert_eq!(bytes(&room, "../a.mp4")["ok"], false);
         let _ = fs::remove_dir_all(&room);
     }
 

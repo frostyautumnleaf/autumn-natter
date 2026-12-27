@@ -89,7 +89,7 @@
         take('dm-code', made.end, ticks, ticks);
       } else if ((ch === '$' || ch === '\\') && (made = mathAt(words, n))) {
         take('dm-math', made.end, 0, 0);
-      } else if (ch === '[' && !/[\\!]/.test(words.charAt(n - 1)) && (made = linkAt(words, n))) {
+      } else if (ch === '[' && !/[\\!]/.test(words.charAt(n - 1)) && (made = linkAt(words, n)) && made.href) {
         take('dm-link', made.end, 1, made.end - words.indexOf(']', n + 1));
       } else if ((ch === '*' || ch === '_') && (made = boldAt(words, n))) {
         take(chatting.bold ? 'dm-bold' : 'dm-plain', made.end, 2, 2, true);

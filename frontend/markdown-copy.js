@@ -63,7 +63,8 @@
     if (/^(td|th)$/.test(made)) { inner = true; }
 
     var box = made ? document.createElement(made) : into;
-    if (made === 'a') { box.setAttribute('href', node.getAttribute('href')); }
+    // A link to a file of the computer has a path in the place of an address.
+    if (made === 'a') { box.setAttribute('href', node.dataset.file || node.getAttribute('href')); }
     if (made === 'li') {
       if (node.parentNode.nodeName === 'OL') {
         if (!into.firstChild) { into.start = numberOf(node); }
@@ -219,7 +220,7 @@
     var said = Array.from(node.childNodes).map(function (one) { return inline(one, marks); }).join('');
     if (!marks || !said.trim() || said.indexOf('\n') >= 0) { return said; }
     var name = node.nodeName, weight = node.style.fontWeight, parts = /^(\s*)([^]*?)(\s*)$/.exec(said), words = parts[2];
-    if (name === 'A' && /^(https?:|mailto:)/i.test(node.getAttribute('href') || '') && node.getAttribute('href') !== words) {
+    if (name === 'A' && /^(https?:|mailto:|file:|~\/|\/(?!\/)|[A-Z]:[\\/])/i.test(node.getAttribute('href') || '') && node.getAttribute('href') !== words) {
       words = '[' + words + '](' + node.getAttribute('href').replace(/\s/g, '%20') + ')';
     }
     // Some programs write the weight as a style, and one of them writes "not bold" around everything.

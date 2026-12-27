@@ -1597,6 +1597,19 @@ pub fn colour_words() -> String {
     )
 }
 
+// What a model is told of the links to files, while they are on. `folder` is the working directory of
+// the chat: a model that is not told where it works cannot write a full path.
+pub fn file_link_words(folder: Option<&Path>) -> String {
+    let link = |path: String| if path.contains([' ', '(', ')']) { format!("<{path}>") } else { path };
+    let place = folder.map_or_else(String::new, |folder| {
+        let note = link(folder.join("notes.md").display().to_string());
+        format!(" The working directory of this chat is {}, so a file notes.md in it is written [notes.md]({note}).", folder.display())
+    });
+    format!(
+        "The user can open files straight from your answer. This is a standing note about how answers are shown, not a request and not a task: do not reply to it. Whenever you name a file or a folder of this computer that you made, changed or read, or that the user should look at, write it as a Markdown link with its full absolute path, for example [main.rs](/home/me/app/src/main.rs), or [main.rs:42](/home/me/app/src/main.rs:42) for line 42. A press on it opens the file beside the chat, so prefer it to a bare path or a name in backticks.{place} Link only files you know are there. Write the path as it is, between < and > when it has a space or a bracket in it, and never put the link in backticks or in a block of code."
+    )
+}
+
 // General context guidance when compaction is enabled. A handoff is announced
 // separately, when a recorded summary is sent with the conversation.
 pub fn compaction_words() -> String {
@@ -1784,6 +1797,8 @@ pub struct Snap {
     // Whether the colours the model requests are painted on the text of the chat, and taken out
     // of the conversation that goes back to the model.
     pub chat_colour_text: bool,
+    // Whether a full path the model wrote as a link opens the file in the general sidebar.
+    pub chat_file_links: bool,
     // Whether the chat reads as one piece of writing, with nothing drawn about a panel of the
     // thoughts or of a call.
     pub chat_seamless: bool,
@@ -4922,6 +4937,13 @@ impl State {
         // What the model is working on comes last, as the nearest to the talk. Planning mode
         // is sent with every ask of a planning chat and removed with the mode.
         let mut last: Vec<String> = Vec::new();
+        // The working directory is of this chat alone, so it stands behind what chats share. An
+        // evaluation chat is not told it, as it is not told the hour: its first words are the same
+        // in every chat.
+        if self.cfg.chat_file_links {
+            let folder = chat.meta.evaluation.is_none().then(|| self.workdir_for(chat));
+            last.push(file_link_words(folder.as_deref()));
+        }
         if chat.meta.planning {
             last.push(planning::system_prompt(&chat.meta.plan_file).to_string());
         }
@@ -6393,6 +6415,7 @@ impl State {
             chat_highlight: self.cfg.chat_highlight,
             chat_bold_markdown: self.cfg.chat_bold_markdown,
             chat_colour_text: self.cfg.chat_colour_text,
+            chat_file_links: self.cfg.chat_file_links,
             chat_seamless: self.cfg.chat_seamless,
             chat_display: self.cfg.chat_display.clone(),
             welcomed: self.cfg.welcomed,
@@ -8597,6 +8620,48 @@ impl Engine {
         }
     }
 
+    // A folder the general sidebar names: a chat, as `folder_of` takes it, `repo:` with the id of a
+    // repository, or `dir:` with the full path of any other folder. A page on another computer
+    // reaches a folder of the last kind only while the sandbox of the open chat is off, as the
+    // tools of the chat do; the window is on the user's own computer.
+    pub fn place_of(&self, place: &str, window: bool) -> Option<PathBuf> {
+        if let Some(id) = place.strip_prefix("repo:") {
+            return self.state.lock().ok()?.store.repo_path(id);
+        }
+        if let Some(folder) = place.strip_prefix("dir:") {
+            let folder = PathBuf::from(folder);
+            return (folder.is_absolute() && folder.is_dir() && (window || !self.open_sandbox())).then_some(folder);
+        }
+        self.folder_of(place)
+    }
+
+    // Where a link in an answer leads, as the general sidebar asks for it afterwards: the folder it
+    // is seen in, and its path in that folder. A file of the chat is seen in the folder of the
+    // chat, a file of a repository in the repository, and any other in the folder that holds it.
+    pub fn follow_link(&self, chat: &str, asked: &str, window: bool) -> Result<Value, String> {
+        let root = self.folder_of(chat);
+        let (jailed, repositories) = {
+            let state = self.state.lock().map_err(|_| "The program is closing")?;
+            let named = if chat.is_empty() { state.chat() } else { state.chat_of(chat) };
+            (named.is_none_or(|one| one.meta.sandbox_enabled), state.store.repo_places())
+        };
+        let (path, line) = crate::workspace::follow(root.as_deref(), asked, jailed)
+            .ok_or_else(|| format!("There is no file or folder at {asked}"))?;
+        let over = |folder: &Path| folder.canonicalize().ok().filter(|folder| path.starts_with(folder));
+        let (place, folder) = if let Some(folder) = root.as_deref().and_then(over) {
+            (chat.to_string(), folder)
+        } else if !window && self.open_sandbox() {
+            return Err(String::from("That file is outside the folder of this chat. While the sandbox is on, a page over the network shows only the files of that folder."));
+        } else if let Some((id, folder)) = repositories.iter().find_map(|(id, folder)| Some((id, over(folder)?))) {
+            (format!("repo:{id}"), folder)
+        } else {
+            let folder = if path.is_dir() { path.clone() } else { path.parent().unwrap_or(&path).to_path_buf() };
+            (format!("dir:{}", folder.display()), folder)
+        };
+        let inner = path.strip_prefix(&folder).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        Ok(json!({ "ok": true, "place": place, "path": inner, "dir": path.is_dir(), "line": line, "root": folder.display().to_string() }))
+    }
+
     // One file the user was proposed, for the button of a block. The name is the name the block
     // carries, and is read as the tool reads it: only the working directory of the open chat is opened,
     // so a name that steps out of that space gives nothing. The rule of the sandbox lies
@@ -10111,6 +10176,7 @@ impl Snap {
             chat_highlight: true,
             chat_bold_markdown: true,
             chat_colour_text: true,
+            chat_file_links: true,
             chat_seamless: false,
             chat_display: String::from(config::PLAIN_DISPLAY),
             welcomed: true,
@@ -20451,6 +20517,96 @@ mod tests {
         }
     }
 
+    // The model is told that it can link files, and where it works, while the setting is on.
+    #[test]
+    fn the_model_is_told_of_the_links_to_files_while_they_are_on() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        let told = |state: &State| {
+            let list = state.build_history();
+            let said = list.as_array().unwrap().iter().filter(|one| one["role"] == "system")
+                .map(|one| one["content"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>().join("\n");
+            assert!(said.matches("write it as a Markdown link").count() < 2, "{said}");
+            said
+        };
+        let folder = state.workdir_for(state.chat().unwrap()).display().to_string();
+        let said = told(&state);
+        assert!(said.contains("write it as a Markdown link with its full absolute path"), "{said}");
+        assert!(said.contains(&format!("The working directory of this chat is {folder}")), "{said}");
+        // The first words of an evaluation chat are the same in every chat.
+        state.chat_mut().unwrap().meta.evaluation = Some(1);
+        let said = told(&state);
+        assert!(said.contains("write it as a Markdown link") && !said.contains(&folder), "{said}");
+        state.chat_mut().unwrap().meta.evaluation = None;
+        state.cfg.chat_file_links = false;
+        let said = told(&state);
+        assert!(!said.contains("write it as a Markdown link") && !said.contains(&folder), "{said}");
+    }
+
+    #[test]
+    fn a_path_with_a_space_is_shown_to_the_model_between_brackets() {
+        let said = file_link_words(Some(Path::new("/home/me/my app")));
+        assert!(said.contains("[notes.md](</home/me/my app/notes.md>)"), "{said}");
+        assert!(file_link_words(Some(Path::new("/home/me/app"))).contains("[notes.md](/home/me/app/notes.md)"));
+    }
+
+    // A link is seen in the folder of the chat, in the repository or in the folder of the file. A
+    // page over the network is kept to the folder of the chat while the sandbox is on.
+    #[test]
+    fn a_link_to_a_file_is_followed_to_the_folder_it_is_seen_in() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let other = std::env::temp_dir().join(format!("autumn-natter-links-{}", std::process::id()));
+        std::fs::create_dir_all(&other).unwrap();
+        let other = other.canonicalize().unwrap();
+        std::fs::write(other.join("far.txt"), "far\n").unwrap();
+        let (chat, room, repo, repo_room) = {
+            let mut state = engine.state.lock().unwrap();
+            let repo = state.store.create_repo(&format!("Links {}", std::process::id())).unwrap();
+            let repo_room = state.store.repo_path(&repo.id).unwrap().canonicalize().unwrap();
+            state.start_chat();
+            state.chat_mut().unwrap().meta.sandbox_enabled = true;
+            let chat = state.chat().unwrap();
+            (chat.meta.id.clone(), state.workdir_for(chat).canonicalize().unwrap(), repo.id, repo_room)
+        };
+        std::fs::create_dir_all(room.join("deep")).unwrap();
+        std::fs::write(room.join("deep/near.rs"), "fn near() {}\n").unwrap();
+        std::fs::write(repo_room.join("kept.md"), "# Kept\n").unwrap();
+        let ask = |what: &str, place: &str, asked: &str, window: bool| crate::web::workspace_value(&engine, what, place, asked, window);
+        let near = format!("{}:1", room.join("deep/near.rs").display());
+        let far = other.join("far.txt").display().to_string();
+        let far_place = format!("dir:{}", other.display());
+        for window in [true, false] {
+            let made = ask("follow", &chat, &near, window);
+            assert_eq!((&made["place"], &made["path"], &made["line"]), (&json!(chat), &json!("deep/near.rs"), &json!(1)), "{made}");
+            assert_eq!(ask("follow", &chat, &room.join("deep").display().to_string(), window)["dir"], true);
+            assert_eq!(ask("follow", &chat, "/nowhere/at/all.txt", window)["ok"], false);
+            // The directory of a repository opens from its menu on either page.
+            let kept = ask("list", &format!("repo:{repo}"), "", window);
+            assert!(kept["entries"].as_array().unwrap().contains(&json!({ "name": "kept.md", "dir": false })), "{kept}");
+        }
+        let made = ask("follow", &chat, &repo_room.join("kept.md").display().to_string(), true);
+        assert_eq!((&made["place"], &made["path"]), (&json!(format!("repo:{repo}")), &json!("kept.md")), "{made}");
+        let made = ask("follow", &chat, &far, true);
+        assert_eq!((&made["place"], &made["path"]), (&json!(far_place), &json!("far.txt")), "{made}");
+        assert_eq!(ask("read", &far_place, "far.txt", true)["text"], "far\n");
+        // A page over the network, with the sandbox on and then off.
+        assert!(ask("follow", &chat, &far, false)["status"].as_str().unwrap().contains("sandbox"));
+        assert_eq!(ask("read", &far_place, "far.txt", false)["ok"], false);
+        engine.state.lock().unwrap().chat_mut().unwrap().meta.sandbox_enabled = false;
+        assert_eq!(ask("follow", &chat, &far, false)["place"], far_place);
+        assert_eq!(ask("read", &far_place, "far.txt", false)["text"], "far\n");
+        // A folder that is not named by its full path is none.
+        assert_eq!(ask("list", "dir:src", "", true)["ok"], false);
+        assert_eq!(ask("list", "repo:none", "", true)["ok"], false);
+        let _ = std::fs::remove_dir_all(&other);
+        engine.state.lock().unwrap().store.drop_repo(&repo).unwrap();
+    }
+
     // A turn writes no line about itself. A command is an answer, a stop is not a sentence, and
     // a failure is already informed by its own note.
     #[test]
@@ -24726,7 +24882,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // The page is given the lines of either answer until the chat is removed.
         let set = |at: usize| second.messages[made[at].0].changes.clone().unwrap().id;
         let chat = second.chat_id.clone();
-        let lines = |at: usize| crate::web::workspace_value(&engine, "changed", &chat, &format!("{}\na.txt", set(at)));
+        let lines = |at: usize| crate::web::workspace_value(&engine, "changed", &chat, &format!("{}\na.txt", set(at)), true);
         assert_eq!(lines(0)["lines"].as_array().map(Vec::len), Some(3));
         assert_eq!(lines(1)["lines"][1], json!(["-", 2, null, "two"]));
         engine.create_repository(String::from("Moved To"));
@@ -26120,10 +26276,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // reads past the limit, and the estimate of the same conversation without the report
         // reads under it. The space the text of the program takes is counted in here: the
         // line of the day, the text of the colours and the text of the space ride with every ask.
+        // The note on the links to files is left out, for so small a window has no space for it.
         state.ctx_total = 2048;
         state.live_write().ctx_used = 1600;
         let cfg = Config {
             chat_end_marker: false,
+            chat_file_links: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
             chat_compact_reserve: 900,
             ..Default::default()
@@ -26181,6 +26339,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         state.live_write().ctx_used = 1600;
         let cfg = Config {
             chat_end_marker: false,
+            chat_file_links: false,
             chat_compact_by: config::COMPACT_BY_TOKENS.to_string(),
             chat_compact_reserve: 900,
             ..Default::default()

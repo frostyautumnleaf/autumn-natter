@@ -1139,6 +1139,12 @@ impl Store {
     }
 
     // Find a repository directory by its id.
+    // Every repository on disk by its id, with its folder.
+    pub fn repo_places(&self) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = fs::read_dir(&self.repos_dir) else { return Vec::new() };
+        entries.flatten().filter_map(|entry| Some((repo_id_of(&entry.path())?, entry.path()))).collect()
+    }
+
     pub fn repo_path(&self, id: &str) -> Option<PathBuf> {
         if id.is_empty() {
             return None;

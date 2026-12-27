@@ -607,6 +607,12 @@ pub struct Config {
     // page cannot paint what it no longer reads.
     #[serde(default = "on_by_default")]
     pub chat_colour_text: bool,
+    // Let the model link the files it names: a link of markdown with the full path of a file is
+    // drawn as a link, and a press opens the file in the general sidebar. The model is told that it
+    // can, and where the working directory of the chat is. Turned off, the model is told nothing,
+    // and such a link is drawn as the words and the path.
+    #[serde(default = "on_by_default")]
+    pub chat_file_links: bool,
     // Read the chat as one piece of writing. The panels of the thoughts and of the calls then
     // are on the chat itself: no ground of their own, no line about them, and no rule of colour
     // down the left edge of a thought. The marker that opens a panel is beside its heading, for
@@ -1203,6 +1209,7 @@ impl Default for Config {
             chat_highlight: true,
             chat_bold_markdown: true,
             chat_colour_text: true,
+            chat_file_links: true,
             chat_seamless: false,
             chat_display: plain_display(),
             welcomed: false,
@@ -1840,6 +1847,7 @@ mod tests {
         assert!(cfg.chat_date_new_chat);
         assert!(cfg.chat_highlight);
         assert!(cfg.chat_colour_text);
+        assert!(cfg.chat_file_links);
         assert!(cfg.chat_userline);
         assert!(cfg.chat_grid);
         assert_eq!(cfg.chat_background, BACKGROUND_NONE);
@@ -2156,6 +2164,7 @@ mod tests {
         );
         assert!(read.chat_timeline);
         assert!(read.chat_colour_text);
+        assert!(read.chat_file_links);
     }
 
     // The fields of the Compaction section are kept inside their bounds. A word that is neither
