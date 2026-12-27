@@ -7578,34 +7578,30 @@ impl Engine {
 
     // Stop reading the answer of one chat, and the call of a tool that is running as part of
     // it. The command that was started goes with the answer, and what it had printed by then
-    // still goes back to the model under the word that the user stopped it. The lock is only
-    // requested once, and not waited for: the flag is set first, and a call that is missed this
-    // way still ends by its own clock.
+    // still goes back to the model under the word that the user stopped it. The lock is waited
+    // for, and held over both: a call that was missed would run on until its own clock.
     pub fn cancel_chat(&self, chat: &str) {
-        let flag = self
-            .state
-            .lock()
-            .ok()
-            .and_then(|state| state.turn_cancel.get(chat).cloned());
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        let flag = state.turn_cancel.get(chat).cloned();
         if let Some(flag) = flag.as_ref() {
             flag.store(true, Ordering::SeqCst);
         }
-        if let Ok(mut state) = self.state.try_lock() {
-            if let Some(one) = state.live_of(chat).and_then(|one| one.running.as_ref()) {
-                one.watch.stop_now();
-                state.set_status(if flag.is_some() {
-                    "The call is being stopped with the answer"
-                } else {
-                    "The call is being stopped"
-                });
-                return;
-            }
+        if let Some(one) = state.live_of(chat).and_then(|one| one.running.as_ref()) {
+            one.watch.stop_now();
             state.set_status(if flag.is_some() {
-                "The answer is being stopped"
+                "The call is being stopped with the answer"
             } else {
-                "Nothing of this chat is being written"
+                "The call is being stopped"
             });
+            return;
         }
+        state.set_status(if flag.is_some() {
+            "The answer is being stopped"
+        } else {
+            "Nothing of this chat is being written"
+        });
     }
 
     // The tools of the open chat: the terminal tool, and the tools that work on the files of
