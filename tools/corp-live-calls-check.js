@@ -1,5 +1,6 @@
 // Verify that streamed Corporate tool calls appear as sub-blocks, while a cat command stays
-// hidden until the tool starts and an active card follows its latest tool.
+// hidden until the tool starts and an active card follows its latest tool. A card of one call has
+// no sub-block: its own heading is the heading of the call, and it opens on what the call did.
 //
 // Run with AN_PAGE_URL pointing at frontend/index.html, for example through screenshot.sh's
 // local HTTP server.
@@ -59,8 +60,9 @@ const puppeteer = require('puppeteer');
             }
           }
         }
-        for (const node of el.col.querySelectorAll(':scope > .turn.t-ai > .corporate-message')) {
-          result.push(node.querySelector('.answer-words').textContent);
+        // An answer that called nothing is an ordinary message.
+        for (const node of el.col.querySelectorAll(':scope > .turn.t-ai > .corporate-message, :scope > .turn.t-ai > .plain')) {
+          result.push((node.querySelector('.answer-words') || node).textContent);
         }
         return result;
       }
@@ -76,13 +78,14 @@ const puppeteer = require('puppeteer');
       workTurn.querySelector('.work-turn-head').click();
       var words = 'I read shop. Now I will check the file.';
       expectSections([['Read test.txt'], words, ['Running wc -c test.txt']]);
-      check(cards().concat(rows()).every(node => node.classList.contains('shut')),
-        'cards and rows should start closed');
+      check(cards().every(node => node.classList.contains('shut')), 'cards should start closed');
+      function seen(node) { return Boolean(node && node.getClientRects().length); }
       var progress = el.col.querySelector('.answer-words');
       check(progress.querySelector('strong').textContent === 'shop' && progress.getBoundingClientRect().height > 0,
         'progress markdown must be visible with both cards closed');
       cards()[1].querySelector('.whead').click();
-      rows()[1].querySelector('.wbhead').click();
+      check(!seen(rows()[1].querySelector('.wbhead')) && seen(rows()[1].querySelector('.wcmd')),
+        'a card of one call must open on what it ran, without a second heading');
       var originalCard = cards()[1];
       var originalRow = rows()[1];
       var arrow = originalCard.querySelector('.whead .wfold').getBoundingClientRect();
@@ -130,8 +133,8 @@ const puppeteer = require('puppeteer');
       drawThread(state);
       expectSections([['Read test.txt'], words, [completed.head], state.live,
         [completed.head], 'The file contains four bytes.']);
-      check(cards().slice(1).every(node => node.querySelector('.wtitle').textContent === 'Ran a command'),
-        'each card should summarize its own completed tool calls');
+      check(cards().slice(1).every(node => node.querySelector('.wtitle').textContent === completed.head),
+        'a card of one call should be named by that call');
 
       // A search keeps its heading while the model reads the result in private.
       function heading() { return cards()[0].querySelector('.wtitle').textContent; }
@@ -234,20 +237,42 @@ const puppeteer = require('puppeteer');
       state.generating = true;
       state.tool_previews = [Object.assign({}, preview, { slot: 1 })];
       drawThread(state);
+      el.col.querySelector('.work-turn-head').click();
       cards()[0].querySelector('.whead').click();
       var second = rows()[0];
-      second.querySelector('.wbhead').click();
+      check(!seen(second.querySelector('.wbhead')) && seen(second.querySelector('.wcmd')),
+        'the only call of a card is shown without a heading of its own');
       state.messages.push(message('batch-read', 'Tool', 'cat test.txt', { activity: reading }));
       state.tool_previews = [Object.assign({}, preview, { slot: 0 })];
       drawThread(state);
       expectSections([['Read test.txt', preview.head]]);
       check(rows()[1] === second && !second.classList.contains('shut') && rows()[0].classList.contains('shut'),
         'an earlier hidden read stole the visible command row');
+      check(rows().every(row => seen(row.querySelector('.wbhead'))) && seen(second.querySelector('.wcmd')),
+        'with a second call each has its heading, and what was being read stays open');
       state.messages.push(message('batch-check', 'Tool', preview.command, { activity: completed }));
       state.tool_previews = [];
       drawThread(state);
       expectSections([['Read test.txt', completed.head]]);
       check(rows()[1] === second, 'a batched call was replaced on completion');
+
+      // One call that changed a file and failed: the heading of its card says all that the row would.
+      state.messages = [message('solo-user', 'You', 'Write it.'), message('solo', 'Tool', 'notes.md', {
+        answer_head: 'Edited a file', activity: { id: 'solo', tool: 'edit_file', head: 'Edited notes.md',
+          file: 'notes.md', adds: 3, cuts: 1, done: true, failed: true } })];
+      state.generating = false;
+      drawThread(state);
+      const alone = cards()[0].querySelector('.whead');
+      check(Array.from(alone.querySelectorAll('.wtitle, .wplus, .wminus, .wbad'), node => node.textContent).join('|')
+        === 'Edited notes.md|+3|-1|it failed' && alone.querySelector('.wname').textContent === 'notes.md',
+        'the heading of a card of one call must say what the row would');
+      // One that brought nothing back has nothing to open.
+      state.messages[1] = message('solo', 'Tool', '', { activity: { id: 'solo', tool: 'web_search', head: 'Searched the web', done: true } });
+      drawThread(state);
+      const fold = cards()[0].className;
+      alone.click();
+      check(alone.tabIndex === -1 && !alone.hasAttribute('aria-expanded') && cards()[0].className === fold
+        && !seen(cards()[0].lastElementChild) && !alone.querySelector('.wplus, .wbad'), 'a call with nothing under it must not open');
     });
     // Set AN_CORPORATE_FRAMES to the file written by the Rust lifecycle test.
     // Replay the persisted chat in a fresh document for the final frame.

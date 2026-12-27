@@ -979,6 +979,9 @@ body.dark .work-turn { --work-text: #ffffff; }
 .wbbody .wblock { border: 0; border-left: 1px solid var(--line); margin: 6px 0 0; }
 .wbbody .wblock > .wbhead { padding: 6px 10px; }
 .wbbody .wblock > .wbbody { padding: 0 10px 6px 26px; }
+/* A card of one action: the heading of the card is the heading of the action, and what it did stands under its words. */
+.work.solo > .wbody > .wblock > .wbhead { display: none; }
+body:not(.flat) .work.solo > .wbody > .wblock > .wbbody { padding-left: 12px; }
 .wline { padding: 3px 0; }
 /*
  * The text of a call inside the short: the command that ran, the file it worked on, and what
@@ -2904,9 +2907,11 @@ body.flat .whead .wtitle, body.flat .wblock.shut > .wbhead .wbtitle { min-width:
 body.flat .work-turn-latest { padding-left: 10px; font-size: inherit; line-height: 1.3; }
 body.flat .wname { text-decoration: underline dotted; text-underline-offset: 3px; }
 body.flat .wplus, body.flat .wminus { margin-left: -2px; }
-body.flat .wbhead .wplus { color: var(--hunk-add); }
-body.flat .wbhead .wminus { color: var(--hunk-cut); }
-body.flat .wbhead .wbad { margin-left: 0; }
+body.flat .wbhead .wplus, body.flat .whead .wplus { color: var(--hunk-add); }
+body.flat .wbhead .wminus, body.flat .whead .wminus { color: var(--hunk-cut); }
+body.flat .wbhead .wbad, body.flat .whead .wbad { margin-left: 0; }
+/* The heading of a card of one action is read in full once it is open, as the heading of a row is. */
+body.flat .work.solo:not(.shut) > .whead .wtitle { white-space: normal; overflow-wrap: anywhere; }
 /* A row says what failed in the grey of the row. Only a run in progress is lit. */
 body.flat .tool.bad .cmd, body.flat .tool.bad .out { color: inherit; }
 body.flat .thead .state { padding: 0; border: 0; background: none; font: inherit; letter-spacing: 0;
@@ -2932,6 +2937,8 @@ body.flat .tbody .rail { display: none; }
 body.flat .tspace, body.flat .wbbody:has(> .wcmd, > .wout) { position: relative; background: var(--shell);
   border: 1px solid var(--shell-line); border-radius: var(--shell-r); padding: 9px 12px 8px; }
 body.flat .wbbody:has(> .wcmd, > .wout) { margin: 5px 0 8px 25px; }
+body.flat .work.solo > .wbody > .wblock > .wbbody { margin-left: 0; }
+body.flat .work.solo > .wbody > .wblock > .wbbody:not(:has(> .wcmd, > .wout)) { padding-left: 0; }
 body.flat .tspace .lab { font-size: 12.5px; font-weight: 400; letter-spacing: 0; text-transform: none;
   color: var(--text-2); margin: 0 0 9px; }
 body.flat .tspace .lab::first-letter { text-transform: uppercase; }
@@ -4331,7 +4338,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=3"></script>
-<script src="corporate.js?v=29"></script>
+<script src="corporate.js?v=30"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=14"></script>
 <script src="files-panel.js?v=2"></script>

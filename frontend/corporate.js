@@ -25,8 +25,10 @@ function corporateDisclosure(key, main) {
     node.classList.toggle('shut', !open);
     header.setAttribute('aria-expanded', String(open));
   }
+  node._fold = fold;
   function toggle(event) {
-    if (!body.childElementCount || event.target.closest('a')) { return; }
+    // A heading with nothing under it has been taken out of the order of the Tab key.
+    if (header.tabIndex < 0 || event.target.closest('a')) { return; }
     if (corporateOpen.has(key)) { corporateOpen.delete(key); }
     else { corporateOpen.add(key); }
     fold();
@@ -297,6 +299,41 @@ function corporateAnswer(run, state) {
   return parts;
 }
 
+// A card of one action is that action: its heading says all that the heading of the row would, so the row stands
+// under it without one, and what the action did is what the card opens on. When another action joins it, each has its
+// row again, and what was being read stays open. A row that holds rows of its own, as in older chats, is a heading over
+// several actions and keeps its place. Returns the one row, or null.
+function corporateSolo(card, body) {
+  const only = body.childElementCount === 1 && !body.querySelector('.wbbody .wblock') ? body.firstElementChild : null;
+  const before = card._solo;
+  if (before && before !== only && before.parentNode === body) {
+    if (!card.classList.contains('shut')) { corporateOpen.add(before.dataset.foldKey); }
+    before._fold();
+  }
+  card._solo = only;
+  card.classList.toggle('solo', Boolean(only));
+  only?.classList.remove('shut');
+  return only;
+}
+
+// What stands behind the title of the one row, for the heading of its card: the lines put in and taken out, that it
+// failed, and how long it ran. The name of a file in the title is marked there as it is in the row.
+const ROW_ENDS = '.wplus, .wminus, .wbad, .wtook';
+function corporateSoloHead(header, label, row) {
+  const from = row?.firstElementChild;
+  const ends = from ? Array.from(from.querySelectorAll(ROW_ENDS)) : [];
+  const shown = Array.from(header.querySelectorAll(ROW_ENDS));
+  const told = nodes => nodes.map(node => node.outerHTML).join('');
+  if (told(ends) !== told(shown)) {
+    shown.forEach(node => node.remove());
+    header.append(...ends.map(node => node.cloneNode(true)));
+  }
+  const title = from?.querySelector('.wbtitle');
+  if (title?.querySelector('.wname')) {
+    if (!label.querySelector('.wname')) { label.replaceChildren(...title.cloneNode(true).childNodes); }
+  } else if (label.childElementCount) { label.textContent = label.textContent; }
+}
+
 function updateCorporateCard(card, part) {
   const header = card.firstElementChild;
   header.classList.toggle('busy', Boolean(part.active));
@@ -318,18 +355,25 @@ function updateCorporateCard(card, part) {
   (part.drafts || []).forEach((work, index) =>
     insert(work, part.tools.length + (work.slot ?? index), part.tools.length + index));
   for (const stale of old.values()) { stale.remove(); }
+  const solo = corporateSolo(card, body);
   // Use the last rendered row, so an active card with visible actions always names one.
   const latest = body.lastElementChild?.firstElementChild.querySelector('.wbtitle')?.textContent;
   const summary = [part.summary, part.legacyTitle].find(head => head && head !== 'Done' && head !== 'Thinking');
-  const title = part.thinking ? 'Thinking' : (!part.active && summary) || latest || 'Working';
-  const label = header.lastElementChild;
+  // One action is named by its own title: "Ran a command" over it would leave out which.
+  const title = part.thinking ? 'Thinking' : (!solo && !part.active && summary) || latest || 'Working';
+  const label = header.querySelector('.wtitle');
   textAppears(label, title);
+  corporateSoloHead(header, label, part.thinking ? null : solo);
   corporateMainMark(header, body, title);
 
-  const hasDetails = body.childElementCount > 0;
+  const hasDetails = (solo ? solo.lastElementChild : body).childElementCount > 0;
+  body.hidden = !hasDetails;
   // A heading of thinking alone has nothing to fold, so its arrow takes no room: the bulb then
-  // stands where the arrow of the cards around it stands.
-  header.querySelector('.wfold').style.display = hasDetails ? '' : 'none';
+  // stands where the arrow of the cards around it stands. One action keeps the room of it, for
+  // what it brings back is still to come.
+  const arrow = header.querySelector('.wfold');
+  arrow.style.display = hasDetails || solo ? '' : 'none';
+  arrow.style.visibility = hasDetails ? '' : 'hidden';
   header.tabIndex = hasDetails ? 0 : -1;
   header.style.cursor = hasDetails ? '' : 'default';
   if (hasDetails) {
