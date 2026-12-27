@@ -2560,16 +2560,23 @@ impl State {
             if limit >= u64::from(room) {
                 return None;
             }
-            let least = if config::sanitize_compact_by(&self.cfg.chat_players_compact_by) == config::COMPACT_BY_TOKENS {
-                format!("{} tokens", crate::orchestra::grouped(room))
+            let change = if config::sanitize_compact_by(&self.cfg.chat_players_compact_by) == config::COMPACT_BY_TOKENS {
+                format!(
+                    "Set the space a player keeps free to at most {} tokens",
+                    crate::orchestra::grouped(context.saturating_sub(room))
+                )
             } else {
-                format!("{}%", (u64::from(room) * 100).div_ceil(u64::from(context)))
+                format!(
+                    "Set the limit of the players to at least {}%",
+                    (u64::from(room) * 100).div_ceil(u64::from(context))
+                )
             };
             return Some(format!(
-                "Players are summarised at {} tokens, and the instructions and the tools of a player alone take about {}. Set the limit of the players to at least {} under Compaction in the Program settings, or give each player more context",
+                "Players are summarised at {} of their {} tokens, and the instructions and the tools of a player alone take about {}. {} under Compaction in the Program settings, or give each player more context",
                 crate::orchestra::grouped(limit as u32),
+                crate::orchestra::grouped(context),
                 crate::orchestra::grouped(need),
-                least,
+                change,
             ));
         };
         Some(words.to_string())
@@ -9592,7 +9599,7 @@ impl Engine {
         cfg.chat_compact_carry_tokens = config::sanitize_carry_tokens(cfg.chat_compact_carry_tokens as i64);
         cfg.chat_players_compact_by = config::sanitize_compact_by(&cfg.chat_players_compact_by);
         cfg.chat_players_compact_percent = config::sanitize_compact_percent(cfg.chat_players_compact_percent as i64);
-        cfg.chat_players_compact_tokens = config::sanitize_players_tokens(cfg.chat_players_compact_tokens as i64);
+        cfg.chat_players_compact_reserve = config::sanitize_compact_reserve(cfg.chat_players_compact_reserve as i64);
         cfg.chat_truncation = config::sanitize_truncation(&cfg.chat_truncation);
         cfg.chat_truncation_chars = config::sanitize_truncation_chars(cfg.chat_truncation_chars as i64);
         cfg.chat_compact_prompt = config::sanitize_handoff_prompt(&cfg.chat_compact_prompt);
@@ -29455,8 +29462,20 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(ask(&mut state, "/orchestrate 3 2048 Go").1.contains("too few here"), "{}", state.status);
         // A limit of the players that leaves no room for work is named, with the one that would do.
         state.cfg.chat_players_compact_by = String::from(config::COMPACT_BY_TOKENS);
-        state.cfg.chat_players_compact_tokens = 1_500;
-        assert!(ask(&mut state, "/orchestrate 3 32768 Go").1.contains("Set the limit of the players to at least"), "{}", state.status);
+        state.cfg.chat_players_compact_reserve = 32_000;
+        let words = ask(&mut state, "/orchestrate 3 32768 Go").1;
+        let most = words.split("keeps free to at most ").nth(1).and_then(|rest| rest.split(" tokens").next()).and_then(|one| one.replace(',', "").parse::<u32>().ok());
+        let most = most.unwrap_or_else(|| panic!("no number of tokens in: {words}"));
+        let settings = state.settings_for(&state.model_of(&chat).unwrap());
+        state.cfg.chat_players_compact_reserve = most;
+        assert_eq!(state.why_no_orchestra(&chat, &settings, 32_768), None);
+        state.cfg.chat_players_compact_reserve = most + 1;
+        assert!(state.why_no_orchestra(&chat, &settings, 32_768).is_some(), "{most} is the most that works");
+        // More than the whole context of a player is refused too, and not taken for no limit.
+        state.cfg.chat_players_compact_reserve = 40_000;
+        assert!(state.why_no_orchestra(&chat, &settings, 32_768).is_some());
+        state.cfg.chat_players_compact_reserve = config::Config::default().chat_players_compact_reserve;
+        assert_eq!(state.why_no_orchestra(&chat, &settings, 32_768), None);
         // A percentage that comes to as little is refused as well, and the one that is named works.
         state.cfg.chat_players_compact_by = config::Config::default().chat_players_compact_by;
         state.cfg.chat_players_compact_percent = 10;
@@ -29535,8 +29554,9 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!((state.room_limit_in(&chat), state.room_limit_in(&ada)), (16_000, 10_000));
         assert!(state.past_limit_in(&ada, 10_000) && !state.past_limit_in(&chat, 10_000));
         state.cfg.chat_players_compact_by = String::from(config::COMPACT_BY_TOKENS);
-        state.cfg.chat_players_compact_tokens = 7_000;
-        assert_eq!((state.room_limit_in(&chat), state.room_limit_in(&ada)), (16_000, 7_000));
+        state.cfg.chat_players_compact_reserve = 7_000;
+        assert_eq!((state.room_limit_in(&chat), state.room_limit_in(&ada)), (16_000, 13_000));
+        assert!(state.past_limit_in(&ada, 13_000) && !state.past_limit_in(&ada, 12_999));
         // Its slot, its folder and its run are those of the orchestration.
         assert_eq!(state.run_key_of(&ada), state.run_key_of(&chat));
         assert_eq!(state.workdir_for(state.chat_of(&ada).unwrap()), state.workdir_for(state.chat_of(&chat).unwrap()));

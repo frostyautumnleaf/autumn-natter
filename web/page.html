@@ -3822,14 +3822,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <span class="sub">The players are the chats that work at the same time under an orchestrator (/orchestrate). Each has the context size given with the command, and is summarised at this limit of its own. The orchestrator follows the settings above.</span>
           <div class="ctl"><select id="fPlayersBy">
             <option value="percent">At a share of its context</option>
-            <option value="tokens">At a number of tokens</option>
+            <option value="tokens">When little space is left</option>
           </select></div></div>
         <div class="fld" id="fPlayersPercentRow"><span class="lbl">Share of a player’s context</span>
           <span class="sub">A player is summarised when its conversation uses this share of the context it was given.</span>
           <div class="ctl"><input id="fPlayersPercent" type="number" min="1" max="100" step="1" placeholder="85"><span class="unit">per cent</span></div></div>
-        <div class="fld" id="fPlayersTokensRow"><span class="lbl">Tokens a player may use</span>
-          <span class="sub">A player is summarised when its conversation reaches this many tokens. When its context is smaller than that, it is summarised shortly before the context is full.</span>
-          <div class="ctl"><input id="fPlayersTokens" type="number" min="1024" max="4194304" step="1" placeholder="24576"><span class="unit">tokens</span></div></div>
+        <div class="fld" id="fPlayersReserveRow"><span class="lbl">Space a player keeps free</span>
+          <span class="sub">A player is summarised when the space left in its context is this small or smaller, so its next answer has space to be written.</span>
+          <div class="ctl"><input id="fPlayersReserve" type="number" min="1" max="1000000" step="1" placeholder="4096"><span class="unit">tokens</span></div></div>
         <div class="fld wide"><span class="lbl">Handoff prompt</span>
           <span class="sub">What the model is set to write when a summary is requested. Leave it empty to use the prompt of the program. At most 4096 characters.</span>
           <div class="ctl"><textarea id="fCompactPrompt" rows="6" maxlength="4096" spellcheck="false" placeholder="Write a very detailed but concise handoff summary"></textarea></div></div>
@@ -15865,7 +15865,7 @@ function compactByRows() {
   var players = byId('fPlayersBy').value;
   byId('fPlayersRow').style.display = summarising ? '' : 'none';
   byId('fPlayersPercentRow').style.display = summarising && players === 'percent' ? '' : 'none';
-  byId('fPlayersTokensRow').style.display = summarising && players === 'tokens' ? '' : 'none';
+  byId('fPlayersReserveRow').style.display = summarising && players === 'tokens' ? '' : 'none';
 }
 
 // Program tab: read the settings and every repository on disk. The pre-written prompts of the
@@ -16005,7 +16005,7 @@ function loadProgram() {
     byId('fCarrySkip').checked = cfg.chat_compact_carry_skip_results !== false;
     byId('fPlayersBy').value = cfg.chat_players_compact_by || 'percent';
     byId('fPlayersPercent').value = cfg.chat_players_compact_percent || 85;
-    byId('fPlayersTokens').value = cfg.chat_players_compact_tokens || 24576;
+    byId('fPlayersReserve').value = cfg.chat_players_compact_reserve || 4096;
     compactByRows();
     byId('fCompactPrompt').value = cfg.chat_compact_prompt || '';
     byId('fCompactPromptShort').value = cfg.chat_compact_prompt_short || '';
@@ -16684,8 +16684,8 @@ function readProgram() {
   cfg.chat_players_compact_by = byId('fPlayersBy').value;
   var playersPercent = parseInt(byId('fPlayersPercent').value, 10);
   cfg.chat_players_compact_percent = isNaN(playersPercent) ? (cfg.chat_players_compact_percent || 85) : playersPercent;
-  var playersTokens = parseInt(byId('fPlayersTokens').value, 10);
-  cfg.chat_players_compact_tokens = isNaN(playersTokens) ? (cfg.chat_players_compact_tokens || 24576) : playersTokens;
+  var playersReserve = parseInt(byId('fPlayersReserve').value, 10);
+  cfg.chat_players_compact_reserve = isNaN(playersReserve) ? (cfg.chat_players_compact_reserve || 4096) : playersReserve;
   cfg.chat_compact_prompt = byId('fCompactPrompt').value;
   cfg.chat_compact_prompt_short = byId('fCompactPromptShort').value;
   cfg.chat_system_prompt = byId('fSystemPrompt').value;

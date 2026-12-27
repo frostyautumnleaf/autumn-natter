@@ -209,12 +209,13 @@ fn default_compact_percent() -> u32 {
 
 // The least space that must be left over, in tokens. This is the number the second way of
 // setting the summarisation going works from.
-fn default_players_tokens() -> u32 {
-    24_576
-}
-
 fn default_compact_reserve() -> u32 {
     10240
+}
+
+// The same for a player of an orchestration, whose context is often far smaller.
+fn default_players_reserve() -> u32 {
+    4096
 }
 
 // The share of the context that goes through a summarisation unchanged, and the same in tokens: where the way of
@@ -762,14 +763,16 @@ pub struct Config {
     #[serde(default = "on_by_default")]
     pub chat_compact_carry_skip_results: bool,
     // When the players of an orchestration are summarised, which is set apart from the other chats: the context of a player is
-    // the size the user gave the command, and often far smaller. "percent" for a share of that context, "tokens" for a number of
-    // tokens the conversation of a player has come to. Only with the handoff summary on. See `crate::orchestra`.
+    // the size the user gave the command, and often far smaller. "percent" for a share of that context, "tokens" for the least
+    // space that must be left over in it. Only with the handoff summary on. See `crate::orchestra`.
     #[serde(default = "default_compact_by")]
     pub chat_players_compact_by: String,
     #[serde(default = "default_compact_percent")]
     pub chat_players_compact_percent: u32,
-    #[serde(default = "default_players_tokens")]
-    pub chat_players_compact_tokens: u32,
+    // Not under the name `chat_players_compact_tokens`, which settings of before hold: that was the number of tokens a player
+    // came to, and read as space to keep free it would summarise a player far too early.
+    #[serde(default = "default_players_reserve")]
+    pub chat_players_compact_reserve: u32,
     // The prompt that is sent to the model when it is requested the handoff summary. No longer
     // than GREATEST_HANDOFF_PROMPT characters.
     #[serde(default = "default_handoff_prompt")]
@@ -881,12 +884,6 @@ pub fn sanitize_compact_percent(value: i64) -> u32 {
 // is a mistake rather than a setting.
 pub fn sanitize_compact_reserve(value: i64) -> u32 {
     value.clamp(1, 1_000_000) as u32
-}
-
-// How many tokens the conversation of a player comes to before it is summarised. Below a thousand there is hardly more in it than
-// its instructions, and a player would do nothing but write summaries.
-pub fn sanitize_players_tokens(value: i64) -> u32 {
-    value.clamp(1_024, 4_194_304) as u32
 }
 
 // The share of the context that is carried through a summarisation: a few per cent at the most.
@@ -1039,34 +1036,26 @@ pub fn compaction_wanted(cfg: &Config, used: u64, total: u64) -> bool {
 // first word of the answer. With the summarisation switched off, or with nothing known of the
 // directory, no limit is set, and the greatest number is given: all of the space is then free.
 pub fn compaction_room(cfg: &Config, total: u64) -> u64 {
-    if sanitize_compaction(&cfg.chat_compaction) != COMPACTION_HANDOFF || total == 0 {
-        return u64::MAX;
-    }
-    if sanitize_compact_by(&cfg.chat_compact_by) == COMPACT_BY_TOKENS {
-        let reserve = cfg.chat_compact_reserve.max(1) as u64;
-        return total.saturating_sub(reserve);
-    }
-    let percent = cfg.chat_compact_percent.clamp(1, 100) as u64;
-    // The least number that is past the share, so the rule answers the same way as the
-    // multiplication it is beside.
-    (total * percent).div_ceil(100)
+    compaction_room_of(cfg, total, false)
 }
 
-// The same limit for one chat, which for a player of an orchestration is the players' own. A
-// number of tokens that is beyond the context of the player, or so near its end that no answer
-// would fit behind it, counts as 95 per cent of that context.
+// The same limit for one chat. A player of an orchestration goes by the settings of the players,
+// and by the same rule as every other chat.
 pub fn compaction_room_of(cfg: &Config, total: u64, player: bool) -> u64 {
-    if !player {
-        return compaction_room(cfg, total);
-    }
     if sanitize_compaction(&cfg.chat_compaction) != COMPACTION_HANDOFF || total == 0 {
         return u64::MAX;
     }
-    if sanitize_compact_by(&cfg.chat_players_compact_by) == COMPACT_BY_TOKENS {
-        let tokens = u64::from(sanitize_players_tokens(i64::from(cfg.chat_players_compact_tokens)));
-        return tokens.min(total * 95 / 100).max(1);
+    let (by, percent, reserve) = if player {
+        (&cfg.chat_players_compact_by, cfg.chat_players_compact_percent, cfg.chat_players_compact_reserve)
+    } else {
+        (&cfg.chat_compact_by, cfg.chat_compact_percent, cfg.chat_compact_reserve)
+    };
+    if sanitize_compact_by(by) == COMPACT_BY_TOKENS {
+        return total.saturating_sub(u64::from(reserve.max(1)));
     }
-    (total * u64::from(sanitize_compact_percent(i64::from(cfg.chat_players_compact_percent)))).div_ceil(100)
+    // The least number that is past the share, so the rule answers the same way as the
+    // multiplication it is beside.
+    (total * u64::from(percent.clamp(1, 100))).div_ceil(100)
 }
 
 // Where the summarisation of the handoff begins, in the text of the conversation, for the line
@@ -1247,7 +1236,7 @@ impl Default for Config {
             chat_compact_carry_skip_results: true,
             chat_players_compact_by: default_compact_by(),
             chat_players_compact_percent: default_compact_percent(),
-            chat_players_compact_tokens: default_players_tokens(),
+            chat_players_compact_reserve: default_players_reserve(),
             chat_compact_prompt: default_handoff_prompt(),
             chat_compact_prompt_short: default_handoff_prompt_short(),
             chat_system_prompt: String::new(),
@@ -2187,7 +2176,6 @@ mod tests {
         assert_eq!(carry_budget(&carry, 100_000), 4096, "tokens at a number of tokens");
         carry.chat_compaction = COMPACTION_OFF.to_string();
         assert_eq!(carry_budget(&carry, 100_000), 0, "nothing without the summarisation");
-        assert_eq!(sanitize_players_tokens(5), 1_024);
         assert_eq!(sanitize_compact_percent(0), 1);
         assert_eq!(sanitize_compact_percent(72), 72);
         assert_eq!(sanitize_compact_percent(400), 100);
@@ -2321,16 +2309,38 @@ mod tests {
         assert!(!compaction_wanted(&off, 8192, 8192));
         // With the summarisation switched off no limit is set, so all of the space is free.
         assert_eq!(compaction_room(&off, 8192), u64::MAX);
-        // The players of an orchestration have a limit of their own: a share of their context, or a
-        // number of tokens that is never past the end of it. With the summaries off there is none.
+        // The players of an orchestration have a limit of their own: a share of their context, or the
+        // space that must be left over in it. With the summaries off there is none.
         let mut players = Config { chat_players_compact_percent: 60, ..Config::default() };
         assert_eq!(compaction_room_of(&players, 10_000, true), 6_000);
         assert_eq!(compaction_room_of(&players, 10_000, false), 8_500);
         players.chat_players_compact_by = COMPACT_BY_TOKENS.to_string();
-        players.chat_players_compact_tokens = 4_000;
-        assert_eq!(compaction_room_of(&players, 10_000, true), 4_000);
-        assert_eq!(compaction_room_of(&players, 4_000, true), 3_800);
+        players.chat_players_compact_reserve = 4_000;
+        assert_eq!(compaction_room_of(&players, 10_000, true), 6_000);
+        assert_eq!(compaction_room_of(&players, 32_768, true), 28_768, "the space left counts, not the space in use");
+        assert_eq!(compaction_room_of(&players, 32_768, false), 27_853, "the other chats keep their own");
         assert_eq!(compaction_room_of(&off, 8192, true), u64::MAX);
+        // The same number means the same for a player as for any other chat.
+        let same = Config {
+            chat_compact_by: String::from(COMPACT_BY_TOKENS),
+            chat_players_compact_by: String::from(COMPACT_BY_TOKENS),
+            chat_compact_reserve: 9_000,
+            chat_players_compact_reserve: 9_000,
+            ..Config::default()
+        };
+        for total in [1, 8_192, 9_000, 9_001, 32_768, 262_144] {
+            assert_eq!(compaction_room_of(&same, total, true), compaction_room_of(&same, total, false), "{total}");
+        }
+        // Settings of before hold the tokens a player came to. That number is not taken for space to
+        // keep free, and the way of setting it going stays.
+        let mut file = serde_json::to_value(Config::default()).unwrap();
+        file.as_object_mut().unwrap().remove("chat_players_compact_reserve").expect("it is written under this name");
+        file["chat_players_compact_by"] = serde_json::json!(COMPACT_BY_TOKENS);
+        file["chat_players_compact_tokens"] = serde_json::json!(24_576);
+        let before: Config = serde_json::from_value(file).unwrap();
+        assert_eq!(before.chat_players_compact_by, COMPACT_BY_TOKENS);
+        assert_eq!(before.chat_players_compact_reserve, 4_096);
+        assert_eq!(compaction_room_of(&before, 32_768, true), 28_672);
 
         // The line of the summarisation, for the context meter, is at the same place as the
         // limit. It remains nowhere at all when there is no summarisation, or nothing known of

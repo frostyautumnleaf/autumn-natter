@@ -119,7 +119,7 @@ setting decides how.
 
 - `Off` leaves the chat alone until the context window is full.
 - `Handoff summary`, the default, asks the model between two answers for a summary of the conversation. It starts either at a share of the context window (85 per cent by default) or when the space left falls below a number of tokens (10240 by default). Both are in the settings, and the welcome flow asks which you prefer.
-- The players of an orchestration (`/orchestrate`) have a limit of their own, a share of their context or a number of tokens, which is set beside the others.
+- The players of an orchestration (`/orchestrate`) have a limit of their own, a share of their context or the space to keep free in it (4096 tokens by default), which is set beside the others.
 - The first message you sent is never dropped, so the server keeps the cached prompt for it and for its files.
 - The request for a summary is limited on purpose. It is given only the space left in the window, between 512 and 4096 tokens, images become text, and no tool is offered, because a model that answers a conversation full of tool calls with a tool call of its own makes the server fail where the summary should have been written.
 - A summary that never arrived leaves its marker empty, and the marker offers `Write the summary again`. Nothing of the conversation is thrown away.

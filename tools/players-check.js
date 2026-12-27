@@ -60,7 +60,7 @@ function playersOf(shown) {
 function bridges(given) {
   window.__state = given;
   window.__posts = [];
-  window.__config = { chat_compaction: 'handoff', chat_compact_by: 'percent', chat_compact_percent: 80, chat_players_compact_by: 'tokens', chat_players_compact_percent: 70, chat_players_compact_tokens: 12000 };
+  window.__config = { chat_compaction: 'handoff', chat_compact_by: 'percent', chat_compact_percent: 80, chat_players_compact_by: 'tokens', chat_players_compact_percent: 70, chat_players_compact_reserve: 12000 };
   var note = function (name, body) { window.__posts.push({ name: String(name).replace('/api/', ''), body: body }); };
   window.fetch = function (url, opts) {
     var where = String(url);
@@ -139,11 +139,11 @@ async function main() {
     await page.evaluate(() => { window.__state.chat.orchestra = null; }); await set({ players: null, generating: false }); s = await see(); is(!s.tab && !s.tags, 'gone with the orchestration', s);
 
     // The limit of the players, among the settings.
-    const rows = () => page.evaluate(() => ['fPlayersRow', 'fPlayersPercentRow', 'fPlayersTokensRow'].map((id) => document.getElementById(id).style.display === 'none' ? 0 : 1).join(''));
+    const rows = () => page.evaluate(() => ['fPlayersRow', 'fPlayersPercentRow', 'fPlayersReserveRow'].map((id) => document.getElementById(id).style.display === 'none' ? 0 : 1).join(''));
     await page.evaluate(() => { openSettings('general'); }).catch(() => {});
     await sleep(900);
-    is(await page.evaluate(() => [byId('fPlayersBy').value, byId('fPlayersPercent').value, byId('fPlayersTokens').value].join()) === 'tokens,70,12000', 'the settings are read', await page.evaluate(() => [byId('fPlayersBy').value, byId('fPlayersPercent').value, byId('fPlayersTokens').value].join()));
-    is(await rows() === '101', 'the row of the tokens', await rows());
+    is(await page.evaluate(() => [byId('fPlayersBy').value, byId('fPlayersPercent').value, byId('fPlayersReserve').value].join()) === 'tokens,70,12000', 'the settings are read', await page.evaluate(() => [byId('fPlayersBy').value, byId('fPlayersPercent').value, byId('fPlayersReserve').value].join()));
+    is(await rows() === '101', 'the row of the space to keep free', await rows());
     await page.evaluate(() => { byId('fPlayersRow').scrollIntoView({ block: 'center' }); }); await sleep(200); await picture('settings');
     await page.select('#fPlayersBy', 'percent'); is(await rows() === '110', 'the row of the share', await rows());
     await page.select('#fCompaction', 'off'); is(await rows() === '000', 'none of them with the summaries off', await rows());
