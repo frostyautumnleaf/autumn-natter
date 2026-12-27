@@ -1,4 +1,8 @@
-// The tool that pointers an image to the model.
+// The tool that shows images to the model.
+//
+// One image goes to the model as it is. Two or more are put together on one numbered sheet (see `sheet`), because a model that
+// looks at twenty images one by one spends its context on them and cannot compare them. A call may name files, a whole folder,
+// a pattern such as `shots/*.png`, and addresses of the web, and it may still ask for its images one by one, each at full size.
 //
 // An image may be in the working directory of the chat, or it may be addressed straight on the web.
 // Both paths end in the same place: the bytes are read, the type of the image is extracted from
@@ -31,9 +35,14 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 use std::time::Duration;
 
+use crate::attach;
+use crate::cropimage;
 use crate::editfile;
+use crate::media::fonts::Fonts;
+use crate::sheet;
 use crate::tools;
 use crate::util;
+use crate::viewvideo;
 
 // The name the model uses to have images shown to it. The tool was named for one image, and is
 // named for the two of them now that one call may carry more than one. A call that arrives
@@ -52,9 +61,17 @@ pub fn is_look(name: &str) -> bool {
 // of this size makes little of a wall.
 const MAX_PICTURE_BYTES: usize = 12 * 1024 * 1024;
 
-// The most images one call may carry. Every image is paid for in the size of the context, and a
-// call that pointers over a hundred of them leaves nothing to say about them.
+// The most bytes of one image that goes on a sheet. It is made smaller there, so it may weigh more than one that is sent whole.
+const MAX_SHEET_BYTES: usize = 64 * 1024 * 1024;
+
+// The most images one call shows one by one. Every image is paid for in the size of the context.
 const MOST_PICTURES: usize = 8;
+
+// The most images one call puts on sheets.
+const MOST_TOGETHER: usize = 72;
+
+// The endings of the files taken out of a folder. A file named by itself is known by its first bytes, whatever it is called.
+const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "jfif", "gif", "bmp", "webp"];
 
 // The most pixels of one image. Past this the image holds more pixels than a projector uses,
 // and all of them is paid for in the size of the context.
@@ -65,15 +82,15 @@ const MOST_PIXELS: u64 = 40_000_000;
 // the working directory of the chat is the sandbox, and only the sandbox.
 pub fn definition(sandbox: bool) -> Value {
     let paths_said = if sandbox {
-        "Image files, relative to the working directory. The sandbox is on: only files in that directory can be opened."
+        "Image files, folders or patterns, relative to the working directory. The sandbox is on: only files in that directory can be opened."
     } else {
-        "Image files, anywhere on this computer: relative to the working directory, or by full path."
+        "Image files, folders or patterns, anywhere on this computer: relative to the working directory, or by full path."
     };
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Look at up to eight images, from files or URLs, in the order given: PNG, JPEG, GIF, BMP and WebP, up to 12 MiB each. Needs a model with vision.",
+            "description": format!("Look at one image, or at up to {MOST_TOGETHER} in one call. Two or more are put together on one numbered sheet, which costs far less context than separate looks and lets you compare them. So never look at several images one at a time: name them all in ONE call, or name their folder or a pattern such as `shots/*.png`. Then look again only at an image whose details you need, by itself or with `{}`. PNG, JPEG, GIF, BMP and WebP. For videos and moving images use `{}`. Needs a model with vision.", cropimage::NAME, viewvideo::NAME),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -86,6 +103,32 @@ pub fn definition(sandbox: bool) -> Value {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Image URLs."
+                    },
+                    "columns": {
+                        "type": "integer",
+                        "description": "Images in a row of the sheet. By default, whatever makes them largest."
+                    },
+                    "width": {
+                        "type": "integer",
+                        "description": "Width of each image on the sheet, in pixels. By default, as large as fits."
+                    },
+                    "labels": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Names to write on the sheet, in the order of the images; \"\" for an image without one. By default its number and file name. To compare things seen from several sides, give each thing a row or a column with `columns` and name only its first image."
+                    },
+                    "label_place": {
+                        "type": "string",
+                        "enum": sheet::PLACES,
+                        "description": "Labels under the images (default), in the corner of each, or none."
+                    },
+                    "start": {
+                        "type": "integer",
+                        "description": "Begin at this number of the list, to go on where an earlier call stopped."
+                    },
+                    "separate": {
+                        "type": "boolean",
+                        "description": format!("Show each image by itself at full size instead, at most {MOST_PICTURES}. Costly: only when every detail of each matters.")
                     }
                 },
                 "required": []
@@ -223,13 +266,56 @@ pub struct Opening {
     pub pictures: Vec<Picture>,
 }
 
+/// How many images a call is about, as far as its words tell: a folder and a pattern stand for more than one.
+pub fn count_of(raw: &str) -> usize {
+    let (paths, urls) = parts_of(raw);
+    let of_path = |name: &String| {
+        let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+        if last.contains(['*', '?']) || !last.contains('.') { 2 } else { 1 }
+    };
+    paths.iter().map(of_path).sum::<usize>() + urls.len()
+}
+
+// How the result begins when one image was opened by itself.
+const ONE_OPENED: &str = "Opened an image: ";
+
+/// True when this is the result of a look at one image by itself.
+pub fn opened_one(output: &str) -> bool {
+    output.starts_with(ONE_OPENED)
+}
+
+/// What a model that looks at one image after another is told beside the result.
+pub fn one_by_one_note() -> String {
+    format!("(You are looking at images one at a time. If there are more to look at, name them all in one call of {NAME}: they come back together on one sheet, which takes far less of the context.)")
+}
+
+// One image a call wants to see: a file or an address, and its number in the list of the call.
+struct Wanted {
+    what: String,
+    address: bool,
+    number: usize,
+}
+
+// An image that is ready to be put on a sheet: what the call can name it by, its size, and its bytes when they came from the
+// web. A file is read again when it is drawn, so that a folder of large photos is never in memory all at once.
+struct Ready<'a> {
+    wanted: &'a Wanted,
+    label: String,
+    bytes: Option<Vec<u8>>,
+    size: (u32, u32),
+    moves: bool,
+}
+
+const STOPPED: &str = "The look at the images was stopped before it was finished.";
+
 // Look at images. `vision_on` is the answer of the engine about the model in use: whether an
 // image can be shown to it at all. `in_room` is the sandbox boundary of the chat: while the
 // sandbox remains, a name of a file is taken inside the working directory of the chat and nowhere else,
 // and with the sandbox off it reaches the computer as a command of the terminal tool does.
-pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Opening {
-    let (wanted_paths, wanted_urls) = parts_of(raw);
-    if wanted_paths.is_empty() && wanted_urls.is_empty() {
+// `watch` is the clock of the call, which the user may stop.
+pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool, watch: &util::Watch) -> Opening {
+    let (paths, urls) = parts_of(raw);
+    if paths.is_empty() && urls.is_empty() {
         return refused(
             "The call needs the name of one or more files in the chat, or the address of one or more images on the web",
         );
@@ -242,109 +328,366 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
             "the images cannot be shown, because this model has no vision: turn the vision setting of the model on and put a projector file next to the model, or describe in text what you need from the images",
         );
     }
-    let mut pictures: Vec<Picture> = Vec::new();
-    let mut said: Vec<String> = Vec::new();
+    let call = object(raw).unwrap_or(Value::Null);
     let mut not_shown: Vec<String> = Vec::new();
-    let mut left_out = 0usize;
-    let whole = wanted_paths.len() + wanted_urls.len();
-    for part in 0..whole {
-        let address = part >= wanted_paths.len();
-        let what = if address {
-            wanted_urls[part - wanted_paths.len()].clone()
-        } else {
-            wanted_paths[part].clone()
-        };
-        if pictures.len() + not_shown.len() >= MOST_PICTURES {
-            left_out += 1;
-            continue;
-        }
-        let read =
-            if address { from_address(&what) } else { from_room(workdir, &what, in_room) };
-        let (name, bytes) = match read {
-            Ok(made) => made,
-            Err(problem) => {
-                not_shown.push(problem);
-                continue;
-            }
-        };
-        let kind = match kind_of(&bytes) {
-            Some(kind) => kind,
-            None => {
-                not_shown.push(format!(
-                    "'{}' is not an image this program can send. The projector reads PNG, JPEG, GIF, BMP and WebP. The type is read from the first bytes of the file, not from the end of its name.",
-                    short(&name)
-                ));
-                continue;
-            }
-        };
-        // A WebP is decoded here and sent as a PNG, so that the answer does not depend on
-        // whether the server was built with ffmpeg.
-        let decoded = if kind.mime == WEBP.mime {
-            match webp_to_png(&bytes) {
-                Ok(one) => Some(one),
-                Err(problem) => {
-                    not_shown.push(format!("'{}' is a WebP and {}.", short(&name), problem));
-                    continue;
+    let mut names: Vec<(String, bool)> = Vec::new();
+    for path in &paths {
+        match spread_out(workdir, path, in_room) {
+            Ok(found) => {
+                for one in found {
+                    if !names.iter().any(|(was, _)| *was == one) {
+                        names.push((one, false));
+                    }
                 }
             }
-        } else {
-            None
-        };
-        let mime: &str = if decoded.is_some() { PNG.mime } else { kind.mime };
-        let out: &[u8] = decoded
-            .as_ref()
-            .map(|one| one.bytes.as_slice())
-            .unwrap_or(&bytes);
-        let size = match decoded.as_ref() {
-            Some(one) => Some((one.wide, one.high)),
-            None => pixels(kind, &bytes),
-        };
-        if let Some((wide, high)) = size {
-            if wide.saturating_mul(high) > MOST_PIXELS {
-                not_shown.push(format!(
-                    "'{}' is {} by {} pixels, which is more than this program sends ({} pixels at the most). The image would fill the context window and the projector would use little of it.",
-                    short(&name),
-                    util::count(wide),
-                    util::count(high),
-                    util::count(MOST_PIXELS)
-                ));
-                continue;
-            }
+            Err(problem) => not_shown.push(problem),
         }
-        let measure = match size {
-            Some((wide, high)) => format!(
-                "{}, {} by {} pixels, {}",
-                called(kind, decoded.is_some()),
-                util::count(wide),
-                util::count(high),
-                weight(out.len())
-            ),
-            None => format!("{}, {}", called(kind, decoded.is_some()), weight(out.len())),
+    }
+    names.extend(urls.into_iter().map(|one| (one, true)));
+    let whole = names.len();
+    if whole == 0 {
+        return refused(&not_shown.join(" "));
+    }
+    let start = whole_number(&call, &["start"]).unwrap_or(1) as usize;
+    let wanted: Vec<Wanted> = names
+        .into_iter()
+        .enumerate()
+        .map(|(place, (what, address))| Wanted { what, address, number: place + 1 })
+        .skip(start - 1)
+        .collect();
+    if wanted.is_empty() {
+        return refused(&format!("`start` is {start}, but the call names only {whole} images."));
+    }
+    let separate = ["separate", "separately"].iter().any(|key| match call.get(*key) {
+        Some(Value::Bool(on)) => *on,
+        Some(Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    });
+    if separate || (whole == 1 && not_shown.is_empty()) {
+        return one_by_one(workdir, &wanted, not_shown, in_room, watch);
+    }
+    let labels = call.get("labels").and_then(Value::as_array).filter(|list| !list.is_empty()).map(|list| {
+        list.iter().map(|one| one.as_str().map(str::trim).unwrap_or_default().to_string()).collect::<Vec<String>>()
+    });
+    together(workdir, &wanted, layout_of(&call), labels.as_deref(), not_shown, in_room, watch)
+}
+
+/// What a call asks of the layout of its sheet.
+pub(crate) fn layout_of(call: &Value) -> sheet::Ask {
+    sheet::Ask {
+        columns: whole_number(call, &["columns", "cols"]),
+        width: whole_number(call, &["width", "cell_width"]),
+        place: call.get("label_place").and_then(Value::as_str).and_then(sheet::Place::of).unwrap_or_default(),
+    }
+}
+
+// A whole number from 1 up that a model wrote under one of several names, as a number or as the text of one.
+pub(crate) fn whole_number(call: &Value, keys: &[&str]) -> Option<u32> {
+    keys.iter()
+        .find_map(|key| match call.get(*key) {
+            Some(Value::Number(one)) => one.as_f64(),
+            Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+            _ => None,
+        })
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value.round().clamp(1.0, 1.0e6) as u32)
+}
+
+// The images a path of the call stands for: the file itself, every image of a folder, or those whose names a pattern fits, in
+// the order a person would count them in. The folders inside a folder are named when it holds no image, so the next call can
+// name one of them.
+fn spread_out(workdir: &Path, name: &str, in_room: bool) -> Result<Vec<String>, String> {
+    let place = editfile::place_kept(workdir, name, in_room)?;
+    let (folder, pattern) = if place.is_dir() {
+        (name.trim_end_matches(std::path::is_separator), None)
+    } else if name.contains(['*', '?']) && !place.exists() {
+        match name.rfind(std::path::is_separator) {
+            Some(at) => (&name[..at], Some(&name[at + 1..])),
+            None => (".", Some(name)),
+        }
+    } else {
+        return Ok(vec![name.to_string()]);
+    };
+    if folder.contains(['*', '?']) {
+        return Err(format!("'{}': only the last part of a path may hold a pattern.", short(name)));
+    }
+    let place = editfile::place_kept(workdir, if folder.is_empty() { "/" } else { folder }, in_room)?;
+    let list = std::fs::read_dir(&place).map_err(|_| format!("'{}': there is no folder '{}'.", short(name), short(folder)))?;
+    let mut found: Vec<String> = Vec::new();
+    let mut folders: Vec<String> = Vec::new();
+    for one in list.flatten() {
+        let file = one.file_name().to_string_lossy().to_string();
+        if file.starts_with('.') {
+            continue;
+        }
+        if one.path().is_dir() {
+            folders.push(file);
+            continue;
+        }
+        let ending = Path::new(&file).extension().map(|one| one.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        if ENDINGS.contains(&ending.as_str()) && pattern.is_none_or(|one| fits_pattern(one, &file)) {
+            found.push(file);
+        }
+    }
+    if found.is_empty() {
+        folders.sort_by_cached_key(|one| counted(one));
+        let inside = if folders.is_empty() {
+            String::new()
+        } else {
+            format!(" The folders in it: {}.", first_words(&folders.join(", "), 400))
         };
-        said.push(format!("{}: {} ({})", name, measure, part + 1));
+        return Err(format!("'{}' holds no image (PNG, JPEG, GIF, BMP or WebP).{inside}", short(name)));
+    }
+    found.sort_by_cached_key(|one| counted(one));
+    let front = if folder == "." { String::new() } else { format!("{folder}/") };
+    Ok(found.into_iter().map(|one| format!("{front}{one}")).collect())
+}
+
+// Whether a name fits a pattern: `*` is any run of characters and `?` any one, and capitals do not count.
+fn fits_pattern(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
+    let name: Vec<char> = name.to_lowercase().chars().collect();
+    let (mut p, mut n) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        if p < pattern.len() && pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1;
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if let Some((at, from)) = star {
+            // The last star takes one character more, and the rest is tried again.
+            star = Some((at, from + 1));
+            p = at + 1;
+            n = from + 1;
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|one| *one == '*')
+}
+
+// A name as it is sorted: its runs of digits count as numbers, so `frame2` stands before `frame10`.
+fn counted(name: &str) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = Vec::new();
+    let mut letters = String::new();
+    let mut digits = String::new();
+    for one in name.to_lowercase().chars() {
+        if one.is_ascii_digit() {
+            digits.push(one);
+            continue;
+        }
+        if !digits.is_empty() {
+            out.push((std::mem::take(&mut letters), std::mem::take(&mut digits).parse().unwrap_or(u64::MAX)));
+        }
+        letters.push(one);
+    }
+    out.push((letters, digits.parse().unwrap_or(0)));
+    out
+}
+
+// Put images together on sheets. They are measured first, which settles the layout, and then read and drawn into their cells.
+// `labels` are the names the call chose, by the numbers of the images: an image without one is not labelled.
+fn together(workdir: &Path, wanted: &[Wanted], ask: sheet::Ask, labels: Option<&[String]>, mut not_shown: Vec<String>, in_room: bool, watch: &util::Watch) -> Opening {
+    let taken = &wanted[..wanted.len().min(MOST_TOGETHER)];
+    let measured = sheet::on_each(taken, |_, one| {
+        if watch.expired() { Err(String::new()) } else { measure(workdir, one, in_room) }
+    });
+    let mut ready: Vec<Ready> = Vec::new();
+    for one in measured {
+        match one {
+            Ok(made) => ready.push(made),
+            Err(problem) => not_shown.push(problem),
+        }
+    }
+    if watch.expired() {
+        return refused(STOPPED);
+    }
+    if ready.is_empty() {
+        return refused(&not_shown.join(" "));
+    }
+    let sizes: Vec<(u32, u32)> = ready.iter().map(|one| one.size).collect();
+    let grid = sheet::grid(&sizes, ask);
+    let most = grid.per_sheet() * sheet::MOST_SHEETS;
+    // The number of the last image this call got to: the next call goes on after it.
+    let last = if ready.len() > most { ready[most - 1].wanted.number } else { taken.last().map_or(0, |one| one.number) };
+    ready.truncate(most);
+    let drawn = sheet::on_each(&ready, |_, one| {
+        if watch.expired() {
+            return Err(String::new());
+        }
+        let again;
+        let bytes = match &one.bytes {
+            Some(held) => held,
+            None => {
+                again = from_room(workdir, &one.wanted.what, in_room, MAX_SHEET_BYTES)?.1;
+                &again
+            }
+        };
+        let (pixels, _) = decode_rgba(bytes, &one.wanted.what)?;
+        let label = match labels {
+            Some(names) => names.get(one.wanted.number - 1).cloned().unwrap_or_default(),
+            None => {
+                let stem = Path::new(&one.label).file_stem().map(|made| made.to_string_lossy().to_string()).unwrap_or_default();
+                format!("{} {stem}", one.wanted.number)
+            }
+        };
+        Ok(sheet::Cell { label, picture: sheet::fit(&pixels, grid.wide, grid.high) })
+    });
+    if watch.expired() {
+        return refused(STOPPED);
+    }
+    let mut cells: Vec<sheet::Cell> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    let mut smaller = false;
+    let mut moving = false;
+    for (one, made) in ready.iter().zip(drawn) {
+        match made {
+            Ok(cell) => {
+                smaller |= cell.picture.width() < one.size.0;
+                moving |= one.moves;
+                lines.push(format!(
+                    "{}. {} ({} by {}{})",
+                    one.wanted.number,
+                    one.wanted.what,
+                    one.size.0,
+                    one.size.1,
+                    if one.moves { ", first frame of a moving image" } else { "" }
+                ));
+                cells.push(cell);
+            }
+            Err(problem) => not_shown.push(problem),
+        }
+    }
+    if cells.is_empty() {
+        return refused(&not_shown.join(" "));
+    }
+    let count = cells.len();
+    let (pictures, laid) = match sheets_of(&grid, &cells, "sheet") {
+        Ok(made) => made,
+        Err(problem) => return refused(&problem),
+    };
+    let mut output = format!(
+        "Put {} on {laid}:\n{}",
+        if count == 1 { String::from("1 image") } else { format!("{count} images together") },
+        lines.join("\n")
+    );
+    if smaller {
+        output.push_str(&format!(
+            "\nThey are shown smaller than they are. For the details of one, call {NAME} for that one alone, or {} for a part of it.",
+            cropimage::NAME
+        ));
+    }
+    if moving {
+        output.push_str(&format!("\n{} shows the other frames of a moving image.", viewvideo::NAME));
+    }
+    if !not_shown.is_empty() {
+        output.push_str(&format!("\nNot shown: {}", not_shown.join(" ")));
+    }
+    let left = wanted.last().map_or(0, |one| one.number).saturating_sub(last);
+    if left > 0 {
+        output.push_str(&format!("\nLeft out: {left} more. To go on, make the same call with `start` {}.", last + 1));
+    }
+    Opening { report: tools::Report { ok: true, output }, pictures }
+}
+
+/// Draw the cells on as many sheets as they need, and say in words how they are laid out.
+pub(crate) fn sheets_of(grid: &sheet::Grid, cells: &[sheet::Cell], name: &str) -> Result<(Vec<Picture>, String), String> {
+    let fonts = Fonts::new();
+    let mut pictures: Vec<Picture> = Vec::new();
+    let mut sides: Vec<String> = Vec::new();
+    let one_sheet = cells.len() <= grid.per_sheet();
+    for (place, part) in cells.chunks(grid.per_sheet()).enumerate() {
+        let made = sheet::draw(grid, part, &fonts);
+        let file = sheet::written(&made)?;
+        let number = if one_sheet { String::new() } else { format!("-{}", place + 1) };
         pictures.push(Picture {
-            mime: String::from(mime),
-            data: format!("data:{};base64,{}", mime, util::b64(out)),
-            name,
+            name: format!("{name}{number}.{}", file.ending),
+            mime: String::from(file.mime),
+            data: format!("data:{};base64,{}", file.mime, util::b64(&file.bytes)),
         });
+        sides.push(format!("{} by {}", made.width(), made.height()));
+    }
+    let laid = format!(
+        "{} ({} pixels), {} in a row, counted from left to right and from top to bottom",
+        if one_sheet { String::from("one sheet") } else { format!("{} sheets of up to {} each", sides.len(), grid.per_sheet()) },
+        sides.join(", "),
+        grid.columns.min(cells.len() as u32)
+    );
+    Ok((pictures, laid))
+}
+
+// What the layout of a sheet has to know of an image. The type is read from the first bytes, and the size from the header.
+fn measure<'a>(workdir: &Path, wanted: &'a Wanted, in_room: bool) -> Result<Ready<'a>, String> {
+    let (label, bytes) =
+        if wanted.address { from_address(&wanted.what)? } else { from_room(workdir, &wanted.what, in_room, MAX_SHEET_BYTES)? };
+    let kind = kind_of(&bytes).ok_or_else(|| no_picture(&wanted.what))?;
+    let size = if kind.mime == WEBP.mime {
+        image_webp::WebPDecoder::new(Cursor::new(&bytes)).ok().map(|one| one.dimensions())
+    } else {
+        pixels(kind, &bytes).and_then(|(wide, high)| Some((u32::try_from(wide).ok()?, u32::try_from(high).ok()?)))
+    };
+    let size = match size {
+        Some((wide, high)) if u64::from(wide) * u64::from(high) > MOST_PIXELS => {
+            return Err(too_many_pixels(&wanted.what, u64::from(wide), u64::from(high)));
+        }
+        Some((wide, high)) if wide > 0 && high > 0 => (wide, high),
+        // A header that does not say its size plainly: the decoder finds it, or says what is wrong.
+        _ => decode_rgba(&bytes, &wanted.what).map(|(made, _)| made.dimensions())?,
+    };
+    let moves = viewvideo::moves(&bytes);
+    Ok(Ready { wanted, label, size, moves, bytes: wanted.address.then_some(bytes) })
+}
+
+// Why a file is not shown: it is a video, which has a tool of its own, or no image at all.
+fn no_picture(name: &str) -> String {
+    if attach::is_video("", name) {
+        return format!("'{}' is a video: look at it with {}.", short(name), viewvideo::NAME);
+    }
+    format!(
+        "'{}' is not an image this program can send. The projector reads PNG, JPEG, GIF, BMP and WebP. The type is read from the first bytes of the file, not from the end of its name.",
+        short(name)
+    )
+}
+
+fn too_many_pixels(name: &str, wide: u64, high: u64) -> String {
+    format!(
+        "'{}' is {} by {} pixels, which is more than this program sends ({} pixels at the most). The image would fill the context window and the projector would use little of it.",
+        short(name),
+        util::count(wide),
+        util::count(high),
+        util::count(MOST_PIXELS)
+    )
+}
+
+// Show images one by one, each as it is.
+fn one_by_one(workdir: &Path, wanted: &[Wanted], mut not_shown: Vec<String>, in_room: bool, watch: &util::Watch) -> Opening {
+    let mut pictures: Vec<Picture> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    let mut moving: Vec<String> = Vec::new();
+    for one in wanted.iter().take(MOST_PICTURES) {
+        if watch.expired() {
+            return refused(STOPPED);
+        }
+        match whole_picture(workdir, one, in_room) {
+            Ok((picture, measure, moves)) => {
+                said.push(format!("{}: {} ({})", picture.name, measure, one.number));
+                if moves {
+                    moving.push(picture.name.clone());
+                }
+                pictures.push(picture);
+            }
+            Err(problem) => not_shown.push(problem),
+        }
     }
     if pictures.is_empty() {
-        let reason = if not_shown.is_empty() {
-            format!(
-                "The call named {} images, which is more than this program sends in one call ({} at the most). Ask again for fewer of them.",
-                whole, MOST_PICTURES
-            )
-        } else {
-            not_shown.join(" ")
-        };
-        return refused(&reason);
+        return refused(&not_shown.join(" "));
     }
+    let left_out = wanted.len().saturating_sub(MOST_PICTURES);
     let mut output = String::new();
     if pictures.len() == 1 && not_shown.is_empty() && left_out == 0 {
-        output.push_str(&format!(
-            "Opened an image: {}.",
-            said[0]
-        ));
+        output.push_str(&format!("{ONE_OPENED}{}.", said[0]));
     } else {
         output.push_str(&format!(
             "Opened {} images, in this order:",
@@ -358,10 +701,13 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
         }
         if left_out > 0 {
             output.push_str(&format!(
-                "\nLeft out of the call: {} of them, because one call carries at most {} images.",
+                "\nLeft out of the call: {} of them, because one call shows at most {} images one by one. Without `separate` they go together on one sheet.",
                 left_out, MOST_PICTURES
             ));
         }
+    }
+    if !moving.is_empty() {
+        output.push_str(&format!("\nOnly the first frame of a moving image is shown ({}): {} shows the others.", moving.join(", "), viewvideo::NAME));
     }
     Opening {
         report: tools::Report { ok: true, output },
@@ -369,10 +715,46 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool) -> Openin
     }
 }
 
+// One image as it is sent by itself, with the words for its type, size and weight, and whether it moves.
+fn whole_picture(workdir: &Path, wanted: &Wanted, in_room: bool) -> Result<(Picture, String, bool), String> {
+    let (name, bytes) = source_of(workdir, &wanted.what, wanted.address, in_room)?;
+    let kind = kind_of(&bytes).ok_or_else(|| no_picture(&name))?;
+    // A WebP is decoded here and sent as a PNG, so that the answer does not depend on
+    // whether the server was built with ffmpeg.
+    let decoded = if kind.mime == WEBP.mime {
+        Some(webp_to_png(&bytes).map_err(|problem| format!("'{}' is a WebP and {}.", short(&name), problem))?)
+    } else {
+        None
+    };
+    let mime: &str = if decoded.is_some() { PNG.mime } else { kind.mime };
+    let out: &[u8] = decoded.as_ref().map(|one| one.bytes.as_slice()).unwrap_or(&bytes);
+    let size = match decoded.as_ref() {
+        Some(one) => Some((one.wide, one.high)),
+        None => pixels(kind, &bytes),
+    };
+    if let Some((wide, high)) = size {
+        if wide.saturating_mul(high) > MOST_PIXELS {
+            return Err(too_many_pixels(&name, wide, high));
+        }
+    }
+    let measure = match size {
+        Some((wide, high)) => format!(
+            "{}, {} by {} pixels, {}",
+            called(kind, decoded.is_some()),
+            util::count(wide),
+            util::count(high),
+            weight(out.len())
+        ),
+        None => format!("{}, {}", called(kind, decoded.is_some()), weight(out.len())),
+    };
+    let data = format!("data:{};base64,{}", mime, util::b64(out));
+    Ok((Picture { mime: String::from(mime), data, name }, measure, viewvideo::moves(&bytes)))
+}
+
 // The bytes of one image the call named, by its file or its address, under the same rules as the tool that shows images: the
 // working directory of the chat while the sandbox is on, the size ceiling, the records of the attachments kept out.
 pub(crate) fn source_of(workdir: &Path, what: &str, address: bool, in_room: bool) -> Result<(String, Vec<u8>), String> {
-    if address { from_address(what) } else { from_room(workdir, what, in_room) }
+    if address { from_address(what) } else { from_room(workdir, what, in_room, MAX_PICTURE_BYTES) }
 }
 
 // The pixels of an image, top row first, as the model is shown it: left to right and top to bottom from the top-left corner,
@@ -438,8 +820,9 @@ pub(crate) fn decode_rgba(bytes: &[u8], name: &str) -> Result<(image::RgbaImage,
 // An image of the chat. The work-directory rule of the file tools applies to this path: while the
 // sandbox remains, the name is joined onto the working directory of the chat and a path that goes up
 // out of it is refused, and with the sandbox off the name reaches the computer as a command of
-// the terminal tool does. The records of the attachments are kept out either way.
-fn from_room(workdir: &Path, name: &str, in_room: bool) -> Result<(String, Vec<u8>), String> {
+// the terminal tool does. The records of the attachments are kept out either way. `most` is the
+// ceiling of its bytes.
+fn from_room(workdir: &Path, name: &str, in_room: bool, most: usize) -> Result<(String, Vec<u8>), String> {
     let place = editfile::place_kept(workdir, name, in_room)?;
     let label = place
         .file_name()
@@ -448,7 +831,7 @@ fn from_room(workdir: &Path, name: &str, in_room: bool) -> Result<(String, Vec<u
     // The size is requested before the bytes are taken in, so a file of a thousand megabytes is
     // refused and not carried about.
     if let Ok(made) = std::fs::metadata(&place) {
-        over_the_ceiling(name, made.len() as usize)?;
+        over_the_ceiling(name, made.len() as usize, most)?;
     }
     let bytes = match std::fs::read(&place) {
         Ok(made) => made,
@@ -459,7 +842,7 @@ fn from_room(workdir: &Path, name: &str, in_room: bool) -> Result<(String, Vec<u
             ));
         }
     };
-    over_the_ceiling(&label, bytes.len())?;
+    over_the_ceiling(&label, bytes.len(), most)?;
     Ok((label, bytes))
 }
 
@@ -473,7 +856,7 @@ fn from_address(address: &str) -> Result<(String, Vec<u8>), String> {
         ));
     }
     let bytes = fetch(address)?;
-    over_the_ceiling(address, bytes.len())?;
+    over_the_ceiling(address, bytes.len(), MAX_PICTURE_BYTES)?;
     Ok((name_of_address(address), bytes))
 }
 
@@ -505,17 +888,17 @@ fn fetch(address: &str) -> Result<Vec<u8>, String> {
 
 // The text the browser of the computer reports. An address of the web is asked as a browser
 // would ask it, or a house of images answers with a test instead.
-const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+pub(crate) const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 // Say when an image is past the ceiling of bytes.
-fn over_the_ceiling(name: &str, bytes: usize) -> Result<(), String> {
-    if bytes <= MAX_PICTURE_BYTES {
+fn over_the_ceiling(name: &str, bytes: usize, most: usize) -> Result<(), String> {
+    if bytes <= most {
         return Ok(());
     }
     Err(format!(
         "'{}' is larger than the {} limit for one image. Use a smaller image.",
         short(name),
-        weight(MAX_PICTURE_BYTES)
+        weight(most)
     ))
 }
 
@@ -561,6 +944,11 @@ const BMP: Kind = Kind { name: "BMP", mime: "image/bmp" };
 // model: the projector reads it only when the server was built with video support and ffmpeg is
 // in the path.
 const WEBP: Kind = Kind { name: "WebP", mime: "image/webp" };
+
+/// What the type of an image is called, from its first bytes. Nothing for a file that is no image this program reads.
+pub(crate) fn kind_name(bytes: &[u8]) -> Option<&'static str> {
+    kind_of(bytes).map(|kind| kind.name)
+}
 
 // The type of an image, from the markers at its front. Nothing returns for a file that is none
 // of the types the projector can be given.
@@ -806,6 +1194,22 @@ mod tests {
         place
     }
 
+    // A look with no end of time.
+    fn look(room: &Path, raw: &str, vision_on: bool, in_room: bool) -> Opening {
+        open(room, raw, vision_on, in_room, &util::Watch::unbounded())
+    }
+
+    // The pixels of an image as the model is given it.
+    fn seen(picture: &Picture) -> image::RgbImage {
+        let bytes = util::b64_of(picture.data.split_once(',').unwrap().1).unwrap();
+        image::load_from_memory(&bytes).unwrap().to_rgb8()
+    }
+
+    fn save(place: PathBuf, wide: u32, high: u32, colour: [u8; 3]) {
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(wide, high, image::Rgb(colour)).save(place).unwrap();
+    }
+
     // An image of one pixel, written the way a PNG is written: the markers of the front, the
     // header of it, the text of one pixel, and the marker of the end. It is a real PNG, so the
     // tool is tried against an image and not against a form made up for the test.
@@ -853,7 +1257,7 @@ mod tests {
     #[test]
     fn the_call_needs_one_of_the_two_things() {
         let room = room_of("nothing");
-        let made = open(&room, "{}", true, true);
+        let made = look(&room, "{}", true, true);
         assert!(!made.report.ok);
         assert!(made.report.output.contains("name of one or more files"), "{}", made.report.output);
         assert!(made.pictures.is_empty());
@@ -865,7 +1269,7 @@ mod tests {
     fn no_picture_is_read_while_vision_is_off() {
         let room = room_of("blind");
         std::fs::write(room.join("cat.png"), TINY_PNG).expect("the image could not be written");
-        let made = open(&room, "{\"paths\":[\"cat.png\"]}", false, true);
+        let made = look(&room, "{\"paths\":[\"cat.png\"]}", false, true);
         assert!(!made.report.ok);
         assert!(
             made.report.output.contains("have no vision") || made.report.output.contains("has no vision"),
@@ -881,7 +1285,7 @@ mod tests {
     fn a_picture_of_the_room_is_handed_over() {
         let room = room_of("view");
         std::fs::write(room.join("cat.png"), TINY_PNG).expect("the image could not be written");
-        let made = open(&room, "{\"path\":\"cat.png\"}", true, true);
+        let made = look(&room, "{\"path\":\"cat.png\"}", true, true);
         assert!(made.report.ok, "{}", made.report.output);
         assert!(made.report.output.contains("1 by 1 pixels"), "{}", made.report.output);
         assert!(made.report.output.contains("69 bytes"), "{}", made.report.output);
@@ -895,8 +1299,8 @@ mod tests {
         assert!(!made.report.output.contains("base64"), "{}", made.report.output);
     }
 
-    // One call carries more than one image, in the order the call named them. An image of the
-    // two that is no image does not stop the other.
+    // One call shows more than one image at full size when it asks for that, in the order the call
+    // named them. An image of the two that is no image does not stop the other.
     #[test]
     fn one_call_hands_over_more_than_one_picture() {
         let room = room_of("many");
@@ -904,9 +1308,9 @@ mod tests {
         std::fs::create_dir_all(room.join("notes")).expect("the folder of the pictures");
         std::fs::write(room.join("notes/two.png"), TINY_PNG).expect("the second picture");
         std::fs::write(room.join("notes/three.txt"), b"words").expect("the file of words");
-        let made = open(
+        let made = look(
             &room,
-            "{\"paths\":[\"one.png\",\"notes/two.png\",\"notes/three.txt\"]}",
+            "{\"paths\":[\"one.png\",\"notes/two.png\",\"notes/three.txt\"],\"separate\":true}",
             true,
             true,
         );
@@ -934,7 +1338,7 @@ mod tests {
             std::fs::write(room.join(&name), TINY_PNG).expect("an image could not be written");
             asked.push(format!("\"{}\"", name));
         }
-        let made = open(&room, &format!("{{\"paths\":[{}]}}", asked.join(",")), true, true);
+        let made = look(&room, &format!("{{\"paths\":[{}],\"separate\":true}}", asked.join(",")), true, true);
         assert!(made.report.ok);
         assert_eq!(made.pictures.len(), MOST_PICTURES);
         assert!(made.report.output.contains("Left out of the call: 3"), "{}", made.report.output);
@@ -946,12 +1350,12 @@ mod tests {
     #[test]
     fn a_name_that_leads_out_of_the_room_is_refused_while_the_wall_stands() {
         let room = room_of("out");
-        let made = open(&room, "{\"path\":\"../../etc/passwd\"}", true, true);
+        let made = look(&room, "{\"path\":\"../../etc/passwd\"}", true, true);
         assert!(!made.report.ok);
         assert!(made.report.output.contains("outside the working directory"), "{}", made.report.output);
         // The same name with the sandbox boundary off is read as a file, and a text file is
         // answered for what it is: not an image.
-        let free = open(&room, "{\"path\":\"../../etc/hostname\"}", true, false);
+        let free = look(&room, "{\"path\":\"../../etc/hostname\"}", true, false);
         assert_eq!(free.pictures.len(), 0);
         assert!(free.report.output.contains("does not exist")
             || free.report.output.contains("not an image"), "{}", free.report.output);
@@ -965,7 +1369,7 @@ mod tests {
     fn a_file_of_words_is_no_picture() {
         let room = room_of("words");
         std::fs::write(room.join("notes.txt"), b"one two three").expect("the file could not be written");
-        let made = open(&room, "{\"path\":\"notes.txt\"}", true, true);
+        let made = look(&room, "{\"path\":\"notes.txt\"}", true, true);
         assert!(!made.report.ok);
         assert!(made.report.output.contains("PNG, JPEG, GIF, BMP and WebP"), "{}", made.report.output);
     }
@@ -976,7 +1380,7 @@ mod tests {
     fn a_webp_is_sent_as_a_png() {
         let room = room_of("webp");
         std::fs::write(room.join("cat.webp"), webp_of(4, 3)).expect("the file could not be written");
-        let made = open(&room, "{\"path\":\"cat.webp\"}", true, true);
+        let made = look(&room, "{\"path\":\"cat.webp\"}", true, true);
         assert!(made.report.ok, "{}", made.report.output);
         assert_eq!(made.pictures.len(), 1);
         assert_eq!(made.pictures[0].mime, "image/png", "the model is given a PNG");
@@ -1001,7 +1405,7 @@ mod tests {
         )
         .expect("the file could not be written");
         std::fs::write(room.join("good.webp"), webp_of(2, 2)).expect("the file could not be written");
-        let made = open(
+        let made = look(
             &room,
             "{\"paths\":[\"hollow.webp\",\"good.webp\"]}",
             true,
@@ -1019,7 +1423,7 @@ mod tests {
     fn a_picture_of_too_many_pixels_is_refused() {
         let room = room_of("huge");
         std::fs::write(room.join("wall.png"), png_of(9000, 9000)).expect("the header could not be written");
-        let made = open(&room, "{\"path\":\"wall.png\"}", true, true);
+        let made = look(&room, "{\"path\":\"wall.png\"}", true, true);
         assert!(!made.report.ok);
         assert!(made.report.output.contains("pixels"), "{}", made.report.output);
         assert!(made.report.output.contains("wall.png"), "{}", made.report.output);
@@ -1126,5 +1530,135 @@ mod tests {
     fn the_name_of_a_picture_of_the_web() {
         assert_eq!(name_of_address("https://e.org/pics/Cat%20Big.png?v=2"), "Cat Big.png");
         assert_eq!(name_of_address("https://e.org/"), "an image from the web");
+    }
+
+    // Several images come back as one sheet: each in a cell of its own, in the order of the call, with a list that says which
+    // number is which file. A file that is no image is named beside them.
+    #[test]
+    fn several_images_come_back_on_one_sheet() {
+        let room = room_of("sheet");
+        let colours = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 200, 0]];
+        for (place, colour) in colours.iter().enumerate() {
+            save(room.join(format!("shots/hat{}.png", place + 1)), 400, 300, *colour);
+        }
+        std::fs::write(room.join("shots/words.txt"), b"words").unwrap();
+        std::fs::write(room.join("film.mp4"), b"\0\0\0\x18ftypmp42").unwrap();
+        let made = look(&room, r#"{"paths":["shots/hat1.png","shots/hat2.png","shots/hat3.png","shots/hat4.png","shots/words.txt","film.mp4"],"columns":2}"#, true, true);
+        let said = &made.report.output;
+        assert!(made.report.ok, "{said}");
+        assert_eq!(made.pictures.len(), 1, "{said}");
+        assert!(said.contains("Put 4 images together on one sheet"), "{said}");
+        assert!(said.contains("2 in a row"), "{said}");
+        assert!(said.contains("\n3. shots/hat3.png (400 by 300)"), "{said}");
+        assert!(said.contains("'shots/words.txt' is not an image"), "{said}");
+        assert!(said.contains("'film.mp4' is a video: look at it with view_video"), "{said}");
+        // They stand at their own size, so nothing is said of them being smaller.
+        assert!(!said.contains("smaller"), "{said}");
+        let sheet = seen(&made.pictures[0]);
+        assert_eq!(made.pictures[0].name, "sheet.png");
+        for (place, (x, y)) in [(200, 150), (604, 150), (200, 486), (604, 486)].iter().enumerate() {
+            assert_eq!(sheet.get_pixel(*x, *y).0, colours[place], "cell {}", place + 1);
+        }
+        let alone = look(&room, r#"{"path":"shots/hat1.png"}"#, true, true);
+        assert!(opened_one(&alone.report.output), "{}", alone.report.output);
+        assert!(!opened_one(said));
+    }
+
+    // A sheet of things seen from two sides: the call names its own labels, for the first row alone, and puts them in the corners.
+    #[test]
+    fn a_call_may_name_its_own_labels() {
+        let room = room_of("labels");
+        for name in ["a1", "b1", "a2", "b2"] {
+            save(room.join(format!("{name}.png")), 300, 200, [120, 120, 120]);
+        }
+        let made = look(&room, r#"{"paths":["a1.png","b1.png","a2.png","b2.png"],"columns":2,"labels":["spear gun","moonpod"],"label_place":"corner"}"#, true, true);
+        assert!(made.report.ok, "{}", made.report.output);
+        let sheet = seen(&made.pictures[0]);
+        assert_eq!((sheet.width(), sheet.height()), (608, 408), "no strip stands under the pictures");
+        let plain = |left: u32, top: u32| (left..left + 300).all(|x| (top..top + 200).all(|y| sheet.get_pixel(x, y).0 == [120, 120, 120]));
+        assert!(plain(2, 206) && plain(306, 206), "the second row has no labels");
+        if Fonts::new().database().faces().next().is_some() {
+            assert!(!plain(2, 2) && !plain(306, 2), "the first row has them");
+        }
+        let bare = look(&room, r#"{"paths":["a1.png","b1.png"],"columns":2,"label_place":"none"}"#, true, true);
+        assert_eq!(seen(&bare.pictures[0]).height(), 204);
+    }
+
+    // A folder and a pattern stand for the images they hold, counted as a person counts them.
+    #[test]
+    fn a_folder_and_a_pattern_stand_for_their_images() {
+        let room = room_of("folder");
+        for name in ["frame10.png", "frame2.png", "frame1.png", "other.PNG", ".hidden.png"] {
+            save(room.join("set").join(name), 20, 20, [9, 9, 9]);
+        }
+        std::fs::write(room.join("set/notes.txt"), b"words").unwrap();
+        let all = spread_out(&room, "set/", true).unwrap();
+        assert_eq!(all, ["set/frame1.png", "set/frame2.png", "set/frame10.png", "set/other.PNG"]);
+        assert_eq!(spread_out(&room, "set/frame?.png", true).unwrap(), ["set/frame1.png", "set/frame2.png"]);
+        assert_eq!(spread_out(&room, "set/*.png", true).unwrap().len(), 4);
+        assert_eq!(spread_out(&room, "set/frame2.png", true).unwrap(), ["set/frame2.png"]);
+        let full = room.join("set").to_string_lossy().to_string();
+        assert_eq!(spread_out(&room, &format!("{full}/*2.png"), false).unwrap(), [format!("{full}/frame2.png")]);
+        // The folder of a folder is named, and a pattern in the middle of a path is not guessed at.
+        let above = spread_out(&room, ".", true).unwrap_err();
+        assert!(above.contains("holds no image") && above.contains("The folders in it: set."), "{above}");
+        assert!(spread_out(&room, "*/frame1.png", true).unwrap_err().contains("last part"));
+        assert!(spread_out(&room, "none/*.png", true).unwrap_err().contains("no folder 'none'"));
+        assert!(spread_out(&room, "../*.png", true).unwrap_err().contains("outside the working directory"));
+        let made = look(&room, r#"{"paths":["set/*.png","set/frame2.png"]}"#, true, true);
+        assert!(made.report.output.contains("Put 4 images together"), "{}", made.report.output);
+        // How many images a call means is guessed from its words where the disk is not asked.
+        assert_eq!(count_of(r#"{"paths":["a.png","b.png"],"url":"https://e.org/x"}"#), 3);
+        assert_eq!(count_of(r#"{"path":"a.png"}"#), 1);
+        assert_eq!(count_of(r#"{"path":"set/*.png"}"#), 2);
+        assert_eq!(count_of(r#"{"path":"set"}"#), 2);
+    }
+
+    // More images than one call takes: the call says how many are left, and `start` goes on with them under the same numbers.
+    #[test]
+    fn a_long_list_is_gone_through_with_start() {
+        let room = room_of("long");
+        for place in 1..=80 {
+            save(room.join(format!("many/p{place}.png")), 60, 60, [place as u8, 0, 0]);
+        }
+        let made = look(&room, r#"{"paths":["many"]}"#, true, true);
+        let said = &made.report.output;
+        assert_eq!(made.pictures.len(), 2, "{said}");
+        assert!(said.contains("Put 72 images together on 2 sheets of up to 36 each"), "{said}");
+        assert!(said.contains("Left out: 8 more. To go on, make the same call with `start` 73."), "{said}");
+        let rest = look(&room, r#"{"paths":["many"],"start":73}"#, true, true);
+        let said = &rest.report.output;
+        assert!(said.contains("Put 8 images together on one sheet") && said.contains("\n73. many/p73.png") && said.contains("\n80. many/p80.png"), "{said}");
+        assert!(!said.contains("Left out"), "{said}");
+        let past = look(&room, r#"{"paths":["many"],"start":99}"#, true, true);
+        assert!(!past.report.ok && past.report.output.contains("names only 80 images"), "{}", past.report.output);
+        // Cells as wide as a sheet hold one image to a sheet, and the call goes on where the sheets ended.
+        for place in 1..=6 {
+            save(room.join(format!("big/p{place}.png")), 1800, 1500, [0, place as u8, 0]);
+        }
+        let wide = look(&room, r#"{"paths":["big"],"width":1800}"#, true, true);
+        assert_eq!(wide.pictures.len(), sheet::MOST_SHEETS, "{}", wide.report.output);
+        assert!(wide.report.output.contains("Left out: 2 more. To go on, make the same call with `start` 5."), "{}", wide.report.output);
+    }
+
+    // A call that was stopped says so and shows nothing.
+    #[test]
+    fn a_call_that_was_stopped_ends() {
+        let room = room_of("stopped");
+        save(room.join("a.png"), 10, 10, [1, 1, 1]);
+        save(room.join("b.png"), 10, 10, [1, 1, 1]);
+        let watch = util::Watch::new(Duration::ZERO);
+        let made = open(&room, r#"{"paths":["a.png","b.png"]}"#, true, true, &watch);
+        assert!(!made.report.ok && made.pictures.is_empty());
+        assert_eq!(made.report.output, STOPPED);
+    }
+
+    // The words of the tool tell the model to look at many images in one call.
+    #[test]
+    fn the_tool_tells_the_model_to_put_images_together() {
+        let said = definition(false)["function"]["description"].as_str().unwrap().to_string();
+        assert!(said.contains("name them all in ONE call"), "{said}");
+        assert!(said.contains(viewvideo::NAME) && said.contains(cropimage::NAME), "{said}");
+        assert!(one_by_one_note().contains("in one call of view_images"));
     }
 }

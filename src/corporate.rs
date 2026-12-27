@@ -24,6 +24,7 @@ use crate::summarise;
 use crate::tools;
 use crate::viewimage;
 use crate::viewpage;
+use crate::viewvideo;
 
 // Legacy marker retained to display saved cards created by earlier versions.
 pub const NAME: &str = "work_log";
@@ -152,6 +153,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         progress_list::CLEAR_NAME => ["Clearing the progress list", "Cleared the progress list", "Clearing the progress list", "Cleared the progress list"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
         viewpage::NAME => ["Looking at a page", "Viewed a page", "Looking at pages", "Viewed pages"],
+        viewvideo::NAME => ["Looking at a video", "Viewed a video", "Looking at videos", "Viewed videos"],
         cropimage::NAME => ["Cropping an image", "Cropped image", "Cropping images", "Cropped images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
         goal::CRITERIA_NAME => ["Setting acceptance criteria", "Set acceptance criteria", "Setting acceptance criteria", "Set acceptance criteria"],
@@ -387,7 +389,7 @@ fn short_of(name: &str, args: &Value) -> String {
         tools::TOOL_NAME => one_line(command_words::headline(&text("command"))),
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
-        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | display::NAME => text("path"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | display::NAME => text("path"),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
         tasks::CREATE_NAME => after_colon(one_line(text("name"))),
         tasks::CREATE_MANY_NAME => after_colon(one_line(tasks::partial_words(name, &args.to_string()))),
@@ -482,7 +484,7 @@ pub fn streaming_block(
         tools::TOOL_NAME => command,
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
         | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
-        | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | askuser::NAME => target,
+        | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | askuser::NAME => target,
         _ => "",
     }
     .trim();
@@ -533,6 +535,7 @@ pub fn streaming_block(
                 | viewimage::ONE_NAME
                 | cropimage::NAME
                 | viewpage::NAME
+                | viewvideo::NAME
                 | display::NAME
                 | download::NAME
         ) {
@@ -572,6 +575,7 @@ fn file_of(name: &str, args: &Value) -> String {
         | viewimage::ONE_NAME
         | cropimage::NAME
         | viewpage::NAME
+        | viewvideo::NAME
         | display::NAME
         | download::NAME => {
             let mut held: Vec<String> = Vec::new();
@@ -606,8 +610,7 @@ fn image_count(name: &str, args: &Value) -> usize {
     if !viewimage::is_look(name) {
         return 0;
     }
-    let (paths, urls) = viewimage::parts_of(&args.to_string());
-    paths.len() + urls.len()
+    viewimage::count_of(&args.to_string())
 }
 
 // Text cut to the space a part of the block has, with a marker that more text came after it.

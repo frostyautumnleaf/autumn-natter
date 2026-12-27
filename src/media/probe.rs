@@ -36,6 +36,8 @@ pub struct Info {
     pub height: u32,
     pub fps: f64,
     pub seconds: f64,
+    // The seconds of its picture, which may end before its sound does. Nought when the file does not say.
+    pub film_seconds: f64,
     pub video_codec: String,
     pub audio_codec: String,
     pub channels: u32,
@@ -161,6 +163,11 @@ pub fn info_from_ffprobe(text: &[u8], kind: Kind, bytes: u64) -> Option<Info> {
             (bottom > 0.0).then_some(top / bottom)
         })
         .unwrap_or(0.0);
+    // Matroska keeps the length of a stream in a tag, as a clock.
+    let film_seconds = Some(number(video, "duration"))
+        .filter(|one| *one > 0.0)
+        .or_else(|| super::captions::time_of(video?.get("tags")?.get("DURATION")?.as_str()?))
+        .unwrap_or(0.0);
     // A phone holds a film sideways and says so in a note; the pictures are given upright.
     let turned = video
         .and_then(|one| one.get("side_data_list"))
@@ -191,6 +198,7 @@ pub fn info_from_ffprobe(text: &[u8], kind: Kind, bytes: u64) -> Option<Info> {
         height,
         fps: if kind == Kind::Film { fps } else { 0.0 },
         seconds: if kind == Kind::Picture { 0.0 } else { duration },
+        film_seconds: if kind == Kind::Film { film_seconds } else { 0.0 },
         video_codec: if kind == Kind::Sound { String::new() } else { word(video, "codec_name") },
         audio_codec: word(sound, "codec_name"),
         channels: number(sound, "channels") as u32,
@@ -224,6 +232,7 @@ pub fn info(path: &Path) -> Result<Info, String> {
         height: plain.height,
         fps: plain.fps,
         seconds: plain.duration,
+        film_seconds: 0.0,
         video_codec: String::new(),
         audio_codec: if plain.has_sound { String::from("sound") } else { String::new() },
         channels: 0,

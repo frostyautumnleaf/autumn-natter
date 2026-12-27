@@ -512,6 +512,14 @@ fn record_path(place: &Path, id: &str) -> PathBuf {
     place.join(format!("{}.json", id))
 }
 
+// Whether the image in this data URL moves. Only an image of a kind that can move is read for it.
+fn moves(data: &str) -> bool {
+    let Some((head, body)) = data.split_once(',') else { return false };
+    // A PNG says it at its beginning, so a large one is not read whole.
+    let body = if head.contains("png") { body.get(..1 << 20).unwrap_or(body) } else { body };
+    ["gif", "webp", "png"].iter().any(|kind| head.contains(kind)) && crate::util::b64_of(body).is_some_and(|bytes| crate::viewvideo::moves(&bytes))
+}
+
 // The content of a user message for the API. With no attachments this is the text of the user,
 // exactly as they were before.
 //
@@ -521,20 +529,28 @@ fn record_path(place: &Path, id: &str) -> PathBuf {
 // names its number and its file. The images are therefore in the order of the list, and each
 // can be named by its number.
 pub fn content_at(place: &Path, body: &str, attachments: &[store::Attachment], vision_on: bool) -> Value {
-    content_with(place, body, attachments, vision_on, false)
+    content_with(place, body, attachments, Sight { pictures: vision_on, ..Sight::default() })
+}
+
+/// What a model is able to see of the files attached to a message.
+#[derive(Clone, Copy, Default)]
+pub struct Sight {
+    /// Images are sent to it.
+    pub pictures: bool,
+    /// Videos are sent to it as videos, and it watches them.
+    pub videos: bool,
+    /// It has the tool that takes the frames out of a moving image, and out of a video where `films` is set too.
+    pub frames: bool,
+    pub films: bool,
 }
 
 // The same, for a model that may also be given videos as videos: a video follows its line of text
 // as a part of the type `video_url`, which a server with a projector that reads video takes, and
-// the model watches. `video_on` is false for a model or an engine that cannot, and the video is
-// then named in the list and no more, so the model never claims to have watched it.
-pub fn content_with(
-    place: &Path,
-    body: &str,
-    attachments: &[store::Attachment],
-    vision_on: bool,
-    video_on: bool,
-) -> Value {
+// the model watches. For a model or an engine that cannot, the video is named in the list and no
+// more, so the model never claims to have watched it. A model with the tool for it is told that it
+// can look at the frames.
+pub fn content_with(place: &Path, body: &str, attachments: &[store::Attachment], sight: Sight) -> Value {
+    let (vision_on, video_on) = (sight.pictures, sight.videos);
     if attachments.is_empty() {
         return json!(body);
     }
@@ -587,8 +603,12 @@ pub fn content_with(
             if video_on {
                 film_of += 1;
                 format!("a video, video number {}", film_of)
-            } else {
+            } else if !(sight.frames && sight.films) {
                 String::from("a video, which this model cannot watch here, so only its name is sent to the model")
+            } else if kept[number].as_ref().is_none_or(|made| made.data.is_empty()) {
+                format!("a video of more than {} MB, which is kept by its name only, so it cannot be looked at", MAX_VIDEO_BYTES / (1024 * 1024))
+            } else {
+                format!("a video, which is not shown here: to look at its frames, call {} with this name as the path", crate::viewvideo::NAME)
             }
         } else if is_image(&one.mime, &one.name) {
             if !vision_on {
@@ -597,7 +617,14 @@ pub fn content_with(
                 // The number of the image counts only the images that really go out, so "the
                 // third image" is never a gap.
                 picture_of += 1;
-                format!("an image, image number {}", picture_of)
+                if sight.frames && kept[number].as_ref().is_some_and(|made| moves(&made.data)) {
+                    format!(
+                        "a moving image, image number {picture_of}, of which only the first frame is shown: to look at the others, call {} with this name as the path",
+                        crate::viewvideo::NAME
+                    )
+                } else {
+                    format!("an image, image number {}", picture_of)
+                }
             }
         } else if is_text(&one.mime, &one.name) {
             String::from("a text file, given in full below")
@@ -798,7 +825,7 @@ mod tests {
                 incoming("plain.png", "image/png", "data:image/png;base64,AAA=", ""),
             ],
         );
-        let sent = content_with(&place, "look", &saved, true, false).to_string();
+        let sent = content_with(&place, "look", &saved, Sight { pictures: true, ..Sight::default() }).to_string();
         assert!(sent.contains("Note from the user: Cropped from"), "{sent}");
         assert!(sent.contains("x 1 to 5, y 2 to 6"));
         assert!(sent.contains("named plain.png:"), "an image with no note is introduced as before: {sent}");
@@ -1199,7 +1226,7 @@ mod tests {
         assert!(!kept[0].video && kept[1].video && kept[2].video);
         assert!(!kept[1].image);
 
-        let watched = content_with(&place, "what happens?", &kept, true, true);
+        let watched = content_with(&place, "what happens?", &kept, Sight { pictures: true, videos: true, ..Sight::default() });
         let parts = watched.as_array().expect("a list of parts");
         let lead = parts[0]["text"].as_str().unwrap();
         assert!(lead.contains("1. first.png (an image, image number 1)"), "{lead}");
@@ -1214,11 +1241,17 @@ mod tests {
         assert!(parts[at - 1]["text"].as_str().unwrap().contains("Here is video number 1, attachment 2 named video.webm"));
 
         // A model that sees pictures but cannot watch: named, not sent, and not claimed.
-        let named = content_with(&place, "what happens?", &kept, true, false);
+        let named = content_with(&place, "what happens?", &kept, Sight { pictures: true, ..Sight::default() });
         let parts = named.as_array().unwrap();
         assert!(parts.iter().all(|p| p["type"] != "video_url"));
         let lead = parts[0]["text"].as_str().unwrap();
         assert!(lead.contains("2. video.webm (a video, which this model cannot watch here"), "{lead}");
+        // A model with the tool for it is told how to look at the frames, unless there is nothing to take them out of.
+        let framed = content_with(&place, "what happens?", &kept, Sight { pictures: true, videos: false, frames: true, films: true });
+        let lead = framed[0]["text"].as_str().unwrap();
+        assert!(lead.contains("2. video.webm (a video, which is not shown here: to look at its frames, call view_video"), "{lead}");
+        assert!(lead.contains("1. first.png (an image, image number 1)"), "{lead}");
+        assert!(framed.as_array().unwrap().iter().all(|p| p["type"] != "video_url"));
         // The older entry point never sends one.
         let older = content_at(&place, "x", &kept, true);
         assert!(older.to_string().find("video_url").is_none());
@@ -1231,7 +1264,7 @@ mod tests {
     fn a_video_that_was_not_kept_is_reported_to_the_model() {
         let place = test_shelf();
         let kept = save_at(&place, &[incoming("big.mp4", "video/mp4", "", "")]);
-        let said = content_with(&place, "", &kept, true, true);
+        let said = content_with(&place, "", &kept, Sight { pictures: true, videos: true, ..Sight::default() });
         let text = said.to_string();
         assert!(text.contains("could not be shown"), "{text}");
         assert!(!text.contains("video_url"));

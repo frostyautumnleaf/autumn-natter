@@ -36,7 +36,7 @@
     ['steps', 'Step-by-step list', 'Instructions for you, one step at a time'],
     ['suggest', 'Suggest next steps', 'Up to three buttons under an answer'],
     ['ask', 'Ask questions', 'It may stop and ask you, with answers to choose from'],
-    ['picture', 'View images', 'Look at an image in the work folder and enlarge parts of it'],
+    ['picture', 'View images', 'Look at images, videos and GIFs in the work folder, many at once on one sheet'],
     ['media', 'Media management', 'Cut and join videos, make infographics']];
   var FALLS = [['leaves', 'Leaves'], ['rain', 'Rain'], ['none', 'Nothing']];
   var CONTEXTS = [[8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [131072, '128K']];

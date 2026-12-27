@@ -47,6 +47,7 @@ use crate::tasks;
 use crate::tools;
 use crate::viewimage;
 use crate::viewpage;
+use crate::viewvideo;
 
 // The time each press of the marker adds to a call that is still running. The marker is in the
 // header of the block of the call, and a call may be given more time as often as the user
@@ -587,6 +588,12 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(viewpage::path_of(raw), "a page"),
+        ),
+        // A look at a video is named by the video, and by which frames of it were asked for.
+        viewvideo::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(viewvideo::words(raw), "a video"),
         ),
         // A crop is named by its image and its rectangles.
         cropimage::NAME => (
@@ -1425,6 +1432,30 @@ fn progress_note(chat: &Chat, id: &str) -> Option<String> {
     };
     let quiet = calls(&|one| one.progress_list.is_some());
     progress_list::note_after(progress_of(chat), name, quiet, calls(&|one| one.role == "You"))
+}
+
+// What a model that opens one image after another is told beside the second of them and those behind it: that one call takes
+// them all. Images opened after a sheet, for the details of one, are not counted until there are two of them in a row.
+fn image_note(chat: &Chat, id: &str) -> Option<String> {
+    let at = chat.messages.iter().position(|one| one.id == id)?;
+    let alone = |one: &Message| viewimage::is_look(&one.tool_name) && !one.failed && viewimage::opened_one(&one.tool);
+    let before = chat.messages[..at].iter().rev().take_while(|one| one.role != "You").find(|one| one.role == "Tool")?;
+    (alone(&chat.messages[at]) && alone(before)).then(viewimage::one_by_one_note)
+}
+
+// The files the user attached to a chat: their names with the ids of their records, and where those are kept.
+struct Attached {
+    place: Option<PathBuf>,
+    files: Vec<(String, String)>,
+}
+
+impl Attached {
+    // The bytes of the file of this name that was attached last. They are empty for a file that was too large to keep.
+    fn bytes_of(&self, name: &str) -> Option<Vec<u8>> {
+        let (_, id) = self.files.iter().rev().find(|(one, _)| one == name)?;
+        let data = attach::read_at(self.place.as_ref()?, id).map(|one| one.data).unwrap_or_default();
+        Some(data.split_once(',').and_then(|(_, body)| crate::util::b64_of(body)).unwrap_or_default())
+    }
 }
 
 // The progress list a new message of the user holds. With the tool switched off the list ends there,
@@ -4264,8 +4295,7 @@ impl State {
                 place.head = head;
                 place.call_id = call.id.clone();
                 if viewimage::is_look(&call.name) {
-                    let (paths, urls) = viewimage::parts_of(&call.arguments);
-                    place.image_count = paths.len() + urls.len();
+                    place.image_count = viewimage::count_of(&call.arguments);
                 } else if cropimage::is_crop(&call.name) {
                     place.image_count = cropimage::count_of(&call.arguments).max(1);
                 }
@@ -4565,15 +4595,18 @@ impl State {
             .map(|one| one.watch.elapsed().as_millis().max(1) as u64);
         let offered = self.offered_now_in(chat_id).iter().any(|one| crate::toolnotes::name_of(one) == progress_list::SHOW_NAME);
         if let Some(chat) = self.chat_of_mut(chat_id) {
-            let note = progress_note(chat, id).filter(|_| offered).unwrap_or_default();
+            let note = progress_note(chat, id).filter(|_| offered);
             if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
-                message.model_note = note;
                 if message.tool_name == tools::TOOL_NAME {
                     message.took_ms = took.unwrap_or(0);
                 }
                 message.tool = text.clone();
                 message.failed = !ok;
                 message.attachments = pictures;
+            }
+            let notes: Vec<String> = [note, image_note(chat, id)].into_iter().flatten().collect();
+            if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
+                message.model_note = notes.join("\n\n");
             }
         }
         self.live_mut(chat_id).running = None;
@@ -4830,6 +4863,11 @@ impl State {
         self.pictures_can_go_in(chat) && self.video_input && (self.link.is_some() || ffmpeg_found())
     }
 
+    // Whether the model of the chat has the tool that takes the frames out of a video, and can look at them.
+    fn frames_can_go_in(&self, chat: &str) -> bool {
+        self.pictures_can_go_in(chat) && self.chat_of(chat).is_some_and(|one| one.meta.code_enabled && one.meta.tools.picture)
+    }
+
     // Why the model of the chat is not given a video as a video, in words for the user: said
     // once when a message carries one, so a video that goes by its name alone never passes for a
     // video that was watched. Nothing when the video goes in whole.
@@ -4848,7 +4886,8 @@ impl State {
         } else {
             "ffmpeg is not installed on this computer, and llama.cpp needs it to read a video"
         };
-        Some(format!("The video was not watched, only its name was sent to the model: {why}."))
+        let frames = if self.frames_can_go_in(chat) && ffmpeg_found() { " The model can take frames out of it with its image tools." } else { "" };
+        Some(format!("The video was not watched, only its name was sent to the model: {why}.{frames}"))
     }
 
     // The words at the head of a conversation that are not about a tool: those in front of the
@@ -5258,8 +5297,12 @@ impl State {
         if !head.trim().is_empty() {
             out.push(json!({ "role": "system", "content": head }));
         }
-        let vision_on = self.pictures_can_go_in(chat_id);
-        let video_on = self.videos_can_go_in(chat_id);
+        let sight = attach::Sight {
+            pictures: self.pictures_can_go_in(chat_id),
+            videos: self.videos_can_go_in(chat_id),
+            frames: self.frames_can_go_in(chat_id),
+            films: ffmpeg_found(),
+        };
         // The records of the attachments of this chat are in a directory of its own space,
         // so that is where their text and images are searched for.
         let shelf = self.attach_place_for(chat);
@@ -5354,7 +5397,7 @@ impl State {
                     }
                     out.push(json!({
                         "role": "user",
-                        "content": attach::content_with(&shelf, &message.body, &message.attachments, vision_on, video_on),
+                        "content": attach::content_with(&shelf, &message.body, &message.attachments, sight),
                     }));
                 }
                 "Assistant" => {
@@ -5488,7 +5531,7 @@ impl State {
                             &shelf,
                             &said,
                             &message.attachments,
-                            vision_on,
+                            sight.pictures,
                         )
                     };
                     out.push(json!({
@@ -5980,6 +6023,18 @@ impl State {
     fn attach_place_for_chat(&self, chat: &str) -> Option<PathBuf> {
         let one = self.chat_of(chat)?;
         Some(self.attach_place_for(one))
+    }
+
+    // The files the user attached to the messages of a chat, by their names.
+    fn attached_in(&self, chat: &str) -> Attached {
+        let files = self.chat_of(chat).map_or_else(Vec::new, |one| {
+            one.messages
+                .iter()
+                .filter(|message| message.role == "You")
+                .flat_map(|message| message.attachments.iter().map(|file| (file.name.clone(), file.id.clone())))
+                .collect()
+        });
+        Attached { place: self.attach_place_for_chat(chat), files }
     }
 
     // The directory a tool of the open chat works in. The panel of the sources and the badge of
@@ -16151,7 +16206,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         }
         tools::TOOL_NAME => Some("commands"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
-        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME => Some("picture"),
+        viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME => Some("picture"),
         download::NAME => Some("hand_out"),
         askuser::NAME => Some("ask"),
         suggest::NAME => Some("suggest"),
@@ -16437,6 +16492,7 @@ fn offered(
         if switches.picture {
             list.push(viewimage::definition(sandbox));
             list.push(cropimage::definition(sandbox));
+            list.push(viewvideo::definition(sandbox));
             list.push(viewpage::definition(sandbox));
         }
         if switches.hand_out {
@@ -16835,6 +16891,7 @@ fn run_program_tool(
         viewimage::NAME | viewimage::ONE_NAME => "Looking at images",
         cropimage::NAME => "Cropping an image",
         viewpage::NAME => "Looking at a page",
+        viewvideo::NAME => "Looking at a video",
         download::NAME => "Offering a file",
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
@@ -17192,8 +17249,9 @@ fn run_program_tool(
     // sandbox boundary of the chat is above the names of the files, as it does over the tools
     // that work on files: with the sandbox off, an image may remain anywhere the computer has
     // it.
-    // A page is drawn by a browser, which runs as a command of the chat does, and its pictures go the way of the images.
-    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || call.name == viewpage::NAME {
+    // A page is drawn by a browser, which runs as a command of the chat does, and its pictures go the way of the images. So does
+    // the sheet of the frames of a video.
+    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || matches!(call.name.as_str(), viewpage::NAME | viewvideo::NAME) {
         let (vision, jailed) = {
             let Ok(guard) = state.lock() else { return };
             (
@@ -17201,22 +17259,25 @@ fn run_program_tool(
                 guard.chat_of(chat).map(|one| one.meta.sandbox_enabled).unwrap_or(false),
             )
         };
-        let made = if call.name == viewpage::NAME {
-            // Drawing takes a while, so the call has a clock of its own and can be stopped.
-            let watch = match tool_watch(state) {
-                watch if watch.limit().is_some() => watch,
-                _ => crate::util::Watch::new(viewpage::LONGEST),
-            };
-            let access = {
-                let Ok(mut guard) = state.lock() else { return };
-                guard.begin_running_in(chat, &message_id, &watch);
-                guard.access_of_chat(chat)
-            };
-            viewpage::open(workdir, &call.arguments, vision, jailed, access, &watch)
-        } else if cropimage::is_crop(&call.name) {
+        let made = if cropimage::is_crop(&call.name) {
             cropimage::open(workdir, &call.arguments, vision, jailed)
         } else {
-            viewimage::open(workdir, &call.arguments, vision, jailed)
+            // Drawing a page, reading a video and fetching many images take a while, so the call has a clock of its own and can
+            // be stopped.
+            let watch = match tool_watch(state) {
+                watch if watch.limit().is_some() => watch,
+                _ => crate::util::Watch::new(if call.name == viewpage::NAME { viewpage::LONGEST } else { viewvideo::LONGEST }),
+            };
+            let (access, attached) = {
+                let Ok(mut guard) = state.lock() else { return };
+                guard.begin_running_in(chat, &message_id, &watch);
+                (guard.access_of_chat(chat), guard.attached_in(chat))
+            };
+            match call.name.as_str() {
+                viewpage::NAME => viewpage::open(workdir, &call.arguments, vision, jailed, access, &watch),
+                viewvideo::NAME => viewvideo::open(workdir, &call.arguments, vision, jailed, &|name| attached.bytes_of(name), &watch),
+                _ => viewimage::open(workdir, &call.arguments, vision, jailed, &watch),
+            }
         };
         let records = if made.pictures.is_empty() {
             Vec::new()
@@ -20784,6 +20845,7 @@ mod tests {
             suggest::NAME,
             viewimage::NAME,
             summarise::NAME,
+            viewvideo::NAME,
             planning::INIT_NAME,
             planning::EDIT_NAME,
             planning::READ_NAME,
@@ -24087,6 +24149,33 @@ mod tests {
         assert_eq!(group_of(viewimage::NAME), Some("picture"));
         assert_eq!(group_of(viewpage::NAME), Some("picture"));
         assert_eq!(words_of(viewpage::NAME, r#"{"path":"site/index.html"}"#).2, "site/index.html");
+        assert_eq!(group_of(viewvideo::NAME), Some("picture"));
+        let video = words_of(viewvideo::NAME, r#"{"path":"clip.mp4","frames":8,"from":3}"#).2;
+        assert_eq!(video.lines().next(), Some("clip.mp4"), "{video}");
+        assert!(video.lines().count() > 1 && video.contains('8'), "{video}");
+    }
+
+    // A model that opens images one after another is told beside the second of them that one call takes them all. A sheet, an image
+    // opened once after it, and images on two sides of a message of the user bring no such word.
+    #[test]
+    fn a_model_that_opens_images_one_by_one_is_told_of_the_sheet() {
+        let look = |id: &str, output: &str| Message {
+            id: String::from(id),
+            role: String::from("Tool"),
+            tool_name: String::from(viewimage::NAME),
+            tool: String::from(output),
+            ..Message::default()
+        };
+        let one = "Opened an image: a.png: PNG, 4 by 4 pixels, 90 bytes (1).";
+        let sheet = "Put 3 images together on one sheet (612 by 200 pixels), 3 in a row, counted from left to right and from top to bottom:\n1. a.png (4 by 4)";
+        let said = |role: &str| Message { id: String::from(role), role: String::from(role), body: String::from("words"), ..Message::default() };
+        let mut chat = Chat::default();
+        chat.messages = vec![said("You"), look("sheet", sheet), look("first", one), said("Assistant"), look("second", one)];
+        assert!(image_note(&chat, "sheet").is_none());
+        assert!(image_note(&chat, "first").is_none());
+        assert!(image_note(&chat, "second").is_some_and(|note| note.contains("one call")), "{:?}", image_note(&chat, "second"));
+        chat.messages.insert(4, said("You"));
+        assert!(image_note(&chat, "second").is_none());
     }
 
     // A turn of the model that wrote words and then called a tool goes to the model as ONE assistant message with the words and the
@@ -30070,7 +30159,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
         let _guard = config::test_turn();
         setup();
-        for (name, takes_video) in [("takes", true), ("does-not", false)] {
+        // The model of the third has the image tools, so it is told that it can look at the frames, by the tool that takes them.
+        for (name, takes_video, tools_on) in [("takes", true, false), ("does-not", false, false), ("has-tools", false, true)] {
             // llama.cpp reads the frames through ffmpeg, so without it no video is ever sent.
             if takes_video && !ffmpeg_found() {
                 continue;
@@ -30101,6 +30191,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                 model_settings: [(model.display().to_string(), settings)].into_iter().collect(),
                 ..Config::default()
             });
+            engine.set_code(tools_on);
+            engine.set_tool_switch("picture", tools_on);
             engine.new_chat();
             engine.prompt(
                 String::from("what happens in it?"),
@@ -30139,9 +30231,108 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                 assert!(lead.contains("a video, video number 1"), "{lead}");
             } else {
                 assert!(films.is_empty(), "{user}");
-                assert!(lead.contains("which this model cannot watch here"), "{lead}");
+                let framed = tools_on && ffmpeg_found();
+                assert_eq!(lead.contains("call view_video with this name as the path"), framed, "{lead}");
+                assert_eq!(lead.contains("which this model cannot watch here"), !framed, "{lead}");
+                assert_eq!(notes.iter().any(|one| one.contains("can take frames out of it")), framed, "{notes:?}");
             }
         }
+    }
+
+    // A moving image the user attached is looked at by its name, though it lies where no tool can reach, and comes back as one
+    // sheet of its frames. Two images opened one after another bring the word that one call takes them all, and the call that
+    // does so brings one picture. All of it in a real run of the engine against a stand-in for llama-server.
+    #[cfg(unix)]
+    #[test]
+    fn a_moving_image_and_a_sheet_reach_the_model_as_one_picture_each() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-sheets");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        std::fs::create_dir_all(room.join("shots")).unwrap();
+        for (name, shade) in [("a.png", 40u8), ("b.png", 120), ("c.png", 200)] {
+            image::RgbImage::from_pixel(300, 200, image::Rgb([shade, 90, 90])).save(room.join("shots").join(name)).unwrap();
+        }
+        let mut moving = Vec::new();
+        {
+            let mut out = image::codecs::gif::GifEncoder::new(&mut moving);
+            for shade in [0u8, 90, 180, 250] {
+                let picture = image::RgbaImage::from_pixel(120, 80, image::Rgba([shade, 20, 20, 255]));
+                out.encode_frame(image::Frame::from_parts(picture, 0, 0, image::Delay::from_numer_denom_ms(200, 1))).unwrap();
+            }
+        }
+        let shots = room.join("shots").display().to_string();
+        let calls = json!([
+            [viewvideo::NAME, { "path": "ball.gif" }],
+            [viewimage::NAME, { "paths": [format!("{shots}/a.png")] }],
+            [viewimage::NAME, { "paths": [format!("{shots}/b.png")] }],
+            [viewimage::NAME, { "paths": [format!("{shots}/*.png")] }],
+        ]);
+        std::fs::write(room.join("calls.json"), calls.to_string()).unwrap();
+        let code = FAKE_SERVER
+            .replace("'n_ctx': 8192}, 'total_slots': 1})", "'n_ctx': 262144}, 'total_slots': 1, 'modalities': {'vision': True, 'video': False}})")
+            .replace(
+                "        if call:\n            delta = {'tool_calls': [{'index': 0, 'id': 'c1', 'type': 'function',\n                     'function': {'name': 'run_terminal', 'arguments': '{\"command\":\"echo hi\"}'}}]}",
+                "        here = os.path.dirname(os.path.abspath(__file__))\n        open(os.path.join(here, 'bodies.jsonl'), 'a').write(everything + '\\n')\n        calls = json.load(open(os.path.join(here, 'calls.json')))\n        done = sum(one.get('role') == 'tool' for one in messages)\n        call = done < len(calls)\n        if call:\n            delta = {'tool_calls': [{'index': 0, 'id': 'c%d' % done, 'type': 'function',\n                     'function': {'name': calls[done][0], 'arguments': json.dumps(calls[done][1])}}]}",
+            );
+        assert!(code.contains("calls.json"));
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, code).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let model = room.join("models/tiny.gguf");
+        std::fs::write(&model, b"GGUF").unwrap();
+        std::fs::write(room.join("models/mmproj-tiny.gguf"), b"GGUF").unwrap();
+        let mut settings = ModelSettings::default();
+        settings.vision = true;
+        let engine = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            model_settings: [(model.display().to_string(), settings)].into_iter().collect(),
+            ..Config::default()
+        });
+        engine.new_chat();
+        engine.set_code(true);
+        engine.set_tool_switch("picture", true);
+        engine.set_sandbox(false);
+        engine.prompt(
+            String::from("what moves in it?"),
+            vec![attach::Incoming {
+                name: String::from("ball.gif"),
+                mime: String::from("image/gif"),
+                data: format!("data:image/gif;base64,{}", crate::util::b64(&moving)),
+                text: String::new(),
+            }],
+        );
+        let bodies = || std::fs::read_to_string(room.join("bodies.jsonl")).unwrap_or_default();
+        let until = Instant::now() + Duration::from_secs(40);
+        while Instant::now() < until && (bodies().lines().count() < 5 || engine.snapshot().generating) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let blocks: Vec<(String, String, bool)> =
+            engine.snapshot().messages.into_iter().map(|one| (one.role, if one.tool.is_empty() { one.body } else { one.tool }, one.failed)).collect();
+        engine.shutdown();
+        let last = bodies().lines().nth(4).map(String::from).unwrap_or_else(|| panic!("the model was not asked five times: {blocks:?}"));
+        let seen: Vec<Value> = serde_json::from_str(&last).unwrap();
+        let user = seen.iter().find(|one| one["role"] == "user").unwrap().to_string();
+        assert!(user.contains("only the first frame is shown") && user.contains("call view_video"), "{}", &user[..400]);
+        let results: Vec<&Value> = seen.iter().filter(|one| one["role"] == "tool").collect();
+        let words = |n: usize| -> String {
+            let content = &results[n]["content"];
+            content.as_str().map(String::from).unwrap_or_else(|| content[0]["text"].as_str().unwrap_or_default().to_string())
+        };
+        assert_eq!(results.len(), 4);
+        // Where the picture of a result goes is a matter of the engine, so the pictures are counted over the whole conversation:
+        // the attached one and one for each call.
+        assert!(words(0).contains("4 frames, about 0.2 s apart"), "{}", words(0));
+        assert!(words(1).starts_with("Opened an image") && !words(1).contains("one call"), "{}", words(1));
+        assert!(words(2).starts_with("Opened an image") && words(2).contains("one call"), "{}", words(2));
+        assert!(words(3).starts_with("Put 3 images together on one sheet"), "{}", words(3));
+        assert_eq!(serde_json::to_string(&seen).unwrap().matches("\"image_url\":{").count(), 5);
     }
 
     // A model that writes the criteria of a goal after its first command in one step is not refused for it: the criteria are

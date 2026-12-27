@@ -4297,7 +4297,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="send-message.js?v=2"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=2"></script>
-<script src="welcome.js?v=3"></script>
+<script src="welcome.js?v=4"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="engines-panel.js?v=8"></script>
@@ -5835,7 +5835,7 @@ var TOOL_LINES = [
   ['files', 'File management',
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
-   'The model may look at an image of the chat, cut parts out of an image to see a detail enlarged, and see an HTML file as a browser draws it (needs Firefox and Python). The pictures are passed to the model; they are never shown in a window over the chat.'],
+   'The model may look at images of the chat, many of them together on one labelled sheet, cut parts out of an image to see a detail enlarged, look at frames of a video or GIF side by side (a video needs ffmpeg), and see an HTML file as a browser draws it (needs Firefox and Python). The pictures are passed to the model; they are never shown in a window over the chat.'],
   ['ask', 'Ask questions',
    'The model may stop and ask you a question, with up to five answers to choose from, when it cannot continue without a word from you. An ordinary question is given up after the short wait in the Chatting settings; one the model marked as weighty waits until you answer.'],
   ['suggest', 'Suggest next steps',
@@ -7473,6 +7473,13 @@ var TOOL_SHAPES = {
     mark: 'M2.2 3h11.6v10H2.2zM4.4 10.6l2.2-2.8 1.8 2.2 1.6-2 1.6 2.6M11.2 5.2a0.9 0.9 0 1 0 0 1.8 0.9 0.9 0 1 0 0-1.8',
     head: 'Looking at images: ', word: 'images', end: 'result', lines: true,
     empty: 'nothing to look at', begun: 'the images to look at'
+  },
+  // Frames of a video or of a moving image, put together on one sheet and shown to the model. The block names the file, and
+  // which frames were asked for.
+  view_video: {
+    mark: 'M2.4 4h11.2v8H2.4zM5.4 4v8M10.6 4v8M2.4 8h11.2',
+    head: 'Looking at a video: ', done: 'Viewed a video: ', word: 'video and frames', end: 'result', lines: true,
+    empty: 'nothing to look at', begun: 'the video to look at'
   },
   // An HTML file drawn by a browser and shown to the model.
   view_html: {
