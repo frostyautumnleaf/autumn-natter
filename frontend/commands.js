@@ -31,7 +31,7 @@
   (function () {
     var style = document.createElement('style');
     style.textContent = '.draft-row { flex-wrap: wrap; position: relative; }'
-      + '#draft { flex: 1 1 170px; width: auto; }'
+      + '.draft-hold { flex: 1 1 170px; }'
       + '.cm-slash { flex: 0 0 auto; align-self: flex-start; display: grid; place-items: center; width: 28px; height: 35px; padding: 0; border: 0;'
       + ' border-radius: var(--r-s); background: none; color: var(--dim); cursor: pointer; }'
       + '.cm-slash:hover, .cm-slash[aria-expanded="true"] { color: var(--text); background: var(--hover); }'
@@ -113,7 +113,7 @@
   function setUp() {
     if (parts) { return true; }
     if (!el.draft || !el.commands || !el.cmtags) { return false; }
-    parts = { row: el.draft.parentNode, tok: null, field: null };
+    parts = { row: el.draft.closest('.draft-row'), hold: el.draft.closest('.draft-hold'), tok: null, field: null };
     parts.slash = button('cm-slash', 'M10.4 3 5.6 13', 'Commands', function () {
       if (listOpen()) { close(); return; }
       el.draft.focus();
@@ -123,7 +123,7 @@
     // A press on it leaves the writing where it is, or the list would go as it came.
     parts.slash.addEventListener('mousedown', function (event) { event.preventDefault(); });
     parts.slash.setAttribute('aria-expanded', 'false');
-    parts.row.insertBefore(parts.slash, el.draft);
+    parts.row.insertBefore(parts.slash, parts.hold);
     el.commands.setAttribute('role', 'listbox');
     el.commands.setAttribute('aria-label', 'Commands');
     el.commands.addEventListener('mousedown', function (event) {
@@ -337,7 +337,7 @@
       tok.appendChild(field);
     }
     tok.appendChild(button('cm-x', CROSS, 'Take the command away', function () { drop(); el.draft.focus(); }));
-    parts.row.insertBefore(tok, el.draft);
+    parts.row.insertBefore(tok, parts.hold);
     grow();
     if (parts.field) { parts.field.focus(); parts.field.select(); } else { el.draft.focus(); }
   }

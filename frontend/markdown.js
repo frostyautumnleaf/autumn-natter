@@ -231,6 +231,10 @@ function colourAt(words, at) {
   return { words: words.slice(from, end), colour: open[1], end: end + close.length };
 }
 
+// Set while the words of the user are drawn. A model that writes a tag or a lone marker means
+// nothing by it, but what the user wrote is shown whole: a tag they ask about, or a backtick.
+var asWritten = false;
+
 // The parts of one line of text. `style` is what the run being read is already inside of, so
 // bold, italics, a line through and a colour may hold one another.
 function lineParts(line, out, style) {
@@ -245,6 +249,7 @@ function lineParts(line, out, style) {
   // asterisk of *.txt is.
   function flush() {
     if (!run) { return; }
+    if (asWritten) { put({ words: run }); run = ''; return; }
     put({ words: run.replace(/!\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, '$1 ($2)')
       .replace(/\[([^\]]*)\]\(([^)\s]*)[^)]*\)/g, '$1 ($2)')
       .replace(/`+/g, '').replace(/<[^>]*>/g, '') });
@@ -294,7 +299,7 @@ function lineParts(line, out, style) {
     if (ch === '<') {
       // The text the model put a colour on, read before the address of a link,
       // for a colour is the shorter marker of the two and is here more often.
-      var painted = colourAt(words, n);
+      var painted = !asWritten && colourAt(words, n);
       if (painted) { inside(painted, { colour: painted.colour }); continue; }
       // An address between markers of less-than is a link of its own, and the
       // address is all of its text.
@@ -477,7 +482,7 @@ function blocksFromLines(lines) {
   // the colours of the block follow it.
   var fenceLang = '';
   function flushPara() {
-    var joined = para.join('\n').replace(/^\s+|\s+$/g, '');
+    var joined = para.join('\n').replace(asWritten ? /\s+$/ : /^\s+|\s+$/g, '');
     if (joined) { out.push({ kind: 'text', text: joined }); }
     para = [];
   }
@@ -795,6 +800,20 @@ function blockNode(block) {
   var text = make('div', 'body');
   inlineInto(text, inlineParts(block.text), false);
   return text;
+}
+
+// The words of the user put into a node: their lists, code and bold words as such, and the rest as
+// it was written. Words with nothing of the kind in them are left exactly as they are.
+function saidInto(node, text) {
+  asWritten = true;
+  try {
+    var made = blocks(text);
+    var bare = made.every(function (block) {
+      return block.kind === 'text' && inlineParts(block.text).every(function (part) { return Object.keys(part).length === 1; });
+    });
+    if (bare) { node.textContent = text; }
+    else { made.forEach(function (block) { node.appendChild(blockNode(block)); }); }
+  } finally { asWritten = false; }
 }
 
 // The blocks of an answer as one line, so a change of form is seen at once.

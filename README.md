@@ -55,6 +55,23 @@ Every answer is a setting you can change later.
 | `./autumn-natter --version`, `--help` | the version, and every argument |
 | `cargo test -p autumn-natter-core` | the rules of the chats, with no display needed |
 
+## Lists and Markdown in the chat composer
+
+Markdown is drawn as you write it: `- ` begins a list of dots, `1. ` a list of numbers and `- [ ] ` a list of tasks, and headings,
+quotes, code, tables, links and **bold** words are shown too. The message looks the same in the chat after it is sent, and the
+model gets the text as you wrote it.
+
+| Key | What it does |
+| :-- | :-- |
+| **Shift+Enter** | A new line, which goes on with the list. On an empty item it ends the list. On a phone, Enter does this. |
+| **Tab**, **Shift+Tab** | Move an item in or out. Numbers are counted again. |
+| **Ctrl+Shift+8**, **7**, **9** | Turn the lines you chose into a list of dots, numbers or tasks, and back. |
+| **Ctrl+B**, **Ctrl+I**, **Ctrl+E** | Bold, italic, code. |
+
+A list you copy out of the chat is a list in the program you paste it into: a real one in an office program or a mail, and one with
+its markers in a plain text editor. A list you copy from a web page comes into the chat composer as Markdown. Ctrl+Shift+V pastes
+the bare words.
+
 ## Slash commands
 
 Type `/` at the start of a message, or press the slash button beside the plus. The list has a line for each command and finds

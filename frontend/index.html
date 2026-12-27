@@ -704,6 +704,11 @@ ul.marks li::marker { color: var(--dim); }
 ol.marks li::marker { color: var(--ink-leaf); font-weight: 600; }
 /* A list inside an item stands a step further in, with no rule of its own. */
 body .marks li > ul.marks, body .marks li > ol.marks { margin: 4px 0 0; padding: 0 0 0 22px; border-left: 0; }
+/* In the bubble of the user a list has no rule beside it, and is as close to the edge as the words. */
+.bubble .marks { border-left: 0; padding-left: 20px; }
+.bubble ol.marks { padding-left: 24px; }
+/* Where the words of the user stand at the right edge, a list, a quote or code goes there as one piece. */
+body.look-ledger .bubble > .body > :not(.body) { width: fit-content; max-width: 100%; margin-left: auto; text-align: left; }
 /* The item of a list of tasks has its box where the marker of an item would be. */
 ul.marks li.task { list-style: none; position: relative; }
 .taskbox { width: 14px; height: 14px; vertical-align: -2px; margin-right: 7px; fill: none;
@@ -3520,8 +3525,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           </div>
           <input id="pickfiles" type="file" multiple hidden>
         </div>
-        <textarea id="draft" rows="1" spellcheck="false"
-        placeholder="Write a message for the model"></textarea>
+        <!--   The field, with its Markdown drawn over it. See draft-markdown.js. -->
+        <div class="draft-hold">
+          <textarea id="draft" rows="1" spellcheck="false"
+          placeholder="Write a message for the model"></textarea>
+        </div>
         <button class="send" id="send" title="Send the message">
           <!--   One place carries the two markers of the box: the way out, while there is something
           to send, and the square of the stop, while an answer is being written. -->
@@ -4338,6 +4346,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   </div>
 </div>
 <script src="markdown.js?v=4"></script>
+<script src="markdown-copy.js?v=1"></script>
+<script src="draft-markdown.js?v=1"></script>
 <script src="corporate.js?v=30"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=14"></script>
@@ -4345,13 +4355,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=2"></script>
-<script src="reading-status.js?v=2"></script>
-<script src="send-message.js?v=1"></script>
+<script src="reading-status.js?v=3"></script>
+<script src="send-message.js?v=2"></script>
 <script src="subchat-panel.js?v=8"></script>
 <script src="players-panel.js?v=2"></script>
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
-<script src="commands.js?v=2"></script>
+<script src="commands.js?v=3"></script>
 <script src="welcome.js?v=3"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
@@ -9443,9 +9453,9 @@ function fill(turn, m) {
     var words = make('div', m.role === 'You' ? 'bubble' : 'plain');
     if (m.reasoning) { words.appendChild(thinkingBox(m)); }
     if (m.role === 'You') {
-      // The text of the user remains as they were written, markers and all.
+      // The text of the user is drawn as the chat composer showed it, its lists as lists.
       var said = make('div', 'body');
-      said.textContent = m.body;
+      saidInto(said, m.body);
       words.appendChild(said);
       // The files attached to the message keep their blocks under the text, in the order the
       // user hung them.
@@ -14567,9 +14577,17 @@ function takePaste(e) {
     return;
   }
   var words = data && data.getData ? data.getData('text/plain') : '';
+  // A list or a heading of another page comes in as Markdown, so it is a list here too.
+  var drawn = e.target === el.draft && !window.autumnDraft.inCode() ? window.autumnCopy.pasted(data) : '';
+  words = drawn || words;
   if (words && words.length > chatting.paste) {
     e.preventDefault();
     holdWords(words);
+    return;
+  }
+  if (drawn) {
+    e.preventDefault();
+    window.autumnDraft.paste(drawn);
     return;
   }
   if (!words) { askClipboard(); }

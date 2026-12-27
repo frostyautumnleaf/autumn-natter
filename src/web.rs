@@ -27,6 +27,8 @@ pub fn build_id() -> &'static str {
         [
             PAGE,
             include_str!("../frontend/markdown.js"),
+            include_str!("../frontend/markdown-copy.js"),
+            include_str!("../frontend/draft-markdown.js"),
             include_str!("../frontend/corporate.js"),
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),

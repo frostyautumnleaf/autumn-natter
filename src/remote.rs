@@ -417,6 +417,16 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
+        ("GET", "/markdown-copy.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/markdown-copy.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
+        }
+        ("GET", "/draft-markdown.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/draft-markdown.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
+        }
         ("GET", "/commands.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/commands.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))

@@ -230,24 +230,41 @@
 
   var marked = null;      // the row of that message, while anything of it is not read yet
 
+  // Every run of the words is cut in two, what is read and what is not: a list or bold words are many
+  // runs. The signs of a formula are left alone, for nothing may stand between them.
   function words(box, how) {
-    var on = box.querySelector(':scope > .rd-on'), off = on && on.nextSibling;
+    var ons = box.querySelectorAll('.rd-on'), at = 0;
     var all = box.textContent, chosen = window.getSelection();
     // Words the user is selecting are left alone.
     if (chosen && !chosen.isCollapsed && box.contains(chosen.anchorNode)) { return; }
     var cut = how >= 1 ? all.length : Math.round(all.length * how);
     while (cut && cut < all.length && !/\s/.test(all.charAt(cut))) { cut++; }
-    if (cut >= all.length) {
-      if (on) { box.textContent = all; }
-      return;
+    if (cut >= all.length) { whole(box); return; }
+    if (!ons.length) {
+      var walk = document.createTreeWalker(box, NodeFilter.SHOW_TEXT), runs = [];
+      while (walk.nextNode()) { if (!walk.currentNode.parentNode.closest('math')) { runs.push(walk.currentNode); } }
+      ons = runs.map(function (run) {
+        var on = part('span', 'rd-on'), off = part('span', 'rd-off');
+        off.textContent = run.data;
+        run.replaceWith(on, off);
+        return on;
+      });
     }
-    if (!on) {
-      on = part('span', 'rd-on');
-      off = part('span', 'rd-off');
-      box.replaceChildren(on, off);
-    } else if (on.textContent.length === cut) { return; }
-    on.textContent = all.slice(0, cut);
-    off.textContent = all.slice(cut);
+    ons.forEach(function (on) {
+      var off = on.nextSibling, run = on.textContent + off.textContent, here = Math.max(0, Math.min(run.length, cut - at));
+      at += run.length;
+      if (on.textContent.length === here) { return; }
+      on.textContent = run.slice(0, here);
+      off.textContent = run.slice(here);
+    });
+  }
+
+  function whole(box) {
+    box.querySelectorAll('.rd-on').forEach(function (on) {
+      var off = on.nextSibling;
+      on.replaceWith(on.textContent + off.textContent);
+      off.remove();
+    });
   }
 
   function image(block, how, colour) {
@@ -286,7 +303,7 @@
   function unmark() {
     if (!marked) { return; }
     var box = marked.querySelector('.bubble > .body');
-    if (box && box.querySelector(':scope > .rd-on')) { box.textContent = box.textContent; }
+    if (box) { whole(box); }
     marked.querySelectorAll('.rd-pic').forEach(function (one) { image(one, 1); });
     marked.classList.remove('rd-msg');
     marked = null;

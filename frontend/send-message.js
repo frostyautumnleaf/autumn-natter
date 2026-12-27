@@ -63,7 +63,7 @@
       // The blocks themselves are kept, for the image of a copy is not there in the first frame.
       parts = { row: el.parts.cloneNode(false), blocks: Array.from(el.parts.children), at: el.parts.getBoundingClientRect(), pad: getComputedStyle(el.parts).padding };
     }
-    return { box: box, draft: draft, text: bare ? '' : el.draft.value, up: el.draft.scrollTop, wide: el.draft.clientWidth,
+    return { box: box, draft: draft, text: bare ? '' : el.draft.value, look: bare ? null : window.autumnDraft.look(), up: el.draft.scrollTop, wide: el.draft.clientWidth,
       parts: parts, rows: rows };
   }
 
@@ -236,7 +236,7 @@
         .forEach(function (name) { inner.style[name] = like[name]; });
       inner.style.width = was.wide + 'px';
       inner.style.marginTop = -was.up + 'px';
-      inner.textContent = was.text;
+      if (was.look) { inner.append.apply(inner, was.look); } else { inner.textContent = was.text; }
       words.appendChild(inner);
       put(words, was.draft);
       play(inner, [{ transform: 'none', clipPath: 'inset(0 0 0 0)', opacity: 1 },
