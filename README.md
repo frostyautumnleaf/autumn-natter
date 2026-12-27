@@ -184,6 +184,10 @@ Strata is installed without a model and without any benchmark or tuning, and a s
 file goes on without that file instead. The program never downloads a chat model for you: you point it at your
 own files.
 
+An engine never outlives the program. Closing Autumn Natter ends it in order, and when Autumn Natter crashes or is
+killed, a small watcher beside the engine ends it and frees the graphics card, usually within two seconds. Only what
+this copy of Autumn Natter started is ended.
+
 Under the extra arguments field is a search over every argument of the chosen engine: llama.cpp, Strata, or
 Autumn Engine when it is offered. Point at an argument, or use the arrow keys, to see what it does and which values
 it takes; click it or press Enter to add it to the field. The lists of llama.cpp and Strata are read from the

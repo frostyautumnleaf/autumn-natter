@@ -576,8 +576,6 @@ fn processes_below(pid: u32) -> Vec<u32> {
 
 // Set when the system asks the program to end. A signal handler may only write to a value like this.
 static END_ASKED: AtomicBool = AtomicBool::new(false);
-// Set once the program closes in order when it is asked to end.
-static END_WATCHED: AtomicBool = AtomicBool::new(false);
 
 // Everything a terminal ends a program with (Ctrl-C, Ctrl-\, and the closing of the terminal), and
 // the request to end that `kill` and a service manager send, set the word instead of ending the
@@ -599,7 +597,6 @@ pub fn watch_for_end() {
             libc::signal(signal, asked as *const () as libc::sighandler_t);
         }
     }
-    END_WATCHED.store(true, Ordering::SeqCst);
 }
 
 // Windows has no signal handler here. Closing the window of the console ends the run.
@@ -608,15 +605,6 @@ pub fn watch_for_end() {}
 
 pub fn end_asked() -> bool {
     END_ASKED.load(Ordering::Relaxed)
-}
-
-// Start a program where the terminal does not reach it. A terminal sends Ctrl-C to every program of
-// the group in front, so a server of that group is gone before its conversations are written out.
-// Only a program that watches for its own end may do this: with any other, nothing would end it.
-pub fn out_of_reach_of_the_terminal(command: &mut Command) {
-    if END_WATCHED.load(Ordering::SeqCst) {
-        in_its_own_group(command);
-    }
 }
 
 // Split one argument string into parts, like a shell does. Quotes keep parts together. This is
@@ -1104,8 +1092,7 @@ mod tests {
             watch_for_end();
             let mut server = Command::new("sleep");
             server.arg("60");
-            out_of_reach_of_the_terminal(&mut server);
-            let mut server = server.spawn().unwrap();
+            let mut server = crate::tether::spawn(&mut server, Duration::ZERO).unwrap();
             println!("\nREADY");
             let until = Instant::now() + Duration::from_secs(2);
             while !end_asked() && Instant::now() < until {

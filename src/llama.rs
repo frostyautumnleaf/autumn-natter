@@ -7,13 +7,14 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering, AtomicU8};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::config::ModelSettings;
 use crate::gpu::Gpu;
+use crate::tether::{self, Tethered};
 use crate::util;
 
 // KV cache types llama.cpp accepts for -ctk and -ctv.
@@ -418,14 +419,14 @@ fn strata_takes_video(health: &Value) -> bool {
 }
 
 // The process of a server. The `Server` has it, and so has the `Hold` of the program.
-type Process = Arc<Mutex<Child>>;
+type Process = Arc<Mutex<Tethered>>;
 
-fn child_of(process: &Process) -> MutexGuard<'_, Child> {
+fn child_of(process: &Process) -> MutexGuard<'_, Tethered> {
     process.lock().unwrap_or_else(|held| held.into_inner())
 }
 
 fn ended(process: &Process) -> bool {
-    !matches!(child_of(process).try_wait(), Ok(None))
+    child_of(process).ended()
 }
 
 // End a process at once, with everything it started, and wait until it is gone. The process is let
@@ -434,7 +435,7 @@ fn end_now(process: &Process) {
     {
         let mut child = child_of(process);
         // Only a child that was not waited for still has its number.
-        if matches!(child.try_wait(), Ok(None)) {
+        if !child.ended() {
             util::stop_tree(child.id());
         }
     }
@@ -460,19 +461,23 @@ struct Held {
 // still has it.
 const FORCED_WAIT: Duration = Duration::from_secs(5);
 
+// How long an engine that was asked to end is given for it, by the program and by the watch that ends
+// it when the program is gone.
+const STRATA_GIVEN: Duration = Duration::from_secs(60);
+const AUTUMN_GIVEN: Duration = Duration::from_secs(20);
+
 impl Hold {
     fn held(&self) -> MutexGuard<'_, Held> {
         self.0.lock().unwrap_or_else(|held| held.into_inner())
     }
 
-    fn spawn(&self, command: &mut Command) -> std::io::Result<Process> {
+    fn spawn(&self, command: &mut Command, given: Duration) -> std::io::Result<Process> {
         // The lock is kept over the start, so `close` finds either the process or no start at all.
         let mut held = self.held();
         if held.closed {
             return Err(std::io::Error::other("Autumn Natter is closing"));
         }
-        util::out_of_reach_of_the_terminal(command);
-        let process = Arc::new(Mutex::new(command.spawn()?));
+        let process = Arc::new(Mutex::new(tether::spawn(command, given)?));
         held.process = Some(process.clone());
         Ok(process)
     }
@@ -564,7 +569,7 @@ impl Server {
 
     // Strata is asked to end, so it can stop the server it started, and given a minute for it.
     fn stop_strata(&mut self) {
-        self.ask_to_end(Duration::from_secs(60));
+        self.ask_to_end(STRATA_GIVEN);
         keep_strata_fields(None);
         STRATA_RUNNING.store(false, Ordering::SeqCst);
     }
@@ -572,7 +577,7 @@ impl Server {
     // Autumn Engine is asked to end, which writes where it put the experts for the next start, and given
     // twenty seconds for it.
     fn stop_autumn(&mut self) {
-        self.ask_to_end(Duration::from_secs(20));
+        self.ask_to_end(AUTUMN_GIVEN);
         keep_strata_fields(None);
     }
 
@@ -583,7 +588,7 @@ impl Server {
         #[cfg(unix)]
         {
             let mut child = child_of(process);
-            if matches!(child.try_wait(), Ok(None)) {
+            if !child.ended() {
                 // SAFETY: the child has not been waited for, so the number is still its own.
                 unsafe {
                     libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
@@ -626,7 +631,7 @@ impl Server {
                 command.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
-        let child = hold.spawn(&mut command).map_err(|problem| format!("Cannot start Autumn Engine: {problem}"))?;
+        let child = hold.spawn(&mut command, AUTUMN_GIVEN).map_err(|problem| format!("Cannot start Autumn Engine: {problem}"))?;
         let mut server = Server {
             child: Some(child),
             url: format!("http://127.0.0.1:{port}"),
@@ -693,7 +698,7 @@ impl Server {
                 command.stdout(Stdio::null()).stderr(Stdio::null());
             }
         }
-        let child = hold.spawn(&mut command).map_err(|problem| format!("Cannot start Strata: {problem}"))?;
+        let child = hold.spawn(&mut command, STRATA_GIVEN).map_err(|problem| format!("Cannot start Strata: {problem}"))?;
         STRATA_RUNNING.store(true, Ordering::SeqCst);
         let mut server = Server {
             child: Some(child),
@@ -871,7 +876,7 @@ impl Server {
                     command.stderr(Stdio::null());
                 }
             }
-            let child = match hold.spawn(&mut command) {
+            let child = match hold.spawn(&mut command, Duration::ZERO) {
                 Ok(child) => child,
                 Err(e) => return Err(format!("Cannot start {}: {}", binary.display(), e)),
             };
@@ -2489,7 +2494,7 @@ mod tests {
         let script = format!("trap '' TERM; setsid sh -c 'echo $$ > {0}.made; mv {0}.made {0}; sleep 300; :' & while :; do sleep 300; done", place.display());
         let mut command = std::process::Command::new("sh");
         command.args(["-c", &script]);
-        let process = hold.spawn(&mut command).unwrap();
+        let process = hold.spawn(&mut command, Duration::ZERO).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
         while !place.exists() && std::time::Instant::now() < until {
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2506,7 +2511,7 @@ mod tests {
         assert!(hold.close());
         assert!(!runs(own) && !runs(below));
         assert!(!hold.close(), "nothing runs any more");
-        assert!(hold.spawn(&mut std::process::Command::new("true")).is_err(), "and nothing is started");
+        assert!(hold.spawn(&mut std::process::Command::new("true"), Duration::ZERO).is_err(), "and nothing is started");
     }
 
     // The run of an orchestration is known by its mark: without it the players wait for a run of their own forever.

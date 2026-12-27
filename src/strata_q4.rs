@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::engines::{self, StrataAsk, StrataStart};
 use crate::strata_args::{IMAGE_MAX, IMAGE_MIN};
+use crate::tether;
 
 // The memory of the card left free of experts when the picture reader is on it (`VISION` in Strata's setup).
 const READER_RESERVE_MIB: &str = "700";
@@ -318,7 +319,9 @@ fn prepare(mut command: Command, what: &str, log: &Path, cancel: Option<&AtomicB
     let out = fs::File::create(log).map_err(|problem| problem.to_string())?;
     let err = out.try_clone().map_err(|problem| problem.to_string())?;
     command.stdin(Stdio::null()).stdout(out).stderr(err);
-    let mut child = command.spawn().map_err(|problem| format!("{what} could not be started: {problem}"))?;
+    // What is half prepared is made anew by the next start, which must not find this one still at work.
+    let mut child = tether::spawn(&mut command, Duration::ZERO)
+        .map_err(|problem| format!("{what} could not be started: {problem}"))?;
     loop {
         if let Some(status) = child.try_wait().map_err(|problem| problem.to_string())? {
             if status.success() {

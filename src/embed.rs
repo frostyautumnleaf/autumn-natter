@@ -25,7 +25,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 
 use crate::config;
 use crate::proglog;
+use crate::tether::{self, Tethered};
 use crate::util;
 
 // The choices made when nothing was chosen: the model of the program, its biggest quantization,
@@ -681,7 +682,7 @@ fn cancelled() -> bool {
 // The embedding server of this run. One at a time: it holds one model, and a second one would
 // hold the same file twice.
 struct Holder {
-    child: Child,
+    child: Tethered,
     url: String,
     // The model and projector this server loaded. Another choice means a new server.
     key: String,
@@ -826,8 +827,7 @@ fn start(
         // The error text of a server that will not start is worth reading, so it is written into
         // the log of the start rather than thrown away.
         .stderr(Stdio::inherit());
-    let child = command
-        .spawn()
+    let child = tether::spawn(&mut command, Duration::ZERO)
         .map_err(|why| format!("The embedding server could not be started: {}", why))?;
     let url = format!("http://127.0.0.1:{}", port);
     let mut holder = Holder {
