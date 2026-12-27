@@ -528,6 +528,9 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                     "unread": one.unread,
                     "doing": one.doing,
                     "used": one.used,
+                    // The two speeds of this player, as `progress` has them for the open chat.
+                    "reading": rate(one.prompt_rate),
+                    "writing": rate(one.answer_rate),
                 })).collect::<Vec<_>>(),
                 "size": snap.orchestra.as_ref().map_or(0, |set| set.context),
                 "shown": shown,

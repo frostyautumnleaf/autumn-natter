@@ -1,7 +1,7 @@
 // The Players tab of the general sidebar. In an orchestration the chat leads several players, chats
 // that work at the same time, each with a context of its own. The tab lists them with what each is
-// doing and how much of its context is in use, and shows the conversation of the one that is chosen,
-// drawn the way a chat is. The user watches here and writes to the orchestrator: only it writes to the
+// doing, how much of its context is in use and how fast it reads and writes, and shows the
+// conversation of the one that is chosen, drawn the way a chat is. The user watches here and writes to the orchestrator: only it writes to the
 // players. The tab opens by itself when the players are set to work, and is opened again from the tag
 // over the box of the message.
 (function () {
@@ -24,6 +24,11 @@
     .pl-row .pl-role { grid-column: 2; grid-row: 2; }
     .pl-row .pl-does { grid-column: 3; text-align: right; }
     .pl-row .pl-used { grid-column: 3; grid-row: 2; text-align: right; font-variant-numeric: tabular-nums; }
+    .pl-row .pl-rate { display: none; grid-column: 2 / -1; grid-row: 3; min-height: 1.45em; font-size: 11px; text-align: right;
+      font-variant-numeric: tabular-nums; }
+    /* Every row takes the line once one of them has a speed, so the rows stay of one height. */
+    .pl-list.rated .pl-rate { display: block; }
+    .pl-rate > span + span:not(:empty) { margin-left: 12px; }
     .pl-row.busy .pl-does { color: var(--accent); }
     body.silver .pl-row.busy .pl-does { color: var(--text); }
     .pl-row .sc-dot { margin: 0; padding: 0; }
@@ -31,9 +36,12 @@
     @container (max-width: 250px) {
       .pl-row { grid-template-columns: 7px minmax(0, 1fr); }
       .pl-row .pl-role { display: none; }
-      .pl-row .pl-does, .pl-row .pl-used { grid-column: 2; text-align: left; }
+      .pl-row .pl-does, .pl-row .pl-used, .pl-row .pl-rate { grid-column: 2; text-align: left; }
       .pl-row .pl-does { grid-row: 2; }
       .pl-row .pl-used { grid-row: 3; }
+      .pl-row .pl-rate { grid-row: 4; }
+      .pl-rate > span { display: block; min-height: 1.45em; }
+      .pl-rate > span + span:not(:empty) { margin-left: 0; }
     }
   `;
   document.head.appendChild(style);
@@ -43,6 +51,9 @@
   var latest = null;
   // The players whose tab the user closed, or that were shown already: the tab opens by itself once.
   var opened = '';
+  // The speeds of the players. A player begins every step with neither known, so the last number of each stays until
+  // another takes its place, as beside the context meter of the chat.
+  var rates = {};
   // The player the user pressed, until the state has it: the row answers at once.
   var wanted = '';
 
@@ -58,6 +69,16 @@
     if (one.phase === 'stopped') { return 'Stopped'; }
     return one.unread ? 'Wrote back' : 'Waiting';
   }
+
+  function keepRates(players) {
+    players.list.forEach(function (one) {
+      var held = rates[one.id] || (rates[one.id] = { reading: 0, writing: 0 });
+      if (one.reading >= 0.05) { held.reading = one.reading; }
+      if (one.writing >= 0.05) { held.writing = one.writing; }
+    });
+  }
+
+  function rate(per, words) { return per ? rateWords(per) + words : ''; }
 
   function count(number) { return Number(number || 0).toLocaleString('en-US'); }
 
@@ -135,8 +156,11 @@
         row.type = 'button';
         row.dataset.player = one.id;
         row.setAttribute('role', 'option');
-        held = view.rows[one.id] = { row: row, dot: node('span', 'sc-dot'), name: node('span', 'pl-name'), role: node('span', 'pl-role'), does: node('span', 'pl-does'), used: node('span', 'pl-used') };
-        row.append(held.dot, held.name, held.does, held.role, held.used);
+        held = view.rows[one.id] = { row: row, dot: node('span', 'sc-dot'), name: node('span', 'pl-name'), role: node('span', 'pl-role'), does: node('span', 'pl-does'), used: node('span', 'pl-used'), rate: node('span', 'pl-rate'), reading: node('span'), writing: node('span') };
+        held.reading.title = 'Tokens of the text sent to this player that are processed per second.';
+        held.writing.title = 'Tokens this player writes per second.';
+        held.rate.append(held.reading, held.writing);
+        row.append(held.dot, held.name, held.does, held.role, held.used, held.rate);
       }
       there[one.id] = true;
       if (view.list.children[at] !== held.row) { view.list.insertBefore(held.row, view.list.children[at] || null); }
@@ -146,8 +170,11 @@
       put(held.role, one.role || '');
       put(held.does, say(one));
       put(held.used, count(one.used) + ' of ' + count(players.size));
+      put(held.reading, rate(rates[one.id].reading, ' tok/s prompt'));
+      put(held.writing, rate(rates[one.id].writing, ' tok/s gen'));
       held.row.title = one.role || one.name;
     });
+    view.list.classList.toggle('rated', players.list.some(function (one) { return rates[one.id].reading || rates[one.id].writing; }));
     Object.keys(view.rows).forEach(function (id) {
       if (!there[id]) { view.rows[id].row.remove(); delete view.rows[id]; }
     });
@@ -189,6 +216,7 @@
       if (view) { sidebar.close(view.record.id); }
       return;
     }
+    keepRates(latest);
     if (wanted && ((latest.shown || {}).id === wanted || !latest.list.some(function (one) { return one.id === wanted; }))) { wanted = ''; }
     var key = latest.list[0].id;
     var working = latest.list.some(function (one) { return one.phase === 'working'; });

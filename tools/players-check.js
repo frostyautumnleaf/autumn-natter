@@ -2,7 +2,7 @@
 // behind it: players-panel.js.
 //
 // What is checked: the tab opens by itself when the players are at work, and once only; it has a line for each with what
-// it is doing and how much of its context is in use; a press on a line asks the engine for that player and lights it at
+// it is doing, how much of its context is in use and how fast it reads and writes; a press on a line asks the engine for that player and lights it at
 // once; the conversation of the one that is shown is drawn, and the chat beside it is left as it was; its part can be
 // read; the tag over the box opens the tab again; the tab goes with the orchestration; on a phone it waits to be asked
 // for; and the limit of the players is a row of its own under Compaction, which is read, shown and saved.
@@ -119,6 +119,17 @@ async function main() {
     is(await page.evaluate(() => new Set([...document.querySelectorAll('.pl-row')].map((n) => n.offsetHeight)).size) === 1, 'all of one height', '');
     is(s.lit === 'a' && /Written by Ada/.test(s.thread) && !/Written by Ada/.test(s.main), 'the first is shown, and in the tab alone', s);
     is(s.main === before, 'the chat beside it is as it was', [before, s.main]); await picture('first');
+
+    // The speeds of each: none until one is told, and then on every row, which stay of one height. A step that begins
+    // knows neither, so the last ones stay.
+    const rates = () => page.evaluate(() => ({ seen: document.querySelector('.pl-rate').offsetParent !== null, heights: new Set([...document.querySelectorAll('.pl-row')].map((n) => n.offsetHeight)).size,
+      words: [...document.querySelectorAll('.pl-rate')].map((n) => [...n.children].map((one) => one.textContent).join(', ')).join('|') }));
+    const rated = (speeds) => { const given = playersOf('a'); given.list.forEach((one, n) => { [one.reading, one.writing] = speeds[n]; }); return set({ players: given }); };
+    is(!(await rates()).seen, 'no speed is made up', await rates());
+    await rated([[0, 0], [801.3, 5.77], [26.4, 0]]); let told = await rates();
+    is(told.seen && told.words === ', |801 tok/s prompt, 5.8 tok/s gen|26 tok/s prompt, ' && told.heights === 1, 'the speeds of each player', told); await picture('speeds');
+    await rated([[900, 41.4], [0, 0], [0, 38]]); told = await rates();
+    is(told.words === '900 tok/s prompt, 41 tok/s gen|801 tok/s prompt, 5.8 tok/s gen|26 tok/s prompt, 38 tok/s gen', 'the last speeds stay', told);
 
     // Another one.
     await page.click('.pl-row[data-player="c"]'); s = await see(); is(s.posts === 'c' && s.lit === 'c', 'a press asks for it and lights it', s);

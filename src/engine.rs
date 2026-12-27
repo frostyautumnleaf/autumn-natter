@@ -1910,6 +1910,10 @@ pub struct PlayerSnap {
     // What it is doing at this moment, while it is at work.
     pub doing: String,
     pub used: u64,
+    // How fast its text is read and written, in tokens to the second, as for the chat that is open. Both are zero until
+    // the step it is at has told something of speed.
+    pub prompt_rate: f64,
+    pub answer_rate: f64,
 }
 
 // What one chat holds while it answers. Every field here belongs to a single chat: the text
@@ -2877,6 +2881,8 @@ impl State {
                     unread: !player.letters.is_empty(),
                     doing: doing.to_string(),
                     used: live.ctx_used.max(chat.meta.context_used),
+                    prompt_rate: live.prompt_rate,
+                    answer_rate: live.answer_rate,
                 })
             })
             .collect()
@@ -29124,6 +29130,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, 'asked.jsonl')
 SLOW = os.path.exists(os.path.join(HERE, 'slow'))
 EARLY = os.path.exists(os.path.join(HERE, 'early'))
+SPEEDS = {'Ada': (801.26, 41.37), 'Ben': (802, 5.77), 'Cleo': (803, 43)}
 lock = threading.Lock()
 def arg(name):
     return int(sys.argv[sys.argv.index(name) + 1])
@@ -29194,6 +29201,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.wfile.write(('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'reasoning_content': '.'}}]}) + '\n\n').encode())
                     self.wfile.flush()
                     time.sleep(0.1)
+                read, write = SPEEDS[who]
+                self.wfile.write(('data: ' + json.dumps({'choices': [], 'timings': {'prompt_n': 200, 'predicted_n': 5,
+                    'prompt_per_second': read, 'predicted_per_second': write}}) + '\n\n').encode())
             delta = {'content': words}
             if call:
                 delta = {'tool_calls': [{'index': 0, 'id': 'c' + str(int(time.time() * 1000000)), 'type': 'function',
@@ -29340,6 +29350,14 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let page = crate::web::state(&engine.snapshot(), None);
         assert_eq!(page["players"]["shown"]["role"], "role of Cleo");
         assert_eq!(page["players"]["list"].as_array().unwrap().len(), 3);
+        // Each has the speeds of its own requests, to a tenth.
+        let speeds: Vec<(f64, f64)> = page["players"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|one| (one["reading"].as_f64().unwrap(), one["writing"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(speeds, [(801.3, 41.4), (802.0, 5.8), (803.0, 43.0)]);
         assert_eq!(page["chat"]["orchestra"]["words"], "3 players, 32,768 tokens each");
         // The parts are given once.
         let chat = snap.chat_id.clone();
