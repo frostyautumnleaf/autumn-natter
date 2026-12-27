@@ -363,7 +363,7 @@ pub fn installed() -> bool {
         && reader().is_file()
 }
 
-/// Whether the run is asked for repeatable answers, which is what an evaluation chat does.
+/// Whether the run is asked for repeatable answers, which is what an evaluation chat does, and live weights.
 pub fn repeatable(ask: &StrataAsk) -> bool {
     engines::asks_repeatable(ask)
 }
@@ -430,7 +430,7 @@ pub fn start(ask: &StrataAsk, cancel: Option<&AtomicBool>) -> Result<StrataStart
     }
     let mut notes = ask.settings.notes.clone();
     if repeatable(ask) {
-        notes.push("Strata starts for an evaluation chat, with repeatable answers".into());
+        notes.push("Strata starts with repeatable answers".into());
     }
     if loop_adapter.is_some() {
         notes.push("The loop adapter is on: the middle layers run twice for every word, there is no draft layer, and one ask is answered at a time".into());

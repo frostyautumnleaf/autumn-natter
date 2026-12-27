@@ -214,6 +214,8 @@ enum Job {
     McpLook(String),
     // A computer that was let in asks this one, the host, to have a model loaded for it. The answer goes back on the channel.
     LinkServe(String, Sender<Result<link::Served, String>>),
+    // The Live weights window asks for the model of the open chat to be loaded, without a message.
+    LiveLoad,
     // A player of an orchestration has something to read. The number is the turn it was set to work
     // for, so a player that was stopped before its turn began is left alone. See `run_player`.
     Player { chat: String, turn: u64 },
@@ -266,6 +268,8 @@ struct ServerWants {
     // The orchestration the run is for, whose chats are the only ones it answers: it has a slot for
     // each of them and is as large as the user made them.
     orchestra: Option<String>,
+    // Whether the engine has a key to its weights, which it is given when it is started.
+    live: bool,
 }
 
 // What names the run a chat is answered by, for the worker to tell whether the chats at work share it.
@@ -290,6 +294,7 @@ impl ServerWants {
             && run.engine == wants.engine
             && run.evaluation == wants.evaluation
             && run.orchestra == wants.orchestra
+            && run.live == wants.live
     }
 }
 
@@ -3378,7 +3383,8 @@ impl State {
         let model_id = self.current_model_id();
         let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat().and_then(|one| one.meta.evaluation);
-        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(&self.open_id()) }
+        let live = self.live_on(&engine);
+        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(&self.open_id()), live }
     }
 
     // What the chat named asks the server to be: the model of that chat. A turn that runs in
@@ -3388,7 +3394,13 @@ impl State {
         let model_id = self.current_model_id_of(chat);
         let engine = self.model_settings_of(&model_id).engine;
         let evaluation = self.chat_of(chat).and_then(|one| one.meta.evaluation);
-        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(chat) }
+        let live = self.live_on(&engine);
+        ServerWants { model_id, engine, evaluation, orchestra: self.orchestra_mark(chat), live }
+    }
+
+    // Whether a run of this engine is given a key to its weights. llama.cpp has no such door.
+    fn live_on(&self, engine: &str) -> bool {
+        self.cfg.live_weights && (engine == engines::STRATA || engine == crate::autumn::ENGINE)
     }
 
     // The model the running server is on, in the same format as the one a chat requests, so the
@@ -3405,6 +3417,7 @@ impl State {
             },
             evaluation: running.evaluation,
             orchestra: running.orchestra.clone(),
+            live: running.live,
         }
     }
 
@@ -5900,6 +5913,7 @@ impl State {
         let mut settings = self.model_settings_of(&model.id());
         settings.resize_gpus(self.devices().len());
         settings.vram_budget = config::sanitize_vram_budget(settings.vram_budget);
+        settings.repeatable = settings.engine == engines::STRATA && self.cfg.live_weights && self.cfg.live_repeatable;
         settings
     }
 
@@ -6775,6 +6789,7 @@ impl Engine {
         // through here, so both pages are logged.
         proglog::start();
         adblock::begin(config::paths().data, cfg.browser_adblock);
+        crate::live::want(cfg.live_weights);
         let store = store::Store::new(config::repositories_dir(&cfg));
         // The badge is on only when the sandbox has been tried and kept what it promises, so a
         // computer with bubblewrap installed and user namespaces switched off records it
@@ -9580,6 +9595,71 @@ impl Engine {
         }
     }
 
+    // What the Live weights window asks of the program itself: the switch, the loading of the model,
+    // and what is loaded. The rest of its calls go to `live::call`, which needs nothing of this.
+    pub fn live(&self, asked: &Value) -> Result<Value, String> {
+        let gone = || String::from("The program state is removed");
+        match asked["op"].as_str().unwrap_or("") {
+            "switch" => {
+                let on = asked["on"] == true;
+                {
+                    let mut state = self.state.lock().map_err(|_| gone())?;
+                    state.cfg.live_weights = on;
+                    let _ = config::save(&state.cfg);
+                    state.touch();
+                }
+                crate::live::want(on);
+                // Off means that the door is shut now, and an engine cannot shut it while it runs.
+                if !on && crate::live::place().is_some() {
+                    self.unload_model();
+                }
+            }
+            // Whether Strata answers the same way each time. An engine is told at its start, so one that runs is ended.
+            "repeatable" => {
+                let on = asked["on"] == true;
+                let strata = {
+                    let mut state = self.state.lock().map_err(|_| gone())?;
+                    state.cfg.live_repeatable = on;
+                    let _ = config::save(&state.cfg);
+                    state.touch();
+                    let id = state.current_model_id();
+                    state.model_settings_of(&id).engine == engines::STRATA
+                };
+                if strata && crate::live::place().is_some() {
+                    self.unload_model();
+                }
+            }
+            "load" => {
+                crate::live::note("");
+                self.jobs.send(Job::LiveLoad).map_err(|_| String::from("The program is shutting down"))?;
+            }
+            _ => {}
+        }
+        let state = self.state.lock().map_err(|_| gone())?;
+        let id = state.current_model_id();
+        let engine = state.model_settings_of(&id).engine;
+        let linked = state.link.is_some();
+        let name = state.models.iter().find(|one| one.id() == id).map(|one| one.name.clone());
+        let why = if linked {
+            "The model runs on another computer. Its weights are changed there"
+        } else if name.is_none() {
+            "No model is chosen"
+        } else if engine != engines::STRATA && engine != crate::autumn::ENGINE {
+            "This model runs on llama.cpp, which cannot change weights while it runs. Choose Strata or Autumn Engine for it in the model's settings"
+        } else {
+            ""
+        };
+        let mut out = crate::live::head();
+        out["on"] = json!(state.cfg.live_weights);
+        out["repeatable"] = json!(state.cfg.live_repeatable);
+        out["chosen"] = json!({ "id": id, "name": name, "engine": engine });
+        out["why"] = json!(why);
+        out["loaded"] = json!(state.model_loaded);
+        out["loading"] = json!(state.live.values().any(|one| one.loading_model));
+        out["answering"] = json!(state.any_generating());
+        Ok(out)
+    }
+
     // The installed engines, for the settings.
     pub fn engines_value(&self) -> Value {
         engines::status(&self.config())
@@ -9744,6 +9824,10 @@ impl Engine {
         // that was before them keeps its old meaning: it is on for the dark theme alone.
         cfg.theme = config::theme_word(&cfg.theme, cfg.dark_mode);
         cfg.dark_mode = cfg.theme == config::THEME_DARK;
+        // The switch of the live weights is in their own window, and the settings panel may have been
+        // open since before it was moved there.
+        cfg.live_weights = state.cfg.live_weights;
+        cfg.live_repeatable = state.cfg.live_repeatable;
         state.cfg = cfg;
         let _ = config::save(&state.cfg);
         state.store = store::Store::new(config::repositories_dir(&state.cfg));
@@ -11034,6 +11118,10 @@ fn worker(
             Job::LinkServe(id, reply) => {
                 let made = link_serve(&state, &server, &id);
                 let _ = reply.send(made);
+            }
+            Job::LiveLoad => {
+                let problem = live_load(&state, &server).err().unwrap_or_default();
+                crate::live::note(&problem);
             }
             Job::McpLook(id) => {
                 let cold = state.lock().is_ok_and(|guard| {
@@ -17954,6 +18042,21 @@ fn link_serve(state: &Arc<Mutex<State>>, server: &ServerSlot, id: &str) -> Resul
     Ok(link::Served { ctx_total: total, video: guard.video_input, splits_tools: guard.splits_tools, notes: Vec::new() })
 }
 
+// Load the model of the open chat for the Live weights window.
+fn live_load(state: &Arc<Mutex<State>>, server: &ServerSlot) -> Result<(), String> {
+    let (model, settings, cancel) = {
+        let guard = state.lock().map_err(|_| String::from("The program state is removed"))?;
+        if guard.any_generating() {
+            return Err(String::from("An answer is being written. Load the model when it is done"));
+        }
+        let id = guard.current_model_id();
+        let model = guard.models.iter().find(|one| one.id() == id).cloned().ok_or_else(|| String::from("No model is chosen"))?;
+        let settings = guard.settings_for(&model);
+        (model, settings, guard.closing.clone())
+    };
+    ensure_server(state, server, &model, &settings, &cancel, "").map(|_| ())
+}
+
 // The same as `ensure_server`, for a model that is on the host: the host is asked to have it loaded, and the server
 // the program then talks to is the bridge.
 fn ensure_linked(
@@ -19364,12 +19467,14 @@ mod tests {
             engine: String::new(),
             evaluation: None,
             orchestra: None,
+            live: false,
         };
         let wants = ServerWants {
             model_id: String::from("one"),
             engine: String::new(),
             evaluation: None,
             orchestra: None,
+            live: false,
         };
         // The chat the server was started for sits on it, of course.
         assert!(ServerWants::covers(&running, &wants));
@@ -19379,8 +19484,14 @@ mod tests {
             engine: String::new(),
             evaluation: None,
             orchestra: None,
+            live: false,
         };
         assert!(!ServerWants::covers(&running, &second));
+        // An engine is given the key to its weights when it starts, so the switch asks for a new run.
+        let with_key = ServerWants { live: true, ..running.clone() };
+        assert!(!ServerWants::covers(&running, &with_key));
+        assert!(!ServerWants::covers(&with_key, &running));
+        assert!(ServerWants::covers(&with_key, &with_key));
     }
 
     // The two thinking flags and the tools of a chat go out with the request and remain nowhere
@@ -30014,7 +30125,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(flag(&eval), "an evaluation chat starts Strata deterministic");
         assert!(!flag(&ordinary), "an ordinary chat does not");
         // The run Strata is in after an evaluation chat is not the run an ordinary chat needs, and the other way round.
-        let run = |evaluation: Option<i64>| ServerWants { model_id: model.id(), engine: String::from("strata"), evaluation, orchestra: None };
+        let run = |evaluation: Option<i64>| ServerWants { model_id: model.id(), engine: String::from("strata"), evaluation, orchestra: None, live: false };
         assert!(!ServerWants::covers(&run(Some(9)), &run(None)), "an ordinary chat would be answered by the deterministic run");
         assert!(!ServerWants::covers(&run(None), &run(Some(9))));
         assert!(ServerWants::covers(&run(None), &run(None)));

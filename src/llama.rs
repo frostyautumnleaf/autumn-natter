@@ -533,11 +533,28 @@ pub struct Server {
     // True when the server said it takes video: the projector reads it, which `/props` names
     // under `modalities`. Strata reads pictures only, so a run of it is never one.
     pub video: bool,
+    // True when the engine was given a key to its weights (`src/live`).
+    pub live: bool,
+}
+
+// Give an engine a key to its weights when the user has the live weights on. Without one the engine
+// has no such door, so a key that came with the environment of this program is taken away as well.
+fn live_key(command: &mut Command) -> Option<String> {
+    let key = crate::live::new_key();
+    match &key {
+        Some(key) => command.env(crate::live::KEY_NAME, key),
+        None => command.env_remove(crate::live::KEY_NAME),
+    };
+    key
 }
 
 impl Server {
     // Stop the child process. The call is safe more than once.
     pub fn stop(&mut self) {
+        // What was changed in the weights goes with the engine that holds them.
+        if self.live {
+            crate::live::closed();
+        }
         if self.strata {
             self.stop_strata();
             return;
@@ -564,6 +581,7 @@ impl Server {
             evaluation: None,
             orchestra: None,
             video,
+            live: false,
         }
     }
 
@@ -623,6 +641,7 @@ impl Server {
         let log_place = crate::logs::start(crate::logs::Kind::Server);
         let mut command = Command::new(binary);
         command.args(&ask.args).envs(ask.env.iter().map(|(k, v)| (k, v))).stdin(Stdio::null());
+        let key = live_key(&mut command);
         match open_log(log_place.as_deref()).and_then(|file| file.try_clone().ok().map(|copy| (file, copy))) {
             Some((file, copy)) => {
                 command.stdout(Stdio::from(file)).stderr(Stdio::from(copy));
@@ -644,6 +663,7 @@ impl Server {
             evaluation: settings.evaluation,
             orchestra: settings.orchestra.clone(),
             video: false,
+            live: key.is_some(),
         };
         // A first read of a big model from the disk takes minutes; the engine answers 503 until it is in.
         let deadline = Instant::now() + Duration::from_secs(1800);
@@ -671,6 +691,7 @@ impl Server {
                         server.ctx_total = context;
                     }
                     keep_strata_fields(Some((server.url.clone(), ask.request.clone())));
+                    crate::live::opened(&server.url, key, &server.model_id);
                     return Ok(server);
                 }
             }
@@ -690,6 +711,7 @@ impl Server {
         let mut command = start.command;
         let log_place = crate::logs::start(crate::logs::Kind::Server);
         command.stdin(Stdio::null());
+        let key = live_key(&mut command);
         match open_log(log_place.as_deref()).and_then(|file| file.try_clone().ok().map(|copy| (file, copy))) {
             Some((file, copy)) => {
                 command.stdout(Stdio::from(file)).stderr(Stdio::from(copy));
@@ -712,6 +734,7 @@ impl Server {
             evaluation: None,
             orchestra: None,
             video: false,
+            live: key.is_some(),
         };
         // Strata prepares a model before its first run, which can take far longer than a load.
         let deadline = Instant::now() + Duration::from_secs(3600);
@@ -741,6 +764,7 @@ impl Server {
                         server.notes.push(crate::strata_q4::loop_note(&health));
                     }
                     keep_strata_fields(Some((server.url.clone(), ask.settings.request.clone())));
+                    crate::live::opened(&server.url, key, &server.model_id);
                     return Ok(server);
                 }
             }
@@ -892,6 +916,7 @@ impl Server {
                 evaluation: settings.evaluation,
                 orchestra: settings.orchestra.clone(),
                 video: false,
+                live: false,
             };
             match server.wait_ready(log_place.as_deref(), cancel) {
                 Ok(props) => {
@@ -2519,6 +2544,8 @@ mod tests {
     #[test]
     fn a_run_on_autumn_engine_carries_the_mark_of_its_orchestration() {
         use std::os::unix::fs::PermissionsExt;
+        // A start says which model is loaded, so the tests of the live weights wait for their turn.
+        let _turn = crate::live::played::play();
         let place = std::env::temp_dir().join(format!("natter-autumn-run-{}", std::process::id()));
         std::fs::create_dir_all(&place).unwrap();
         let binary = place.join("autumn-engine");

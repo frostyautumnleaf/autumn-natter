@@ -275,7 +275,7 @@ pub fn is_mtp_head(path: &Path) -> bool {
 }
 
 // The files of a model that is in several, the one named first among them.
-fn shards(path: &Path) -> Vec<std::path::PathBuf> {
+pub(crate) fn shards(path: &Path) -> Vec<std::path::PathBuf> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let split = name.strip_suffix(".gguf").and_then(|stem| {
         let (head, count) = stem.rsplit_once("-of-")?;

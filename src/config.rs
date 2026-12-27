@@ -319,6 +319,10 @@ pub struct ModelSettings {
     // never answered by that run.
     #[serde(skip)]
     pub evaluation: Option<i64>,
+    // Set only for a start with live weights: Strata then answers the same question the same way each time, so that an
+    // experiment measures the change and not the timing. It is never saved either.
+    #[serde(skip)]
+    pub repeatable: bool,
     // Set only for the run of an orchestration: whose it is and how large. Never saved either, and
     // the run is shared with no chat outside of it. See `crate::orchestra`.
     #[serde(skip)]
@@ -407,6 +411,7 @@ impl Default for ModelSettings {
             max_tokens: -1,
             seed: -1,
             evaluation: None,
+            repeatable: false,
             orchestra: None,
             ctx_checkpoints: 32,
             cache_ram: 8192,
@@ -613,6 +618,15 @@ pub struct Config {
     // and such a link is drawn as the words and the path.
     #[serde(default = "on_by_default")]
     pub chat_file_links: bool,
+    // Start Strata and Autumn Engine so that the Live weights window can look into the loaded
+    // model and change it while it runs (`src/live`). Off, the engines are started without the
+    // key and have no such door at all.
+    #[serde(default)]
+    pub live_weights: bool,
+    // While live weights is on, ask Strata for repeatable answers. Its experiments need them, and
+    // they cost speed on a card that does not hold the whole model.
+    #[serde(default = "on_by_default")]
+    pub live_repeatable: bool,
     // Read the chat as one piece of writing. The panels of the thoughts and of the calls then
     // are on the chat itself: no ground of their own, no line about them, and no rule of colour
     // down the left edge of a thought. The marker that opens a panel is beside its heading, for
@@ -1210,6 +1224,8 @@ impl Default for Config {
             chat_bold_markdown: true,
             chat_colour_text: true,
             chat_file_links: true,
+            live_weights: false,
+            live_repeatable: true,
             chat_seamless: false,
             chat_display: plain_display(),
             welcomed: false,
@@ -1848,6 +1864,8 @@ mod tests {
         assert!(cfg.chat_highlight);
         assert!(cfg.chat_colour_text);
         assert!(cfg.chat_file_links);
+        // The weights of a loaded model can be reached only when the user asks for it.
+        assert!(!cfg.live_weights);
         assert!(cfg.chat_userline);
         assert!(cfg.chat_grid);
         assert_eq!(cfg.chat_background, BACKGROUND_NONE);

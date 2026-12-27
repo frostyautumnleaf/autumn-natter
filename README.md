@@ -21,6 +21,7 @@ conversation leaves the machine unless you give the model a tool that reaches th
 - <img src="assets/readme/terminal.svg" width="20" height="20" alt="" /> **Tools a model can really use.** Terminal commands, file edits, web search, a browser, subchats, players that work at the same time, a task list, goals, a planning mode, MCP servers, and a suite for editing video and making infographics. [All of them are listed below](#the-tools-menu), and each one is a switch.
 - <img src="assets/readme/shield.svg" width="20" height="20" alt="" /> **A sandbox for commands.** With bubblewrap a command sees only the working folder of the chat: no home folder, no network. File edits are made by the program itself and reach the same files whether the sandbox is on or off.
 - <img src="assets/readme/folder.svg" width="20" height="20" alt="" /> **Files open beside the chat.** The model links the files and folders it names by their full path, and a press on such a link opens it in the general sidebar, at the line it points to. Text, code, Markdown, HTML, images, video, sound and PDF are shown there; anything else has a button that opens it with another program (or downloads it, in a browser on another computer). **Links to files** in the settings turns this off. **Open directory** in the menu of a repository in the side bar shows all of its files in the same place.
+- <img src="assets/readme/sliders.svg" width="20" height="20" alt="" /> **The weights of a running model, open to you.** Look into any matrix of the loaded model, see what it would say after each of its layers, change its numbers and test what that did. [Live weights](#live-weights) has a window of its own in the side bar.
 - <img src="assets/readme/think.svg" width="20" height="20" alt="" /> **Reasoning shown as it arrives.** In its own block, foldable, growing with its words, with the tools it led to inside it if you like. Or pick the **corporate** display, where the work folds into one activity card between the model's messages.
 - <img src="assets/readme/plus.svg" width="20" height="20" alt="" /> **Pictures, videos, documents and files in a message.** Drop, paste or choose them. Pictures and videos go to a model that can see them; text files of any kind are sent in full; PDF and RTF documents have their text read out.
 - <img src="assets/readme/snowflake.svg" width="20" height="20" alt="" /> **Long chats that do not run out.** When the context window fills, the model writes a handoff summary and the chat goes on from it. Nothing is removed from what you see.
@@ -217,6 +218,62 @@ does not fit in memory is still run, its rarely used parts read from the SSD as 
 batch sizes have nothing like them there and are greyed out. Extra arguments the engine knows, such as `--lora`, pass as they are; ones
 written for llama.cpp, such as `-t` or `-dev`, are left out, and the command line in the Model tab names them.
 
+## Live weights
+
+**Live weights** in the side bar opens a window in place of the chat. It looks into the model that is loaded and
+changes it while it runs. A change holds from the next answer on. The file of the model is never written, so
+unloading the model brings everything back.
+
+**Every edit is recorded**, whether you made it by hand or a tool did, and each can be undone on its own, in any order.
+The rows it changed are worked out again from the file and from the edits that stay, so nothing builds up, and with
+every edit undone the model is its file again, byte for byte. If a later edit was worked out while the undone one was in
+the model, the window says so. An undone edit stays in the list and can be put in again, at its old place among the
+others.
+
+The record is written to the drive before the weights are touched: what was asked for, what could be stored, when, and
+what made it. It belongs to that one file of a model. After the model is unloaded, or after a crash, its edits are shown
+as out, and one press puts them back. What an experiment changed and took back is recorded too, a list for each
+experiment. The records are in `live-weights/record` in the data folder.
+
+It works with the Qwen models that run on Strata (one card, from a GGUF file) and with every model of Autumn Engine. A
+model of another family runs in Strata in an engine of its own, and llama.cpp cannot change weights while it runs. For
+those the window says so and offers nothing else. A tool that the loaded model cannot be used with is grey in the list,
+and says why: a model without experts has none to turn off, and Strata cannot stop an answer between two layers.
+
+It is off until you press **Turn on**. The engine is then started with a door to its weights whose key only the
+program has, and a web page cannot use it even with the key. **Turn off** closes it again.
+
+| Tool | What it does |
+| :-- | :-- |
+| **Weights** | Every matrix by name, with what it is for, a picture of it and its numbers. Write numbers, or multiply, add, set, copy or add noise over rows and columns. Search all matrices for numbers, and narrow the search down. Compare the whole model with its file. |
+| **Trace** | What the model would say if it stopped after each layer, and how likely a word of your choice is there. |
+| **Compare traces** | Two texts, or one text before and after your changes, layer by layer. |
+| **State map** | Texts as points: two are close when the model holds them in a similar state. |
+| **Experts** | Which experts some texts use and others do not. Turn one off, or make it louder. |
+| **Outliers** | Numbers far larger than the others of their matrix, and matrices unlike those of the other layers. |
+| **Debugger** | Hold an answer between two layers, look at the state, change it, and go on layer by layer (Autumn Engine with a Qwen3.5 model). |
+| **Change an answer** | Make the answer to a question begin with a word you choose, while other questions keep their answers. |
+| **Directions** | Find what sets two groups of phrases apart, and push the answers that way: while the model runs, or in its weights. |
+| **Turn experts off** | Turn off the experts your kind of questions uses least, and see what that costs. |
+| **Ready-made edits** | Turn layers up, down or off, add noise, make the model surer, or make a word rarer. (Layers cannot be moved between the graphics card and the main memory while the model runs; the engine places them when it loads the model.) |
+| **All edits** | Every edit ever made to this model. Undo any one of them while the others stay, and put it in again. |
+| **Kept edits** | Give the changes a name and put them in again another time. None is put in by itself; the program can remind you of one when its model is loaded. |
+| **Before and after** | The same questions to the changed model and to the model of the file. |
+| **Test an edit** | Does it change what it should, and nothing else? About three in ten questions are held back and decide on their own. |
+| **Where it is decided** | Which layer, and which part of it, an answer depends on. |
+| **Self-improvement** | The model proposes changes of its own weights, and tasks that code can check decide. A change passes only if it wins on tasks nobody has seen before. |
+| **Results** | What the experiments found, to be read again. |
+
+Strata decides by timing which experts the processor computes and which the graphics card, so the same question gets
+slightly different answers. An experiment would take that for an effect. While Live weights is on, **Repeatable answers**
+therefore starts Strata so that it answers the same way each time. That costs speed on a card that does not hold the
+whole model (57 in place of 135 tokens per second for Qwen4-35B-A3B on an RTX 5070 Ti), so it can be switched off for
+chatting with a changed model.
+
+Every tool that claims an effect tries the same change at places picked by chance as well, and says so when chance does
+as much. What a matrix of few bits can hold is read back after each change, and the difference from what you asked
+for is shown. While the weights are changed, **Edited weights** stands beside the name of the model in every chat.
+
 ## MCP servers
 
 Under the **MCP** tab of the settings you add servers of the Model Context Protocol, and each one is a switch in the
@@ -300,7 +357,8 @@ Run `./run.sh --help` for every flag of the build.
 
 ## Where things are kept
 
-Chats, settings, the context of each chat, logs, repositories and the MCP database are in the **data folder**
+Chats, settings, the context of each chat, logs, repositories, the MCP database, and the edits and results of Live
+weights (`live-weights`) are in the **data folder**
 (`autumn_natter` under your config folder, or the one you give with `--data-dir` or in the settings). Models are read
 from the models folder you choose. A chat's attachments sit in `.attachments` inside its working folder, and tasks
 are kept in a database in the data folder, not in your repositories.

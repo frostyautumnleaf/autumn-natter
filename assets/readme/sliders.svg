@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Autumn Natter - an icon of the README.
+  The shape is the icon of the program in assets/icons/sliders.svg; it is stood
+  on a plate and tinted, so that it reads on both the light theme of
+  GitHub and the dark one.
+  Made by tools/readme_icons.py - do not mend it by hand.
+-->
+<svg width="64" height="64" viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Live weights">
+  <rect x="2" y="2" width="60" height="60" rx="20" fill="#F8F1EA" stroke="#E4D3C2" stroke-width="2"/>
+  <g transform="translate(10.0 10.0) scale(1.83333)" fill="none">
+  <g fill="none" stroke="#7C4A21" stroke-width="2" stroke-linecap="round">
+      <path d="M5 4v7M5 15v5M12 4v3M12 11v9M19 4v10M19 18v2"/>
+      <path d="M2.8 13h4.4M9.8 9h4.4M16.8 16h4.4"/>
+    </g>
+  </g>
+</svg>

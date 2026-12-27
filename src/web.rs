@@ -41,6 +41,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/players-panel.js"),
             include_str!("../frontend/welcome.js"),
             include_str!("../frontend/link-panel.js"),
+        include_str!("../frontend/live-weights.js"),
             include_str!("../frontend/image-tools.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/message-heading.js"),
@@ -148,8 +149,10 @@ fn live_summary(snap: &Snap, one: &crate::engine::LiveTool) -> String {
 pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     // Browser tool actions are completed by the visible page. Fold its small session revision
     // into the poll token so a pending action reaches that page even when chat text is unchanged.
+    // The weights are changed on threads that know nothing of the state, so they count for themselves.
     let rev = snap.rev.rotate_left(17)
-        ^ crate::agentic::browser_revision(&snap.chat_id);
+        ^ crate::agentic::browser_revision(&snap.chat_id)
+        ^ crate::live::stamp().rotate_left(41);
     if since == Some(rev) {
         return json!({ "unchanged": true, "rev": rev, "build": build_id() });
     }
@@ -566,6 +569,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "live_tools": live_tools,
         // Set while the open chat waits for its model to load.
         "loading": snap.loading_model.then(|| json!({ "percent": snap.load_percent })),
+        // Whether the weights of the loaded model can be reached, and whether they are still those of its file.
+        "weights": crate::live::mark(),
         // Tool outcomes and the current card title in corporate display.
         "live_work": snap.live_work,
         "tool_previews": previews,
@@ -1401,6 +1406,29 @@ pub fn refused(text: &str) -> Value {
     json!({ "ok": false, "status": text })
 }
 
+// One call of the Live weights window. Most of them ask the engine of the model, which may take minutes: the window
+// and the remote page run those where nothing waits for them (`live_waits`).
+pub fn live_call(engine: &crate::engine::Engine, asked: &Value) -> Value {
+    live_told(if crate::live::of_the_program(asked) { engine.live(asked) } else { crate::live::call(asked) })
+}
+
+/// The answer to a call that needs nothing but the engine of the model.
+pub fn live_told(answer: Result<Value, String>) -> Value {
+    match answer {
+        Ok(told) => json!({ "ok": true, "told": told }),
+        Err(problem) => refused(&problem),
+    }
+}
+
+/// The call when it is one that may take long, and None for every other.
+pub fn live_waits(path: &str, body: &str) -> Option<Value> {
+    if path.trim_start_matches('/').trim_start_matches("api/") != "live" {
+        return None;
+    }
+    let asked = serde_json::from_str::<Value>(body).ok()?;
+    (!crate::live::of_the_program(&asked)).then_some(asked)
+}
+
 // One call of the user interface. The page of the remote mode and the buttons of the desktop
 // window send the same names, so the two go through here. Every call is answered with a small
 // JSON record, and the caller then reads the state again.
@@ -1962,6 +1990,7 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         // of the settings is kept, so the next message loads the same model again. A run that a
         // chat is being answered on is let come to its end first, and the state carries the word
         // that the model is loaded until the run is truly gone.
+        "/api/live" | "live" => live_call(engine, &value),
         "/api/unload_model" | "unload_model" => {
             engine.unload_model();
             done()
@@ -2273,4 +2302,60 @@ mod tests {
             "the page is told the memory is given back, so its button goes off with the model"
         );
     }
+
+    #[test]
+    fn the_live_weights_are_off_until_the_user_turns_them_on() {
+        let _guard = config::test_turn();
+        config::set_data_dir(std::path::PathBuf::from("uidata/web-tests"));
+        let _ = config::ensure_dirs();
+        let engine = crate::engine::Engine::start(Config::default());
+        let ask = |asked: Value| action(&engine, "/api/live", &asked.to_string());
+        let told = ask(json!({ "op": "state" }));
+        assert_eq!(told["ok"], true);
+        assert_eq!(told["told"]["on"], false);
+        assert_eq!(told["told"]["open"], false);
+        assert_eq!(told["told"]["why"], "No model is chosen");
+        assert_eq!(crate::live::new_key(), None);
+        // Without a loaded model every call of the engine has a reason to give.
+        let refusal = ask(json!({ "op": "get", "path": "/tensors" }));
+        assert_eq!((refusal["ok"].clone(), refusal["status"].clone()), (json!(false), json!("No model is loaded with live weights")));
+
+        assert_eq!(ask(json!({ "op": "switch", "on": true }))["told"]["on"], true);
+        assert!(engine.config().live_weights);
+        assert!(crate::live::new_key().is_some());
+        // The settings panel sends the whole of the settings, and it may have read them before the switch was moved.
+        save_config(&engine, serde_json::to_value(Config::default()).unwrap());
+        assert!(engine.config().live_weights);
+        assert_eq!(ask(json!({ "op": "switch", "on": false }))["told"]["on"], false);
+        assert_eq!(crate::live::new_key(), None);
+    }
+
+    #[test]
+    fn a_change_of_the_weights_reaches_the_pages() {
+        let _guard = config::test_turn();
+        config::set_data_dir(std::path::PathBuf::from("uidata/web-tests"));
+        let _ = config::ensure_dirs();
+        let engine = crate::engine::Engine::start(Config::default());
+        let play = crate::live::played::play();
+        let shown = state(&engine.snapshot(), None);
+        let mut weights = shown["weights"].clone();
+        // The record outlives a run of this test, so what is in it is not the same each time.
+        let lines = weights["record"].take().as_u64().unwrap();
+        weights["out"].take();
+        assert_eq!(weights, json!({ "open": true, "rows": 0, "directions": 0, "job": false, "kept": null, "edits": 0, "out": null, "record": null }));
+        let change = json!({ "op": "change", "what": "change", "body": { "name": "output.weight", "first": 1, "count": 2, "op": "multiply", "value": 2 } }).to_string();
+        // It is one of the calls that no other call waits for.
+        assert!(live_waits("/api/live", &change).is_some());
+        assert!(live_waits("live", &change).is_some());
+        assert!(live_waits("/api/live", &json!({ "op": "state" }).to_string()).is_none());
+        assert!(live_waits("/api/send", &change).is_none());
+        assert_eq!(action(&engine, "live", &change)["ok"], true);
+        let after = state(&engine.snapshot(), shown["rev"].as_u64());
+        assert_eq!(after["weights"]["rows"], 2, "the page asked with the number it had, and was told");
+        assert_eq!(after["weights"]["edits"], 1);
+        assert!(after["weights"]["record"].as_u64().unwrap() > lines, "a page that shows the record reads it again");
+        drop(play);
+        assert_eq!(state(&engine.snapshot(), None)["weights"]["open"], false);
+    }
+
 }

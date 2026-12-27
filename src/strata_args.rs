@@ -133,7 +133,7 @@ fn of_the_tab(settings: &ModelSettings, arch: &str, cards: &[Gpu], projector: bo
     // An evaluation chat has to be repeatable. Strata's answers follow timing by default - which experts run on the card,
     // and the size of each window of drafted words - so two runs of one prompt can part ways; `--deterministic` fixes both
     // (docs/DETERMINISTIC.md of Strata).
-    if settings.evaluation.is_some() {
+    if settings.evaluation.is_some() || settings.repeatable {
         options.push("--deterministic".into());
     }
     let kv = llama::KV_TYPES[settings.kv_index.min(llama::KV_TYPES.len() - 1)];
@@ -411,6 +411,9 @@ mod tests {
         crate::evaluation::apply(&mut settings, 5);
         let made = translate(&settings, "qwen4exp", &[card("CUDA0", 16000, true)], false);
         assert!(made.options.contains(&"--deterministic".to_string()), "{:?}", made.options);
+        let live = ModelSettings { repeatable: true, ..ModelSettings::default() };
+        let made = translate(&live, "qwen4exp", &[card("CUDA0", 16000, true)], false);
+        assert!(made.options.contains(&"--deterministic".to_string()), "with live weights as well: {:?}", made.options);
     }
 
     #[test]

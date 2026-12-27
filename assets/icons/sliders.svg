@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Autumn Natter icon. Monochrome shape, transparent background.
+     The application tints it with the Slint Image colorize property. -->
+<svg width="24" height="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+  <g fill="none" stroke="#000" stroke-width="2" stroke-linecap="round">
+    <path d="M5 4v7M5 15v5M12 4v3M12 11v9M19 4v10M19 18v2"/>
+    <path d="M2.8 13h4.4M9.8 9h4.4M16.8 16h4.4"/>
+  </g>
+</svg>

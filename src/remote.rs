@@ -389,6 +389,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
+        ("GET", "/live-weights.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/live-weights.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/welcome.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/welcome.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
@@ -472,6 +477,13 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             let mut body = String::new();
             // A call with no body is allowed, so a read error is not a problem.
             let _ = request.as_reader().read_to_string(&mut body);
+            // The calls of the Live weights window wait for the engine of the model, and this thread answers everybody.
+            if let Some(asked) = web::live_waits(path.as_str(), &body) {
+                std::thread::spawn(move || {
+                    let _ = request.respond(json_response(&web::live_told(crate::live::call(&asked))));
+                });
+                return;
+            }
             let value = web::action(engine, path.as_str(), &body);
             let _ = request.respond(json_response(&value));
         }

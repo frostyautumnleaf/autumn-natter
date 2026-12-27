@@ -781,6 +781,12 @@ pub async fn action(
     body: Option<Value>,
 ) -> Result<Value, String> {
     let text = body.map(|value| value.to_string()).unwrap_or_default();
+    // The calls of the Live weights window wait for the engine of the model, which may take minutes.
+    if let Some(asked) = web::live_waits(&path, &text) {
+        return tauri::async_runtime::spawn_blocking(move || web::live_told(autumn_natter_core::live::call(&asked)))
+            .await
+            .map_err(|problem| problem.to_string());
+    }
     Ok(web::action(&engine, &path, &text))
 }
 

@@ -66,6 +66,7 @@ pub mod media;
 pub mod subchat;
 pub mod orchestra;
 pub mod evaluation;
+pub mod live;
 pub mod llama;
 pub mod logs;
 pub mod markdown;
