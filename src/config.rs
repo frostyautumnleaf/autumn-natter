@@ -1403,6 +1403,11 @@ fn data_root() -> PathBuf {
     if let Some(dir) = DATA_DIR.get() {
         return dir.clone();
     }
+    // A test that names no folder works in the one of the tests, never in the one of the user, where
+    // the log of a server it plays would push out a real one.
+    if cfg!(test) {
+        return PathBuf::from("uidata/engine-tests");
+    }
     if let Some(dir) = marked_data_dir() {
         return dir;
     }
