@@ -2711,7 +2711,10 @@ mod tests {
         for (kind, made) in tried(&format!("{lines}\nfi"), &workdir, Duration::from_secs(60), true) {
             assert!(made.output.contains("6002") && made.output.ends_with("(exit code 2)"), "{kind}: {}", made.output);
         }
-        let left = std::fs::read_dir(workdir.join("tmp")).map(|all| all.count()).unwrap_or(0);
+        // Only files count: the sandbox leaves an empty folder there when the working folder is in /tmp.
+        let left = std::fs::read_dir(workdir.join("tmp"))
+            .map(|all| all.flatten().filter(|one| one.path().is_file()).count())
+            .unwrap_or(0);
         assert_eq!(left, 0, "the file of the script is still there");
         let _ = std::fs::remove_dir_all(&workdir);
     }

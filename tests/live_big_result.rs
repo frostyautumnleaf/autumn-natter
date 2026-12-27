@@ -2,7 +2,10 @@
 #![cfg(unix)]
 
 use autumn_natter_core::config::{self, Config, ModelSettings};
-use autumn_natter_core::{engine::Engine, store};
+use autumn_natter_core::{
+    engine::{Engine, END_MARKER},
+    store,
+};
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -13,11 +16,24 @@ const WINDOW: u64 = 4096;
 const LIMIT: u64 = 3482;
 const OUTPUT_SIZE: u64 = 17_000_000;
 
+// END_MARKER stands for the marker of the engine: an answer without it is taken as cut off and
+// asked for again.
 const SERVER: &str = r#"#!/usr/bin/env python3
 import http.server
 import json
+import os
 from pathlib import Path
 import sys
+import threading
+import time
+
+# A test that fails does not stop its server, so the server ends with it.
+parent = os.getppid()
+def watch():
+    while os.getppid() == parent:
+        time.sleep(0.2)
+    os._exit(0)
+threading.Thread(target=watch, daemon=True).start()
 
 root = Path(__file__).parent
 port = int(sys.argv[sys.argv.index('--port') + 1])
@@ -71,10 +87,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             delta = {'content': 'The command ran and printed both sentinel lines.'}
         elif result:
             kind = 'result'
-            delta = {'content': 'I inspected the shortened output.'}
+            delta = {'content': 'I inspected the shortened output.\nEND_MARKER'}
         elif (root / 'asks.jsonl').exists():
             kind = 'continued'
-            delta = {'content': 'The work is complete.'}
+            delta = {'content': 'The work is complete.\nEND_MARKER'}
         else:
             kind = 'call'
             repeats = int((root / 'output_size').read_text()) // 4
@@ -132,7 +148,8 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
     for (handoff, sizing, output_size, characters) in [
         (true, true, OUTPUT_SIZE, false),
         (false, true, OUTPUT_SIZE, false),
-        (true, false, OUTPUT_SIZE, false),
+        // A server that cannot count: nothing is cut on a guess, but the limit of characters holds.
+        (false, false, OUTPUT_SIZE, true),
         (true, true, 6000, false),
         // The limit of characters, well inside the room of the context.
         (false, true, 6000, true),
@@ -142,7 +159,10 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
         fs::create_dir_all(&scratch.0).unwrap();
         config::set_data_dir(scratch.0.join("data"));
         let limit = if handoff { LIMIT } else { WINDOW };
-        executable(&scratch.0.join("llama-server"), SERVER);
+        executable(
+            &scratch.0.join("llama-server"),
+            &SERVER.replace("END_MARKER", END_MARKER),
+        );
         if sizing {
             executable(&scratch.0.join("llama-tokenize"), TOKENIZER);
             fs::write(scratch.0.join("sizing"), "").unwrap();
@@ -180,6 +200,8 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
         engine.new_chat();
         engine.set_code(true);
         engine.set_sandbox(false);
+        // Off in a fresh install.
+        engine.set_tool_switch("commands", true);
         engine.prompt("Run the synthetic output command.".into(), Vec::new());
 
         let timeout = Instant::now() + Duration::from_secs(55);
@@ -250,15 +272,10 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
             &stored.tool
         );
         assert_eq!(stored.tool.trim(), told.trim());
-        if sizing {
-            assert_eq!(
-                fs::read_to_string(scratch.0.join("countings.log"))
-                    .unwrap()
-                    .lines()
-                    .count(),
-                1
-            );
-        }
+        assert!(
+            !scratch.0.join("countings.log").exists(),
+            "the running server counts, and no tokenizer is started beside it"
+        );
         if handoff {
             assert!(
                 snap.messages

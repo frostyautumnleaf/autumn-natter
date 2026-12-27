@@ -3,13 +3,17 @@
 #![cfg(unix)]
 
 use autumn_natter_core::config::{self, Config};
-use autumn_natter_core::{engine::Engine, store};
+use autumn_natter_core::{
+    engine::{Engine, END_MARKER},
+    store,
+};
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
-// Answers in words, except to a message that asks it to try the terminal.
+// Answers in words, except to a message that asks it to try the terminal. END_MARKER stands for
+// the marker of the engine: an answer without it is taken as cut off and asked for again.
 const SERVER: &str = r#"#!/usr/bin/env python3
 import http.server
 import json
@@ -55,7 +59,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                          {'reason_summary': '|run| it', 'command': 'touch ran-anyway'})}}]}
             finish = 'tool_calls'
         else:
-            delta, finish = {'content': 'Right.'}, 'stop'
+            delta, finish = {'content': 'Right.\nEND_MARKER'}, 'stop'
         chunks = [{'choices': [{'delta': delta, 'finish_reason': None}]},
                   {'choices': [{'delta': {}, 'finish_reason': finish}],
                    'usage': {'prompt_tokens': 10, 'completion_tokens': 1}}]
@@ -74,7 +78,7 @@ fn a_switched_off_tool_is_told_and_not_run_and_the_head_stays() {
     fs::create_dir_all(&scratch).unwrap();
     config::set_data_dir(scratch.join("data"));
     let server = scratch.join("llama-server");
-    fs::write(&server, SERVER).unwrap();
+    fs::write(&server, SERVER.replace("END_MARKER", END_MARKER)).unwrap();
     fs::set_permissions(&server, fs::Permissions::from_mode(0o755)).unwrap();
     let model = scratch.join("fixture.gguf");
     fs::write(&model, b"GGUF").unwrap();
@@ -88,6 +92,9 @@ fn a_switched_off_tool_is_told_and_not_run_and_the_head_stays() {
     engine.new_chat();
     engine.set_code(true);
     engine.set_sandbox(false);
+    // Both are off in a fresh install, and only a tool the chat was shown can be taken from it.
+    engine.set_tool_switch("commands", true);
+    engine.set_tool_switch("files", true);
 
     let say = |words: &str, answers: usize| {
         engine.prompt(words.into(), Vec::new());
