@@ -583,6 +583,8 @@ function blocksFromLines(lines) {
       if (!list) { list = []; indents = [indent]; }
       while (indents.length > 1 && indent < indents[indents.length - 1]) { indents.pop(); }
       if (indent >= indents[indents.length - 1] + 2) { indents.push(indent); }
+      // Dots after numbers, or numbers after dots, are a list of their own.
+      if (list.length && indents.length === 1 && list[0].ordered !== /\d/.test(item[1])) { flushList(); list = []; }
       var entry = { text: item[2], ordered: /\d/.test(item[1]), depth: indents.length - 1 };
       if (entry.ordered) { entry.number = parseInt(item[1], 10); }
       var task = /^\[([ xX])\](?:\s+|$)(.*)$/.exec(entry.text);
