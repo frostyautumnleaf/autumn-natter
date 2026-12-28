@@ -1,0 +1,13 @@
+<!-- Autumn Natter, an icon of the README. Made by tools/readme_icons.py; do not mend it by hand. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none" role="img" aria-label="Long chats">
+  <defs>
+    <linearGradient id="bark" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#372B23"/><stop offset="1" stop-color="#1B1613"/></linearGradient>
+    <linearGradient id="warm" x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse"><stop stop-color="#FFC067"/><stop offset=".5" stop-color="#F58A32"/><stop offset="1" stop-color="#E2551C"/></linearGradient>
+  </defs>
+  <rect x="1" y="1" width="46" height="46" rx="13.0" fill="url(#bark)" stroke="#6A5140" stroke-width="1.2"/>
+  <g transform="translate(7.20 7.20) scale(1.400)" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 10h16v4H4z" fill="url(#warm)" fill-opacity=".20"/>
+    <path d="M5 10h14a1 1 0 0 1 1 1v2a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1v-2a1 1 0 0 1 1-1zM12 3.5v3.6M12 20.5v-3.6" stroke="url(#warm)"/>
+    <path d="M9.7 5.1L12 7.4l2.3-2.3M9.7 18.9l2.3-2.3 2.3 2.3" stroke="#FBEBD6"/>
+  </g>
+</svg>
