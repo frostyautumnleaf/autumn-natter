@@ -215,6 +215,15 @@ fn ratio(words: &str) -> Option<f64> {
     words.parse::<f64>().ok()
 }
 
+// What a still picture is, from the words of its header alone. The measure of a JPEG may stand behind the profile and the preview
+// a camera wrote, so more than the first bytes are read, but never the whole of a long film.
+fn probe_still(path: &Path) -> Option<Media> {
+    let mut head = Vec::new();
+    std::fs::File::open(path).ok()?.take(8 * 1024 * 1024).read_to_end(&mut head).ok()?;
+    let (width, height) = still_measure(&head).filter(|(width, height)| *width > 0 && *height > 0)?;
+    Some(Media { kind: Kind::Picture, width, height, fps: 25.0, duration: 0.0, has_sound: false })
+}
+
 fn probe_with_ffmpeg(path: &Path) -> Result<Media, String> {
     let made = Command::new("ffmpeg")
         .args(["-hide_banner", "-i"])
@@ -222,10 +231,15 @@ fn probe_with_ffmpeg(path: &Path) -> Result<Media, String> {
         .output();
     let made = match made {
         Ok(one) => one,
+        // Without ffmpeg a still picture says itself what it is, and `read_still` reads it. A film and a sound need ffmpeg.
         Err(why) => {
-            return Err(format!(
-                "ffmpeg could not be asked what the file is: {why}. A still picture is still drawn."
-            ))
+            return probe_still(path).ok_or_else(|| {
+                if why.kind() == std::io::ErrorKind::NotFound {
+                    need_ffmpeg()
+                } else {
+                    format!("ffmpeg could not be asked what the file is: {why}")
+                }
+            })
         }
     };
     // ffmpeg writes what it found to its error stream, and stops when there is no output file.
@@ -622,7 +636,13 @@ fn read_with_resvg(path: &Path, cap: u32) -> Result<Frame, String> {
         )
     })?;
     let (width, height) = fit_cap(width, height, cap);
-    let head = "data:image/png;base64,";
+    // The drawing goes by the name of the kind: a JPEG that is called a PNG is left out without a word.
+    let kind = match bytes[0] {
+        0xff => "jpeg",
+        b'R' => "webp",
+        _ => "png",
+    };
+    let head = format!("data:image/{kind};base64,");
     let body = base6_of(&bytes);
     let svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
@@ -653,6 +673,10 @@ pub fn still_measure(bytes: &[u8]) -> Option<(u32, u32)> {
             let width = 1 + (bytes[24] as u32 | (bytes[25] as u32) << 8 | (bytes[26] as u32) << 16);
             let height = 1 + (bytes[27] as u32 | (bytes[28] as u32) << 8 | (bytes[29] as u32) << 16);
             return Some((width, height));
+        }
+        if &bytes[12..16] == b"VP8L" {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            return Some((1 + (bits & 0x3fff), 1 + (bits >> 14 & 0x3fff)));
         }
         if &bytes[12..16] == b"VP8 " {
             let width = (bytes[26] as u32 | (bytes[27] as u32) << 8) & 0x3fff;
@@ -1387,6 +1411,31 @@ mod checks {
         bytes[16..20].copy_from_slice(&1280u32.to_be_bytes());
         bytes[20..24].copy_from_slice(&720u32.to_be_bytes());
         assert_eq!(still_measure(&bytes), Some((1280, 720)));
+    }
+
+    // Each kind of still picture is known and read without ffmpeg, with its own size and its own colours.
+    #[test]
+    fn a_still_picture_is_read_without_ffmpeg() {
+        let room = std::env::temp_dir().join(format!("autumn-natter-stills-{}", std::process::id()));
+        std::fs::create_dir_all(&room).unwrap();
+        let drawn = image::RgbImage::from_fn(80, 50, |x, _| if x < 40 { image::Rgb([200, 30, 40]) } else { image::Rgb([20, 60, 210]) });
+        drawn.save(room.join("a.png")).unwrap();
+        drawn.save(room.join("a.jpg")).unwrap();
+        let webp = std::fs::File::create(room.join("a.webp")).unwrap();
+        image_webp::WebPEncoder::new(webp).encode(drawn.as_raw(), 80, 50, image_webp::ColorType::Rgb8).unwrap();
+        for name in ["a.png", "a.jpg", "a.webp"] {
+            let known = probe_still(&room.join(name)).expect(name);
+            assert_eq!((known.kind, known.width, known.height), (Kind::Picture, 80, 50), "{name}");
+            let read = read_with_resvg(&room.join(name), 2000).expect(name);
+            assert_eq!((read.width, read.height), (80, 50), "{name}");
+            for (x, want) in [(10, [200, 30, 40]), (70, [20, 60, 210])] {
+                let seen = read.pixel(x, 25);
+                assert!((0..3).all(|at| seen[at].abs_diff(want[at]) < 12) && seen[3] == 255, "{name} at {x}: {seen:?}");
+            }
+        }
+        std::fs::write(room.join("a.mp4"), b"no picture at all").unwrap();
+        assert!(probe_still(&room.join("a.mp4")).is_none());
+        std::fs::remove_dir_all(&room).unwrap();
     }
 
     // The colour of a border is the colour of a green screen, and the border agrees with it.
