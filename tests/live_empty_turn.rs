@@ -1,23 +1,39 @@
-// A live check of a turn of the model with nothing in it, not for the repository.
+// A turn of the model with nothing in it.
 //
-// The server here is not llama.cpp but `probe/emptyturn/llama-server`: a script
-// that comes to its own end straight out of a thought, which is what the user's
-// log showed. A turn with no text of its own goes back to the server as a saying
-// of the model with nothing after it, and the server is then put to go on where the
-// model left off: it leaves the turn empty again, and every send of the chat ends
-// under "(the model gave no answer)". The check is that the program asks on with a
-// word of its own behind such a turn, that the word never comes into the chat, that
-// no request ever is sent on an empty turn alone, and -- in the stubborn mood, where
-// the model has nothing to give at all -- that two turns of nothing end the answer
-// and tell the user.
-//
-//     cargo test -p autumn-natter-core --test live_empty_turn -- --nocapture --test-threads=1
+// The server comes to its own end straight out of a thought. A turn with no text of its own goes
+// back to the server as a saying of the model with nothing after it, and the server is then put to
+// go on where the model left off: it leaves the turn empty again, and every send of the chat ends
+// under "(the model gave no answer)". The check is that the program asks on with a word of its own
+// behind such a turn, that the word never comes into the chat, that no request ever is sent on an
+// empty turn alone, and -- with a model that has nothing to give at all -- that two turns of
+// nothing end the answer and tell the user.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::{Path, PathBuf};
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+STUBBORN = (root / 'stubborn').exists()
+
+def kind(body):
+    last = body['messages'][-1]
+    if 'You wrote nothing above' in words_of(last):
+        return 'word'
+    return 'empty' if last['role'] == 'assistant' and not words_of(last) else 'other'
+
+def answer(talk, body, kind):
+    if STUBBORN:
+        return talk.end(written=1)
+    if kind == 'word':
+        talk.words('The two files are written and the tests pass.')
+    else:
+        talk.thought('There is nothing left to do here.')
+    talk.end()
+"#;
 
 // Wait until a look gives an answer, or until two minutes have passed.
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -31,28 +47,13 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-// The requests the script answered, out of its log. The script counts every ask, and the
-// program sends one type of ask that is not a saying of the conversation at all (it requests
-// the number of tokens), so only the requests with a form of their own count.
-fn kinds(scratch: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
-    text.lines()
-        .filter_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|one| one["kind"].as_str().map(String::from))
-                .filter(|kind| kind != "none")
-        })
-        .collect()
-}
-
 // Wait until the script has answered this many asks of the conversation, or until two minutes
 // have passed. The state of the program is not checked here, for it is idle before the worker
 // has begun and idle again after it, and a check that only waits for idle passes at once.
-fn wait_asks(scratch: &Path, most: usize) -> Vec<String> {
+fn wait_asks(room: &Room, most: usize) -> Vec<String> {
     let until = Instant::now() + Duration::from_secs(120);
     loop {
-        let found = kinds(scratch);
+        let found = room.kinds();
         if found.len() >= most {
             return found;
         }
@@ -76,38 +77,12 @@ fn rows(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
-// The program, the script, and the chat, with the tools proposed so that the model has
-// something to fall back on. The model file is only wanted so the engine has a model to choose:
-// the script reads no model at all.
-fn start(named: &str, scratch_name: &str) -> (Engine, PathBuf) {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join(scratch_name);
-    let data = root.join(format!("uidata/{}", named));
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: 4096,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
-    let engine = Engine::start(cfg);
+// The program and the chat, with the tools proposed so that the model has something to fall back on.
+fn start(room: &Room) -> Engine {
+    let engine = Engine::start(room.config());
     engine.new_chat();
     engine.set_code(true);
-    (engine, scratch)
+    engine
 }
 
 // The model thought, wrote no line of its own, and stopped. The answer is asked on with the
@@ -115,17 +90,18 @@ fn start(named: &str, scratch_name: &str) -> (Engine, PathBuf) {
 // the text of an answer rather than with a line about an answer that never came.
 #[test]
 fn a_turn_of_nothing_is_asked_on_with_a_word_of_the_program() {
-    let (engine, scratch) = start("live-empty-turn", "probe/emptyturn");
+    let room = Room::new(4096, ANSWERS);
+    let engine = start(&room);
     engine.prompt("the first message".to_string(), Vec::new());
     // The first ask, and the request that carries the word of the program.
-    wait_asks(&scratch, 2);
+    wait_asks(&room, 2);
     wait_for("the answer to come to an end", || {
         let s = engine.snapshot();
         (!s.generating && !s.busy).then_some(())
     });
     sleep(Duration::from_millis(300));
     let said = rows(&engine);
-    let asked = kinds(&scratch);
+    let asked = room.kinds();
     println!("asks: {:?}", asked);
     for line in &said {
         println!("chat: {}", line);
@@ -159,6 +135,7 @@ fn a_turn_of_nothing_is_asked_on_with_a_word_of_the_program() {
         !joined.contains("You wrote nothing above"),
         "the word of the program came to the window"
     );
+    engine.shutdown();
 }
 
 // The model has nothing to give: it answers with nothing even when the word of the program is
@@ -166,18 +143,20 @@ fn a_turn_of_nothing_is_asked_on_with_a_word_of_the_program() {
 // as well as under the top bar, and no third ask is sent for the same format of nothing.
 #[test]
 fn two_turns_of_nothing_end_the_answer_and_tell_the_reader() {
-    let (engine, scratch) = start("live-empty-turn-stubborn", "probe/emptyturn-stubborn");
+    let room = Room::new(4096, ANSWERS);
+    std::fs::write(room.file("stubborn"), "").unwrap();
+    let engine = start(&room);
     engine.prompt("the first message".to_string(), Vec::new());
     // The first ask and the two that carry the word of the program: after the second of them
     // the answer ends, and no third ask is sent.
-    wait_asks(&scratch, 3);
+    wait_asks(&room, 3);
     wait_for("the answer to come to an end", || {
         let s = engine.snapshot();
         (!s.generating && !s.busy).then_some(())
     });
     sleep(Duration::from_millis(300));
     let said = rows(&engine);
-    let asked = kinds(&scratch);
+    let asked = room.kinds();
     println!("asks: {:?}", asked);
     for line in &said {
         println!("chat: {}", line);
@@ -201,4 +180,5 @@ fn two_turns_of_nothing_end_the_answer_and_tell_the_reader() {
         engine.snapshot().status.contains("no answer twice"),
         "the user was not informed under the top bar"
     );
+    engine.shutdown();
 }

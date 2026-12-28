@@ -1,5 +1,5 @@
-// A live check that a tool called while a handoff summary is being written is cancelled where it
-// stands, and that the writing of the summary goes on from there. Not for the repository.
+// A tool called while a handoff summary is being written is cancelled where it stands, and the
+// writing of the summary goes on from there.
 //
 // A model that has read a conversation full of tool calls sometimes answers the request for a
 // summary with a call of its own. That is no reason to throw the summary away: the call never
@@ -8,19 +8,46 @@
 // stood. What the model wrote beside a cancelled call is part of the summary and is kept, and a
 // second call is answered the same way as the first.
 //
-// The server under test is `probe/summarytool/llama-server`: the first ask of the chat reports a
-// context past the summarisation limit, the ask for the summary is answered with a few words of
-// summary and a call, the next ask - known by the result of the cancelled call standing in it -
-// with more summary and a second call, and the ask after that with the last of the summary.
-// Every ask is written to `asks.jsonl`, so the test reads what the model was really told.
-//
-//     cargo test -p autumn-natter-core --test live_summary_tool -- --nocapture --test-threads=1
+// The first ask of the chat reports a context past the summarisation limit, the ask for the summary
+// is answered with a few words of summary and a call, the next ask - known by the result of the
+// cancelled call standing in it - with more summary and a second call, and the ask after that with
+// the last of the summary. Every ask is written to asks.jsonl, so the test reads what the model was
+// really told.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
+use autumn_natter_core::config::ModelSettings;
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+def cancelled(body):
+    return sum(one['role'] == 'tool' and 'call-in-summary' in one.get('tool_call_id', '') for one in body['messages'])
+
+def kind(body):
+    if cancelled(body):
+        return 'summary-resumed'
+    return 'summary' if asks_for_summary(body) else 'answer'
+
+def answer(talk, body, kind):
+    if kind == 'answer':
+        talk.words('We looked at the databases.')
+        return talk.end(sent=1800 if after_summary(body) else 3600)
+    if kind == 'summary':
+        talk.words('The work so far is about the databases. ')
+        talk.call('{"command":"ls"}', name='run_terminal', id='call-in-summary-1')
+        return talk.end('tool_calls', sent=2000)
+    if cancelled(body) == 1:
+        talk.words('The databases were checked. ')
+        talk.call('{"id":"1"}', name='read_terminal', id='call-in-summary-2')
+        return talk.end('tool_calls', sent=2060)
+    talk.words('After that the databases were moved.')
+    talk.end(sent=2120)
+    note('the summary was gone on with after the second cancelled call')
+"#;
 
 // Wait until a look gives an answer, or until five minutes have passed.
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -36,36 +63,10 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 
 #[test]
 fn a_tool_called_while_a_summary_is_written_is_cancelled_and_the_summary_goes_on() {
-    let root = PathBuf::from("..").canonicalize().expect("the root of the work");
-    let scratch = root.join("probe/summarytool");
-    let data = root.join("uidata/live-summary-tool");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose: the server under test is
-    // the script, and it reads no model at all.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
+    let room = Room::new(4096, ANSWERS);
     // A small space, so the first answer of the chat runs past the limit the summarisation
     // comes at.
-    let ms = ModelSettings {
-        ctx_size: 1024,
-        max_tokens: 200,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let cfg = room.config_with(ModelSettings { max_tokens: 200, ..Default::default() });
     assert_eq!(cfg.chat_compaction, "handoff");
     assert_eq!(cfg.chat_compact_percent, 85);
 
@@ -131,7 +132,7 @@ fn a_tool_called_while_a_summary_is_written_is_cancelled_and_the_summary_goes_on
     // on with, and not a summarisation begun again: the request for the summary is made once, and
     // each cancelled call is answered inside it.
     let asks = wait_for("the asks of the server", || {
-        let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
+        let text = room.text("asks.jsonl");
         (text.matches("summary-resumed").count() >= 2).then_some(text)
     });
     let lines: Vec<&str> = asks.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -184,7 +185,7 @@ fn a_tool_called_while_a_summary_is_written_is_cancelled_and_the_summary_goes_on
         went_on + first_messages,
         first_messages
     );
-    let log = std::fs::read_to_string(scratch.join("server.log")).unwrap_or_default();
+    let log = room.text("server.log");
     println!("server log:\n{}", log);
     assert!(
         log.contains("the summary was gone on with after the second cancelled call"),

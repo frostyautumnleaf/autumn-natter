@@ -1,20 +1,46 @@
-// A live check of the space the conversation is in, not for the repository.
-//
-// Two ways the handoff summary is come to, both against `probe/room/llama-server`:
+// The space the conversation is in. Two ways the handoff summary is come to:
 //
 // * the model is writing, and the conversation comes to the limit under the answer. The writing
 //    is stopped, the space is freed, and the answer goes on;
 // * the model calls a tool, and the result of that tool puts the conversation past the limit.
 //    The space is freed before the model is asked again, so the request does not go out over
 //    the limit and return with nothing in it.
-//
-// cargo test -p autumn-natter-core --test live_room -- --nocapture --test-threads=1
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+// The server weighs the conversation it is sent, as a real one does.
+const ANSWERS: &str = r#"
+def kind(body):
+    if asks_for_summary(body):
+        return 'summary'
+    if after_summary(body):
+        return 'answer'
+    if (root / 'tool').exists():
+        return 'over' if body['messages'][-1]['role'] == 'tool' else 'call'
+    return 'ramble'
+
+def answer(talk, body, kind):
+    sent = weight(body['messages'])
+    if kind == 'summary':
+        talk.words('The work was asked for and has begun, and it is to be finished now.')
+    elif kind == 'answer':
+        talk.words('Now it is finished.')
+    elif kind == 'call':
+        talk.call(json.dumps({'reason_summary': '|print| the file', 'command': 'seq -s " " 1 4000'}), name='run_terminal')
+        return talk.end('tool_calls', sent=sent, written=40)
+    elif kind == 'ramble':
+        for n in range(2000):
+            talk.words(f'And then the {n}th day of the war came, and it was much like the one before. ',
+                       sent=sent, written=20 * (n + 1))
+            time.sleep(0.005)
+    talk.end(sent=sent)
+"#;
 
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(180);
@@ -27,57 +53,25 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-// The engine, the model file, and the folder the scripted server is in.
-fn stand_up(room: u32, mood: &str) -> (Engine, PathBuf) {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/room");
-    let data = root.join("uidata/live-room");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    std::fs::write(scratch.join("mode"), mood).expect("the mood of the server");
-    config::set_data_dir(data);
-
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: room,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+fn stand_up(room: &Room) -> Engine {
+    let cfg = room.config();
     // The limit the settings are at by default: the handoff summary, at a share of the space.
     assert_eq!(cfg.chat_compaction, "handoff");
     assert_eq!(cfg.chat_compact_by, "percent");
     assert_eq!(cfg.chat_compact_percent, 85);
-    (Engine::start(cfg), scratch)
+    Engine::start(cfg)
 }
 
 // The answer is stopped while the model writes, the space is freed out of a handoff summary,
 // and the answer goes on after it.
 #[test]
 fn the_summarisation_kicks_in_while_the_model_is_writing() {
-    let (engine, scratch) = stand_up(8192, "ramble");
+    let room = Room::new(8192, ANSWERS);
+    let engine = stand_up(&room);
     engine.new_chat();
     engine.prompt("Tell me the whole story of the war.".to_string(), Vec::new());
 
-    // The mood is changed under the answer: as soon as the request for the summary is at the
-    // server, the model has something to say at the next ask.
-    let asks = scratch.join("asks.jsonl");
     let snap = wait_for("the answer to come to an end", || {
-        let text = std::fs::read_to_string(&asks).unwrap_or_default();
-        if text.contains("\"kind\": \"summary\"") {
-            let _ = std::fs::write(scratch.join("mode"), "answer");
-        }
         let s = engine.snapshot();
         (!s.generating
             && !s.busy
@@ -113,7 +107,7 @@ fn the_summarisation_kicks_in_while_the_model_is_writing() {
         summary.body
     );
     // The writing of the ramble was stopped, not let run to the end.
-    let log = std::fs::read_to_string(scratch.join("server.log")).unwrap_or_default();
+    let log = room.text("server.log");
     println!("server log:\n{}", log);
     assert!(
         log.contains("hung up after"),
@@ -131,15 +125,18 @@ fn the_summarisation_kicks_in_while_the_model_is_writing() {
 // and not by a request that returns with nothing in it.
 #[test]
 fn the_summarisation_kicks_in_after_a_tool_filled_the_room() {
-    let (engine, scratch) = stand_up(16384, "tool");
+    let room = Room::new(16_384, ANSWERS);
+    std::fs::write(room.file("tool"), "").unwrap();
+    let engine = stand_up(&room);
     engine.new_chat();
     engine.set_code(true);
     engine.set_sandbox(false);
+    engine.set_tool_switch("commands", true);
     // A message long enough that the conversation is under the limit before the tool and past
     // it after: the result of the tool is the longest item in the conversation, and it is what
     // puts the conversation over the limit.
     let mut words = String::from("Here is the file I want changed. ");
-    for n in 0..950 {
+    for n in 0..800 {
         words.push_str(&format!("Line {} of the file reports something about the work.\n", n));
     }
     engine.prompt(words.clone(), Vec::new());
@@ -179,7 +176,7 @@ fn the_summarisation_kicks_in_after_a_tool_filled_the_room() {
         "the engine stated: {}",
         snap.status
     );
-    let log = std::fs::read_to_string(scratch.join("server.log")).unwrap_or_default();
+    let log = room.text("server.log");
     println!("server log:\n{}", log);
     // The space was freed before the request that needed it: the marker of the summarisation is
     // above the answer the model gave afterwards.

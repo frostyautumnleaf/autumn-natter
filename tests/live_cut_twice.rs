@@ -1,27 +1,50 @@
-// A live check of a call truncated, and of the call the model wrote after the
-// space was created -- not for the repository.
+// A call that is cut short, and the call the model writes after the space was made.
 //
-// The server here is not llama.cpp but `probe/cut2/llama-server`: a script that
-// answers a request offering tools with a call whose text never stop coming, and
-// answers a request that ends on the handoff block of a summarisation with a smaller
-// call that does come to an end. That is what a model does with the space a
-// handoff summary just made, and all of what the user was owed is that the
-// answer goes on after the space: the small call is let come, it runs, and an
-// answer of the step is after it.
+// The server answers the first ask with a call whose text never stops coming, and the ask that
+// ends on the handoff block of a summarisation with a smaller call that does come to an end. That
+// is what a model does with the space a handoff summary just made, and all of what the user is
+// owed is that the answer goes on after it: the small call is let come, it runs, and an answer of
+// the step is after it.
 //
-// The check also reads the two asks the error turned on. The request for the summary
-// carries the report of the call that was stopped, for the block of that call
-// is where the writing stopped and the summary is written of the conversation as it
-// remains. The request that follows the marker carries the report no more: the marker cuts
-// it off with the rest of the text the summary means.
-//
-//     cargo test --test live_cut_twice -- --nocapture --test-threads=1
+// The check also reads the two asks this turned on. The request for the summary carries the report
+// of the call that was stopped, for the block of that call is where the writing stopped and the
+// summary is written of the conversation as it remains. The request that follows the marker
+// carries the report no more: the marker cuts it off with the rest of the text the summary means.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
+use autumn_natter_core::config::ModelSettings;
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+def kind(body):
+    if asks_for_summary(body):
+        return 'summary'
+    if body['messages'][-1]['role'] == 'tool':
+        return 'answer'
+    return 'twice' if after_summary(body) else 'call'
+
+def answer(talk, body, kind):
+    if kind == 'summary':
+        talk.words('The notes were asked for, and the call that writes them was cancelled.')
+        return talk.end(sent=2500)
+    if kind == 'answer':
+        talk.words('The first part of the notes is written.')
+        return talk.end(sent=1900)
+    if kind == 'twice':
+        talk.call('{"path":"notes/big.md","content":"The first part."}', name='edit_file', id='call-2')
+        return talk.end('tool_calls', sent=1800)
+    talk.call('{"path":"notes/big.md","content":"', name='edit_file', sent=2400, written=10)
+    for n in range(400):
+        talk.call(f'Line {n} of the notes says something about the work. ', sent=2400, written=20 + 20 * n)
+        time.sleep(0.02)
+    talk.call('"}')
+    talk.end('tool_calls', sent=2400, written=8000)
+"#;
 
 // Wait until a look gives an answer, or until five minutes have passed.
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -37,39 +60,8 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 
 #[test]
 fn a_call_cut_short_is_followed_by_an_answer_and_not_by_a_turn_with_none() {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/cut2");
-    let data = root.join("uidata/live-cut-twice");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose: the server under test
-    // is the script, and it reads no model at all.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    // A small space, so a few hundred words of a file run past the limit of it. The space has
-    // to hold the text of the program at the header of the conversation and the report of the
-    // call that was stopped besides, for the request for the summary carries the conversation
-    // as it is now: a space that is too small for both gives no space for the summary to be
-    // written in.
-    let ms = ModelSettings {
-        ctx_size: 2048,
-        max_tokens: 200,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let room = Room::new(4096, ANSWERS);
+    let cfg = room.config_with(ModelSettings { max_tokens: 200, ..Default::default() });
     assert_eq!(cfg.chat_compaction, "handoff");
     assert_eq!(cfg.chat_compact_by, "percent");
     assert_eq!(cfg.chat_compact_percent, 85);
@@ -77,6 +69,7 @@ fn a_call_cut_short_is_followed_by_an_answer_and_not_by_a_turn_with_none() {
     let engine = Engine::start(cfg);
     engine.new_chat();
     engine.set_code(true);
+    engine.set_tool_switch("files", true);
     engine.prompt(
         "Write the file notes/big.md with the edit_file tool.".to_string(),
         Vec::new(),
@@ -84,9 +77,12 @@ fn a_call_cut_short_is_followed_by_an_answer_and_not_by_a_turn_with_none() {
 
     // The answer ends. Before the fix it ended under the block of the second call with nothing
     // of an answer in it.
+    // The chat is at rest for a moment between two steps, so the answer itself is waited for.
     let snap = wait_for("the answer to come to an end", || {
         let s = engine.snapshot();
-        (!s.generating && !s.busy && s.messages.iter().any(|m| m.cancelled)).then_some(s)
+        assert!(!s.generating || s.busy, "an answer is written and the program says that it is at rest");
+        let answered = s.messages.iter().any(|m| m.role == "Assistant" && m.body.contains("The first part of the notes"));
+        (!s.generating && !s.busy && answered).then_some(s)
     });
     println!("status: {}", snap.status);
     println!(
@@ -131,7 +127,7 @@ fn a_call_cut_short_is_followed_by_an_answer_and_not_by_a_turn_with_none() {
     // The requests, as a server saw them. The request for the summary carries the report of the
     // call that never ran, and the request that follows the marker carries it no more.
     let asks = wait_for("the asks of the server", || {
-        let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
+        let text = room.text("asks.jsonl");
         (text.matches("\"kind\"").count() >= 3).then_some(text)
     });
     let lines: Vec<&str> = asks.lines().filter(|l| !l.trim().is_empty()).collect();

@@ -1,29 +1,37 @@
-// A live check of the context meter when a request is stopped, not for the
-// repository.
+// The context meter when a request is stopped.
 //
-// The server here is not llama.cpp but `probe/meter/llama-server`: a script that
-// speaks a space of 91,000 text on every piece of a slow answer, out of a request of
-// a line or two, and that speaks the number of the whole context only if nobody has
-// removed away. The form of a long working chat, in which the measure of the text
-// that remain reads at a hundredth of what the server counts of the same conversation.
+// The server tells of a conversation of 91,000 tokens on every piece of a slow answer, out of a
+// request of a line or two, and tells the number of the whole context at the end only if nobody
+// has hung up. That is the form of a long working chat, in which the measure of the text that
+// remains reads at a hundredth of what the server counts of the same conversation.
 //
-// The check is the error in the meter that fell. Stop the answer in the middle and
-// the request speaks no number at its end. The meter is then kept by `meter_after` on
-// the size of the text the server was sent, which the parts of the answer spoke,
-// and it does not fall to the measure of the text -- which would read as a chat
-// that had all of the space to spare -- and it does not keep the number of the
-// writing that was stopped, for a stop takes text away.
-//
-//     cargo test --test live_meter -- --nocapture --test-threads=1
+// The check is the error in the meter that fell. Stop the answer in the middle and the request
+// tells no number at its end. The meter is then kept by `meter_after` on the size of the text the
+// server was sent, which the parts of the answer told, and it does not fall to the measure of the
+// text -- which would read as a chat that had all of the space to spare -- and it does not keep
+// the number of the writing that was stopped, for a stop takes text away.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 // The numbers the script is at, which the check is weighed against.
 const SENT: u64 = 91_000;
+
+const ANSWERS: &str = r#"
+def kind(body):
+    return 'answer'
+
+def answer(talk, body, kind):
+    for n in range(600):
+        talk.words(f'And then came part {n} of the story. ', sent=91000, written=10 * (n + 1))
+        time.sleep(0.05)
+    talk.end(sent=91000, written=6000)
+"#;
 
 // Wait until a look gives an answer, or until five minutes have passed.
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -39,35 +47,8 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 
 #[test]
 fn a_stopped_ask_leaves_the_meter_on_the_words_the_server_was_sent() {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/meter");
-    let data = root.join("uidata/live-meter");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose: the server under test
-    // is the script, and it reads no model at all.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: 131072,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
-
-    let engine = Engine::start(cfg);
+    let room = Room::new(131_072, ANSWERS);
+    let engine = Engine::start(room.config());
     engine.new_chat();
     engine.prompt("Tell me a long story.".to_string(), Vec::new());
 

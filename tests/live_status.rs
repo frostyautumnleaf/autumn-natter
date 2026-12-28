@@ -1,20 +1,38 @@
-// A live check of the line that says what the model is doing, not for the repository.
+// The line that says what the model is doing.
 //
 // The line under the chat said what the model was last seen to do, and nothing of what it was
 // doing now: once a tool had run, the line went on saying "The model is reading the tool result"
 // through all of the thinking, the writing and the tool call of the next step - and it said it
-// while the model was writing a file, which is the thing the user noticed. The scripted server of
-// `probe/status` is put in the `tool` mood, so one answer holds a command, the report of it, a
-// step of thinking, and an answer after it. The line is read over and over while that goes on,
-// and the order of what it said is what is checked.
-//
-//     cargo test -p autumn-natter-core --test live_status -- --nocapture --test-threads=1
+// while the model was writing a file, which is the thing the user noticed. One answer of the
+// stand-in holds a command, the report of it, a step of thinking, and an answer after it. The line
+// is read over and over while that goes on, and the order of what it said is what is checked.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+// Each step takes a while, so that the line is seen in every one of them.
+const ANSWERS: &str = r#"
+def kind(body):
+    return 'answer' if body['messages'][-1]['role'] == 'tool' else 'call'
+
+def answer(talk, body, kind):
+    time.sleep(0.4)
+    if kind == 'call':
+        talk.call(json.dumps({'reason_summary': '|look| at the folder', 'command': 'echo here; sleep 0.4'}), name='run_terminal')
+        return talk.end('tool_calls')
+    for n in range(8):
+        talk.thought('The folder holds something. ')
+        time.sleep(0.05)
+    for n in range(8):
+        talk.words('Here is what it holds. ')
+        time.sleep(0.05)
+    talk.end()
+"#;
 
 // The line of the status, read again and again, with the repeats of one saying left out. The
 // answer goes on over threads of the program of its own, so nothing is waited for here that would
@@ -49,44 +67,19 @@ fn after(seen: &[String], from: usize, words: &[&str]) -> Option<usize> {
 
 #[test]
 fn the_line_follows_the_model_from_a_tool_to_the_answer() {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/status");
-    let data = root.join("uidata/live-status");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    std::fs::write(scratch.join("mode"), "tool").expect("the mood of the server");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose: the server under test is
-    // the script, and it reads no model at all.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        // The report of the command is the wall of words the script gives back; the space is big
-        // enough that nothing is cut for the room, and the check is about the line alone.
-        ctx_size: 16384,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        // The summarisation is left out of the way, so that nothing but the answer moves the line.
-        chat_compaction: "off".to_string(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let room = Room::new(16_384, ANSWERS);
+    let mut cfg = room.config();
+    // The summarisation is left out of the way, so that nothing but the answer moves the line.
+    cfg.chat_compaction = "off".to_string();
 
     let engine = Engine::start(cfg);
     engine.new_chat();
     // The tool of the terminal is on, so the command the model asks for is really run and its
     // report goes back - which is the step of the answer the line has to follow.
     engine.set_code(true);
+    engine.set_tool_switch("commands", true);
+    // Not every computer has the sandbox, and a command that is refused is over before it is seen.
+    engine.set_sandbox(false);
     engine.prompt("Show me what the folder holds".to_string(), Vec::new());
     let seen = read_the_line(&engine);
     println!("the whole of the line: {:?}", seen);
@@ -121,4 +114,5 @@ fn the_line_follows_the_model_from_a_tool_to_the_answer() {
         "the line held: command at {}, report at {}, thinking at {}, writing at {}, rest at the end",
         ran, read, thought, wrote
     );
+    engine.shutdown();
 }

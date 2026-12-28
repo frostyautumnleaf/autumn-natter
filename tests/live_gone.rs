@@ -1,11 +1,10 @@
-// A live check of the space that gave out under a turn of nothing, not for the repository.
+// The space that gave out under a turn of nothing.
 //
-// The server here is not llama.cpp but `probe/gone/llama-server`: a script that answers a
-// request of the conversation with the numbers of a conversation past the limit of the space
+// The server answers the first ask with the numbers of a conversation past the limit of the space
 // and with no word at all, which is what the server of a chat that is above its space answers
-// with -- the space it counts holds the list of the tools and the markers of the template,
-// which remain before the text of the conversation and which the program does not count of its
-// own accord. The request therefore returns with neither text nor a call. What the check means:
+// with -- the space it counts holds the list of the tools and the markers of the template, which
+// remain before the text of the conversation and which the program does not count of its own
+// accord. The request therefore returns with neither text nor a call. What the check means:
 //
 // * the writing is not stopped over a step that wrote nothing of itself, for there is no word
 //    in it to carry on, and stopping it is what left the chat under the text of a space that
@@ -15,14 +14,27 @@
 //    block of the summarisation after it, and none of the text the summary means;
 // * the model then answers, and the user is left with the text of an answer and not with a line
 //    about a space that gave out.
-//
-// cargo test -p autumn-natter-core --test live_gone -- --nocapture --test-threads=1
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
-use autumn_natter_core::engine::Engine;
-use std::path::{Path, PathBuf};
+mod stand_in;
+
+use autumn_natter_core::engine::{Engine, CONTINUE_PROMPT};
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+def kind(body):
+    if asks_for_summary(body):
+        return 'summary'
+    return 'handoff' if after_summary(body) else 'gone'
+
+def answer(talk, body, kind):
+    if kind == 'gone':
+        return talk.end('length', sent=4096, written=0)
+    talk.words('A page about the show was asked for.' if kind == 'summary' else 'Going on with the work.')
+    talk.end(sent=500)
+"#;
 
 // The first text of the block that goes round a handoff summary, as they are now in the
 // request. `engine::HANDOFF_FIRST` is the same text; they are written out here so that a change
@@ -40,27 +52,13 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-// The requests the script answered, out of its log. A request with no conversation in it is the
-// program asking the server for a number, and is passed over.
-fn kinds(scratch: &Path) -> Vec<String> {
-    let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
-    text.lines()
-        .filter_map(|line| {
-            serde_json::from_str::<serde_json::Value>(line)
-                .ok()
-                .and_then(|one| one["kind"].as_str().map(String::from))
-                .filter(|kind| kind != "warm")
-        })
-        .collect()
-}
-
 // Wait until the script has answered this many asks of the conversation. The state of the
 // program is not checked here, for it is idle before the worker has begun and idle again after
 // it.
-fn wait_asks(scratch: &Path, most: usize) -> Vec<String> {
+fn wait_asks(room: &Room, most: usize) -> Vec<String> {
     let until = Instant::now() + Duration::from_secs(180);
     loop {
-        let found = kinds(scratch);
+        let found = room.kinds();
         if found.len() >= most {
             return found;
         }
@@ -74,16 +72,6 @@ fn wait_asks(scratch: &Path, most: usize) -> Vec<String> {
     }
 }
 
-// The requests of the conversation, whole, so that the text the model was sent with can be
-// extracted from them.
-fn asks(scratch: &Path) -> Vec<serde_json::Value> {
-    let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
-    text.lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|one| one["kind"].as_str().unwrap_or_default() != "warm")
-        .collect()
-}
-
 // The rows of the chat, as `role body` lines.
 fn rows(engine: &Engine) -> Vec<String> {
     engine
@@ -94,61 +82,30 @@ fn rows(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
-// The program, the script, and the chat. The model file is only wanted so the engine has a
-// model to choose: the script reads no model at all.
-fn start(named: &str, scratch_name: &str) -> (Engine, PathBuf) {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join(scratch_name);
-    let data = root.join(format!("uidata/{}", named));
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    std::fs::create_dir_all(&scratch).expect("a place for the script");
-    std::fs::write(scratch.join("mode"), "gone").expect("the mood of the server");
-    config::set_data_dir(data);
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: 4096,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+// The space gave out under a step that wrote neither text nor a call. The answer is not ended
+// there: the space is freed out of a handoff summary, the conversation is sent again from the
+// first message of the user with the summary after it, and the model goes on with the work.
+#[test]
+fn a_space_that_gave_out_under_nothing_is_followed_by_the_work_going_on() {
+    let room = Room::new(4096, ANSWERS);
+    let cfg = room.config();
     assert_eq!(cfg.chat_compaction, "handoff");
     assert_eq!(cfg.chat_compact_by, "percent");
     assert_eq!(cfg.chat_compact_percent, 85);
     let engine = Engine::start(cfg);
     engine.new_chat();
     engine.set_code(true);
-    (engine, scratch)
-}
-
-// The space gave out under a step that wrote neither text nor a call. The answer is not ended
-// there: the space is freed out of a handoff summary, the conversation is sent again from the
-// first message of the user with the summary after it, and the model goes on with the work.
-#[test]
-fn a_space_that_gave_out_under_nothing_is_followed_by_the_work_going_on() {
-    let (engine, scratch) = start("live-gone", "probe/gone");
     engine.prompt("Write me a page about the show".to_string(), Vec::new());
     // The request the space gave out under, the request for the summary, and the request that
     // puts the model back to work behind it.
-    let asked = wait_asks(&scratch, 3);
+    let asked = wait_asks(&room, 3);
     wait_for("the answer to come to an end", || {
         let s = engine.snapshot();
         (!s.generating && !s.busy).then_some(())
     });
     sleep(Duration::from_millis(400));
     let said = rows(&engine);
-    let seen = asks(&scratch);
+    let seen = room.rows("asks.jsonl");
     println!("asks: {:?}", asked);
     for line in &said {
         println!("chat: {}", line);
@@ -172,44 +129,25 @@ fn a_space_that_gave_out_under_nothing_is_followed_by_the_work_going_on() {
             .map(String::from)
             .unwrap_or_else(|| one["content"].to_string())
     };
-    let words: Vec<String> = messages.iter().map(word_of).collect();
     let roles: Vec<String> = messages
         .iter()
         .map(|one| one["role"].as_str().unwrap_or_default().to_string())
         .collect();
     println!("the ask behind the summarisation: {:?}", roles);
-    // The block of the summarisation ends the conversation, for it is the last word the model
-    // is sent with.
-    assert!(
-        words
-            .last()
-            .map(|last| last.starts_with(HANDOFF))
-            .unwrap_or(false),
-        "the block of the summarisation was not at the end of the request: {:?}",
-        words
-    );
-    // The conversation that is sent is the first message of the user and the block: the space
-    // begun afresh from the first prompt of the chat, with none of the text the summary means
-    // -- the turn of nothing among them.
+    // The conversation that is sent is the first message of the user, the block of the summarisation
+    // and the word of the program that has the model go on: the space begun afresh from the first
+    // prompt of the chat, with none of the text the summary means -- the turn of nothing among them.
     let of_the_talk = messages
         .iter()
-        .filter(|one| one["role"].as_str() == Some("user"))
+        .filter(|one| one["role"].as_str() != Some("system"))
         .map(word_of)
         .collect::<Vec<String>>();
-    assert_eq!(
-        of_the_talk.len(),
-        2,
-        "the ask behind the summarisation carried more of the conversation than the first message of the user and the block: {:?}",
-        of_the_talk
-    );
-    assert!(
-        of_the_talk
-            .first()
-            .map(|first| first.contains("Write me a page about the show"))
-            .unwrap_or(false),
-        "the first message of the user was not at the start of the request: {:?}",
-        of_the_talk
-    );
+    let [first, block, word] = &of_the_talk[..] else {
+        panic!("the ask behind the summarisation carried something else as well: {of_the_talk:?}");
+    };
+    assert!(first.contains("Write me a page about the show"), "{first}");
+    assert!(block.starts_with(HANDOFF), "{block}");
+    assert_eq!(word, CONTINUE_PROMPT);
     // The model answered, and the user reads an answer.
     let joined = said.join("\n");
     assert!(
@@ -235,4 +173,5 @@ fn a_space_that_gave_out_under_nothing_is_followed_by_the_work_going_on() {
             .any(|one| one.state == "done"),
         "the summarisation is not in the line of them"
     );
+    engine.shutdown();
 }

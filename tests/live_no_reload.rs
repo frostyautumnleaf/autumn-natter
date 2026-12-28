@@ -1,25 +1,30 @@
-// A live check that a badge moved does not load the model again, not for the
-// repository.
+// A badge moved does not load the model again.
 //
-// The server here is not llama.cpp but `probe/noreload/llama-server`: a script
-// that writes one line to starts.jsonl for every process that runs, and one
-// line to asks.jsonl for every ask, with the text of `chat_template_kwargs`
-// and the count of the tools it was sent.
+// The stand-in writes one line to starts.jsonl for every start of it, and one line to asks.jsonl
+// for every ask, with the `chat_template_kwargs` and the count of the tools it was sent.
 //
-// The check is all of the rule the program is on now. The thinking
-// mode, the tools and the sandbox of the sandbox go out with the request, so a chat
-// that moves all three between two answers is answered by the server that is
-// already up: one start for the session, and two asks that say different
-// items about the thinking. Before this, each of those moves took the running
-// server with it and the model was loaded over again.
-//
-//     cargo test -p autumn-natter-core --test live_no_reload -- --nocapture --test-threads=1
+// The check is all of the rule the program is on now. The thinking mode, the tools and the sandbox
+// go out with the request, so a chat that moves all three between two answers is answered by the
+// server that is already up: one start for the session, and two asks that say different items
+// about the thinking. Before this, each of those moves took the running server with it and the
+// model was loaded over again.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::Duration;
+
+const ANSWERS: &str = r#"
+def kind(body):
+    return 'answer'
+
+def answer(talk, body, kind):
+    talk.words('Right.')
+    talk.end()
+"#;
 
 // Wait until the answer is over and the worker has let go of the chat.
 fn wait_for_answer(engine: &Engine) {
@@ -37,10 +42,10 @@ fn wait_for_answer(engine: &Engine) {
 // Wait until the script has taken one more ask than it had. The worker takes the work out of a
 // queue, so a prompt is not on its way until the moment the worker has it, and the state
 // reports nothing of the answer before that.
-fn wait_for_ask(asks: &PathBuf, before: usize) {
+fn wait_for_ask(room: &Room, before: usize) {
     let until = std::time::Instant::now() + Duration::from_secs(120);
     loop {
-        if rows(asks).len() > before {
+        if room.kinds().len() > before {
             return;
         }
         assert!(
@@ -51,48 +56,12 @@ fn wait_for_ask(asks: &PathBuf, before: usize) {
     }
 }
 
-// One json object of a line, read back from a log of the script.
-fn rows(place: &PathBuf) -> Vec<serde_json::Value> {
-    let text = std::fs::read_to_string(place).unwrap_or_default();
-    text.lines()
-        .filter(|line| !line.trim().is_empty())
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
-}
-
 #[test]
 fn a_badge_moved_loads_no_model_again() {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/noreload");
-    let starts = scratch.join("starts.jsonl");
-    let asks = scratch.join("asks.jsonl");
-    let data = root.join("uidata/live-no-reload");
-    let _ = std::fs::remove_file(&starts);
-    let _ = std::fs::remove_file(&asks);
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose, and so that its chat
-    // template can be read: the script answers every ask.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: 4096,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let room = Room::new(4096, ANSWERS);
+    // The mode of the thinking can be chosen only for a model whose template knows it.
+    room.template("{%- if enable_thinking %}<think>{% endif %}");
+    let mut cfg = room.config();
     cfg.chat_compaction = String::from("off");
     // A copy of the settings is kept beside the engine, so a switch of the Chatting section can
     // be written over later as the settings panel writes it: all of the settings, with one item
@@ -106,9 +75,9 @@ fn a_badge_moved_loads_no_model_again() {
 
     // The first answer: thinking off, the tools of the program on.
     engine.prompt("one".to_string(), Vec::new());
-    wait_for_ask(&asks, 0);
+    wait_for_ask(&room, 0);
     wait_for_answer(&engine);
-    let first = rows(&asks).pop().expect("the first ask reached the script");
+    let first = room.rows("asks.jsonl").pop().expect("the first ask reached the script");
     println!(
         "first ask: kwargs={} tools={}",
         first["kwargs"], first["tools"]
@@ -131,9 +100,9 @@ fn a_badge_moved_loads_no_model_again() {
     moved.chat_send_anim = false;
     engine.save_settings(moved);
     engine.prompt("two".to_string(), Vec::new());
-    wait_for_ask(&asks, 1);
+    wait_for_ask(&room, 1);
     wait_for_answer(&engine);
-    let second = rows(&asks).pop().expect("the second ask reached the script");
+    let second = room.rows("asks.jsonl").pop().expect("the second ask reached the script");
     println!(
         "second ask: kwargs={} tools={}",
         second["kwargs"], second["tools"]
@@ -141,7 +110,7 @@ fn a_badge_moved_loads_no_model_again() {
     assert_eq!(second["kwargs"]["enable_thinking"], serde_json::json!(true));
 
     // One server ran over the session, and it answered both asks.
-    let began = rows(&starts);
+    let began = room.rows("starts.jsonl");
     println!("servers that ran: {}", began.len());
     for one in &began {
         println!("  start on port {}", one["port"]);
@@ -156,4 +125,5 @@ fn a_badge_moved_loads_no_model_again() {
         !engine.snapshot().chat_send_anim,
         "the writing of the switch never reached the page"
     );
+    engine.shutdown();
 }

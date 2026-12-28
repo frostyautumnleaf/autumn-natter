@@ -1,21 +1,43 @@
-// A live check of a tool call bigger than the space, not for the repository.
+// A tool call bigger than the space.
 //
-// The server here is not llama.cpp but `probe/cut/llama-server`: a script that
-// streams a tool call whose text never stop coming, while the size of the context
-// climbs on every piece of it. A model that is writing such a call never stops of
-// itself, so the check is that the program stops the writing at the limit set for
-// the summarisation, that the call which never ran is in the chat where the
-// writing stopped, that the space is then made by a handoff summary written of the
-// telling of that call, and that the text of a call that never ran go back to the
-// model no more.
-//
-//     cargo test --test live_cut -- --nocapture --test-threads=1
+// The server streams a tool call whose text never stops coming, while the size of the context
+// climbs on every piece of it. A model that is writing such a call never stops of itself, so the
+// check is that the program stops the writing at the limit set for the summarisation, that the
+// call which never ran is in the chat where the writing stopped, that the space is then made by a
+// handoff summary written of the telling of that call, and that the text of a call that never ran
+// goes back to the model no more.
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
+use autumn_natter_core::config::ModelSettings;
 use autumn_natter_core::engine::Engine;
-use std::path::PathBuf;
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+// The call comes in pieces of twenty tokens behind a conversation of 2,400, so it runs past the
+// limit at 3,481 of the 4,096 tokens of the space, and its own end is far behind that.
+const ANSWERS: &str = r#"
+def kind(body):
+    if asks_for_summary(body):
+        return 'summary'
+    return 'answer' if after_summary(body) else 'call'
+
+def answer(talk, body, kind):
+    if kind == 'summary':
+        talk.words('The notes were asked for, and the call that writes them was cancelled.')
+        return talk.end(sent=2500)
+    if kind == 'answer':
+        talk.words('The file is written in smaller parts now.')
+        return talk.end(sent=1800)
+    talk.call('{"path":"notes/big.md","content":"', name='edit_file', sent=2400, written=10)
+    for n in range(400):
+        talk.call(f'Line {n} of the notes says something about the work. ', sent=2400, written=20 + 20 * n)
+        time.sleep(0.02)
+    talk.call('"}')
+    talk.end('tool_calls', sent=2400, written=8000)
+"#;
 
 // Wait until a look gives an answer, or until five minutes have passed.
 fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
@@ -39,35 +61,8 @@ fn pieces_before_hanging_up(log: &str) -> Option<usize> {
 
 #[test]
 fn a_tool_call_bigger_than_the_room_is_cut_off_and_told_of() {
-    let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
-    let scratch = root.join("probe/cut");
-    let data = root.join("uidata/live-cut");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the engine has a model to choose: the server under test
-    // is the script, and it reads no model at all.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    // A small space, so a few hundred words of a file run past the limit of it.
-    let ms = ModelSettings {
-        ctx_size: 1024,
-        max_tokens: 200,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let room = Room::new(4096, ANSWERS);
+    let cfg = room.config_with(ModelSettings { max_tokens: 200, ..Default::default() });
     // The limit the settings are at by default: the handoff summary, at a share of the space.
     assert_eq!(cfg.chat_compaction, "handoff");
     assert_eq!(cfg.chat_compact_by, "percent");
@@ -76,16 +71,20 @@ fn a_tool_call_bigger_than_the_room_is_cut_off_and_told_of() {
     let engine = Engine::start(cfg);
     engine.new_chat();
     engine.set_code(true);
+    engine.set_tool_switch("files", true);
     engine.prompt(
         "Write the file notes/big.md with the edit_file tool.".to_string(),
         Vec::new(),
     );
 
     // The writing is stopped, the space is freed, and the model is asked again and answers.
-    // Then the chat stays still, with the cancelled call in it.
+    // Then the chat stays still, with the cancelled call in it. It is at rest for a moment between
+    // two of these steps as well, so the answer itself is waited for.
     let snap = wait_for("the answer to come to an end", || {
         let s = engine.snapshot();
-        (!s.generating && !s.busy && s.messages.iter().any(|m| m.cancelled)).then_some(s)
+        assert!(!s.generating || s.busy, "an answer is written and the program says that it is at rest");
+        let answered = s.messages.iter().any(|m| m.role == "Assistant" && m.body.contains("in smaller parts now"));
+        (!s.generating && !s.busy && answered).then_some(s)
     });
     println!("status: {}", snap.status);
     assert!(
@@ -128,7 +127,7 @@ fn a_tool_call_bigger_than_the_room_is_cut_off_and_told_of() {
 
     // What the three asks looked like from the side of a server.
     let asks = wait_for("the three asks of the server", || {
-        let text = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
+        let text = room.text("asks.jsonl");
         (text.matches("\"kind\"").count() >= 3).then_some(text)
     });
     let lines: Vec<&str> = asks.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -172,7 +171,7 @@ fn a_tool_call_bigger_than_the_room_is_cut_off_and_told_of() {
 
     // The client was removed in the middle of the call, which is the whole point: no answer
     // that ran to the end of it could have been cut.
-    let log = std::fs::read_to_string(scratch.join("server.log")).unwrap_or_default();
+    let log = room.text("server.log");
     println!("server log:\n{}", log);
     let pieces = pieces_before_hanging_up(&log).expect("the server was hung up on");
     assert!(pieces >= 2, "the call was hung up on after {} parts", pieces);

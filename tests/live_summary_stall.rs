@@ -1,14 +1,12 @@
-// A live check that the reading of the oldest part of a conversation is never waited for without
-// an end. Not for the repository.
+// The reading of the oldest part of a conversation is never waited for without an end.
 //
 // When a conversation has outgrown the share of the window a request for a handoff summary may
 // carry, the oldest part of it is read on its own first and written short, and that read is one
 // ask of the server. That ask names the slot of the chat, and a server that is asked for a slot
 // it is still working in takes the request and holds it, sending nothing at all back: the face of
 // it is a chat saying that the oldest part is being read, with nothing read and nothing written,
-// for as long as the server holds it. The server under test here does exactly that -- it is
-// `probe/foldstall/llama-server`, and it never answers the read -- so what the check is of is the
-// program, and not of a server:
+// for as long as the server holds it. The stand-in does exactly that: it
+// never answers the read. So what the check is of is the program, and not of a server:
 //
 //   * the read is waited out at a stated time and not for ever, and the words on the line say
 //     that it could not be done;
@@ -18,14 +16,33 @@
 //
 // The wait of the read is shortened with `AUTUMN_NATTER_FOLD_WAIT_SECS`, which nothing sets in
 // the program of a user; see `engine::fold_ask_wait`.
-//
-//     cargo test -p autumn-natter-core --test live_summary_stall -- --nocapture --test-threads=1
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
+use autumn_natter_core::config::ModelSettings;
 use autumn_natter_core::engine::Engine;
+use stand_in::Room;
 use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+def kind(body):
+    if asks_for_summary(body):
+        return 'summary'
+    return 'fold' if 'Write an account of THIS PART only' in last_words(body) else 'answer'
+
+def answer(talk, body, kind):
+    if kind == 'fold':
+        note('the read of the oldest part is held')
+        time.sleep(600)
+    if kind == 'summary':
+        talk.words('The databases were laid under the data folder, and the planning contents moved.')
+    else:
+        talk.words('The work is going on.')
+    talk.end(sent=weight(body['messages']))
+"#;
 
 // The shortened wait of the read of the oldest part, in seconds.
 const FOLD_WAIT: &str = "4";
@@ -90,34 +107,11 @@ fn answers(engine: &Engine) -> usize {
 
 #[test]
 fn the_oldest_part_of_a_conversation_is_never_waited_for_for_ever() {
-    let root = PathBuf::from("..").canonicalize().expect("the root of the work");
-    let scratch = root.join("probe/foldstall");
-    let data = root.join("uidata/live-summary-stall");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    config::set_data_dir(data.clone());
+    let room = Room::new(8192, ANSWERS);
     // The wait of the read, shortened for this check alone.
     std::env::set_var("AUTUMN_NATTER_FOLD_WAIT_SECS", FOLD_WAIT);
 
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        ctx_size: 8192,
-        max_tokens: 200,
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
+    let cfg = room.config_with(ModelSettings { max_tokens: 200, ..Default::default() });
     assert_eq!(cfg.chat_compaction, "handoff");
     assert!(cfg.chat_context_files, "the asks name the slot of the chat");
 
@@ -186,7 +180,7 @@ fn the_oldest_part_of_a_conversation_is_never_waited_for_for_ever() {
     );
 
     // The read of the oldest part was asked for, and it is the ask the server held.
-    let asks = std::fs::read_to_string(scratch.join("asks.jsonl")).unwrap_or_default();
+    let asks = room.text("asks.jsonl");
     let folds = asks
         .lines()
         .filter(|one| one.contains("\"kind\": \"fold\""))
@@ -232,7 +226,7 @@ fn the_oldest_part_of_a_conversation_is_never_waited_for_for_ever() {
     // The words that tell the user the read could not be done are on the line of the state, or in
     // the log of the program. The line goes its own way as the asks come and go, so the log is
     // the second place they may stand.
-    let log = program_log(&data);
+    let log = program_log(&room.data);
     assert!(
         holds(&lines, "could not be read on its own")
             || log.contains("was not read on its own"),
@@ -268,7 +262,7 @@ fn the_oldest_part_of_a_conversation_is_never_waited_for_for_ever() {
         answered,
         "the answer never came behind the summary. The line said {:?}. The server log holds:\n{}",
         lines.said,
-        std::fs::read_to_string(scratch.join("server.log")).unwrap_or_default(),
+        room.text("server.log"),
     );
     let _ = snap;
     engine.shutdown();

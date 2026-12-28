@@ -1,5 +1,4 @@
-// A live check that stopping an answer while its model is being loaded stops the load, not
-// for the repository.
+// Stopping an answer while its model is being loaded stops the load.
 //
 // The load of a model is part of the turn it was begun for. A model of many parts is minutes
 // of waiting, and the user who stops the answer in the middle of them means the whole of the
@@ -7,11 +6,10 @@
 // more - the child goes on reading the model in, the meter of the state stays at work, and
 // the line says nothing of what became of the request.
 //
-// The server here is not llama.cpp but `probe/slowload/llama-server`: it opens its port and
-// answers the health ask with 503 for the whole of its life, which is the shape llama.cpp
-// has while a model is coming in and never loses. The turn therefore waits at that ask until
-// it is stopped, and the check has the process id of the child and the pace of the asks
-// written beside the script to look at.
+// The stand-in opens its port and answers the health ask with 503 for the whole of its life,
+// which is the shape llama.cpp has while a model is coming in and never loses. The turn therefore
+// waits at that ask until it is stopped, and the check has the process id of the child and the
+// pace of the asks written beside the script to look at.
 //
 // What the check is of:
 //
@@ -26,14 +24,26 @@
 //     it;
 //   * the program is left idle, so the waiting lists of the chats and the settings that may
 //     not move during an answer are not held back by a turn that ended.
-//
-//     cargo test -p autumn-natter-core --test live_stop_load -- --nocapture --test-threads=1
+#![cfg(unix)]
 
-use autumn_natter_core::config::{self, Config, ModelSettings};
+mod stand_in;
+
 use autumn_natter_core::engine::Engine;
-use std::path::{Path, PathBuf};
+use stand_in::Room;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
+
+const ANSWERS: &str = r#"
+def health(ask):
+    write('health.log', 'asked')
+    ask.give({'error': {'code': 503, 'message': 'Loading model', 'type': 'unavailable_error'}}, 503)
+
+def kind(body):
+    return 'never'
+
+def answer(talk, body, kind):
+    talk.end()
+"#;
 
 // The longest the wait for the turn to be seen at the load of its model. The scripted server
 // answers at once, so the state of the load is come to quickly.
@@ -61,67 +71,22 @@ fn wait_for<T>(what: &str, limit: Duration, mut look: impl FnMut() -> Option<T>)
     }
 }
 
-// The process id the scripted server wrote down for itself. Nothing is given back before the
-// server has started, and the file is read again every look.
-fn child_pid(scratch: &Path) -> Option<u32> {
-    let text = std::fs::read_to_string(scratch.join("started.json")).ok()?;
-    let told: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
-    told.get("pid")?.as_u64().map(|one| one as u32)
-}
-
-// Whether a process of that id is on the machine.
-fn running(pid: u32) -> bool {
-    Path::new(format!("/proc/{}", pid).as_str()).exists()
+// The process id the server wrote down for itself, once it has started.
+fn child_pid(room: &Room) -> Option<u64> {
+    room.rows("starts.jsonl").first()?["pid"].as_u64()
 }
 
 // How many times the health of the scripted server has been asked about. The pace of the asks
 // is the pace the program waits at, so the number stands still only when the child that was
 // asked is gone.
-fn asks(scratch: &Path) -> usize {
-    std::fs::read_to_string(scratch.join("health.log"))
-        .unwrap_or_default()
-        .lines()
-        .count()
-}
-
-// The program, with its model pointed at the scripted server that never becomes ready.
-fn stand_up() -> (Engine, PathBuf) {
-    let root = PathBuf::from("..").canonicalize().expect("the root of the work");
-    let scratch = root.join("probe/slowload");
-    let data = root.join("uidata/live-stop-load");
-    let _ = std::fs::remove_dir_all(&data);
-    std::fs::create_dir_all(&data).expect("a place for the program data");
-    // What the last run of the check left behind is taken out of the way: the check reads the
-    // words of the server it started, and of no other.
-    let _ = std::fs::remove_file(scratch.join("started.json"));
-    let _ = std::fs::remove_file(scratch.join("health.log"));
-    config::set_data_dir(data);
-
-    // The model file is only wanted so the program has a model to choose. The scripted server
-    // reads nothing of it.
-    let model = root
-        .join("testing_model/Qwen3.5-9B-Q4_K_M.gguf")
-        .canonicalize()
-        .expect("a model file to choose")
-        .display()
-        .to_string();
-    let ms = ModelSettings {
-        gpu_enabled: vec![false; 8],
-        ..Default::default()
-    };
-    let mut cfg = Config {
-        llama_dir: scratch.display().to_string(),
-        models_dir: root.join("testing_model").display().to_string(),
-        model_id: model.clone(),
-        ..Default::default()
-    };
-    cfg.model_settings.insert(model, ms);
-    (Engine::start(cfg), scratch)
+fn asks(room: &Room) -> usize {
+    room.text("health.log").lines().count()
 }
 
 #[test]
 fn stopping_an_answer_while_the_model_loads_stops_the_load() {
-    let (engine, scratch) = stand_up();
+    let room = Room::new(4096, ANSWERS);
+    let engine = Engine::start(room.config());
     engine.new_chat();
     engine.prompt(
         "Say something of the weather, in one line.".to_string(),
@@ -134,10 +99,10 @@ fn stopping_an_answer_while_the_model_loads_stops_the_load() {
         if !(snap.generating && snap.status.contains("loading")) {
             return None;
         }
-        child_pid(&scratch).filter(|one| running(*one))
+        child_pid(&room).filter(|one| stand_in::running(*one))
     });
     let asked = wait_for("the health of the server to be asked about", LOADING, || {
-        let told = asks(&scratch);
+        let told = asks(&room);
         (told >= 3).then(|| {
             println!("the health of the server was asked about {} times", told);
             told
@@ -206,12 +171,12 @@ fn stopping_an_answer_while_the_model_loads_stops_the_load() {
     // The child is gone with the turn it was loading for, and the asking about its health
     // went with it.
     wait_for("the child of the load to be gone", STOP, || {
-        (!running(pid)).then_some(())
+        (!stand_in::running(pid)).then_some(())
     });
-    let at_rest = asks(&scratch);
+    let at_rest = asks(&room);
     sleep(Duration::from_millis(1200));
     assert_eq!(
-        asks(&scratch),
+        asks(&room),
         at_rest,
         "the health of a server that no longer runs is still being asked about"
     );

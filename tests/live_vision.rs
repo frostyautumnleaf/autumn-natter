@@ -1,8 +1,10 @@
-// A live check, not for the repository: it starts the real llama.cpp with the
-// testing model on the CPU and hangs an image on a message, so an answer
-// about the colour can only come from the image riding across. Run with
+// A look at an image with a real model: it starts the real llama.cpp with a model on the processor
+// and hangs an image on a message, so an answer about the colour can only come from the image
+// riding across. It needs, beside the folder of the project, a llama.cpp in `llamacpp/build/bin`
+// and Qwen3.5-9B-Q4_K_M.gguf with its mmproj file in `testing_model`, so it runs only when it is
+// asked for:
 //
-//     cargo test --release --test live_vision -- --nocapture --test-threads=1
+//     cargo test --release -p autumn-natter-core --test live_vision -- --ignored --nocapture
 
 // A swatch of one colour, as a whole small image file. The test hangs it on the message, so an
 // answer about the colour can only come from seeing it.
@@ -34,6 +36,7 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 }
 
 #[test]
+#[ignore = "needs llama.cpp and a model of 5 GB beside the project"]
 fn a_picture_hung_on_a_message_comes_back_as_words() {
     let root = PathBuf::from("..").canonicalize().expect("the sandbox root");
     let data = root.join("uidata/live-attach");
