@@ -4,7 +4,8 @@
 // screen it is shut when the page opens, lies over the chat, which keeps the whole width, and goes away when the user presses
 // beside it, opens a chat or makes a new one; what is done with it there changes nothing about a wide window; and at every
 // width the marker, the name of the model, the chip of the file type and the arrow stand one after another in their box with
-// nothing over anything, the chip is there when the box has room for it, and the top bar is no wider than its place.
+// nothing over anything, the chip is there when the box has room for it, and the top bar is no wider than its place. In the
+// settings the words of a row are not squeezed, and nothing is wider than its place.
 //
 //   node narrow-check.js        AN_PAGE=web/page.html node narrow-check.js        AN_OUT=<folder> keeps pictures
 'use strict';
@@ -82,9 +83,24 @@ async function inThePage(fresh) {
   await press(one('#sidebtn'));
   is(open() && at('#side').left === 0, 'the button opens the side bar', at('#side'));
   topBar('open');
+  // The settings: what a row says has most of the width of the row, or at least half of a wide one.
+  const settings = async () => {
+    await press(one('#settingsbtn')); await nap(500);
+    const panes = [...document.querySelectorAll('.pane')], were = panes.map((pane) => pane.className);
+    for (const pane of panes) {
+      panes.forEach((other) => other.classList.toggle('hidden', other !== pane));
+      const rows = [...pane.querySelectorAll('.fld')].filter((row) => row.offsetParent && row.querySelector('.sub') && row.querySelector('.sub').offsetParent);
+      const thin = rows.filter((row) => row.querySelector('.sub').getBoundingClientRect().width < row.getBoundingClientRect().width * (small ? 0.75 : 0.45));
+      is(rows.length > 0 && !thin.length, pane.id + ': the words of a row are squeezed', [thin.length, rows.length, thin.slice(0, 2).map((row) => row.querySelector('.lbl').textContent)]);
+      is(pane.scrollWidth <= pane.clientWidth, pane.id + ' is wider than its place', [pane.scrollWidth, pane.clientWidth]);
+    }
+    panes.forEach((pane, n) => { pane.className = were[n]; });
+    const head = one('.sheet-head'); is(head.scrollWidth <= head.clientWidth, 'the head of the settings is wider than its place', [head.scrollWidth, head.clientWidth]);
+  };
   if (!small) {
     is(Math.abs(at('#main').left - at('#side').right) < 1, 'the chat begins where the side bar ends', [at('#main'), at('#side')]);
     is(one('#sideShade') && getComputedStyle(one('#sideShade')).display === 'none', 'nothing lies over the chat');
+    await settings();
     return wrong;
   }
 
@@ -101,6 +117,7 @@ async function inThePage(fresh) {
   if (!open()) { await press(one('#sidebtn')); }
   await press(one('#sideNew'));
   is(!open() && window.__posts.includes('new_chat'), 'a new chat shuts the side bar', window.__posts);
+  await settings();
   return wrong;
 }
 

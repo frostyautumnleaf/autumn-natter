@@ -2407,6 +2407,8 @@ pre.code.line {
 @media (max-width: 560px) {
   .meter-box, .rate { display: none; }
   .rule { display: none; }
+  .sheet-head .sub { display: none; }
+  .fld .ctl { flex-wrap: wrap; }
 }
 /* The top bar goes by the width it has, which is much less than that of the window while a side bar
  * stands beside it. */
@@ -2418,6 +2420,8 @@ header.bar { container: topbar / inline-size; }
 @media (max-width: 420px) {
   header.bar { gap: 4px; padding-left: 8px; padding-right: 8px; }
   .brand { display: none; }
+  .sheet-head { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  .sheet-head .seg button { padding-left: 7px; padding-right: 7px; }
 }
 
 /* A page that is requested few moves keeps the row and the chat composer still. */

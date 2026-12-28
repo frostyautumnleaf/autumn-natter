@@ -2371,6 +2371,9 @@ pre.code.line {
 @media (max-width: 860px) {
   .meter-box { min-width: 84px; }
   .meter-box .pct { display: none; }
+  .fld { grid-template-columns: minmax(0, 1fr); }
+  .fld .ctl { grid-column: 1; margin-top: 6px; }
+  .cards .fld { grid-template-columns: minmax(0, 1fr) 34px; }
 }
 @media (max-width: 720px) {
   .spot .title { display: none; }
@@ -2383,6 +2386,8 @@ pre.code.line {
 @media (max-width: 560px) {
   .meter-box, .rate { display: none; }
   .rule { display: none; }
+  .sheet-head .sub { display: none; }
+  .fld .ctl { flex-wrap: wrap; }
 }
 /* The top bar goes by the width it has, which is much less than that of the window while a side bar
  * stands beside it. */
@@ -2394,6 +2399,8 @@ header.bar { container: topbar / inline-size; }
 @media (max-width: 385px) {
   header.bar { gap: 4px; padding-left: 8px; padding-right: 8px; }
   .brand { display: none; }
+  .sheet-head { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  .sheet-head .seg button { padding-left: 7px; padding-right: 7px; }
 }
 
 /* A page that is requested few moves keeps the row and the chat composer still. */
