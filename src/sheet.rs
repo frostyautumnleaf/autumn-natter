@@ -38,6 +38,10 @@ const LEAST_WIDTH: u32 = 100;
 // The least cell the program chooses by itself, for pictures that are smaller than this.
 const PLAIN_WIDTH: u32 = 160;
 
+// To bring all rows of a call that asked for its columns onto one sheet, the pictures are made smaller, down to two fifths of
+// their width and to this length of their longer side: about what thirty-six pictures have on a sheet the program lays out.
+const GOOD_SIDE: u32 = 280;
+
 // A picture no longer than this is an icon or a sprite. It is enlarged by whole times with hard edges, so that it can be seen.
 const TINY: u32 = 128;
 
@@ -169,7 +173,19 @@ pub fn grid(sizes: &[(u32, u32)], ask: Ask) -> Grid {
             (None, None) => 1,
         };
         let columns = columns.clamp(1, MOST_COLUMNS).min(count as u32);
-        let wide = wanted.unwrap_or(most).min(most).min(widest(columns));
+        let widest = most.min(widest(columns));
+        let wide = wanted.unwrap_or(widest).min(widest);
+        // With the columns asked for and no width, or one no cell can have, the rows come together on one sheet as long as the
+        // pictures stay large enough for it: things that are compared in rows cannot be compared across two sheets.
+        if wanted.is_none_or(|one| one >= widest) {
+            let rows = (count as u32).div_ceil(columns);
+            let whole = (rows <= SIDE / LEAST_WIDTH).then(|| wide.min((f64::from(tallest(rows, wide)) * shape) as u32));
+            let good = |one: u32| one * 5 >= wide * 2 && (one >= wide || one.max((f64::from(one) / shape) as u32) >= GOOD_SIDE);
+            if let Some(whole) = whole.filter(|one| good(*one)) {
+                let made = Grid::of(columns, whole, shape, ask.place);
+                return Grid { rows: made.rows.max(rows), ..made };
+            }
+        }
         return Grid::of(columns, wide, shape, ask.place);
     }
 
@@ -417,6 +433,19 @@ mod tests {
         assert_eq!(six.columns, 6);
         assert_eq!(six.wide, 300);
         fits(&six, 12);
+        // Three things seen from three sides are compared row by row, so they stay on one sheet. With so many rows that the
+        // pictures would be too small they are spread over more.
+        for size in [(532, 609), (1920, 1080), (1080, 1920), (1080, 2340)] {
+            let made = grid(&[size; 9], Ask { columns: Some(3), ..Ask::default() });
+            assert_eq!(made, grid(&[size; 9], Ask { columns: Some(3), width: Some(2000), ..Ask::default() }));
+            assert_eq!(made.columns, 3);
+            assert!(made.per_sheet() >= 9 && made.wide.max(made.high) >= GOOD_SIDE, "{size:?} {made:?}");
+            fits(&made, 9);
+        }
+        let many = grid(&[(1920, 1080); 40], Ask { columns: Some(2), ..Ask::default() });
+        assert!(many.wide > 900 && many.per_sheet() < 40, "{many:?}");
+        // One column of large pictures is asked for to see them large.
+        assert!(grid(&[(1800, 1500); 6], Ask { columns: Some(1), ..Ask::default() }).wide > 1500);
         let narrow = grid(&sizes, Ask { width: Some(450), ..Ask::default() });
         assert_eq!((narrow.columns, narrow.wide), (4, 450));
         // A cell too wide for its columns is made narrower, and a mad number is brought back to one that can be drawn.

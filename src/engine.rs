@@ -5139,7 +5139,11 @@ impl State {
         let fresh = chat.meta.tool_base.as_ref().is_none_or(|base| {
             // A chat settled by an earlier version holds a tool that is no longer there.
             let outdated = base.tools.iter().any(|one| toolnotes::name_of(one) == "use_added_tool");
-            (!spoken && chat.meta.subchat.is_none()) || outdated || cannot_add || base.mark != mark
+            // One that was settled for a model that sees nothing, and now has one that does, has the tools and not their use.
+            let sees_now = !base.pictures
+                && base.tools.iter().any(|one| toolnotes::name_of(one) == viewimage::NAME)
+                && self.frames_can_go_in(chat_id);
+            (!spoken && chat.meta.subchat.is_none()) || outdated || sees_now || cannot_add || base.mark != mark
                 || toolnotes::outgrown(base, &earlier, current)
         });
         if fresh {
@@ -5149,6 +5153,7 @@ impl State {
                 title: chat.meta.tools.title && chat.meta.subchat.is_none(),
                 progress: chat.meta.tools.progress && chat.meta.subchat.is_none(),
                 media: chat.meta.tools.media,
+                pictures: self.frames_can_go_in(chat_id),
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none(),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
                 goal: goal_in_prompt(chat),
@@ -5175,6 +5180,9 @@ impl State {
                 }
                 if !base.progress && new.contains(progress_list::SHOW_NAME) {
                     texts.push(progress_list::system_prompt());
+                }
+                if !base.pictures && new.contains(viewimage::NAME) && self.frames_can_go_in(chat_id) {
+                    texts.push(viewimage::system_prompt(chat.meta.tools.media));
                 }
                 if !base.media && new.iter().any(|name| media::is_tool(name)) {
                     texts.push(media::system_prompt().to_string());
@@ -5250,7 +5258,12 @@ impl State {
         if base.map_or(chat.meta.tools.progress && chat.meta.subchat.is_none(), |base| base.progress) {
             header.push(progress_list::system_prompt());
         }
-        if base.map_or(chat.meta.tools.media, |base| base.media) {
+        let media_on = base.map_or(chat.meta.tools.media, |base| base.media);
+        // How the tools that show an image are used, for a model that can see one.
+        if base.map_or_else(|| self.frames_can_go_in(&chat.meta.id), |base| base.pictures) {
+            header.push(viewimage::system_prompt(media_on));
+        }
+        if media_on {
             header.push(media::system_prompt().to_string());
         }
         if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none(), |base| base.subchats) {
@@ -22775,6 +22788,74 @@ mod tests {
             .iter()
             .find_map(|one| one["tool_calls"][0]["function"]["name"].as_str());
         assert_eq!(replayed, Some(editfile::CREATE_NAME));
+    }
+
+    // The use of the tools that show an image is told to a model that can see, and to no other: in the head of the chat, in the
+    // notice of a switch that is turned on later, and to a chat that began with a model that sees nothing.
+    #[test]
+    fn the_use_of_the_image_tools_is_told_to_a_model_that_can_see() {
+        let _guard = config::test_turn();
+        setup();
+        let room = config::paths().data.join("sees");
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let model = room.join("models/tiny.gguf");
+        std::fs::write(&model, b"GGUF").unwrap();
+        std::fs::write(room.join("models/mmproj-tiny.gguf"), b"GGUF").unwrap();
+        let name = model.display().to_string();
+        let engine = Engine::start(Config {
+            models_dir: room.join("models").display().to_string(),
+            model_id: name.clone(),
+            model_settings: [(name.clone(), ModelSettings { vision: true, ..ModelSettings::default() })].into_iter().collect(),
+            ..Config::default()
+        });
+        engine.set_code(true);
+        let ask = |state: &mut State, chat: &str| {
+            state.push_message_in(chat, "You", "words", "", 0, false);
+            let current = state.offered_now_in(chat);
+            state.settle_tools_in(chat, &current);
+            let history = state.build_history_in(chat);
+            state.push_message_in(chat, "Assistant", "Right", "", 0, false);
+            history.as_array().cloned().unwrap()
+        };
+        let told = |history: &[Value], words: &str| {
+            history.iter().filter(|one| one["role"] == json!("system") && one["content"].as_str().unwrap().contains(words)).count()
+        };
+        let (plain, with_media) = (viewimage::system_prompt(false), viewimage::system_prompt(true));
+        let mut state = engine.state.lock().unwrap();
+        let begin = |state: &mut State, sees: bool, on: &[&str]| {
+            state.cfg.model_settings.get_mut(&name).unwrap().vision = sees;
+            state.start_chat();
+            let chat = state.open_id();
+            let meta = &mut state.chat_of_mut(&chat).unwrap().meta;
+            meta.code_enabled = true;
+            for part in ["picture", "media"] {
+                meta.tools.set(part, on.contains(&part));
+            }
+            chat
+        };
+
+        let chat = begin(&mut state, true, &["picture"]);
+        let first = ask(&mut state, &chat);
+        assert_eq!(told(&first[..1], &plain), 1, "{}", first[0]);
+        let chat = begin(&mut state, true, &["picture", "media"]);
+        assert_eq!(told(&ask(&mut state, &chat)[..1], &with_media), 1);
+
+        // Switched on later: once, with the tools, and the head stays.
+        let chat = begin(&mut state, true, &[]);
+        let before = ask(&mut state, &chat);
+        assert_eq!(told(&before, "LOOKING AT IMAGES"), 0);
+        assert!(state.chat_of_mut(&chat).unwrap().meta.tools.set("picture", true));
+        let after = ask(&mut state, &chat);
+        assert_eq!(after[0], before[0]);
+        assert_eq!(told(&after, &plain), 1);
+        assert_eq!(told(&ask(&mut state, &chat), &plain), 1);
+
+        // A model that sees nothing is spared the words, and one that sees gets them when it takes the chat over.
+        let chat = begin(&mut state, false, &["picture"]);
+        assert_eq!(told(&ask(&mut state, &chat), "LOOKING AT IMAGES"), 0);
+        state.cfg.model_settings.get_mut(&name).unwrap().vision = true;
+        assert_eq!(told(&ask(&mut state, &chat)[..1], &plain), 1);
+        assert_eq!(told(&ask(&mut state, &chat), &plain), 1);
     }
 
     #[test]

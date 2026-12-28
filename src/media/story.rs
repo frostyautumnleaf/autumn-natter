@@ -864,9 +864,37 @@ pub fn read_layers(rows: &[Value]) -> (Vec<Layer>, Vec<String>) {
     (made, faults)
 }
 
+// The parts of a style that a call wrote on the layer itself, or under `text_style`. Many a model does, and what it means is plain,
+// so they are taken as the style they belong in. A picture, a video and a sound have no style.
+pub fn loose_style(given: &Value, kind: &str) -> serde_json::Map<String, Value> {
+    let mut style = serde_json::Map::new();
+    if matches!(kind, "image" | "video" | "audio") {
+        return style;
+    }
+    for (key, value) in given.as_object().into_iter().flatten() {
+        match value {
+            Value::Object(parts) if key == "text_style" => style.extend(parts.clone()),
+            _ if STYLE_PARTS.contains(&key.as_str()) => {
+                style.insert(key.clone(), value.clone());
+            }
+            _ => {}
+        }
+    }
+    style
+}
+
 // One layer, out of the words of a call. A layer whose kind is not known is refused, for the
 // parts of a text layer do not mean anything in a chart.
 pub fn read_layer(given: &Value, number: usize, faults: &mut Vec<String>) -> Option<Layer> {
+    if !given.is_object() {
+        // A list with its brackets in the wrong places holds a hundred loose words, which are told of once.
+        let told = "`layers` holds loose words or numbers beside the layers, and they were left out. Every layer is an object of its \
+                    own, {\"kind\":...}: send the whole list again.";
+        if !faults.iter().any(|one| one == told) {
+            faults.push(told.to_string());
+        }
+        return None;
+    }
     let mut made = Layer::default();
     let kind = text_of(given, "kind").unwrap_or_default();
     if !kind.is_empty() {
@@ -891,6 +919,22 @@ pub fn read_layer(given: &Value, number: usize, faults: &mut Vec<String>) -> Opt
         } else {
             made.kind = kind;
         }
+    }
+    let sees = matches!(made.kind.as_str(), "image" | "video" | "audio");
+    let unknown: Vec<&str> = given
+        .as_object()
+        .into_iter()
+        .flat_map(|one| one.keys())
+        .map(String::as_str)
+        .filter(|key| !LAYER_PARTS.contains(key) && !["project", "at", "one"].contains(key))
+        .filter(|key| sees || !(STYLE_PARTS.contains(key) || *key == "text_style"))
+        .collect();
+    if !unknown.is_empty() {
+        faults.push(format!(
+            "layer {number}: a layer has no {}, so that was left out. Its place is `x` and `y` (the centre), `w` and `h`; its time \
+             is `from` and `to`.",
+            unknown.iter().map(|one| format!("`{one}`")).collect::<Vec<String>>().join(", ")
+        ));
     }
     if let Some(id) = text_of(given, "id") {
         made.id = id;
@@ -1000,8 +1044,14 @@ pub fn read_layer(given: &Value, number: usize, faults: &mut Vec<String>) -> Opt
             made.blend = one;
         }
     }
-    if let Some(style) = given.get("style") {
-        made.style = read_style(style, number, faults);
+    let mut style = loose_style(given, &made.kind);
+    match given.get("style") {
+        Some(Value::Object(parts)) => style.extend(parts.clone()),
+        Some(other) => made.style = read_style(other, number, faults),
+        None => {}
+    }
+    if !style.is_empty() {
+        made.style = read_style(&Value::Object(style), number, faults);
     }
     if let Some(motion) = given.get("enter") {
         made.enter = Some(read_motion(motion, number, faults));

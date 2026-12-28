@@ -42,6 +42,7 @@ use crate::media::fonts::Fonts;
 use crate::sheet;
 use crate::tools;
 use crate::util;
+use crate::viewpage;
 use crate::viewvideo;
 
 // The name the model uses to have images shown to it. The tool was named for one image, and is
@@ -106,7 +107,7 @@ pub fn definition(sandbox: bool) -> Value {
                     },
                     "columns": {
                         "type": "integer",
-                        "description": "Images in a row of the sheet. By default, whatever makes them largest."
+                        "description": "Images in a row of the sheet. By default, whatever makes them largest. The rows stay together on one sheet while the images are large enough."
                     },
                     "width": {
                         "type": "integer",
@@ -135,6 +136,38 @@ pub fn definition(sandbox: bool) -> Value {
             }
         }
     })
+}
+
+/// What the model is told of the tools that show it something: this one, the crop, the video and the page. The definitions say
+/// what each of them takes; this says which one to take, how to lay a sheet out for a question, and that a look comes before the
+/// word that something is done. `media` is whether the chat has the tools that make a picture as well.
+pub fn system_prompt(media: bool) -> String {
+    let (crop, video, page) = (cropimage::NAME, viewvideo::NAME, viewpage::NAME);
+    let keep = if media {
+        format!(
+            "make it with {} and {}, as described under SHOWCASE",
+            crate::media::PROJECT_NAME,
+            crate::media::RENDER_NAME
+        )
+    } else {
+        String::from("make it as a file with the tools you have (without success, say that the tools of Media management, in the tools menu of the chat, make such pictures)")
+    };
+    format!(
+        "LOOKING AT IMAGES\n\n\
+These tools show pictures to you. Take the one that fits:\n\
+- Several images, or a folder of them: ONE call of {NAME}. They come back together on one numbered sheet, up to {MOST_TOGETHER} in a call.\n\
+- A detail of one image, such as small writing: {crop}, with every part you need in one call.\n\
+- A video or a moving image: {video}. First the whole length, then closer with `from` and `to`.\n\
+- An HTML or SVG file: {page}.\n\
+Never write a script or run a command to join, shrink or cut images or to take out frames only to look at them.\n\n\
+Go from the whole to the detail: first the sheet, then only the image or the part you still have a question about. A sheet shows images smaller than they are. Never read small writing or judge a fine detail from it: open that image alone, or crop it. For a place you saw on a sheet, crop with `unit` set to `fraction`.\n\n\
+Lay the sheet out for your question:\n\
+- Things seen from several sides, or versions to compare: one row for each. Name the images row by row, set `columns` to the number of views, and label only the first image of each row, with the name the thing has: {{\"paths\":[\"oak-front.png\",\"oak-side.png\",\"pine-front.png\",\"pine-side.png\"],\"columns\":2,\"labels\":[\"Oak\",\"\",\"Pine\",\"\"]}}\n\
+- Before and after: in pairs, with `columns` 2.\n\
+- Many images to look through: name only the folder or the pattern. The result lists the file behind each number.\n\n\
+When you made or changed images, a video or a page, look at the result before you say that it is done. Make all of them first, then look at them in one call.\n\n\
+In your answer name the files, not only their numbers on a sheet. A sheet is for looking and is not saved as a file. When the user wants a picture to keep or to show, such as a showcase with a title over each row, {keep}, and look at it before you hand it over."
+    )
 }
 
 // The parts of a call that is finished: the names of the files, and the addresses of the
@@ -1562,6 +1595,31 @@ mod tests {
         let alone = look(&room, r#"{"path":"shots/hat1.png"}"#, true, true);
         assert!(opened_one(&alone.report.output), "{}", alone.report.output);
         assert!(!opened_one(said));
+    }
+
+    // The words of the suite name every tool of it and send the model to the tools that make a picture only when the chat has
+    // them, and the call they give as an example does what they say of it: a row for each thing, on one sheet.
+    #[test]
+    fn the_prompt_of_the_suite_keeps_to_what_the_tools_do() {
+        let (with, without) = (system_prompt(true), system_prompt(false));
+        for one in [NAME, cropimage::NAME, viewvideo::NAME, viewpage::NAME] {
+            assert!(with.contains(one) && without.contains(one), "{one}");
+        }
+        assert!(with.contains(crate::media::RENDER_NAME) && !without.contains("media_") && without.contains("Media management"), "{without}");
+        assert!(crate::media::system_prompt().contains("\nSHOWCASE\n"));
+        let crop = cropimage::definition(true).to_string();
+        assert!(crop.contains("`fraction`") && crop.contains("\"unit\""), "{crop}");
+
+        let room = room_of("prompt");
+        let colours = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 200, 0]];
+        for (name, colour) in ["oak-front", "oak-side", "pine-front", "pine-side"].iter().zip(colours) {
+            save(room.join(format!("{name}.png")), 1200, 1300, colour);
+        }
+        let from = without.find("{\"paths\"").expect("an example");
+        let example = &without[from..from + without[from..].find('}').unwrap() + 1];
+        let made = look(&room, example, true, true);
+        assert!(made.report.output.contains("Put 4 images together on one sheet"), "{}", made.report.output);
+        assert!(made.report.output.contains("2 in a row"), "{}", made.report.output);
     }
 
     // A sheet of things seen from two sides: the call names its own labels, for the first row alone, and puts them in the corners.

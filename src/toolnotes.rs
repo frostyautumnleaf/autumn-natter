@@ -35,6 +35,9 @@ pub struct Base {
     pub progress: bool,
     #[serde(default)]
     pub media: bool,
+    // Whether it says how the tools that show an image are used.
+    #[serde(default)]
+    pub pictures: bool,
     // Whether the first message of the system says what subchats are for.
     #[serde(default)]
     pub subchats: bool,

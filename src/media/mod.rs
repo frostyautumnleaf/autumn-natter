@@ -504,6 +504,19 @@ fn header(room: &Path, workdir: &Path, given: &Value, vision: bool) -> Made {
         room.display(),
         story::account(&project)
     );
+    // `layers` is the whole list. A model that sends its rows one call after the other is told that each took the place of the
+    // one before, or it takes the last row for the whole picture.
+    let gone = base
+        .layers
+        .iter()
+        .filter(|was| !project.layers.iter().any(|one| one.kind == was.kind && one.media == was.media && one.style.text == was.style.text))
+        .count();
+    if gone > 0 {
+        out.push_str(&format!(
+            "\n{gone} of the layers that stood here before are gone, for `layers` is always the whole list. To keep them, send all \
+             layers together in one call, or add single ones with {LAYER_NAME}."
+        ));
+    }
     out.push_str(&said_faults(&faults, &notes));
     // The frames the call asked to look at, which is how the work is judged before a single second
     // of the film has been rendered out.
@@ -615,6 +628,15 @@ fn layer(room: &Path, workdir: &Path, given: &Value, vision: bool) -> Made {
             if let (Some(map), Some(given)) = (held.as_object_mut(), new.as_object()) {
                 for (key, value) in given {
                     map.insert(key.clone(), value.clone());
+                }
+                // Parts of a style written beside it change those parts and leave the rest of the style as it is.
+                let loose = story::loose_style(&new, &map.get("kind").and_then(Value::as_str).unwrap_or_default().to_string());
+                if let Some(style) = map.get_mut("style").and_then(Value::as_object_mut) {
+                    for (key, value) in loose {
+                        if new["style"].get(&key).is_none() {
+                            style.insert(key, value);
+                        }
+                    }
                 }
             }
             story::read_layer(&held, at + 1, &mut faults)
@@ -1197,8 +1219,8 @@ fn render(
             .map(|one| one.to_string_lossy().to_string())
             .unwrap_or_default();
         let mut out = format!(
-            "The still of {} is saved at {} ({} kB).",
-            story::trim_time(at),
+            "The still{} is saved at {} ({} kB).",
+            if at > 0.0 { format!(" of {}", story::trim_time(at)) } else { String::new() },
             path.display(),
             size / 1024
         );
@@ -2140,6 +2162,97 @@ mod checks {
         let given = json!({ "preview": 12.0 });
         assert_eq!(peeked(&given, 10.0, None), vec![2.0, 5.0, 8.0], "a second out of the film is not a look at nothing");
         assert!(peeked(&json!({ "preview": true }), 0.0, None).is_empty(), "a film of no length shows nothing");
+    }
+
+    // The showcase the prompt gives as an example comes out as described, with its two other rows made as the words after it say:
+    // nothing for the check to complain of, and every title and every image in its place.
+    #[test]
+    fn the_showcase_of_the_prompt_is_right() {
+        let work = place("showcase");
+        let words = system_prompt();
+        let from = words.find("{\"project\":\"showcase\"").expect("the example");
+        let mut given: Value = serde_json::from_str(words[from..].lines().next().unwrap()).expect("the example is JSON");
+        let row: Vec<Value> = given["layers"].as_array().unwrap().clone();
+        assert_eq!(row.len(), 4);
+        let shots: Vec<String> = row.iter().filter_map(|one| one["media"].as_str().map(String::from)).collect();
+        for (place, shot) in shots.iter().enumerate() {
+            image::RgbImage::from_pixel(80, 90, image::Rgb([200, 90 * place as u8, 40])).save(work.join(shot)).unwrap();
+        }
+        for r in 1..=3u32 {
+            // The numbers of each row stand in the prompt, and the rule for other numbers of rows gives the same.
+            let line = words.lines().find(|one| one.starts_with(&format!("- row {r}: "))).expect("the numbers of the row");
+            let said: Vec<f64> = line.split(" y ").skip(1).map(|one| one.split(',').next().unwrap().parse().unwrap()).collect();
+            for (said, part) in said.iter().zip([0.95, 0.45]) {
+                assert!((said - (f64::from(r) - part) / 3.0).abs() < 0.0001, "{line}");
+            }
+            for (place, one) in row.iter().enumerate() {
+                let y = said[usize::from(place > 0)];
+                if r == 1 {
+                    assert_eq!(one["y"], json!(y), "{line}");
+                    continue;
+                }
+                let mut one = one.clone();
+                one["y"] = json!(y);
+                given["layers"].as_array_mut().unwrap().push(one);
+            }
+        }
+        let made = call(PROJECT_NAME, &given.to_string(), &work);
+        assert!(made.report.ok && !made.report.output.contains("left out"), "{}", made.report.output);
+        let checked = call(CHECK_NAME, "{\"project\":\"showcase\"}", &work);
+        assert!(checked.report.output.contains("Nothing is wrong"), "{}", checked.report.output);
+        let drawn = call(RENDER_NAME, "{\"project\":\"showcase\",\"form\":\"png\"}", &work);
+        assert!(drawn.report.ok && drawn.report.output.starts_with("The still is saved at"), "{}", drawn.report.output);
+        let seen = image::open(room_of(&work, "showcase").join("showcase.png")).unwrap().to_rgb8();
+        assert_eq!(seen.dimensions(), (2400, 3000));
+        for r in 0..3u32 {
+            let top = r * 1000;
+            assert!((top + 20..top + 80).any(|y| (0..600).any(|x| seen.get_pixel(x, y).0[1] > 220)), "the title of row {r}");
+            for x in [5, 1200, 2395] {
+                assert_eq!(seen.get_pixel(x, top + 6).0, [0x22, 0x25, 0x2a], "the band of row {r}");
+            }
+            for c in 0..3u32 {
+                // The image reaches from the band to the row below, and from its neighbour to its neighbour.
+                for (x, y) in [(400, 550), (6, 108), (794, 108), (6, 992), (794, 992)] {
+                    assert_eq!(seen.get_pixel(c * 800 + x, top + y).0, [200, 90 * c as u8, 40], "row {r}, column {c}, at {x} {y}");
+                }
+            }
+        }
+    }
+
+    // The words of a text belong in its style. Written on the layer itself they are taken all the same, a later change of them
+    // leaves the rest of the style alone, and a part no layer has is named instead of being dropped without a word.
+    #[test]
+    fn words_written_beside_the_style_are_taken() {
+        let work = place("loose");
+        call(PROJECT_NAME, "{\"project\":\"loose\",\"canvas\":\"720p\",\"length\":2}", &work);
+        let style = || {
+            let kept = std::fs::read_to_string(room_of(&work, "loose").join("composition.json")).unwrap();
+            serde_json::from_str::<Value>(&kept).unwrap()["layers"][0]["style"].clone()
+        };
+        let made = call(
+            LAYER_NAME,
+            "{\"project\":\"loose\",\"layer\":{\"id\":\"head\",\"kind\":\"text\",\"text\":\"1. Bubble\",\"text_style\":{\"size\":0.06},\"weight\":\"bold\",\"position\":\"center\",\"w\":1,\"h\":0.2}}",
+            &work,
+        );
+        assert!(made.report.ok, "{}", made.report.output);
+        assert!(made.report.output.contains("a layer has no `position`"), "{}", made.report.output);
+        assert_eq!((&style()["text"], &style()["size"], &style()["weight"]), (&json!("1. Bubble"), &json!(0.06), &json!("bold")));
+        let changed = call(LAYER_NAME, "{\"project\":\"loose\",\"one\":\"head\",\"layer\":{\"text\":\"2. Station\"}}", &work);
+        assert!(changed.report.ok && !changed.report.output.contains("a layer has no"), "{}", changed.report.output);
+        assert_eq!((&style()["text"], &style()["size"]), (&json!("2. Station"), &json!(0.06)));
+        // A list whose brackets went wrong: the layers in it are kept, and the loose words are told of once.
+        let broken = call(PROJECT_NAME, "{\"project\":\"broken\",\"length\":1,\"layers\":[{\"kind\":\"text\",\"text\":\"one\"},\"kind\",\"text\",\"y\",0.35]}", &work);
+        assert_eq!(broken.report.output.matches("loose words").count(), 1, "{}", broken.report.output);
+        assert!(broken.report.output.contains("1 layer"), "{}", broken.report.output);
+        // A second list takes the place of the first, and says so; the same list again loses nothing.
+        let list = "{\"project\":\"broken\",\"layers\":[{\"kind\":\"text\",\"style\":{\"text\":\"two\"}}]}";
+        let second = call(PROJECT_NAME, list, &work);
+        assert!(second.report.output.contains("1 of the layers that stood here before are gone"), "{}", second.report.output);
+        let same = call(PROJECT_NAME, list, &work);
+        assert!(!same.report.output.contains("are gone"), "{}", same.report.output);
+        // What stands in `style` goes before what stands beside it.
+        call(LAYER_NAME, "{\"project\":\"loose\",\"one\":\"head\",\"layer\":{\"text\":\"beside\",\"style\":{\"text\":\"inside\"}}}", &work);
+        assert_eq!(style()["text"], json!("inside"));
     }
 
     // A frame of the work in progress comes back as an image and is written into the folder of the

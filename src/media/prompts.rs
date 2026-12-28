@@ -64,6 +64,7 @@ Do the work with the tools; do not describe an edit instead of making it. Pick t
 - a film cut from clips, with transitions, overlays and titles: {edit_tool}
 - timed words such as subtitles: {captions_tool}
 - an infographic or animation of text, tables, charts and shapes: {project_tool}, then {layer_tool}
+- one picture that shows several images, such as a showcase with titles or a collage: see SHOWCASE
 - a green or blue screen: {cutout_tool}
 - to finish anything made with the timeline or layers: {check_tool}, then {render_tool}
 
@@ -91,6 +92,16 @@ GRAPHICS WITH LAYERS
 5. Run {render_tool} and look at the stills it returns. Render again only when they show a fault. A 30-second video takes about a minute.
 
 `preview` returns up to three images without rendering, which is faster, so look as you build: now is the current frame (of a layer, its midpoint), a number is a second, film is three points of the video. The images are also saved in the composition's {frames} folder.
+
+SHOWCASE
+
+A still picture of images in rows, with a title over each row. Put the layers of ALL rows into the one `layers` list of ONE {project_tool} call, for a second call with `layers` replaces the first. Use `length` 1 and no from, to, enter or {edit_tool}, for all of them are seen at once. Then call {render_tool} with `form` png. This is the first of three rows, each with three images of about 800x900 pixels. Its title is the name of what the row shows, taken from the files or from the user:
+{{\"project\":\"showcase\",\"canvas\":\"2400x3000\",\"length\":1,\"background\":{{\"kind\":\"solid\",\"colour\":\"#22252a\"}},\"layers\":[{{\"kind\":\"text\",\"x\":0.5,\"y\":0.0167,\"w\":0.97,\"h\":0.0333,\"style\":{{\"text\":\"1 Oak chair\",\"size\":0.02,\"weight\":\"bold\",\"align\":\"left\",\"colour\":\"#ffffff\",\"pad\":0.002}}}},{{\"kind\":\"image\",\"media\":\"oak-1.png\",\"fit\":\"cover\",\"x\":0.1667,\"y\":0.1833,\"w\":0.3334,\"h\":0.3}},{{\"kind\":\"image\",\"media\":\"oak-2.png\",\"fit\":\"cover\",\"x\":0.5,\"y\":0.1833,\"w\":0.3334,\"h\":0.3}},{{\"kind\":\"image\",\"media\":\"oak-3.png\",\"fit\":\"cover\",\"x\":0.8333,\"y\":0.1833,\"w\":0.3334,\"h\":0.3}}]}}
+The other rows are the same four layers with another name, other files and another y:
+- row 1: title y 0.0167, images y 0.1833
+- row 2: title y 0.35, images y 0.5167
+- row 3: title y 0.6833, images y 0.85
+With R rows in all, row r (from 1) has its title at y = (r - 0.95)/R with h = 0.1/R, and its images at y = (r - 0.45)/R with h = 0.9/R. With C columns, image c (from 1) has x = (c - 0.5)/C and w = 1/C. Look at the picture you get back: every title must stand on its own dark band, and no image may cover another.
 
 DESIGN
 
