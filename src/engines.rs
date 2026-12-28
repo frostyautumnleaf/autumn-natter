@@ -1,7 +1,7 @@
 //! The engines a model can run on that Autumn Natter installs for itself.
 //!
 //! Two are installed: llama.cpp, from the newest ready-made build of its releases, and Strata,
-//! compiled on this computer from the Strata-Laminated sources. Both live under `engines` in the
+//! compiled on this computer from the strata-autumn-edition sources. Both live under `engines` in the
 //! data folder. A llama.cpp of the user's own is used instead when the settings say so.
 //!
 //! Only program code is fetched here. No model is ever downloaded: Strata is built without one,
@@ -24,7 +24,7 @@ use crate::config::{self, Config};
 use crate::strata_args::{Translated, QWEN36};
 
 pub const LLAMA_RELEASES: &str = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15";
-pub const STRATA_REPO: &str = "https://github.com/frostyautumnleaf/Strata-Laminated";
+pub const STRATA_REPO: &str = "https://github.com/frostyautumnleaf/strata-autumn-edition";
 /// The engine word of the settings of a model that runs on Strata.
 pub const STRATA: &str = "strata";
 const AGENT: &str = "autumn-natter";
@@ -869,7 +869,7 @@ pub(crate) fn strata_help() -> Command {
     command
 }
 
-/// Fetch the Strata-Laminated sources and compile its engine. Only code is fetched: no model,
+/// Fetch the strata-autumn-edition sources and compile its engine. Only code is fetched: no model,
 /// and nothing is measured or tuned.
 pub fn install_strata() -> Result<(), String> {
     strata_needs()?;
@@ -878,7 +878,7 @@ pub fn install_strata() -> Result<(), String> {
     // An installation that stops half way is not taken for a whole one.
     let _ = fs::remove_file(home.join("installed.json"));
     let source = strata_source();
-    phase("Fetching Strata-Laminated");
+    phase("Fetching strata-autumn-edition");
     let git = |args: &[&str]| {
         let mut command = Command::new("git");
         command.args(args).env("GIT_TERMINAL_PROMPT", "0");

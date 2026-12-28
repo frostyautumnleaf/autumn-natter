@@ -294,10 +294,10 @@ graphics card, usually within two seconds.
 
 <h3 id="strata">Strata</h3>
 
-[Strata-Laminated](https://github.com/frostyautumnleaf/Strata-Laminated) is installed from the same place and chosen for a
-model under **Engine** in the Model tab. It runs the model families it was made for, and it takes video as video. It is
-compiled on your computer in the background: that needs Linux x86_64, an NVIDIA or AMD card, git, a C++ compiler, Python
-3.10 or newer and, for NVIDIA, the CUDA toolkit.
+[strata-autumn-edition](https://github.com/frostyautumnleaf/strata-autumn-edition) is installed from the same place and
+chosen for a model under **Engine** in the Model tab. It runs the model families it was made for, and it takes video as
+video. It is compiled on your computer in the background: that needs Linux x86_64, an NVIDIA or AMD card, git, a C++
+compiler, Python 3.10 or newer and, for NVIDIA, the CUDA toolkit.
 
 <details>
 <summary><b>How the settings are told to Strata</b></summary>
