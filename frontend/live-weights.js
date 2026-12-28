@@ -377,8 +377,8 @@
     shown = !!on;
     document.body.classList.toggle('livewin', shown);
     opener.setAttribute('aria-pressed', shown ? 'true' : 'false');
-    // On a phone the side bar would leave no room for it.
-    if (shown && window.innerWidth <= 720 && typeof window.sideShow === 'function') { window.sideShow(false); }
+    // On a small screen the side bar lies over it.
+    if (shown && typeof window.sideChosen === 'function') { window.sideChosen(); }
     if (shown) { refresh(); }
     window.dispatchEvent(new Event('resize'));
   }

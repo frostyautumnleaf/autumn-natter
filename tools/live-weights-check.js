@@ -218,7 +218,7 @@ async function inThePage() {
   }
 
   // Back to a chat.
-  if (innerWidth <= 720) { is(!document.body.classList.contains('sideopen'), 'on a phone the side bar makes room'); return wrong; }
+  if (innerWidth <= 780) { is(!document.body.classList.contains('sideopen'), 'on a phone the side bar makes room'); return wrong; }
   const chat = all('#side *').filter((n) => n.textContent.trim().startsWith('Two') && seen(n)).pop();
   is(!!chat, 'a chat in the side bar'); if (chat) { chat.click(); }
   await nap(300); is(seen(one('#area')) && !seen(one('.lw')), 'opening a chat brings the chat back');

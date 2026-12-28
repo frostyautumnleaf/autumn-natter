@@ -332,7 +332,7 @@ img.mark.mark-out { animation: mark-out 320ms cubic-bezier(.4, 0, .2, 1) both; }
   display: inline-flex; align-items: center;
   height: 32px; padding: 0; border-radius: var(--r-s);
   border: 1px solid var(--line); background: var(--surface-2);
-  color: var(--text-2); font-size: 13px; max-width: 264px; min-width: 0;
+  color: var(--text-2); font-size: 13px; max-width: 264px; min-width: 52px;
   transition: border-color 140ms, background 140ms;
 }
 .field:hover { border-color: var(--line-strong); background: var(--surface-3); }
@@ -349,7 +349,6 @@ img.mark.mark-out { animation: mark-out 320ms cubic-bezier(.4, 0, .2, 1) both; }
   font: inherit; font-size: 13px; text-align: left; cursor: pointer;
 }
 .field-choice-text { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.field.tagged .field-choice { padding-right: 70px; }
 .field-menu {
   position: absolute; top: calc(100% + 6px); left: 0; z-index: 60;
   display: none; min-width: max(100%, 220px); max-width: min(320px, calc(100vw - 24px));
@@ -373,7 +372,6 @@ img.mark.mark-out { animation: mark-out 320ms cubic-bezier(.4, 0, .2, 1) both; }
 .field-menu [role="option"] { scroll-margin-top: 48px; }
 .field-menu .menu-action { display: flex; align-items: center; gap: 7px; }
 .field-menu .menu-action .svg { width: 13px; height: 13px; flex: 0 0 auto; }
-.field.tagged select { padding-right: 70px; }
 .tag {
   flex: 0 0 auto; font-size: 10.5px; font-weight: 650; letter-spacing: .06em;
   text-transform: uppercase; color: var(--ink);
@@ -385,9 +383,11 @@ img.mark.mark-out { animation: mark-out 320ms cubic-bezier(.4, 0, .2, 1) both; }
  * the list was drawn over the marker at the left - so the choice had no arrow to be seen at all. */
 .field > .svg:not(.arrow) { position: absolute; left: 9px; pointer-events: none; }
 /*
- * The chip of the file type is written over the choice, so it must let the pointer through: a
- * click on it is a click on the box, and opens the list. */
-.field .tag { position: absolute; right: 27px; pointer-events: none; }
+ * The chip of the file type stands after the name of the model, inside the button. Where the button is
+ * too narrow for both, the chip is given no width at all and the name has the place: 84 pixels are the
+ * chip, its gap and a few letters of the name. */
+.field .tag { overflow: hidden; white-space: nowrap; text-indent: 10px;
+  max-width: clamp(0px, calc((100% - 84px) * 999), 120px); }
 .field .arrow { position: absolute; right: 9px; width: 12px; height: 12px; stroke: var(--faint); }
 .field:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
 
@@ -2040,6 +2040,7 @@ img.pic { animation: plate-in 180ms ease-out; }
 .menu .menu-sub { display: flex; align-items: center; gap: 7px; padding: 6px 8px 2px;
   color: var(--text-2); font-size: 12.5px; }
 .menu .menu-sub .svg { width: 13px; height: 13px; flex: 0 0 auto; }
+.menu .menu-none { padding: 2px 8px 5px; color: var(--dim); font-size: 12px; line-height: 1.45; }
 .menu .menu-group { padding-left: 14px; }
 .menu .menu-group .sep { margin-left: 0; }
 #codemenu { max-height: calc(100vh - 150px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
@@ -2383,6 +2384,17 @@ pre.code.line {
   .meter-box, .rate { display: none; }
   .rule { display: none; }
 }
+/* The top bar goes by the width it has, which is much less than that of the window while a side bar
+ * stands beside it. */
+header.bar { container: topbar / inline-size; }
+@container topbar (max-width: 540px) {
+  .meter-box, .rate, .rule { display: none; }
+}
+/* The narrowest screens have the buttons of the top bar and nothing beside them. */
+@media (max-width: 385px) {
+  header.bar { gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .brand { display: none; }
+}
 
 /* A page that is requested few moves keeps the row and the chat composer still. */
 @media (prefers-reduced-motion: reduce) {
@@ -2404,7 +2416,7 @@ pre.code.line {
  * The top bar is at the left of the window. The window is pushed aside by the width of the top
  * bar, and the top bar slides out of the way when the user hides it. --side-w is the width the
  * user dragged it to. */
-:root { --side-w: 292px; }
+:root { --side-w: 292px; --side-room: var(--side-w); }
 /*
  * The window of the program: the top bar of the top, the conversation, and the chat composer,
  * one under the other. They are a column, so the conversation takes the space between them, the
@@ -2417,7 +2429,7 @@ pre.code.line {
   transition: left var(--t-move);
 }
 .bar { flex: 0 0 auto; }
-body.sideopen .main { left: var(--side-w); }
+body.sideopen .main { left: var(--side-room); }
 /* While the edge of the side bar is dragged, the window follows it at once. Animated, the top
  * bar would trail behind the side bar and come apart from it and its rounded corner. */
 body.sideresize .main { transition: none; }
@@ -2457,6 +2469,18 @@ body.match-bars-background .side { --side-background: var(--bg); }
 body:not(.sideopen) .side::before, body:not(.sideopen) .side::after,
 body:not(.sideopen) .side-grip { display: none; }
 body.sideopen .side { transform: none; }
+/*
+ * A small screen has no room for the side bar and the chat side by side. The side bar lies over the
+ * chat there, and what can be seen of the chat beside it is a button that shuts the side bar. */
+.side-shade { display: none; }
+@media (max-width: 780px) {
+  :root { --side-room: 0px; }
+  body.look-panels { --side-room: 8px; }
+  .side { width: min(var(--side-w), calc(100% - 56px)); }
+  .side::before, .side::after, .side-grip { display: none; }
+  body.sideopen .side-shade { display: block; position: absolute; inset: 0; z-index: 39; padding: 0;
+    border: 0; background: rgba(0, 0, 0, .5); }
+}
 .side-grip {
   position: absolute; top: 0; right: -4px; width: 9px; height: 100%;
   cursor: col-resize; z-index: 41; touch-action: none;
@@ -2821,7 +2845,7 @@ body.flat .badge.off { color: var(--ink-fail); }
 body.look-panels { background-color: var(--side-bg); }
 body.look-panels .main { inset: 8px 8px 8px 8px; border: 1px solid #2b2b2b; border-radius: 14px;
   overflow: hidden; }
-body.look-panels.sideopen .main { left: var(--side-w); }
+body.look-panels.sideopen .main { left: var(--side-room); }
 body.look-panels header.bar { background: var(--bg); }
 body.look-panels .winctl { top: 9px; right: 9px; }
 
@@ -3227,6 +3251,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   <div class="side-foot" id="sideFoot"></div>
   <div class="side-grip" id="sideGrip" title="Drag to make the top bar wider or narrower"></div>
 </aside>
+<button class="side-shade" id="sideShade" type="button" aria-label="Hide the side bar"></button>
 <!-- The menu a chat or a repository opens, and the small window that asks. -->
 <div class="side-menu" id="sideMenu"></div>
 <div class="side-ask" id="sideAsk">
@@ -3261,9 +3286,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 
   <div class="field tagged" title="The model that answers. The chip on the right shows what type of file it was loaded from.">
     <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="2"/><path d="M6.4 1.9v2.3M9.6 1.9v2.3M6.4 11.8v2.3M9.6 11.8v2.3M1.9 6.4h2.3M1.9 9.6h2.3M11.8 6.4h2.3M11.8 9.6h2.3"/></svg>
-    <button class="field-choice" id="modelChoice" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelMenu"><span class="field-choice-text" id="modelChoiceText"></span></button>
+    <button class="field-choice" id="modelChoice" type="button" aria-haspopup="listbox" aria-expanded="false" aria-controls="modelMenu"><span class="field-choice-text" id="modelChoiceText"></span><span class="tag" id="kind"></span></button>
     <select class="choice-source" id="model" tabindex="-1" aria-hidden="true"></select>
-    <span class="tag" id="kind"></span>
     <svg class="svg arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M4 6.4 8 10.4 12 6.4"/></svg>
     <div class="field-menu" id="modelMenu" role="listbox" aria-label="Models">
       <!--   The loaded model goes away here, and only the memory it holds goes with it: the choice
@@ -6001,7 +6025,7 @@ function fillToolMenu(s) {
   right.appendChild(servers);
   var standing = mcpMenuServers(s);
   if (!standing.length) {
-    var none = make('div', 'sub');
+    var none = make('div', 'menu-none');
     none.textContent = 'No server is in this menu. Add one in the MCP tab of the settings.';
     right.appendChild(none);
   }
@@ -17426,7 +17450,7 @@ var LOOSE_MORE = 5;
 var REPO_AT_FIRST = 5;
 
 var side = {
-  open: true, w: SIDE_DEFAULT, arch: false, fold: {}, more: {},
+  open: true, over: false, w: SIDE_DEFAULT, arch: false, fold: {}, more: {},
   window: LOOSE_AT_FIRST, fadeFrom: -1, fit: undefined
 };
 var lastView = null;
@@ -17465,8 +17489,14 @@ function sideSave() {
   } catch (e) { /* A window that cannot remember, cannot remember. */ }
 }
 
+// On a small screen the side bar lies over the chat. It is shut there when the page opens, and opening it
+// there says nothing about how the user wants it beside the chat in a wide window.
+var sideSmall = window.matchMedia('(max-width: 780px)');
+sideSmall.addEventListener('change', function () { side.over = false; sideApply(); });
+function sideShown() { return sideSmall.matches ? side.over : side.open; }
+
 function sideApply() {
-  document.body.classList.toggle('sideopen', side.open);
+  document.body.classList.toggle('sideopen', sideShown());
   document.body.classList.toggle('archmode', side.arch);
   // The archive button stands out no more than the rows about it, so what it is switched to is
   // said beside the colour: the bar itself is what tells the eye, and the marker is what tells
@@ -17475,16 +17505,21 @@ function sideApply() {
   if (arch) { arch.setAttribute('aria-pressed', side.arch ? 'true' : 'false'); }
   document.documentElement.style.setProperty('--side-w', side.w + 'px');
   var btn = sEl('sidebtn');
-  if (btn) { btn.classList.toggle('on', side.open); }
+  if (btn) { btn.classList.toggle('on', sideShown()); }
   // The space the conversation has changes with the top bar, so the width of the chat is worked
   // out again.
   setChatWidth();
 }
 
 function sideShow(on) {
-  side.open = !!on;
+  if (sideSmall.matches) { side.over = !!on; } else { side.open = !!on; }
   sideApply();
   sideSave();
+}
+
+// The user chose what to see from the side bar, so a side bar that lies over it goes away.
+function sideChosen() {
+  if (sideSmall.matches) { sideShow(false); }
 }
 
 // The lists come from the program when they are created anew: a chat opened, named, pinned,
@@ -17582,6 +17617,7 @@ function sideChatRow(c, where, at) {
   row.appendChild(dots);
   row.addEventListener('click', function () {
     if (side.arch) { sideArch(false); }
+    sideChosen();
     post('/api/open_chat', { id: c.id });
   });
   row.addEventListener('contextmenu', function (e) {
@@ -17671,7 +17707,7 @@ function sideShape() {
   // answer starts or ends in any of them.
   var works = ((lastView && lastView.working) || []).slice().sort().join(',');
   return [listsGot, lastView ? lastView.chat_id : '', works, side.arch ? 'a' : '-', side.w,
-    side.open ? 'o' : '-', side.window, folds, mores].join('|');
+    sideShown() ? 'o' : '-', side.window, folds, mores].join('|');
 }
 
 function drawSide(s) {
@@ -18248,7 +18284,7 @@ document.addEventListener('keydown', function (e) {
   if (ask && ask.classList.contains('on')) { sideAskShut(); e.preventDefault(); }
 }, true);
 
-sEl('sideNew') && sEl('sideNew').addEventListener('click', function () { post('/api/new_chat'); });
+sEl('sideNew') && sEl('sideNew').addEventListener('click', function () { sideChosen(); post('/api/new_chat'); });
 sEl('sideArch') && sEl('sideArch').addEventListener('click', function () { sideArch(!side.arch); });
 sEl('askOk') && sEl('askOk').addEventListener('click', function () { if (sideAskGo) { sideAskGo(true); } });
 sEl('askCancel') && sEl('askCancel').addEventListener('click', function () { if (sideAskGo) { sideAskGo(false); } });
@@ -18264,7 +18300,8 @@ sEl('askInput') && sEl('askInput').addEventListener('input', function () {
   if (hint) { hint.classList.remove('bad'); }
   if (sideAskCheck) { sideAskCheck(); }
 });
-sEl('sidebtn') && sEl('sidebtn').addEventListener('click', function () { sideShow(!side.open); });
+sEl('sidebtn') && sEl('sidebtn').addEventListener('click', function () { sideShow(!sideShown()); });
+sEl('sideShade') && sEl('sideShade').addEventListener('click', function () { sideShow(false); });
 
 // The page draws its own tooltips. The browser tooltip is a grey box that uses none of the
 // colours of the chat, and in the window of the program it is not themed at all.
