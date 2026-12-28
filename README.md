@@ -473,4 +473,4 @@ cargo test -p autumn-natter-core       # the tests, with no display or model nee
 
 ## Licence
 
-See [LICENSE](LICENSE).
+Apache 2.0. See [LICENSE](LICENSE).
