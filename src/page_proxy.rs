@@ -4,6 +4,10 @@
 //! the page's requests to its own site here, and they are made as the same-origin requests they
 //! are. A port of the `/request` and cookie parts of Unsloth Studio's `routes/browser.py` and
 //! `routes/browser_cookies.py`.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use base64::Engine as _;
 use serde_json::{json, Value};

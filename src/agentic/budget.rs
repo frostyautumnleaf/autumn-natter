@@ -1,5 +1,9 @@
 //! Screenshot sizes from the loaded model's own image-token counts: clicks land by tokens per area.
 //! A port of Unsloth Studio's `computer_use/budget.py`, with the count taken from llama-server.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};

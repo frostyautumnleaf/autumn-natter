@@ -1,6 +1,10 @@
 //! Browser use: the `browser_*` tools of Unsloth Studio run against this program's browser panel.
 //! `browser_tools` holds what the model is told and how its arguments are read; this module does
 //! the work for each request and tells what the tab saw.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use super::browser_tools::{self, Seen};
 use super::*;

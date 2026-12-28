@@ -1,5 +1,6 @@
 // The page agent of Unsloth Studio (studio/frontend/src/features/browser/agent/page-agent.ts, AGPL-3.0-only,
-// Copyright the Unsloth AI Inc. team), with its types removed. It runs inside the page the browser
+// Copyright 2026-present the Unsloth AI Inc. team), with its types removed and changed for this program since
+// November 2026. It runs inside the page the browser
 // panel shows: `window[Symbol.for("unsloth.agent")].run(command)` reads the page as text with refs and
 // clicks, types and scrolls by ref.
 (function installPageAgent() {

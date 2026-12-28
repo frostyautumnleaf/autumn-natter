@@ -1,6 +1,10 @@
 //! The `computer_use` tool: one call may chain actions and answers with the screen as it then is.
 //! A port of Unsloth Studio's `computer_use/tool.py` and the parts of its `policy.py` that are not
 //! the permission system (which was left out on purpose).
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use super::actions::{describe, parse_actions, Action};
 use super::keys::{chord_text, Chord};

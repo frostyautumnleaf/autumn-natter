@@ -572,7 +572,8 @@
 
   // The network of a page, which runs in the frame: its requests to its own site go through the
   // panel to the program, which makes them as the same-origin requests they are (from Unsloth
-  // Studio's routes/browser_network.py, AGPL-3.0-only, Copyright the Unsloth AI Inc. team).
+  // Studio's routes/browser_network.py, AGPL-3.0-only, Copyright 2026-present the
+  // Unsloth AI Inc. team), changed for this program since November 2026.
   function autumnFrameShim(cfg, post, resolve, listen) {
       const nativeFetch = window.fetch.bind(window);
       const NativeXHR = window.XMLHttpRequest;

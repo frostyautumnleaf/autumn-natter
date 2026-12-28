@@ -1,5 +1,9 @@
 //! The computer tool's arguments, in whatever dialect a model learned, as validated actions.
 //! A port of Unsloth Studio's `computer_use/actions.py`.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use super::keys::{chord_text, parse_keys, typed_text_problem, Chord, MAX_REPEAT};
 use serde_json::Value;

@@ -3,6 +3,10 @@
 //! PipeWire development files to build, and the stream is read in a helper process, so a fault in
 //! it cannot take the program down. The helper copies a stream's newest buffer only when asked, so
 //! an unchanged screen sends no new buffers.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use image::RgbaImage;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};

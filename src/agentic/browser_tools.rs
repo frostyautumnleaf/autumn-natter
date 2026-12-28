@@ -1,6 +1,10 @@
 //! The browser tools as Unsloth Studio gives them to a model: sixteen `browser_*` tools, how their
 //! arguments are read and refused, and how a result is shown. A port of the tool surface of
 //! `core/inference/browser_agent.py`.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use serde_json::{json, Value};
 

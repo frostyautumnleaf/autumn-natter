@@ -1,5 +1,9 @@
 //! Key names as models write them (xdotool, pyautogui, DOM, nut-js spellings) to one canonical set.
 //! A port of Unsloth Studio's `computer_use/keys.py`.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 /// "cmd" is Command on macOS, the Windows key on Windows and Super on Linux.
 pub const MODIFIERS: [&str; 4] = ["ctrl", "alt", "shift", "cmd"];

@@ -1,6 +1,10 @@
 //! The desktop behind the computer tool: the real screen on X11, Wayland (through the desktop
 //! portal), macOS and Windows, or the private Wayland workspace that has a pointer of its own.
 //! The pointer the agent moves is never the user's on X11 and in the workspace.
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use super::computer::{Backend, Display, FrontWindow};
 use super::screen::WindowEntry;

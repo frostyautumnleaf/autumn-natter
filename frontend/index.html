@@ -2358,7 +2358,7 @@ pre.code.line {
 .foot-note { font-size: 11.5px; color: var(--faint); margin-right: auto; max-width: 60ch; }
 .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px;
   border-radius: var(--r-s); border: 1px solid var(--line); background: var(--surface);
-  font-size: 13px; color: var(--text-2); }
+  font-size: 13px; color: var(--text-2); text-decoration: none; }
 .btn:hover { border-color: var(--line-strong); background: var(--hover); color: var(--text); }
 .btn.go { background: var(--accent); border-color: var(--accent); color: var(--on-accent);
   font-weight: 600; }
@@ -3958,6 +3958,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <div class="fld wide"><span class="lbl">Pre-written prompts</span>
           <span class="sub">Prompts written in advance, which you can insert with a marker instead of typing your own. An inserted prompt goes before the text you wrote, in the order of this table. The View button shows all of a prompt.</span>
           <div class="ctl"><div id="fPromptLines"></div></div></div>
+
+        <div class="sec">About</div>
+        <div class="fld wide" style="border-bottom:0"><span class="lbl">Licence and source code</span>
+          <span class="sub">Autumn Natter is free software under the GNU Affero General Public License, version 3, with no warranty. You may use, change and share it. Browser use and computer use contain code from Unsloth Studio, under the same licence.</span>
+          <div class="ctl"><a class="btn" id="aboutSource" href="https://github.com/frostyautumnleaf/autumn-natter" target="_blank" rel="noopener noreferrer">Source code</a></div></div>
       </div>
 
       <div class="pane hidden" id="paneModel">
@@ -17691,6 +17696,12 @@ byId('promptOverlay').addEventListener('click', function (e) {
   if (e.target === byId('promptOverlay')) { closePromptView(); }
 });
 byId('mcpSave').addEventListener('click', mcpSave);
+// The window hands the address of the source to the browser of the computer.
+byId('aboutSource').addEventListener('click', function (event) {
+  event.preventDefault();
+  invoke('open_link', { url: this.href }).catch(function () { /* Without a browser there is nothing to open it with. */ });
+});
+
 byId('mcpClear').addEventListener('click', function () {
   byId('mcpSaveNote').textContent = 'Write the next one below.';
   showMcpEditor(null);

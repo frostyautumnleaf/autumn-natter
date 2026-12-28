@@ -473,4 +473,12 @@ cargo test -p autumn-natter-core       # the tests, with no display or model nee
 
 ## Licence
 
-Apache 2.0. See [LICENSE](LICENSE).
+Copyright (C) 2026 frostyautumnleaf
+
+Autumn Natter is free software under the **GNU Affero General Public License, version 3** (AGPL-3.0-only), with no warranty.
+You may use, change and share it. Whoever passes it on, or lets others use a changed version over a network, must offer
+them the source under the same licence. See [LICENSE](LICENSE).
+
+Browser use and computer use contain code from [Unsloth Studio](https://github.com/unslothai/unsloth), AGPL-3.0-only,
+Copyright 2026-present the Unsloth AI Inc. team: `frontend/page-agent.js`, a part of `frontend/agentic-browser.js`,
+`src/page_proxy.rs`, `src/pipewire_capture.rs` and most of `src/agentic`. It was ported and changed for this program.

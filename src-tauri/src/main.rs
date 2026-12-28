@@ -154,6 +154,9 @@ operating system, or in another folder chosen in the settings window;
 --data-dir overrides that choice. The settings window also sets the folders
 for llama-server, for the models, for the repositories, and for the
 contexts the model processed.
+
+Free software under the GNU Affero General Public License, version 3, with
+no warranty. Source: https://github.com/frostyautumnleaf/autumn-natter
 ",
         env!("CARGO_PKG_VERSION")
     );

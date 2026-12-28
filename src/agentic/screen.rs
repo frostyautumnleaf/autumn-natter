@@ -1,6 +1,10 @@
 //! Screenshots as the model sees them, and the frame mapping a picture point back to the desktop.
 //! A port of Unsloth Studio's `computer_use/screen.py` (its model-specific image budget is not
 //! ported: Natter sizes every screenshot the way Unsloth does when no budget is known).
+//!
+//! SPDX-License-Identifier: AGPL-3.0-only
+//! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
+//! Rust and changed for this program since November 2026.
 
 use super::computer::{Backend, Display};
 use image::{imageops::FilterType, Rgba, RgbaImage};
