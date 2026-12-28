@@ -328,6 +328,10 @@ pub struct ToolSwitches {
     // long run.
     #[serde(default, alias = "infographics")]
     pub media: bool,
+    // The model may design screens and pages on a canvas beside the chat. See `crate::mockup`. Off at first, for how to design
+    // with it is a long text at the head of every request.
+    #[serde(default)]
+    pub mockup: bool,
     // The model may put the conversation of the chat into a handoff summary on its own word, or
     // on the word of the user. The tool is nothing without a handoff summary, so it remains
     // only while the settings make the size of the context that way: with compaction off the
@@ -373,6 +377,7 @@ impl Default for ToolSwitches {
             suggest: true,
             steps: true,
             media: false,
+            mockup: false,
             summarise: true,
             tasks: false,
             title: true,
@@ -403,6 +408,7 @@ impl ToolSwitches {
             suggest: false,
             steps: true,
             media: false,
+            mockup: false,
             summarise: false,
             tasks: true,
             title: true,
@@ -427,6 +433,7 @@ impl ToolSwitches {
             "suggest" => self.suggest = on,
             "steps" => self.steps = on,
             "media" => self.media = on,
+            "mockup" => self.mockup = on,
             "tasks" => self.tasks = on,
             "title" => self.title = on,
             "progress" => self.progress = on,
@@ -446,6 +453,7 @@ impl ToolSwitches {
             ("ask", self.ask),
             ("suggest", self.suggest),
             ("media", self.media),
+            ("mockup", self.mockup),
             ("summarise", self.summarise),
             // The last section of the drop-down.
             ("tasks", self.tasks),
@@ -499,6 +507,7 @@ impl ToolSwitches {
             "ask" => self.ask,
             "suggest" => self.suggest,
             "media" => self.media,
+            "mockup" => self.mockup,
             "summarise" => self.summarise,
             "tasks" => self.tasks,
             "progress" => self.progress,

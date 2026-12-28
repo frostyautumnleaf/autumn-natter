@@ -10,6 +10,7 @@ use crate::rag;
 use crate::planning;
 use crate::mcp;
 use crate::media;
+use crate::mockup;
 use crate::askuser;
 use crate::display;
 use crate::cropimage;
@@ -184,6 +185,11 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         media::EDIT_NAME => ["Editing the timeline", "Edited the timeline", "Editing the timeline", "Edited the timeline"],
         media::CAPTIONS_NAME => ["Laying captions", "Laid captions", "Laying captions", "Laid captions"],
         media::CONVERT_NAME => ["Converting a file", "Converted a file", "Converting files", "Converted files"],
+        mockup::BOARD_NAME => ["Designing board", "Designed board", "Designing boards", "Designed boards"],
+        mockup::EDIT_NAME => ["Changing board", "Changed board", "Changing boards", "Changed boards"],
+        mockup::LOOK_NAME => ["Looking at the boards", "Viewed the boards", "Looking at the boards", "Viewed the boards"],
+        mockup::READ_NAME => ["Reading the canvas", "Read the canvas", "Reading the canvas", "Read the canvas"],
+        mockup::CANVAS_NAME => ["Arranging the canvas", "Arranged the canvas", "Arranging the canvas", "Arranged the canvas"],
         crate::subchat::CREATE_NAME => ["Handing a task to a subchat", "Handed a task to a subchat", "Handing tasks to subchats", "Handed tasks to subchats"],
         crate::subchat::REPLY_NAME => ["Answering the subchat", "Answered the subchat", "Answering the subchat", "Answered the subchat"],
         crate::subchat::ASK_NAME => ["Asking the main chat", "Asked the main chat", "Asking the main chat", "Asked the main chat"],
@@ -390,6 +396,7 @@ fn short_of(name: &str, args: &Value) -> String {
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | display::NAME => text("path"),
+        mockup::BOARD_NAME | mockup::EDIT_NAME => one_line(mockup::partial_words(name, &args.to_string())),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
         tasks::CREATE_NAME => after_colon(one_line(text("name"))),
         tasks::CREATE_MANY_NAME => after_colon(one_line(tasks::partial_words(name, &args.to_string()))),
@@ -484,7 +491,8 @@ pub fn streaming_block(
         tools::TOOL_NAME => command,
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
         | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
-        | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | askuser::NAME => target,
+        | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | askuser::NAME
+        | mockup::BOARD_NAME | mockup::EDIT_NAME => target,
         _ => "",
     }
     .trim();

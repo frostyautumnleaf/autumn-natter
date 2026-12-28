@@ -4360,8 +4360,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="draft-markdown.js?v=2"></script>
 <script src="corporate.js?v=31"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=15"></script>
-<script src="files-panel.js?v=3"></script>
+<script src="agentic-browser.js?v=16"></script>
+<script src="files-panel.js?v=4"></script>
+<script src="mockup-canvas.js?v=1"></script>
 <script src="tasks-panel.js?v=2"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=2"></script>
@@ -4374,7 +4375,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="commands.js?v=3"></script>
 <script src="welcome.js?v=4"></script>
 <script src="image-tools.js?v=1"></script>
-<script src="viewed-images.js?v=1"></script>
+<script src="viewed-images.js?v=2"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="live-weights.js?v=1"></script>
 <script>'use strict';
@@ -5969,6 +5970,8 @@ var TOOL_LINES = [
    'The model may end an answer with up to three buttons, each one a next step the conversation may take. The buttons appear only once the answer has stopped, and only the newest propose remains: the buttons of an older answer go when you speak again. A press sends the text of that path as a message of your own, so the model is never left waiting for one.'],
   ['media', 'Media management',
    'The model may inspect, edit and make media: join, trim, cut and layer video clips with transitions, add captions, overlay logos and titles, convert files (GIF, audio, resize, speed), and build animated infographics from text, tables, charts and shapes. Videos render to MP4, WebM, MOV (with transparency), GIF, a sequence of PNG frames, or sound alone. Needs ffmpeg for video and sound; the work is saved in the media folder of the chat and the status line reports how far a render has got.'],
+  ['mockup', 'Mock-up designing',
+   'The model may design screens, pages and prototypes on a canvas in a tab beside the chat. Every board on the canvas is a real page you can click and type in; you can move around the canvas, zoom, point at what should change, set the colours and sizes the model left open, present a board over the whole window, and save it as a web page or a picture. The designs are kept as HTML files in the designs folder of the working directory. A board loads nothing from the web but Google Fonts. The model looks at its boards with Firefox and Python.'],
   ['summarise', 'Manually summarise',
    'The model may put the conversation of this chat into a handoff summary, when it requests it or when you ask it to. The program writes the summary where the conversation was cut, and the text it represents go back to the model no more: the work goes on in the space that is created. Nothing you have read is removed, and the files the model wrote remain where they were written. The line remains only while the handoff summary is chosen in the Chatting settings.',
    'compaction'],
@@ -7700,6 +7703,33 @@ var TOOL_SHAPES = {
     mark: 'M2.4 3h11.2v10H2.4zM2.4 6h11.2M5 8.4h2.6v2.6H5zM9.4 8.4h3',
     head: '', done: '', word: 'parts', end: 'result',
     empty: 'the composition', begun: 'the composition'
+  },
+  // The tools of the mock-up suite. What they make stands on the canvas in the general sidebar, so the
+  // block says which board was worked on and holds the page as it was written.
+  mockup_board: {
+    mark: 'M2.4 3h11.2v10H2.4zM2.4 5.6h11.2M5 8.2h3v2.6H5zM10 8.2h1.8M10 10.8h1.8',
+    head: 'Designing board ', done: 'Designed board ', word: 'page', end: 'result',
+    empty: 'a board', begun: 'a board, started'
+  },
+  mockup_edit: {
+    mark: 'M10.9 2.7 13.3 5.1 6.1 12.3l-3.7 1 1-3.7zM9.3 4.3l2.2 2.2',
+    head: 'Changing board ', done: 'Changed board ', word: 'edits', end: 'result',
+    empty: 'a board', begun: 'a board, started'
+  },
+  mockup_look: {
+    mark: 'M1.8 8c1.6-2.9 3.7-4.3 6.2-4.3S12.6 5.1 14.2 8c-1.6 2.9-3.7 4.3-6.2 4.3S3.4 10.9 1.8 8M8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6',
+    head: 'Looking at ', done: 'Looked at ', word: 'boards', end: 'result',
+    empty: 'the canvas', begun: 'the canvas'
+  },
+  mockup_read: {
+    mark: 'M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.5 7.1h4.2M6.5 9.1h4.2M6.5 11.1h2.4',
+    head: 'Reading ', done: 'Read ', word: 'parts', end: 'result',
+    empty: 'the canvas', begun: 'the canvas'
+  },
+  mockup_canvas: {
+    mark: 'M2.5 3h4.5v4H2.5zM9 3h4.5v4H9zM2.5 9h4.5v4H2.5zM9 9h4.5v4H9z',
+    head: 'Arranging ', done: 'Arranged ', word: 'parts', end: 'result',
+    empty: 'the canvas', begun: 'the canvas'
   },
   media_probe: {
     mark: 'M2.4 3h11.2v10H2.4zM8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2M10 10.4l2.2 2.2',
@@ -11278,6 +11308,7 @@ function chatAnswers(items) {
           if (list && list.steps && list.steps.length) { plan = list; }
         }
         out.push({ from: begin, to: n, writing: writing, gifts: held, shown: shown,
+          design: !!window.autumnMockups && window.autumnMockups.made(items, begin, n),
           asks: asks, plan: plan, changed: window.autumnChanges ? window.autumnChanges.gather(items, begin, n) : null,
           last: n === items.length });
       }
@@ -11315,8 +11346,9 @@ function endPlan(items, rows, generating) {
       var asks = (one.last && !generating) ? one.asks : [];
       // The files are named when all of them are changed, and not between two steps of the work.
       var changed = (one.last && generating) ? null : one.changed;
-      if (one.plan || changed || one.gifts.length || one.shown.length || asks.length) {
-        held = { plan: one.plan, changed: changed, gifts: one.gifts, shown: one.shown, asks: asks };
+      var design = one.design && !(one.last && generating);
+      if (one.plan || changed || design || one.gifts.length || one.shown.length || asks.length) {
+        held = { plan: one.plan, changed: changed, design: design, gifts: one.gifts, shown: one.shown, asks: asks };
       }
     }
     plan.push(held);
@@ -11344,6 +11376,7 @@ function placeEnd(turn, one) {
       return String(s.label || '');
     }).join('|') : '',
     one.changed ? window.autumnChanges.key(one.changed) : '',
+    one.design ? 'design' : '',
     (one.gifts || []).map(function (f) {
       return String(f.path) + ':' + String(f.size);
     }).join('|'),
@@ -11370,6 +11403,7 @@ function placeEnd(turn, one) {
     if (made) { box.appendChild(made); }
   }
   if (one.changed) { box.appendChild(window.autumnChanges.block(one.changed, cur && cur.chat && cur.chat.id || '')); }
+  if (one.design) { box.appendChild(window.autumnMockups.button()); }
   if (one.shown && one.shown.length) { box.appendChild(shownRow(one.shown)); }
   if (one.gifts && one.gifts.length) { box.appendChild(giftRow(one.gifts)); }
   if (one.asks && one.asks.length) { box.appendChild(suggestRow(one.asks)); }

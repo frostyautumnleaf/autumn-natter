@@ -51,7 +51,7 @@
     body.pixel .vi-list, body.pixel .vi-thumb, body.pixel .vi-pic { border-radius: 0; }`;
   document.head.appendChild(document.createElement('style')).textContent = css;
 
-  const VERBS = { view_images: 'Viewed', view_image: 'Viewed', view_video: 'Viewed', view_html: 'Viewed', crop_images: 'Cropped' };
+  const VERBS = { view_images: 'Viewed', view_image: 'Viewed', view_video: 'Viewed', view_html: 'Viewed', mockup_look: 'Viewed', crop_images: 'Cropped' };
 
   function node(tag, style, text) {
     const made = document.createElement(tag);

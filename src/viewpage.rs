@@ -115,6 +115,63 @@ fn quoted(place: &Path) -> String {
     format!("'{}'", place.display().to_string().replace('\'', "'\\''"))
 }
 
+/// One page as the browser drew it: what the driver says of it, and its pictures.
+pub(crate) struct Drawn {
+    pub answer: Value,
+    pub shots: Vec<Vec<u8>>,
+}
+
+/// Draw pages in one browser, one after another. `make` is given a folder that lasts as long as the look does, may write pages
+/// into it, and says what to draw: for each page its `page`, `width`, `height` and `wait_ms`, and where wanted `scroll_y`,
+/// `full_page`, `selector`, a `script` to run first, and `facts`, the body of a function whose answer comes back.
+pub(crate) fn draw(
+    workdir: &Path,
+    in_room: bool,
+    access: tools::Access,
+    watch: &util::Watch,
+    make: impl FnOnce(&Path) -> std::io::Result<Vec<Value>>,
+) -> Result<Vec<Drawn>, String> {
+    if !cfg!(unix) {
+        return Err(String::from("Viewing HTML files is not available on this system"));
+    }
+    let (Some(firefox), Some(python)) = (program(&["firefox", "firefox-esr"]), program(&["python3"])) else {
+        return Err(String::from("Viewing HTML files needs Firefox and Python 3 to be installed on this computer. Tell the user which is missing rather than building a renderer yourself."));
+    };
+    // The one place a command of the sandbox may write is the working directory, so the folder of the look is there while the
+    // sandbox is on.
+    let _ = std::fs::create_dir_all(workdir);
+    let workdir = &workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
+    let base = if in_room { workdir.join("tmp") } else { std::env::temp_dir() };
+    let room = Room(base.join(format!("view_html-{}", crate::store::new_id())));
+    let written = std::fs::create_dir_all(&room.0).and_then(|()| make(&room.0)).and_then(|pages| {
+        let request = json!({ "firefox": firefox.display().to_string(), "pages": pages });
+        std::fs::write(room.0.join("viewpage.py"), DRIVER)?;
+        std::fs::write(room.0.join("request.json"), request.to_string())
+    });
+    if let Err(problem) = written {
+        return Err(format!("The page could not be opened: {problem}"));
+    }
+    let command = format!("{} -I {} {}", quoted(&python), quoted(&room.0.join("viewpage.py")), quoted(&room.0));
+    let ran = tools::run_watched(&command, workdir, in_room, access, watch);
+    // The driver writes what it has after every page, so those drawn before the time ran out are not lost.
+    let answers: Vec<Value> = std::fs::read_to_string(room.0.join("result.json"))
+        .ok()
+        .and_then(|one| serde_json::from_str(&one).ok())
+        .unwrap_or_default();
+    if answers.is_empty() {
+        let why = if ran.timed_out { String::from("it did not finish in the time of the call") } else { ran.output };
+        return Err(format!("The page could not be opened: {}", why.trim()));
+    }
+    Ok(answers
+        .into_iter()
+        .map(|answer| {
+            let names = answer["shots"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let shots = names.filter_map(|shot| std::fs::read(room.0.join(shot)).ok()).collect();
+            Drawn { answer, shots }
+        })
+        .collect())
+}
+
 // Look at one page. `in_room` is whether the sandbox of the chat is on, and `access` what it lets a command reach.
 pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool, access: tools::Access, watch: &util::Watch) -> Opening {
     let call: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
@@ -137,25 +194,8 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool, access: t
     if !place.is_file() {
         return refused(&format!("There is no file '{name}'"));
     }
-    if !cfg!(unix) {
-        return refused("Viewing HTML files is not available on this system");
-    }
-    let (Some(firefox), Some(python)) = (program(&["firefox", "firefox-esr"]), program(&["python3"])) else {
-        return refused("Viewing HTML files needs Firefox and Python 3 to be installed on this computer. Tell the user which is missing rather than building a renderer yourself.");
-    };
-    // The one place a command of the sandbox may write is the working directory, so the folder of the look is there while the
-    // sandbox is on.
-    let _ = std::fs::create_dir_all(workdir);
-    let workdir = &workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
-    let base = if in_room {
-        workdir.join("tmp")
-    } else {
-        std::env::temp_dir()
-    };
-    let room = Room(base.join(format!("view_html-{}", crate::store::new_id())));
     let request = json!({
         "page": place.display().to_string(),
-        "firefox": firefox.display().to_string(),
         "width": number(&call, "width", 200, 2560).unwrap_or(WIDTH),
         "height": number(&call, "height", 200, 2000).unwrap_or(HEIGHT),
         "wait_ms": number(&call, "wait_ms", 0, 10_000).unwrap_or(WAIT_MS),
@@ -164,28 +204,17 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool, access: t
         "selector": text(&call, "selector"),
         "script": text(&call, "script"),
     });
-    let written = std::fs::create_dir_all(&room.0)
-        .and_then(|()| std::fs::write(room.0.join("viewpage.py"), DRIVER))
-        .and_then(|()| std::fs::write(room.0.join("request.json"), request.to_string()));
-    if let Err(problem) = written {
-        return refused(&format!("The page could not be opened: {problem}"));
-    }
-    let command = format!("{} -I {} {}", quoted(&python), quoted(&room.0.join("viewpage.py")), quoted(&room.0));
-    let ran = tools::run_watched(&command, workdir, in_room, access, watch);
-    let answer = std::fs::read_to_string(room.0.join("result.json"))
-        .ok()
-        .and_then(|one| serde_json::from_str::<Value>(&one).ok());
-    let Some(answer) = answer else {
-        let why = if ran.timed_out { String::from("it did not finish in the time of the call") } else { ran.output };
-        return refused(&format!("The page could not be opened: {}", why.trim()));
+    let Drawn { answer, shots } = match draw(workdir, in_room, access, watch, |_| Ok(vec![request])).map(|made| made.into_iter().next()) {
+        Ok(Some(made)) => made,
+        Ok(None) => return refused("The page could not be opened"),
+        Err(why) => return refused(&why),
     };
     if let Some(error) = answer.get("error").and_then(Value::as_str) {
         return refused(&format!("The page could not be shown: {error}"));
     }
     let label = place.file_name().map(|one| one.to_string_lossy().to_string()).unwrap_or_else(|| name.to_string());
     let mut pictures = Vec::new();
-    for shot in answer["shots"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-        let Ok(bytes) = std::fs::read(room.0.join(shot)) else { continue };
+    for bytes in shots {
         if bytes.len() > MAX_PICTURE_BYTES {
             return refused("The picture of the page is too large to send. Ask for one part of it with selector or scroll_y.");
         }

@@ -32,6 +32,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/corporate.js"),
             include_str!("../frontend/agentic-browser.js"),
             include_str!("../frontend/files-panel.js"),
+            include_str!("../frontend/mockup-canvas.js"),
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/changed-files.js"),
@@ -1319,6 +1320,11 @@ pub fn workspace_value(engine: &crate::engine::Engine, what: &str, chat: &str, a
         return refused(if chat.contains(':') { "This folder is not there, or may not be shown here" } else { "Open a chat or a repository to see its files" });
     };
     match what {
+        // The designs of the folder, and the page of one board of them (`design/board`).
+        "mockups" => crate::mockup::listed(crate::workspace::inside(&root, crate::mockup::ROOT).ok().as_deref(), asked),
+        "mockup" => crate::workspace::inside(&root, crate::mockup::ROOT)
+            .and_then(|place| crate::mockup::page_of(&place, asked))
+            .map_or_else(|why| refused(&why), |page| json!({ "ok": true, "page": page })),
         "list" => crate::workspace::list(&root, asked),
         "read" => crate::workspace::read(&root, asked),
         "bytes" => crate::workspace::bytes(&root, asked),
@@ -1450,6 +1456,14 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
     };
     let value = serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!({}));
     match path {
+        // What the user did on the canvas of a design.
+        "/api/mockup" | "mockup" => {
+            let place = engine
+                .folder_of(&text_field(&value, "chat"))
+                .ok_or_else(|| String::from("That chat is not there any more"))
+                .and_then(|root| crate::workspace::inside(&root, crate::mockup::ROOT));
+            place.and_then(|place| crate::mockup::change(&place, &value)).unwrap_or_else(|why| refused(&why))
+        }
         "/api/send" | "send" => {
             let text = text_field(&value, "text");
             // The files the user hung on the message, in the order the user hung them. A

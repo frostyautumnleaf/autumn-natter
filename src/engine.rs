@@ -29,6 +29,7 @@ use crate::link;
 use crate::engines;
 use crate::gpu::{self, Gpu};
 use crate::media;
+use crate::mockup;
 use crate::llama::{self, ModelInfo, Server, ToolCall};
 use crate::markdown;
 use crate::mcp;
@@ -612,6 +613,12 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(crate::subchat::partial_words(raw), "the subchat"),
+        ),
+        // A tool of the mock-up suite is named by the boards it is about, or by the canvas.
+        name if mockup::is_tool(name) => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(mockup::partial_words(name, raw), "the canvas"),
         ),
         // A tool of the media suite is named by the tool and the project.
         name if media::is_tool(name) => (
@@ -5153,6 +5160,7 @@ impl State {
                 title: chat.meta.tools.title && chat.meta.subchat.is_none(),
                 progress: chat.meta.tools.progress && chat.meta.subchat.is_none(),
                 media: chat.meta.tools.media,
+                mockup: chat.meta.tools.mockup,
                 pictures: self.frames_can_go_in(chat_id),
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none(),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
@@ -5186,6 +5194,9 @@ impl State {
                 }
                 if !base.media && new.iter().any(|name| media::is_tool(name)) {
                     texts.push(media::system_prompt().to_string());
+                }
+                if !base.mockup && new.iter().any(|name| mockup::is_tool(name)) {
+                    texts.push(mockup::system_prompt());
                 }
                 if !base.subchats && new.iter().any(|name| crate::subchat::is_main_tool(name)) {
                     texts.push(crate::subchat::main_prompt());
@@ -5265,6 +5276,9 @@ impl State {
         }
         if media_on {
             header.push(media::system_prompt().to_string());
+        }
+        if base.map_or(chat.meta.tools.mockup, |base| base.mockup) {
+            header.push(mockup::system_prompt());
         }
         if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none(), |base| base.subchats) {
             header.push(crate::subchat::main_prompt());
@@ -8667,6 +8681,15 @@ impl Engine {
             return (folder.is_absolute() && folder.is_dir() && (window || !self.open_sandbox())).then_some(folder);
         }
         self.folder_of(place)
+    }
+
+    // What the boards of a chat are saved with, apart from the engine: a picture of one takes a browser some seconds, which are
+    // spent on a thread of its own.
+    pub fn mockup_saver(&self, chat: &str) -> Result<mockup::Saver, String> {
+        let workdir = self.folder_of(chat).ok_or("That chat is not there any more")?;
+        let state = self.state.lock().map_err(|_| "The program is closing")?;
+        let id = if chat.is_empty() { state.open_id() } else { chat.to_string() };
+        Ok(mockup::Saver { workdir, jailed: state.chat_of(&id).is_none_or(|one| one.meta.sandbox_enabled), access: state.access_of_chat(&id) })
     }
 
     // Where a link in an answer leads, as the general sidebar asks for it afterwards: the folder it
@@ -16396,6 +16419,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         summarise::NAME => Some("summarise"),
         name if crate::subchat::is_tool(name) => Some("subchats"),
         name if media::is_tool(name) => Some("media"),
+        name if mockup::is_tool(name) => Some("mockup"),
         name if tasks::is_tool(name) => Some("tasks"),
         crate::chat_title::NAME => Some("title"),
         name if progress_list::is_tool(name) => Some("progress"),
@@ -16431,6 +16455,9 @@ fn goal_requires_criteria(name: &str) -> bool {
             | media::EDIT_NAME
             | media::CAPTIONS_NAME
             | media::CONVERT_NAME
+            | mockup::BOARD_NAME
+            | mockup::EDIT_NAME
+            | mockup::CANVAS_NAME
             | tasks::CREATE_NAME
             | tasks::CREATE_MANY_NAME
             | tasks::EDIT_NAME
@@ -16522,6 +16549,7 @@ fn tool_group_word(part: &str) -> String {
         "ask" => String::from("Ask questions"),
         "suggest" => String::from("Suggest next steps"),
         "media" => String::from("Media management"),
+        "mockup" => String::from("Mock-up designing"),
         "tasks" => String::from("Track tasks"),
         "progress" => String::from("Show progress"),
         "title" => String::from("Name the chat"),
@@ -16697,6 +16725,10 @@ fn offered(
         // script without a renderer draws nothing.
         if switches.media {
             list.extend(media::definitions());
+        }
+        // The five tools of the mock-up suite are one line as well: they all work on one canvas.
+        if switches.mockup {
+            list.extend(mockup::definitions());
         }
         // The eight tools of the tasks suite remain or fall as one line of the badge: a list of
         // tasks with no way of reading it is a list nobody works through.
@@ -17098,6 +17130,11 @@ fn run_program_tool(
         media::EDIT_NAME => "Editing the timeline",
         media::CAPTIONS_NAME => "Laying captions",
         media::CONVERT_NAME => "Converting a file",
+        mockup::BOARD_NAME => "Designing a board",
+        mockup::EDIT_NAME => "Changing a board",
+        mockup::LOOK_NAME => "Looking at the boards",
+        mockup::READ_NAME => "Reading the canvas",
+        mockup::CANVAS_NAME => "Arranging the canvas",
         tasks::CREATE_NAME => "Making a task",
         tasks::CREATE_MANY_NAME => "Making tasks",
         tasks::VIEW_ALL_NAME => "Reading the list of tasks",
@@ -17432,8 +17469,9 @@ fn run_program_tool(
     // that work on files: with the sandbox off, an image may remain anywhere the computer has
     // it.
     // A page is drawn by a browser, which runs as a command of the chat does, and its pictures go the way of the images. So does
-    // the sheet of the frames of a video.
-    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || matches!(call.name.as_str(), viewpage::NAME | viewvideo::NAME) {
+    // the sheet of the frames of a video, and a look at the boards of a design.
+    if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || mockup::is_tool(&call.name)
+        || matches!(call.name.as_str(), viewpage::NAME | viewvideo::NAME) {
         let (vision, jailed) = {
             let Ok(guard) = state.lock() else { return };
             (
@@ -17448,7 +17486,11 @@ fn run_program_tool(
             // be stopped.
             let watch = match tool_watch(state) {
                 watch if watch.limit().is_some() => watch,
-                _ => crate::util::Watch::new(if call.name == viewpage::NAME { viewpage::LONGEST } else { viewvideo::LONGEST }),
+                _ => crate::util::Watch::new(match call.name.as_str() {
+                    viewpage::NAME => viewpage::LONGEST,
+                    name if mockup::is_tool(name) => mockup::LONGEST,
+                    _ => viewvideo::LONGEST,
+                }),
             };
             let (access, attached) = {
                 let Ok(mut guard) = state.lock() else { return };
@@ -17458,6 +17500,10 @@ fn run_program_tool(
             match call.name.as_str() {
                 viewpage::NAME => viewpage::open(workdir, &call.arguments, vision, jailed, access, &watch),
                 viewvideo::NAME => viewvideo::open(workdir, &call.arguments, vision, jailed, &|name| attached.bytes_of(name), &watch),
+                name if mockup::is_tool(name) => {
+                    let held = |name: &str| attached.bytes_of(name);
+                    mockup::run(name, &call.arguments, &mockup::Around { workdir, sees: vision, jailed, access, attached: &held, watch: &watch })
+                }
                 _ => viewimage::open(workdir, &call.arguments, vision, jailed, &watch),
             }
         };
@@ -21161,6 +21207,11 @@ mod tests {
             media::EDIT_NAME,
             media::CAPTIONS_NAME,
             media::CONVERT_NAME,
+            mockup::BOARD_NAME,
+            mockup::EDIT_NAME,
+            mockup::LOOK_NAME,
+            mockup::READ_NAME,
+            mockup::CANVAS_NAME,
             tasks::CREATE_NAME,
             tasks::CREATE_MANY_NAME,
             tasks::VIEW_ALL_NAME,
@@ -22862,6 +22913,93 @@ mod tests {
         state.cfg.model_settings.get_mut(&name).unwrap().vision = true;
         assert_eq!(told(&ask(&mut state, &chat)[..1], &plain), 1);
         assert_eq!(told(&ask(&mut state, &chat), &plain), 1);
+    }
+
+    // The five tools of the canvas come together with their words, and neither comes without the user's switch: from the first
+    // message of a chat, or in a notice when the switch is turned on later. What the switch says is seen in the calls as well.
+    #[test]
+    fn the_canvas_and_its_words_come_with_the_switch_of_the_user() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.set_code(true);
+        let mut state = engine.state.lock().unwrap();
+        let words = mockup::system_prompt();
+        let ask = |state: &mut State, chat: &str| {
+            state.push_message_in(chat, "You", "words", "", 0, false);
+            let current = state.offered_now_in(chat);
+            state.settle_tools_in(chat, &current);
+            let history = state.build_history_in(chat);
+            state.push_message_in(chat, "Assistant", "Right", "", 0, false);
+            let told: Vec<bool> = history.as_array().unwrap().iter()
+                .map(|one| one["role"] == json!("system") && one["content"].as_str().unwrap().contains(&words)).collect();
+            (told, current.iter().filter(|one| one["function"]["name"].as_str().is_some_and(mockup::is_tool)).count())
+        };
+        assert!(!store::ToolSwitches::default().mockup, "it is off until the user turns it on");
+        let begin = |state: &mut State, on: bool| {
+            state.start_chat();
+            let chat = state.open_id();
+            let meta = &mut state.chat_of_mut(&chat).unwrap().meta;
+            meta.code_enabled = true;
+            assert!(meta.tools.set("mockup", on));
+            chat
+        };
+        let chat = begin(&mut state, true);
+        let (told, named) = ask(&mut state, &chat);
+        assert!(told[0] && named == 5, "{named}");
+        let chat = begin(&mut state, false);
+        let (told, named) = ask(&mut state, &chat);
+        assert!(!told.contains(&true) && named == 0, "{named}");
+        assert!(state.chat_of_mut(&chat).unwrap().meta.tools.set("mockup", true));
+        let (told, named) = ask(&mut state, &chat);
+        assert!(!told[0] && told.iter().filter(|one| **one).count() == 1 && named == 5, "{told:?} {named}");
+        let (told, _) = ask(&mut state, &chat);
+        assert_eq!(told.iter().filter(|one| **one).count(), 1, "told once");
+
+        for name in [mockup::BOARD_NAME, mockup::EDIT_NAME, mockup::LOOK_NAME, mockup::READ_NAME, mockup::CANVAS_NAME] {
+            assert_eq!(group_of(name), Some("mockup"));
+        }
+    }
+
+    // A call of the suite runs in the folder of the chat, and the canvas reads there what it wrote.
+    #[test]
+    fn a_board_written_by_a_call_is_what_the_canvas_shows() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.set_code(true);
+        let (chat, workdir) = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            (state.open_id(), state.open_workdir().unwrap())
+        };
+        std::fs::create_dir_all(&workdir).unwrap();
+        let ask = |what: &str, path: &str| crate::web::workspace_value(&engine, what, &chat, path, true);
+        assert_eq!(ask("mockups", "")["designs"], json!([]));
+        let page = r##"<!doctype html><html><head><title>t</title></head><body><button style="color:var(--ink)">Pay</button></body></html>"##;
+        let arguments = json!({ "design": "Till", "id": "A1", "title": "Pay", "html": page, "tweaks": [{ "name": "--ink", "value": "#112233" }] });
+        let watch = crate::util::Watch::new(mockup::LONGEST);
+        let held = |_: &str| None;
+        let around = mockup::Around { workdir: &workdir, sees: false, jailed: true, access: tools::Access::default(), attached: &held, watch: &watch };
+        let made = mockup::run(mockup::BOARD_NAME, &arguments.to_string(), &around);
+        assert!(made.report.ok, "{}", made.report.output);
+
+        let shown = ask("mockups", "");
+        assert_eq!((&shown["designs"][0]["slug"], &shown["designs"][0]["boards"][0]["id"]), (&json!("till"), &json!("A1")));
+        let live = ask("mockup", "till/A1");
+        assert!(live["page"].as_str().unwrap().contains("Pay</button>"), "{live}");
+        for wrong in ["till/B1", "../till/A1", "till"] {
+            assert_eq!(ask("mockup", wrong)["ok"], false, "{wrong}");
+        }
+        // What the user sets on the canvas is kept, and is in the page that is saved.
+        let act = |asked: Value| crate::web::action(&engine, "/api/mockup", &asked.to_string());
+        let set = json!({ "chat": chat, "design": "till", "op": "set", "boards": ["A1"], "name": "--ink", "value": "#aa0000" });
+        assert_eq!(act(set)["ok"], true);
+        let (name, _, bytes) = engine.mockup_saver(&chat).unwrap().file("till", "A1", "html").unwrap();
+        let saved = String::from_utf8(bytes).unwrap();
+        assert!(name.ends_with(".html") && saved.contains("#aa0000"), "{name} {saved}");
+        assert_eq!(act(json!({ "chat": "no-such-chat", "design": "till", "op": "tidy" }))["ok"], false);
+        assert_eq!(act(json!({ "chat": chat, "design": "../..", "op": "tidy" }))["ok"], false);
     }
 
     #[test]
@@ -25267,6 +25405,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             suggest: true,
             steps: true,
             media: true,
+            mockup: true,
             tasks: true,
             summarise: true,
             browser_use: true,

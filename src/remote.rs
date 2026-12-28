@@ -353,6 +353,21 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             );
             let _ = request.respond(json_response(&value).with_header(header("cache-control", "no-store")));
         }
+        // A board of a design, as a page or a picture to keep. The picture takes a browser some seconds, in which the other calls
+        // of the page go on.
+        ("GET", "/api/mockup_file") => {
+            let saver = engine.mockup_saver(&query_value(&query, "chat"));
+            let asked: Vec<String> = ["design", "board", "kind"].iter().map(|key| query_value(&query, key)).collect();
+            std::thread::spawn(move || {
+                let _ = match saver.and_then(|saver| saver.file(&asked[0], &asked[1], &asked[2])) {
+                    Ok((name, kind, bytes)) => request.respond(Response::from_data(bytes)
+                        .with_header(content_type(kind))
+                        .with_header(header("content-disposition", &attachment(&name)))
+                        .with_header(header("cache-control", "no-store"))),
+                    Err(why) => request.respond(json_status(409, &why)),
+                };
+            });
+        }
         // One of those files as it is, to be opened with a program of the other computer. It is
         // sent as it is read, so its size does not matter.
         ("GET", "/api/workspace_file") => {
@@ -433,6 +448,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             let _ = request.respond(Response::from_string(include_str!("../frontend/players-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
+        }
+        ("GET", "/mockup-canvas.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/mockup-canvas.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/files-panel.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/files-panel.js"))

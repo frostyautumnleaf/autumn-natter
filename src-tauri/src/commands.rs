@@ -845,6 +845,18 @@ pub async fn save_gift_zip(app: tauri::AppHandle, engine: State<'_, Engine>, pat
     Ok(save_in_downloads(&app, &name, &bytes))
 }
 
+// Writes a board of a design into the Downloads folder, as a page or as a picture. The picture is drawn by a browser of its own.
+#[tauri::command]
+pub async fn save_mockup(app: tauri::AppHandle, engine: State<'_, Engine>, chat: String, design: String, board: String, kind: String) -> Result<Value, String> {
+    let saver = engine.mockup_saver(&chat);
+    tauri::async_runtime::spawn_blocking(move || match saver.and_then(|saver| saver.file(&design, &board, &kind)) {
+        Ok((name, _, bytes)) => save_in_downloads(&app, &name, &bytes),
+        Err(why) => json!({ "ok": false, "status": why }),
+    })
+    .await
+    .map_err(|problem| problem.to_string())
+}
+
 fn save_in_downloads(app: &tauri::AppHandle, name: &str, bytes: &[u8]) -> Value {
     let Ok(directory) = app.path().download_dir() else {
         return json!({ "ok": false, "status": "This computer has no Downloads folder to save into" });

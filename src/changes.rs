@@ -45,9 +45,11 @@ const MOST_LETTERS: usize = 600;
 const MOST_KEPT: usize = 600 * 1024;
 
 // Folders that hold what was built, fetched or put aside by a program, wherever they are.
-const SKIPPED: [&str; 13] = [
+const SKIPPED: [&str; 14] = [
     ".git", "node_modules", "target", "__pycache__", ".venv", "venv", ".local", ".cache", ".npm",
     ".cargo", ".rustup", crate::attach::FOLDER, crate::rag::FOLDER,
+    // The versions of the boards of a design.
+    crate::mockup::BEFORE,
 ];
 // What the sandbox and the programs in it write at the top of the folder, which is their home.
 const SKIPPED_AT_TOP: [&str; 7] =
@@ -103,6 +105,7 @@ pub fn touch_of(name: &str, arguments: &str, workdir: &Path, in_room: bool) -> O
         crate::tools::TOOL_NAME | "browser_edit_file" => Some(Touch::Folder),
         name if crate::mcp::is_tool(name)
             || crate::media::is_tool(name)
+            || crate::mockup::is_tool(name)
             || crate::subchat::is_main_tool(name)
             || crate::orchestra::is_tool(name) => Some(Touch::Folder),
         _ => None,

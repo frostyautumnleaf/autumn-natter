@@ -1,7 +1,8 @@
-# The driver of the view_html tool (src/viewpage.rs). It opens one page in a headless Firefox of
-# its own, speaks Marionette to it, and writes the pictures and what the page reported into the
-# folder it is given. It runs under the sandbox of the chat when the sandbox is on, so the page
-# reaches what a command of the chat reaches and no more.
+# The driver of the view_html tool and of the looks at a design (src/viewpage.rs). It opens the
+# pages of a request in a headless Firefox of its own, speaks Marionette to it, and writes the
+# pictures and what each page reported into the folder it is given. It runs under the sandbox of
+# the chat when the sandbox is on, so a page reaches what a command of the chat reaches and no
+# more.
 #
 # Usage: python3 viewpage.py FOLDER, where FOLDER holds request.json.
 import base64
@@ -129,13 +130,15 @@ def port_of(profile, process):
     raise RuntimeError("Firefox did not start")
 
 
-def look(page, request, folder):
+def look(page, request, folder, number):
     wide, high = request["width"], request["height"]
     # A window of the browser is never narrower than 500 pixels, so the window is made larger than
     # asked and the frame the page is drawn in is given the size.
     page.ask("WebDriver:SetWindowRect", {"width": max(wide, 500) + 100, "height": high + 200})
     page.ask("Marionette:SetContext", {"value": "chrome"})
     page.run(SIZE, [wide, high])
+    # What the page before this one ran into is not said again.
+    page.run("Services.console.reset();")
     page.ask("Marionette:SetContext", {"value": "content"})
     result = {"notes": [], "shots": []}
     try:
@@ -147,7 +150,7 @@ def look(page, request, folder):
     result.update(measured)
 
     def keep(made):
-        name = "shot-%d.png" % len(result["shots"])
+        name = "shot-%d-%d.png" % (number, len(result["shots"]))
         (folder / name).write_bytes(base64.b64decode(made["value"]))
         result["shots"].append(name)
 
@@ -166,6 +169,11 @@ def look(page, request, folder):
             result["notes"].append("The script given failed: %s" % problem)
         time.sleep(request["wait_ms"] / 1000)
         result.update(page.run(MEASURE))
+    if request.get("facts"):
+        try:
+            result["facts"] = page.run(request["facts"])
+        except RuntimeError as problem:
+            result["notes"].append("The page could not be measured: %s" % problem)
     selector = request.get("selector")
     if selector:
         count = page.run("return document.querySelectorAll(arguments[0]).length;", [selector])
@@ -211,6 +219,7 @@ def look(page, request, folder):
         result["console"] = page.run(CONSOLE)
     except RuntimeError as problem:
         result["notes"].append("The console of the page could not be read: %s" % problem)
+    page.ask("Marionette:SetContext", {"value": "content"})
     return result
 
 
@@ -227,26 +236,38 @@ def main():
         [request["firefox"], "--headless", "--no-remote", "--profile", str(profile), "--marionette",
          "--remote-allow-system-access"],
         stdin=subprocess.DEVNULL, stdout=(folder / "output.txt").open("wb"), stderr=subprocess.DEVNULL, env=env)
+    done = []
     try:
         page = Marionette(port_of(profile, process))
         page.ask("WebDriver:NewSession", {
             "unhandledPromptBehavior": "dismiss",
             "timeouts": {"pageLoad": 20000, "script": 10000},
         })
-        result = look(page, request, folder)
-        printed = (folder / "output.txt").read_text(errors="replace").splitlines()
-        # The browser's own messages start with the bare name of a part of it, as "RSLoader:"; what a
-        # page writes comes quoted or in brackets.
-        here = pathlib.Path(request["page"]).parent.as_uri() + "/"
-        said = [line.replace(here, "")[:300] for line in printed
-                if line.startswith(("console.error:", "console.warn:")) and not OWN.match(line)]
-        result["console"] = (said + result.get("console", []))[:20]
+        printed = folder / "output.txt"
+        for number, one in enumerate(request["pages"]):
+            start = printed.stat().st_size
+            try:
+                result = look(page, one, folder, number)
+            except RuntimeError as problem:
+                result = {"error": str(problem)}
+                page.ask("Marionette:SetContext", {"value": "content"})
+            with printed.open("rb") as held:
+                held.seek(start)
+                lines = held.read().decode(errors="replace").splitlines()
+            # The browser's own messages start with the bare name of a part of it, as "RSLoader:"; what a
+            # page writes comes quoted or in brackets.
+            here = pathlib.Path(one["page"]).parent.as_uri() + "/"
+            said = [line.replace(here, "")[:300] for line in lines
+                    if line.startswith(("console.error:", "console.warn:")) and not OWN.match(line)]
+            result["console"] = (said + result.get("console", []))[:20]
+            done.append(result)
+            (folder / "result.json").write_text(json.dumps(done))
     except Exception as problem:  # every failure is told to the model in words
-        result = {"error": str(problem)}
+        done.append({"error": str(problem)})
     finally:
         process.kill()
         process.wait()
-    (folder / "result.json").write_text(json.dumps(result))
+    (folder / "result.json").write_text(json.dumps(done))
 
 
 main()

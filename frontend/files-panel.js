@@ -23,6 +23,7 @@
     .fp-search input, .fp-filter input, .fp-find input { flex: 1 1 auto; min-width: 0; border: 0; outline: none;
       background: none; color: var(--text); font: inherit; font-size: 13px; }
     .fp-search input:focus-visible, .fp-filter input:focus-visible, .fp-find input:focus-visible { outline: none; }
+    .fp-ways { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
     .fp-results { width: min(580px, 100%); max-height: 45%; margin: 0; padding: 0; overflow: auto; list-style: none; }
     .fp-results:empty { display: none; }
     .fp-results button { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 6px 12px;
@@ -200,7 +201,14 @@
     });
     tasks.textContent = 'Terminal tasks';
     tasks.style.padding = '0 14px';
-    page.append(box, results, said, tasks);
+    var designs = press('fp-act', '', null, function () {
+      if (window.autumnMockups) { window.autumnMockups.open(record.id); }
+    });
+    designs.textContent = 'Designs';
+    designs.style.padding = '0 14px';
+    var ways = el('div', 'fp-ways');
+    ways.append(tasks, designs);
+    page.append(box, results, said, ways);
     var record = sidebar.add({ label: 'New tab', icon: '', fresh: true, closable: false, input: input });
     record.pane.appendChild(page);
     var at = 0;
