@@ -17475,10 +17475,16 @@ fn run_program_tool(
                 })
                 .collect();
             let Ok(guard) = state.lock() else { return };
-            match guard.attach_place_for_chat(chat) {
+            let mut kept = match guard.attach_place_for_chat(chat) {
                 Some(place) => attach::save_at(&place, &held),
                 None => Vec::new(),
+            };
+            for one in &mut kept {
+                if let Some(sheet) = made.pictures.iter().find(|picture| picture.name == one.name) {
+                    one.parts.clone_from(&sheet.parts);
+                }
             }
+            kept
         };
         let Ok(mut guard) = state.lock() else { return };
         guard.finish_tool_with_in(chat, &message_id, &made.report.output, made.report.ok, records);
@@ -30668,6 +30674,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             llama_dir: room.display().to_string(),
             models_dir: room.join("models").display().to_string(),
             model_settings: [(model.display().to_string(), settings)].into_iter().collect(),
+            chat_display: String::from("corporate"),
             ..Config::default()
         });
         engine.new_chat();
@@ -30690,6 +30697,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         }
         let blocks: Vec<(String, String, bool)> =
             engine.snapshot().messages.into_iter().map(|one| (one.role, if one.tool.is_empty() { one.body } else { one.tool }, one.failed)).collect();
+        let page = crate::web::state(&engine.snapshot(), None);
         engine.shutdown();
         let last = bodies().lines().nth(4).map(String::from).unwrap_or_else(|| panic!("the model was not asked five times: {blocks:?}"));
         let seen: Vec<Value> = serde_json::from_str(&last).unwrap();
@@ -30708,6 +30716,16 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(words(2).starts_with("Opened an image") && words(2).contains("one call"), "{}", words(2));
         assert!(words(3).starts_with("Put 3 images together on one sheet"), "{}", words(3));
         assert_eq!(serde_json::to_string(&seen).unwrap().matches("\"image_url\":{").count(), 5);
+        // The page is told which file stands where on the sheet, and the card counts the images and not the names in the call.
+        let runs: Vec<&Value> = page["messages"].as_array().unwrap().iter().filter(|one| one["role"] == "Tool").collect();
+        let parts = runs[3]["attachments"][0]["parts"].as_array().unwrap();
+        let names: Vec<&str> = parts.iter().map(|one| one["name"].as_str().unwrap().rsplit('/').next().unwrap()).collect();
+        assert_eq!(names, ["a.png", "b.png", "c.png"]);
+        assert!(parts.iter().all(|one| one["at"][2] == json!(300)), "{parts:?}");
+        assert_eq!(runs[1]["attachments"][0]["parts"], json!([]));
+        assert_eq!((&runs[3]["activity"]["image_count"], &runs[2]["activity"]["image_count"]), (&json!(3), &json!(1)));
+        let heads: Vec<&str> = page["messages"].as_array().unwrap().iter().filter_map(|one| one["answer_head"].as_str()).collect();
+        assert_eq!(heads, ["Viewed a video, Viewed 5 images"]);
     }
 
     // A model that writes the criteria of a goal after its first command in one step is not refused for it: the criteria are

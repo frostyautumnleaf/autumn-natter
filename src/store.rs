@@ -737,6 +737,17 @@ pub struct Attachment {
     // a video, and names it to every other.
     #[serde(default)]
     pub video: bool,
+    // The images that stand together on this one, when it is a sheet a tool made of several. The page cuts each out of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+// One image on a sheet: the file or the address it came from, and where it stands on the sheet, as the left edge, the top edge,
+// the width and the height.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Part {
+    pub name: String,
+    pub at: [u32; 4],
 }
 
 // The place in the table of the chats that the players of one orchestrator are kept under. No

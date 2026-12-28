@@ -40,6 +40,7 @@ use crate::cropimage;
 use crate::editfile;
 use crate::media::fonts::Fonts;
 use crate::sheet;
+use crate::store;
 use crate::tools;
 use crate::util;
 use crate::viewpage;
@@ -289,6 +290,8 @@ pub struct Picture {
     pub name: String,
     pub mime: String,
     pub data: String,
+    // The images on it, when it is a sheet of several.
+    pub parts: Vec<store::Part>,
 }
 
 // What one call came to: the result the model is given, and the images that go with it, when
@@ -572,6 +575,7 @@ fn together(workdir: &Path, wanted: &[Wanted], ask: sheet::Ask, labels: Option<&
         return refused(STOPPED);
     }
     let mut cells: Vec<sheet::Cell> = Vec::new();
+    let mut named: Vec<&str> = Vec::new();
     let mut lines: Vec<String> = Vec::new();
     let mut smaller = false;
     let mut moving = false;
@@ -589,6 +593,7 @@ fn together(workdir: &Path, wanted: &[Wanted], ask: sheet::Ask, labels: Option<&
                     if one.moves { ", first frame of a moving image" } else { "" }
                 ));
                 cells.push(cell);
+                named.push(&one.wanted.what);
             }
             Err(problem) => not_shown.push(problem),
         }
@@ -597,10 +602,14 @@ fn together(workdir: &Path, wanted: &[Wanted], ask: sheet::Ask, labels: Option<&
         return refused(&not_shown.join(" "));
     }
     let count = cells.len();
-    let (pictures, laid) = match sheets_of(&grid, &cells, "sheet") {
+    let (mut pictures, laid) = match sheets_of(&grid, &cells, "sheet") {
         Ok(made) => made,
         Err(problem) => return refused(&problem),
     };
+    for (picture, (part, names)) in pictures.iter_mut().zip(cells.chunks(grid.per_sheet()).zip(named.chunks(grid.per_sheet()))) {
+        let one = |(at, name): ([u32; 4], &&str)| store::Part { name: name.to_string(), at };
+        picture.parts = sheet::places(&grid, part).into_iter().zip(names).map(one).collect();
+    }
     let mut output = format!(
         "Put {} on {laid}:\n{}",
         if count == 1 { String::from("1 image") } else { format!("{count} images together") },
@@ -639,6 +648,7 @@ pub(crate) fn sheets_of(grid: &sheet::Grid, cells: &[sheet::Cell], name: &str) -
             name: format!("{name}{number}.{}", file.ending),
             mime: String::from(file.mime),
             data: format!("data:{};base64,{}", file.mime, util::b64(&file.bytes)),
+            parts: Vec::new(),
         });
         sides.push(format!("{} by {}", made.width(), made.height()));
     }
@@ -781,7 +791,7 @@ fn whole_picture(workdir: &Path, wanted: &Wanted, in_room: bool) -> Result<(Pict
         None => format!("{}, {}", called(kind, decoded.is_some()), weight(out.len())),
     };
     let data = format!("data:{};base64,{}", mime, util::b64(out));
-    Ok((Picture { mime: String::from(mime), data, name }, measure, viewvideo::moves(&bytes)))
+    Ok((Picture { mime: String::from(mime), data, name, parts: Vec::new() }, measure, viewvideo::moves(&bytes)))
 }
 
 // The bytes of one image the call named, by its file or its address, under the same rules as the tool that shows images: the
@@ -1592,8 +1602,21 @@ mod tests {
         for (place, (x, y)) in [(200, 150), (604, 150), (200, 486), (604, 486)].iter().enumerate() {
             assert_eq!(sheet.get_pixel(*x, *y).0, colours[place], "cell {}", place + 1);
         }
+        // The sheet tells which file stands where on it: the first and the last pixel of each place are of that image, and what
+        // is around it is not.
+        let parts = &made.pictures[0].parts;
+        assert_eq!(parts.len(), 4);
+        for (place, part) in parts.iter().enumerate() {
+            assert_eq!(part.name, format!("shots/hat{}.png", place + 1));
+            let [x, y, wide, high] = part.at;
+            assert_eq!((wide, high), (400, 300));
+            assert_eq!(sheet.get_pixel(x, y).0, colours[place], "cell {}", place + 1);
+            assert_eq!(sheet.get_pixel(x + wide - 1, y + high - 1).0, colours[place], "cell {}", place + 1);
+            assert_eq!((sheet.get_pixel(x - 1, y).0, sheet.get_pixel(x, y - 1).0), ([255; 3], [255; 3]), "cell {}", place + 1);
+        }
         let alone = look(&room, r#"{"path":"shots/hat1.png"}"#, true, true);
         assert!(opened_one(&alone.report.output), "{}", alone.report.output);
+        assert!(alone.pictures[0].parts.is_empty(), "one image by itself is no sheet");
         assert!(!opened_one(said));
     }
 
@@ -1683,6 +1706,11 @@ mod tests {
         let said = &made.report.output;
         assert_eq!(made.pictures.len(), 2, "{said}");
         assert!(said.contains("Put 72 images together on 2 sheets of up to 36 each"), "{said}");
+        // The second sheet goes on with the names where the first ended.
+        assert_eq!((made.pictures[0].parts.len(), made.pictures[1].parts.len()), (36, 36));
+        let first = &made.pictures[1].parts[0];
+        assert_eq!(first.name, "many/p37.png");
+        assert_eq!(seen(&made.pictures[1]).get_pixel(first.at[0] + 5, first.at[1] + 5).0, [37, 0, 0]);
         assert!(said.contains("Left out: 8 more. To go on, make the same call with `start` 73."), "{said}");
         let rest = look(&room, r#"{"paths":["many"],"start":73}"#, true, true);
         let said = &rest.report.output;

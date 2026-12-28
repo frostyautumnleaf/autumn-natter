@@ -193,6 +193,7 @@ pub fn open(workdir: &Path, raw: &str, vision_on: bool, in_room: bool, access: t
             name: format!("{}-{}.png", label, pictures.len() + 1),
             mime: String::from("image/png"),
             data: format!("data:image/png;base64,{}", util::b64(&bytes)),
+            parts: Vec::new(),
         });
     }
     if pictures.is_empty() {

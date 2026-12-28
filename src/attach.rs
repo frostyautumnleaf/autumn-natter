@@ -447,6 +447,7 @@ pub fn save_at(place: &Path, files: &[Incoming]) -> Vec<store::Attachment> {
             mime: file.mime.clone(),
             image: is_image(&file.mime, &file.name),
             video: is_video(&file.mime, &file.name),
+            parts: Vec::new(),
         });
     }
     out

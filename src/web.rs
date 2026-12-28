@@ -43,6 +43,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/link-panel.js"),
         include_str!("../frontend/live-weights.js"),
             include_str!("../frontend/image-tools.js"),
+            include_str!("../frontend/viewed-images.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/message-heading.js"),
             include_str!("../frontend/commands.js"),
@@ -101,6 +102,11 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
         };
         corporate::came_back(&mut block, &m.tool, !m.failed, adds, cuts);
     }
+    // A folder is one name and many images, so what was seen is counted once it is there.
+    let seen: usize = m.attachments.iter().filter(|one| one.image).map(|one| one.parts.len().max(1)).sum();
+    if seen > 0 && crate::viewimage::is_look(&m.tool_name) {
+        block.image_count = seen;
+    }
     if block.reading && block.done && (!active || saved.is_none()) {
         corporate::finish_reads(std::slice::from_mut(&mut block));
     }
@@ -109,6 +115,7 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
     if !m.cancelled && !block.reading {
         if let Ok(args) = serde_json::from_str::<Value>(&m.tool_args) {
             let mut worded = corporate::block_for(&m.tool_name, &m.id, &args);
+            worded.image_count = block.image_count;
             if block.done {
                 corporate::settle(&mut worded);
             }
@@ -289,6 +296,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                         "mime": a.mime,
                         "image": a.image,
                         "video": a.video,
+                        // The images on a sheet, each with its place on it.
+                        "parts": a.parts,
                     })
                 })
                 .collect();

@@ -1877,6 +1877,7 @@ fn picture(frame: &source::Frame, name: String) -> Picture {
             name,
             mime: String::from("image/png"),
             data: String::new(),
+            parts: Vec::new(),
         },
     }
 }
@@ -1887,6 +1888,7 @@ fn picture_of(bytes: Vec<u8>, name: String) -> Picture {
         name,
         mime: String::from("image/png"),
         data: format!("data:image/png;base64,{}", util::b64(&bytes)),
+        parts: Vec::new(),
     }
 }
 

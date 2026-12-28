@@ -813,10 +813,9 @@ fn action_summary(action: &ActionCounts) -> String {
             String::from("Cropped image")
         }
     } else if viewimage::is_look(&action.tool) {
-        if action.images.max(action.succeeded) > 1 {
-            String::from("Viewed images")
-        } else {
-            String::from("Viewed image")
+        match action.images.max(action.succeeded) {
+            0 | 1 => String::from("Viewed image"),
+            many => format!("Viewed {many} images"),
         }
     } else if known(&action.tool) {
         if action.succeeded > 1 {

@@ -4296,7 +4296,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="../frontend/markdown.js?v=5"></script>
 <script src="markdown-copy.js?v=2"></script>
 <script src="draft-markdown.js?v=2"></script>
-<script src="../frontend/corporate.js?v=30"></script>
+<script src="../frontend/corporate.js?v=31"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=15"></script>
 <script src="files-panel.js?v=3"></script>
@@ -4309,6 +4309,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="players-panel.js?v=2"></script>
 <script src="welcome.js?v=4"></script>
 <script src="image-tools.js?v=1"></script>
+<script src="viewed-images.js?v=1"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="live-weights.js?v=1"></script>
 <script src="engines-panel.js?v=8"></script>
@@ -8069,9 +8070,11 @@ function toolBox(m) {
   // not what went wrong.
   var cut = !!m.cancelled;
   var shape = toolShape(m.tool_name);
+  // Images that were viewed have a line and rows of their own: see viewed-images.js.
+  var images = window.autumnViewed.of(m);
   // The Chatting settings say whether a command starts folded up.
   var panel = make('div', 'tool' + (m.failed ? ' bad' : '')
-    + (chatting.tools ? ' closed' : ''));
+    + (images ? ' looks' : '') + (chatting.tools ? ' closed' : ''));
 
   var head = make('button', 'thead');
   head.type = 'button';
@@ -8081,6 +8084,8 @@ function toolBox(m) {
   // it is over, so the block reads as it changes from one to the other.
   // A run that failed did not do the task, so it keeps the name of the attempt.
   cmd.textContent = m.summary ? m.summary
+    : images
+    ? window.autumnViewed.title(images).words
     : shape.offer
     ? offerHead(shape, m, !running && !m.failed && !cut)
     : shape.shown
@@ -8108,7 +8113,7 @@ function toolBox(m) {
   var state = make('span', 'state' + (running ? ' run' : '')
     + (cut ? ' cut' : (m.failed ? ' fail' : '')));
   state.textContent = running ? 'running' : (cut ? 'cancelled' : (m.failed ? 'failed' : 'done'));
-  head.appendChild(state);
+  if (!images) { head.appendChild(state); }
   // How long a command ran, drawn only by the themes that have a column for it.
   if (!running && m.took_ms) {
     var ran = make('span', 'wtook');
@@ -8118,6 +8123,15 @@ function toolBox(m) {
   head.appendChild(mark('M4 6.4 8 10.4 12 6.4', 'fold'));
   // The fold is of this panel alone, so it is lost when the row is rebuilt.
   head.addEventListener('click', function () { panel.classList.toggle('closed'); });
+
+  if (images) {
+    window.autumnViewed.thumbs(head, images.items);
+    var shown = make('div', 'vi-in');
+    window.autumnViewed.rows(images).forEach(function (one) { shown.appendChild(one); });
+    panel.appendChild(head);
+    panel.appendChild(shown);
+    return panel;
+  }
 
   var body = make('div', 'tbody');
   body.appendChild(make('span', 'rail'));

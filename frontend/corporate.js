@@ -62,6 +62,7 @@ function textAppears(node, words, moving = headingsMove, before = node.textConte
 }
 
 function corporateToolTitle(one) {
+  if (one.seen) { return autumnViewed.title(one.seen).words; }
   return (one.head || 'Working').replace(/^Looked at (a picture|pictures)/,
     one.image_count > 1 || /^Looked at pictures/.test(one.head) ? 'Viewed images' : 'Viewed image');
 }
@@ -117,7 +118,7 @@ function corporateEntry(node, one, inner) {
   if (one.tool && one.tool !== 'work_log' && one.tool !== 'finish_answer') {
     header.append(mark(one.reading ? READ_MARK : toolShape(one.tool).mark, 'wtoolmark'));
   }
-  corporateTitleWords(title, corporateToolTitle(one), one.file);
+  corporateTitleWords(title, corporateToolTitle(one), one.seen ? autumnViewed.title(one.seen).name : one.file);
   header.append(title);
   // The rows inside a row are made again with it, so a heading among them is never new.
   textAppears(title, title.textContent, headingsMove && !inner, before);
@@ -138,10 +139,15 @@ function corporateEntry(node, one, inner) {
     ran.textContent = commandSpan(one.took_ms);
     header.append(ran);
   }
-  for (const line of one.lines || []) { detail('div', 'wline', line); }
-  detail('pre', 'wcmd', one.command);
-  detail('div', 'wfile', one.file);
-  detail('pre', 'wout', one.output);
+  if (one.seen) {
+    autumnViewed.thumbs(header, one.seen.items);
+    body.append(...autumnViewed.rows(one.seen));
+  } else {
+    for (const line of one.lines || []) { detail('div', 'wline', line); }
+    detail('pre', 'wcmd', one.command);
+    detail('div', 'wfile', one.file);
+    detail('pre', 'wout', one.output);
+  }
   for (const [index, child] of (one.sub || []).entries()) {
     const nested = corporateDisclosure(node.dataset.foldKey + '/' + index, false);
     corporateEntry(nested, child, true);
@@ -254,7 +260,13 @@ function corporateAnswer(run, state) {
       if (m.activity && !seen.has(m.id)) {
         seen.add(m.id);
         const one = activity();
-        one.tools.push(m.took_ms ? { ...m.activity, took_ms: m.took_ms } : m.activity);
+        // Images that were viewed one call after another stand together, as those of one call do.
+        const images = autumnViewed.of(m);
+        const last = one.tools[one.tools.length - 1];
+        const both = images && autumnViewed.joined(last?.seen, images);
+        if (both) { one.tools[one.tools.length - 1] = { ...last, seen: both }; }
+        else if (images) { one.tools.push({ ...m.activity, seen: images }); }
+        else { one.tools.push(m.took_ms ? { ...m.activity, took_ms: m.took_ms } : m.activity); }
         if (m.tool?.startsWith('Running ') || m.activity.head?.startsWith('Running ')) { one.busy = true; }
         if (m.answer_head) { one.summary = m.answer_head; }
       }
@@ -364,6 +376,7 @@ function updateCorporateCard(card, part) {
   const label = header.querySelector('.wtitle');
   textAppears(label, title);
   corporateSoloHead(header, label, part.thinking ? null : solo);
+  autumnViewed.thumbs(header, part.tools.flatMap(one => one.seen ? one.seen.items : []));
   corporateMainMark(header, body, title);
 
   const hasDetails = (solo ? solo.lastElementChild : body).childElementCount > 0;

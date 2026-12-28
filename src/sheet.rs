@@ -250,6 +250,23 @@ fn on_ground(picture: &RgbaImage) -> RgbImage {
     out
 }
 
+// The left and the top edge of the cell at this place of a sheet with this many columns.
+fn corner_of(grid: &Grid, columns: u32, place: usize) -> (u32, u32) {
+    let (column, row) = (place as u32 % columns, place as u32 / columns);
+    (EDGE + column * (grid.wide + GAP), EDGE + row * (grid.high + grid.strip + GAP))
+}
+
+/// Where the picture of each cell stands on the sheet `draw` makes of these cells: left, top, width and height.
+pub fn places(grid: &Grid, cells: &[Cell]) -> Vec<[u32; 4]> {
+    let columns = grid.columns.min(cells.len() as u32).max(1);
+    let one = |(place, cell): (usize, &Cell)| {
+        let (left, top) = corner_of(grid, columns, place);
+        let (w, h) = (cell.picture.width(), cell.picture.height());
+        [left + grid.wide.saturating_sub(w) / 2, top + grid.high.saturating_sub(h) / 2, w, h]
+    };
+    cells.iter().enumerate().map(one).collect()
+}
+
 /// Draw one sheet. The cells fill the rows from left to right and from top to bottom; a picture smaller than its cell stands in
 /// the middle of it.
 pub fn draw(grid: &Grid, cells: &[Cell], fonts: &Fonts) -> RgbImage {
@@ -261,13 +278,8 @@ pub fn draw(grid: &Grid, cells: &[Cell], fonts: &Fonts) -> RgbImage {
     // Letters on a picture are a little larger, yellow, and edged in black, so that they can be read on any ground.
     let corner = grid.place == Place::Corner;
     let size = f64::from(line_of(grid.wide)) * if corner { 0.8 } else { 0.7 };
-    for (place, cell) in cells.iter().enumerate() {
-        let (column, row) = (place as u32 % columns, place as u32 / columns);
-        let left = EDGE + column * (grid.wide + GAP);
-        let top = EDGE + row * (grid.high + grid.strip + GAP);
-        let (w, h) = (cell.picture.width(), cell.picture.height());
-        let x = left + grid.wide.saturating_sub(w) / 2;
-        let y = top + grid.high.saturating_sub(h) / 2;
+    for ((place, cell), [x, y, ..]) in cells.iter().enumerate().zip(places(grid, cells)) {
+        let (left, top) = corner_of(grid, columns, place);
         imageops::replace(&mut sheet, &cell.picture, i64::from(x), i64::from(y));
         if cell.label.is_empty() || grid.place == Place::Nowhere {
             continue;
