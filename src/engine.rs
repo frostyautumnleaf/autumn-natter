@@ -12743,6 +12743,11 @@ fn cut_to_tokens(text: &str, room: u64, count: impl Fn(&str) -> u64) -> Option<S
     if whole <= room {
         return Some(bounded);
     }
+    // With next to no room left the notice of the cut alone is the least there is, and a result no longer than that stays as it
+    // is. There is nothing to search between the two.
+    if bounded.len() <= RESULT_NOTICE_BYTES {
+        return (bounded.len() < text.len()).then_some(bounded);
+    }
     let mut low = RESULT_NOTICE_BYTES;
     let mut high = bounded.len();
     let mut best = cut_middle(text, chars, low);
@@ -22817,6 +22822,15 @@ mod tests {
         // Two characters to a token here.
         let count = |text: &str| text.len() as u64 / 2;
         assert!(cut_to_tokens("short", 100, count).is_none());
+        // With next to no room left, a result shorter than the notice of a cut stays as it is, and a longer one becomes little
+        // more than the notice.
+        for bytes in [1, 100, RESULT_NOTICE_BYTES, RESULT_NOTICE_BYTES + 1, 400] {
+            for room in [0, 1, 40] {
+                let made = cut_to_tokens(&"x".repeat(bytes), room, count);
+                assert_eq!(made.is_none(), bytes <= RESULT_NOTICE_BYTES, "{bytes} bytes, {room} tokens");
+                assert!(made.is_none_or(|text| text.len() <= RESULT_NOTICE_BYTES), "{bytes} bytes, {room} tokens");
+            }
+        }
         let long = format!("START{}END", "0123456789".repeat(10_000));
         let cut = cut_to_tokens(&long, 1000, count).expect("cut");
         assert!(count(&cut) <= 1000 && count(&cut) > 900, "{}", count(&cut));
