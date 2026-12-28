@@ -2349,6 +2349,12 @@ impl State {
         self.rest_progress_in(chat);
     }
 
+    // An answer that was laid aside while a summary was written is taken up again.
+    fn take_up_answer(&mut self, chat: &str) {
+        self.live_mut(chat).generating = true;
+        self.busy = true;
+    }
+
     // The clock of the progress list of a chat stands still while nothing works on it, and goes on
     // with the next request.
     fn rest_progress_in(&mut self, chat: &str) {
@@ -12192,6 +12198,10 @@ impl Drop for SummaryWriting {
     fn drop(&mut self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.live_mut(&self.chat).summarising = false;
+            // A chat that is summarised counts as one at work, so whether the program is busy is
+            // weighed again without it. Weighed only before, it was left busy for good by a
+            // summary that failed or was stopped, and the waiting lists stood still.
+            guard.busy = guard.any_generating();
             guard.touch();
         }
     }
@@ -15093,7 +15103,7 @@ fn run_turn(
             if ends_on_summary_mark(&guard.build_history_in(chat)) {
                 carried = None;
             }
-            guard.live_mut(chat).generating = true;
+            guard.take_up_answer(chat);
             guard.set_status("Space was created. The model is going on with the answer");
             made_space = true;
             steps -= 1;
@@ -15591,7 +15601,7 @@ fn run_turn(
                     // what the work was and that it is to be continued, so no word of the
                     // program rides after it.
                     carried = None;
-                    guard.live_mut(chat).generating = true;
+                    guard.take_up_answer(chat);
                     guard.set_status("Space was created. The model is going on with the answer");
                     continue;
                 }
@@ -15765,7 +15775,7 @@ fn run_turn(
             // for a send, and that one going on has expired on the summarisation of the chat
             // composer. The step that comes now is asked afresh out of the conversation as it
             // is now, so the work is not begun again.
-            guard.live_mut(chat).generating = true;
+            guard.take_up_answer(chat);
             guard.set_status("Space was created. The model is continuing the answer");
             proglog::note(
                 proglog::CUT,
@@ -16169,7 +16179,7 @@ fn run_turn(
                 let Ok(mut guard) = state.lock() else { return Ended::Halted };
                 // The answer is taken up again: the call was one step of it, and the work is on
                 // after the space that was created.
-                guard.live_mut(chat).generating = true;
+                guard.take_up_answer(chat);
                 let after = estimate_tokens(&guard.build_history_in(chat));
                 let note = if kept {
                     summarise::kept_words(guard.handoffs_in(chat).len(), before, after)
