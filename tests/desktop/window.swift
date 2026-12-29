@@ -14,6 +14,13 @@ final class Desk: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
 
     func put(_ v: NSView, _ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) { v.frame = NSRect(x: x, y: 440 - y - h, width: w, height: h); window.contentView!.addSubview(v) }
     func applicationDidFinishLaunching(_: Notification) {
+        if CommandLine.arguments.contains("aside") {
+            // The program the user is in, beside the other one.
+            window.title = "Front window"; vessel.setAccessibilityLabel("Notes"); put(vessel, 20, 46, 160, 24)
+            window.setFrame(NSRect(x: 620, y: 200, width: 360, height: 300), display: true)
+            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(vessel)
+            return
+        }
         window.title = "Harbour window"
         put(said, 20, 14, 440, 20)
         put(NSTextField(labelWithString: "Vessel"), 20, 48, 60, 20); vessel.setAccessibilityLabel("Vessel"); put(vessel, 90, 46, 160, 24)

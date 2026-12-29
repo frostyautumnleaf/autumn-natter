@@ -10,6 +10,15 @@ def line(a, deep):
     states = [s.value_nick for s in a.get_state_set().get_states() if s.value_nick in ('active', 'showing', 'visible', 'iconified', 'focused', 'defunct')]
     print('  ' * deep + f'{a.get_role_name()} {a.get_name()!r} {at} children {a.get_child_count()} {" ".join(states)}', flush=True)
 
+def stage(a, deep=1):
+    """GNOME lists on its stage where every window is drawn, the topmost last."""
+    for c in range(min(a.get_child_count(), 60)):
+        part = a.get_child_at_index(c)
+        if part is None: continue
+        r = part.get_extents(Atspi.CoordType.SCREEN)
+        if part.get_name() or (r.width > 100 and r.height > 100) or 'surface' in (part.get_name() or ''): line(part, deep)
+        if deep < 9: stage(part, deep + 1)
+
 for turn in range(40):
     print(f'==== {time.strftime("%H:%M:%S")}', flush=True)
     try:
@@ -24,6 +33,13 @@ for turn in range(40):
                 line(top, 1)
                 for c in range(min(top.get_child_count(), 8)):
                     if top.get_child_at_index(c) is not None: line(top.get_child_at_index(c), 2)
+    except Exception as e:
+        print('tree.py:', e, flush=True)
+    try:
+        if turn in (1, 4, 9, 15, 20):
+            for i in range(desk.get_child_count()):
+                app = desk.get_child_at_index(i)
+                if app is not None and app.get_name() == 'gnome-shell': print('the whole stage:', flush=True); stage(app)
     except Exception as e:
         print('tree.py:', e, flush=True)
     time.sleep(6)

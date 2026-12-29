@@ -3,6 +3,7 @@
 
 use super::super::element::{Element, Role, Told};
 use super::super::geometry::Rect;
+use super::visible;
 use std::time::Instant;
 
 /// More things than this in one window are not read; the rest is counted as "beyond".
@@ -61,9 +62,10 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
             for (node, said) in tree.below(&step.node) {
                 let mut element = said.element;
                 let at = element.at;
+                let part = visible(&at, &step.clip, cfg!(target_os = "macos"));
                 // A list that is folded out below its button lies over everything.
                 element.popup |= matches!(element.role, Role::List | Role::Menu | Role::Tooltip) && step.over.is_some_and(|over| !at.is_empty() && at.share_in(&over.grow(4.0)) < 0.5 && over.share_in(&at) < 0.5);
-                let seen = element.popup || at.is_empty() || at.cut(&step.clip).is_some_and(|c| !squeezed(&c, &step.clip));
+                let seen = element.popup || at.is_empty() || part.is_some();
                 if said.shown == Shown::No {
                     continue;
                 }
@@ -77,6 +79,9 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
                 if told.elements.len() >= MOST {
                     told.beyond += 1;
                     continue;
+                }
+                if let Some(part) = part.filter(|_| !element.popup && !at.is_empty()) {
+                    element.at = part;
                 }
                 element.parent = step.index;
                 element.partly |= said.more > 0;
@@ -104,12 +109,6 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
     told
 }
 
-/// Chrome on macOS lays what is scrolled out of sight as a strip of a pixel along the edge of its
-/// list. Nobody sees that, and a click there meets something else.
-fn squeezed(seen: &Rect, clip: &Rect) -> bool {
-    let at_edge = |from: f64, to: f64, start: f64, end: f64| to - from < 2.0 && (to <= start + 2.0 || from >= end - 2.0);
-    at_edge(seen.y, seen.bottom(), clip.y, clip.bottom()) || at_edge(seen.x, seen.right(), clip.x, clip.right())
-}
 
 #[cfg(test)]
 mod tests {
@@ -150,9 +149,6 @@ mod tests {
         assert_eq!(names, ["list", "choice", "row", "row", "row", "row", "row", "", "last"]);
         assert_eq!(told.beyond, 96);
         assert!(told.elements[0].partly && told.elements[7].popup && told.elements[8].parent == Some(7));
-        // A row in sight, one squeezed into the lower edge, one line in the middle of the list.
-        let list = r(34.0, 302.0, 300.0, 120.0);
-        assert!(squeezed(&r(34.0, 421.0, 300.0, 1.0), &list) && !squeezed(&r(34.0, 400.0, 300.0, 17.0), &list) && !squeezed(&r(34.0, 350.0, 300.0, 1.0), &list));
         // No time left: nothing is read, and it says so.
         let told = walk(&Shelf, std::ptr::from_ref(&window), window.2, Instant::now());
         assert_eq!((told.elements.len(), told.beyond), (0, 1));

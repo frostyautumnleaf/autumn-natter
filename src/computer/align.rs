@@ -13,6 +13,9 @@ use super::ocr::Line;
 /// How far apart a word of the list and the same word in the picture may be inside one window.
 const REACH: f64 = 130.0;
 
+/// Lines are read with a little of what is around them.
+const MARGIN: f64 = 10.0;
+
 /// Letters only, small: what stays when one of two readings has a comma more.
 pub fn plain(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
@@ -77,6 +80,9 @@ struct Find {
     element: usize,
     dx: f64,
     dy: f64,
+    /// Where the element is much wider than its words, as the row of a list is, they can stand
+    /// anywhere in it: how far it has to be moved at least and at most, so that they are in it.
+    loose: Option<(f64, f64)>,
 }
 
 /// Every place where the words of the list stand in the picture, for each element that has some.
@@ -107,7 +113,8 @@ fn hits(elements: &[Element], lines: &[Line], shortest: usize) -> Vec<Vec<Find>>
                 // A label can be wider than its words: then its words start at its left edge.
                 let wide = element.at.w > line.at.w * 1.35;
                 let dx = if wide && element.role == Role::Text { line.at.x + 3.0 - element.at.x } else { lx - x };
-                Find { element: at, dx, dy: ly - y }
+                let loose = (element.at.w > line.at.w * 1.35 && element.at.w > line.at.w + 24.0).then(|| (line.at.right() - element.at.right(), line.at.x - element.at.x));
+                Find { element: at, dx, dy: ly - y, loose }
             })
             .collect();
         if !hits.is_empty() {
@@ -151,13 +158,24 @@ pub fn whereabouts(elements: &[Element], lines: &[Line]) -> Option<(f64, f64)> {
     // Rare words first: from them come the places that are counted.
     all.sort_by_key(Vec::len);
     let word = |find: &Find| if plain(&elements[find.element].name).chars().count() < 2 { 0.5 } else { 1.0 };
-    let near = |a: &Find, b: &Find| (a.dx - b.dx).abs() <= 5.0 && (a.dy - b.dy).abs() <= 5.0;
+    // The words of a row mostly begin at its left edge. But a guess made from that only counts where
+    // nothing better is known; for a place that others found a row speaks as soon as its words are in it.
+    for find in all.iter_mut().flatten() {
+        find.dx = find.loose.map_or(find.dx, |(_, most)| most);
+    }
+    let near = |a: &Find, b: &Find| {
+        let across = b.loose.map_or((a.dx - b.dx).abs() <= 5.0, |(least, most)| (least - MARGIN..=most + MARGIN).contains(&a.dx));
+        across && (a.dy - b.dy).abs() <= 5.0
+    };
     let votes = |at: &Find| -> f64 { all.iter().filter_map(|hits| hits.iter().find(|b| near(at, b))).map(word).sum() };
     let places: Vec<(Find, f64)> = all.iter().flatten().take(500).map(|find| (*find, votes(find))).collect();
     let (best, most) = places.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
     let second = places.iter().filter(|(p, _)| (p.dx - best.dx).abs() > 12.0 || (p.dy - best.dy).abs() > 12.0).map(|p| p.1).fold(0.0, f64::max);
     let enough = most >= 3.0 || (most >= 2.0 && most >= all.len() as f64);
-    let agree: Vec<Find> = all.iter().filter_map(|hits| hits.iter().find(|b| near(&best, b))).copied().collect();
+    let mut agree: Vec<Find> = all.iter().filter_map(|hits| hits.iter().find(|b| near(&best, b))).copied().collect();
+    if agree.iter().any(|find| find.loose.is_none()) {
+        agree.retain(|find| find.loose.is_none());
+    }
     let (dx, dy, _) = majority(&agree)?;
     (enough && most >= second * 1.35 + 0.6).then_some((dx, dy))
 }
@@ -276,6 +294,23 @@ mod tests {
     }
     fn line(text: &str, at: [f64; 4]) -> Line {
         Line { text: text.into(), sure: 1.0, at: Rect::new(at[0], at[1], at[2], at[3]) }
+    }
+
+    #[test]
+    fn wide_rows_confirm_a_place_and_do_not_outvote_it() {
+        // A window of GTK 3 with a table: every row is as wide as the window.
+        let mut all = vec![element(None, Role::Menu, "Tools", [0.0, 0.0, 54.0, 27.0]), element(None, Role::Button, "Book", [106.0, 104.0, 70.0, 34.0]), element(None, Role::Button, "Refund", [184.0, 104.0, 84.0, 34.0])];
+        let mut words = vec![line("Tools", [650.0, 5.0, 36.0, 17.0]), line("Book", [763.0, 113.0, 36.0, 16.0]), line("Refund", [841.0, 113.0, 50.0, 16.0])];
+        for n in 1..=6 {
+            let y = 122.0 + 25.0 * f64::from(n);
+            all.push(element(None, Role::Cell, &format!("Ship {n}"), [2.0, y, 636.0, 23.0]));
+            words.push(line(&format!("Ship {n}"), [635.0, y + 4.0, 51.0, 15.0]));
+        }
+        let (x, y) = whereabouts(&all, &words).unwrap();
+        assert!((x - 640.0).abs() <= 2.0 && y.abs() <= 2.0, "{x} {y}");
+        // Rows alone: their words begin near their left edge.
+        let (x, y) = whereabouts(&all[3..], &words[3..]).unwrap();
+        assert!((x - 640.0).abs() <= 9.0 && y.abs() <= 2.0, "{x} {y}");
     }
 
     #[test]

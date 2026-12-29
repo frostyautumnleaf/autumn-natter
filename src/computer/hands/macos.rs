@@ -1,10 +1,16 @@
 //! Pointer and keys on macOS. There is one pointer; it is borrowed for a click and put back. With
-//! "a pointer of its own" clicks go straight to the program below, which not every program takes.
+//! "a pointer of its own" clicks go straight to the program below, and the user's pointer stays
+//! where it is. A program finds the place of such a click only if the event was made by NSEvent for
+//! the window it is in, and then told both its place on the screen and in the window; without that
+//! it takes the corner of the screen, and the Apple menu opens. The Dock and the menu bar take no
+//! such clicks: for them the pointer is borrowed.
 
 use super::super::access::macos::PERMISSION;
 use super::super::desk::macos::{pointer, windows};
 use super::super::element::Kind;
+use super::super::geometry::Rect;
 use super::{Button, Hands, Pointer};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_application_services::AXIsProcessTrusted;
 use objc2_core_foundation::{CFData, CFRetained, CFString, CGPoint};
 use objc2_core_graphics::{CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit, CGWarpMouseCursorPosition};
@@ -26,10 +32,19 @@ pub struct Mouse {
     held: CGEventFlags,
     keys: Vec<(u16, CGEventFlags)>,
     button: Option<Button>,
-    /// The program and the window the button went down in, and the corner of that window.
-    into: Option<(i32, i64, (f64, f64))>,
+    /// The program and the window the button went down in.
+    into: Option<Into>,
+    /// The program the last click went straight to: it gets the keys as well.
+    typing: Option<i32>,
     clicks: (i64, Option<Instant>, (f64, f64)),
     letters: HashMap<char, (u16, bool)>,
+}
+
+#[derive(Clone, Copy)]
+struct Into {
+    pid: i32,
+    window: i64,
+    frame: Rect,
 }
 
 // The event source is only used by whoever has the hands.
@@ -42,7 +57,7 @@ pub fn open(pointer: Pointer) -> Result<Box<dyn Hands>, String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("macOS takes no input from this program.")?;
     // Else macOS holds back the user's own mouse for a moment after every event of ours.
     CGEventSource::set_local_events_suppression_interval(Some(&source), 0.0);
-    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
+    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, typing: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
 }
 
 fn code_of(name: &str) -> Option<(u16, u64)> {
@@ -122,6 +137,9 @@ fn letters() -> HashMap<char, (u16, bool)> {
     all
 }
 
+/// The window an event is for. It has a number, but no name in the headers.
+const WINDOW: CGEventField = CGEventField(51);
+
 type Tell = unsafe extern "C" fn(*const CGEvent, CGPoint);
 
 /// Says where in its window an event is. macOS has a function for it, but no header.
@@ -142,20 +160,68 @@ impl Mouse {
     }
 
     fn mouse(&self, kind: CGEventType, button: CGMouseButton) -> Result<(), String> {
-        let event = CGEvent::new_mouse_event(Some(&self.source), kind, CGPoint { x: self.at.0, y: self.at.1 }, button).ok_or("macOS did not take the click.")?;
+        let at = CGPoint { x: self.at.0, y: self.at.1 };
+        let event = match self.into {
+            Some(into) => self.event_in(&into, kind),
+            None => CGEvent::new_mouse_event(Some(&self.source), kind, at, button),
+        };
+        let event = event.ok_or("macOS did not take the click.")?;
         CGEvent::set_flags(Some(&event), self.held);
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, self.clicks.0.max(1));
-        if let Some((_, window, corner)) = self.into {
-            // The window server tells a program where in its window a click is. Without it the program
-            // takes the corner of the screen, which opens the Apple menu.
-            if let Some(tell) = window_location() {
-                unsafe { tell(&*event, CGPoint { x: self.at.0 - corner.0, y: self.at.1 - corner.1 }) };
-            }
-            CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventWindowUnderMousePointer, window);
-            CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent, window);
+        if let Some(into) = &self.into {
+            CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventButtonNumber, i64::from(button.0));
+            self.lay(&event, into);
         }
-        self.post(&event, self.into.map(|(pid, ..)| pid));
+        self.post(&event, self.into.map(|into| into.pid));
         Ok(())
+    }
+
+    /// An event that knows which window it is for.
+    fn event_in(&self, into: &Into, kind: CGEventType) -> Option<CFRetained<CGEvent>> {
+        let kind = match kind {
+            CGEventType::LeftMouseDown => NSEventType::LeftMouseDown,
+            CGEventType::LeftMouseUp => NSEventType::LeftMouseUp,
+            CGEventType::LeftMouseDragged => NSEventType::LeftMouseDragged,
+            CGEventType::RightMouseDown => NSEventType::RightMouseDown,
+            CGEventType::RightMouseUp => NSEventType::RightMouseUp,
+            CGEventType::RightMouseDragged => NSEventType::RightMouseDragged,
+            CGEventType::OtherMouseDown => NSEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp => NSEventType::OtherMouseUp,
+            CGEventType::OtherMouseDragged => NSEventType::OtherMouseDragged,
+            _ => NSEventType::MouseMoved,
+        };
+        // Here places are counted from below.
+        let place = CGPoint { x: self.at.0 - into.frame.x, y: into.frame.bottom() - self.at.1 };
+        let pressed = if self.button.is_some() { 1.0 } else { 0.0 };
+        let since = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            place,
+            NSEventModifierFlags(self.held.0 as usize),
+            since,
+            into.window as isize,
+            None,
+            self.clicks.0 as isize,
+            self.clicks.0.max(1) as isize,
+            pressed,
+        )?;
+        event.CGEvent().map(|event| event.into())
+    }
+
+    /// Tells an event its place, on the screen and in the window.
+    fn lay(&self, event: &CGEvent, into: &Into) {
+        CGEvent::set_location(Some(event), CGPoint { x: self.at.0, y: self.at.1 });
+        if let Some(tell) = window_location() {
+            unsafe { tell(event, CGPoint { x: self.at.0 - into.frame.x, y: self.at.1 - into.frame.y }) };
+        }
+        for field in [WINDOW, CGEventField::MouseEventWindowUnderMousePointer, CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent] {
+            CGEvent::set_integer_value_field(Some(event), field, into.window);
+        }
+    }
+
+    /// Where the keys go: to the program that was clicked, if the user is in another one.
+    fn keys_to(&self) -> Option<i32> {
+        self.typing.filter(|pid| self.pointer == Pointer::Own && super::super::access::macos::front_pid() != Some(*pid))
     }
 
     fn moved(&mut self) -> Result<(), String> {
@@ -179,11 +245,12 @@ impl Mouse {
         self.moved()
     }
 
-    /// The program and the window under the model's pointer.
-    fn under(&self) -> Option<(i32, i64, (f64, f64))> {
+    /// The program and the window under the model's pointer. None where only the real pointer helps.
+    fn under(&self) -> Option<Into> {
         let all = windows();
         let hit = all.iter().find(|w| w.frame.has(self.at.0, self.at.1) && !w.minimized)?;
-        Some((hit.pid as i32, hit.key.parse().ok().filter(|_| hit.kind != Kind::Panel).unwrap_or(0), (hit.frame.x, hit.frame.y)))
+        let window = hit.key.parse().ok().filter(|_| !matches!(hit.kind, Kind::Panel | Kind::Back))?;
+        Some(Into { pid: hit.pid as i32, window, frame: hit.frame })
     }
 
     fn code(&mut self, code: u16, flag: u64, down: bool) -> Result<(), String> {
@@ -199,7 +266,7 @@ impl Mouse {
         // Arrows and the like say that they are no letters.
         let extra = if (96..=126).contains(&code) { 0x0080_0000 } else { 0 };
         CGEvent::set_flags(Some(&event), self.held | CGEventFlags(extra));
-        self.post(&event, None);
+        self.post(&event, self.keys_to());
         Ok(())
     }
 }
@@ -222,16 +289,18 @@ impl Hands for Mouse {
         self.at = (x, y);
         if self.pointer == Pointer::Own {
             self.into = self.under();
-            let done = self.moved();
-            self.into = None;
-            return done;
+            if self.into.is_some() {
+                let done = self.moved();
+                self.into = None;
+                return done;
+            }
         }
         self.borrow()
     }
     fn press(&mut self, button: Button, _plain: bool) -> Result<(), String> {
-        if self.pointer == Pointer::Own {
-            self.into = self.under();
-        } else {
+        self.into = if self.pointer == Pointer::Own { self.under() } else { None };
+        self.typing = self.into.map(|into| into.pid);
+        if self.into.is_none() {
             self.borrow()?;
             std::thread::sleep(Duration::from_millis(16));
         }
@@ -258,16 +327,17 @@ impl Hands for Mouse {
         done
     }
     fn wheel(&mut self, right: i32, down: i32) -> Result<(), String> {
-        let to = if self.pointer == Pointer::Own {
-            self.under().map(|(pid, ..)| pid)
-        } else {
+        let into = if self.pointer == Pointer::Own { self.under() } else { None };
+        if into.is_none() {
             self.borrow()?;
-            None
-        };
+        }
         let event = CGEvent::new_scroll_wheel_event2(Some(&self.source), CGScrollEventUnit::Line, 2, -down * LINES, -right * LINES, 0).ok_or("macOS did not take the wheel.")?;
         CGEvent::set_location(Some(&event), CGPoint { x: self.at.0, y: self.at.1 });
         CGEvent::set_flags(Some(&event), self.held);
-        self.post(&event, to);
+        if let Some(into) = &into {
+            self.lay(&event, into);
+        }
+        self.post(&event, into.map(|into| into.pid));
         Ok(())
     }
     fn key(&mut self, name: &str, down: bool) -> Result<(), String> {
@@ -283,6 +353,7 @@ impl Hands for Mouse {
         }
     }
     fn text(&mut self, text: &str) -> Result<(), String> {
+        let to = self.keys_to();
         for c in text.chars() {
             match c {
                 '\r' => {}
@@ -300,7 +371,7 @@ impl Hands for Mouse {
                         let event = CGEvent::new_keyboard_event(Some(&self.source), code, down).ok_or("macOS did not take the text.")?;
                         CGEvent::set_flags(Some(&event), CGEventFlags(if shift { 0x0002_0000 } else { 0 }));
                         unsafe { CGEvent::keyboard_set_unicode_string(Some(&event), wide.len() as _, wide.as_ptr()) };
-                        self.post(&event, None);
+                        self.post(&event, to);
                     }
                 }
             }

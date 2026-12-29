@@ -10,7 +10,7 @@
 
 use super::super::element::{Element, Kind, Role, Silent, States, Tick, Told, Window};
 use super::super::geometry::Rect;
-use super::{amount, readable};
+use super::{amount, readable, visible};
 use futures::future::{join, join4, join_all};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -405,7 +405,7 @@ impl Reader {
             .children(&frame.thing)
             .await
             .into_iter()
-            .map(|thing| Step { thing, parent: None, over: None, popup: false, hangs: false, in_bar: false, clip: window.inside, screen: self.on_screen, place })
+            .map(|thing| Step { thing, parent: None, over: None, popup: false, hangs: false, in_bar: false, clip: window.inside, cut: false, screen: self.on_screen, place })
             .collect();
         for popup in popups {
             // Popups count from the window they belong to, but only in "screen" places.
@@ -419,6 +419,7 @@ impl Reader {
                 hangs: false,
                 in_bar: false,
                 clip: ANYWHERE,
+                cut: false,
                 screen: true,
                 place: if self.on_screen { Place::same() } else { place },
             });
@@ -461,14 +462,15 @@ impl Reader {
                 let clip = if element.popup {
                     if element.at.is_empty() { ANYWHERE } else { element.at }
                 } else if found.cuts && !element.at.is_empty() { element.at.cut(&step.clip).unwrap_or(step.clip) } else { step.clip };
+                let cut = !element.popup && (found.cuts && !element.at.is_empty() || step.cut);
                 let over = matches!(element.role, Role::Choice | Role::Toggle | Role::Button | Role::MenuItem | Role::Menu | Role::TextBox).then_some(element.at).filter(|r| !r.is_empty());
                 let in_bar = element.role == Role::MenuBar;
                 let menu = menus.filter(|_| element.role == Role::Menu && !element.popup && !element.at.is_empty());
                 told.elements.push(element);
                 for child in found.children {
-                    let step = Step { thing: child, parent: Some(index), over, popup: false, hangs: false, in_bar, clip, screen: step.screen, place: step.place };
+                    let step = Step { thing: child, parent: Some(index), over, popup: false, hangs: false, in_bar, clip, cut, screen: step.screen, place: step.place };
                     below.push(match menu {
-                        Some(place) => Step { hangs: true, clip: ANYWHERE, screen: true, place, ..step },
+                        Some(place) => Step { hangs: true, clip: ANYWHERE, cut: false, screen: true, place, ..step },
                         None => step,
                     });
                 }
@@ -503,12 +505,15 @@ impl Reader {
         // GTK 4 hangs a folded-out list below its button; it lies over everything.
         let popup = step.popup || step.over.is_some_and(|over| !at.is_empty() && at.share_in(&over.grow(4.0)) < 0.5 && over.share_in(&at) < 0.5 && matches!(number, 98 | 33 | 41 | 39 | 31 | 64))
             || (matches!(number, 33 | 41) && !step.in_bar && at.h > 44.0);
-        let inside = popup || at.is_empty() || at.cut(&step.clip).is_some();
+        let whole = at;
+        let part = if step.cut { visible(&at, &step.clip, false) } else { at.cut(&step.clip).map(|_| at) };
+        let inside = popup || at.is_empty() || part.is_some();
         if !shown || !inside {
             // Hidden pages and closed menus are not there for the user. What is only scrolled away is.
             let scrolled = states.has(state::VISIBLE) && !at.is_empty() && !inside;
             return scrolled.then(|| Looked { element: Element::default(), children: Vec::new(), beyond: true, cuts: false });
         }
+        let at = part.filter(|_| !popup).unwrap_or(at);
         let mut role = role_of(number, states);
         let mut element = Element { key: format!("{}{}", thing.0, thing.1.as_str()), at, popup, ..Element::default() };
         element.name = name.unwrap_or_default();
@@ -518,7 +523,7 @@ impl Reader {
         let children = if count == 0 || matches!(role, Role::Password) {
             Vec::new()
         } else if count > MANY || states.has(state::MANAGES) {
-            self.in_sight(step, &raw, &at).await
+            self.in_sight(step, &raw, &whole).await
         } else {
             self.children(thing).await
         };
@@ -698,6 +703,8 @@ struct Step {
     in_bar: bool,
     /// What is in sight of the thing around it.
     clip: Rect,
+    /// That is a part that scrolls, not only the window.
+    cut: bool,
     screen: bool,
     place: Place,
 }

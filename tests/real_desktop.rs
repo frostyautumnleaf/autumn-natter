@@ -8,7 +8,8 @@
 //!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
-//! is read. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
+//! is read; `behind` (macOS, a pointer of its own) works in the window while the user is in another
+//! program and their pointer rests. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
 use autumn_natter_core::computer::{element::Kind, files, hands, machine, session, tools};
 use serde_json::{json, Value};
@@ -47,7 +48,11 @@ fn all(wanted: &str) -> bool {
             println!("\n######## {name}, pointer: {way}");
             let mut desk = Desk::open(way, reader.clone());
             let mut program = start(name);
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if name == "mute" { mute(&mut desk) } else { scenario(&mut desk, name) }));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match name {
+                "mute" => mute(&mut desk),
+                "behind" => behind(&mut desk),
+                _ => scenario(&mut desk, name),
+            }));
             desk.picture(&format!("{name}-{way}"));
             if done.is_err() {
                 good = false;
@@ -239,3 +244,40 @@ fn mute(desk: &mut Desk) {
     desk.does("pc_click", json!({"target": "Tools"}), "Clear");
     desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
 }
+
+/// The user is in another program: that one stays in front, gets no letter, and the pointer rests.
+#[cfg(target_os = "macos")]
+fn behind(desk: &mut Desk) {
+    use autumn_natter_core::computer::desk::macos::pointer;
+    let up = |desk: &mut Desk, words: &str| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while !desk.call("pc_list", json!({})).seen.contains(words) {
+            assert!(Instant::now() < until, "“{words}” does not come up");
+            std::thread::sleep(Duration::from_millis(700));
+        }
+    };
+    up(desk, "Overnight");
+    let mut front = Command::new(std::env::var("NATTER_WINDOW").unwrap()).arg("aside").stdin(Stdio::null()).spawn().unwrap();
+    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        up(desk, "Notes");
+        let before = pointer();
+        desk.does("pc_click", json!({"target": "Overnight"}), "");
+        desk.does("pc_click", json!({"target": "Vessel"}), "");
+        desk.does("pc_type", json!({"text": "Möwe €7"}), "Möwe €7");
+        desk.does("pc_click", json!({"target": "Book"}), "Booked Möwe €7 at 12 overnight");
+        desk.does("pc_scroll", json!({"target": "Ships", "direction": "down", "until": "Ship 42", "steps": 40}), "Ship 42");
+        assert_eq!(before, pointer(), "the user's pointer was moved");
+        let scene = &desk.session.watcher.scene;
+        let front = scene.front().map(|w| w.window.title.clone());
+        let notes = scene.things.iter().find(|t| t.item.name == "Notes").and_then(|t| t.item.value.clone());
+        assert_eq!((front.as_deref(), notes.as_deref()), (Some("Front window"), None));
+    }));
+    let _ = front.kill();
+    let _ = front.wait();
+    if let Err(problem) = done {
+        std::panic::resume_unwind(problem);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn behind(_: &mut Desk) {}

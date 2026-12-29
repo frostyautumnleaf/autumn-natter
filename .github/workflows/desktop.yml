@@ -131,19 +131,6 @@ jobs:
         restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
     - name: Build
       run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
-    # Only for finding out how macOS behaves; removed when that is known.
-    - name: Probe
-      if: matrix.part == 'desktop'
-      timeout-minutes: 3
-      continue-on-error: true
-      run: |
-        swiftc -O tests/desktop/probe.swift -o probe
-        ./probe window > window.txt 2>&1 & W=$!; sleep 3
-        echo "#### its program is in front"; ./probe send $W 2>&1 | tee -a window.txt > /dev/null; sleep 1; cat window.txt
-        open -a TextEdit; sleep 3; : > window.txt
-        echo "#### another program is in front"; ./probe send $W 2>&1 | tee -a window.txt > /dev/null; sleep 1; cat window.txt; kill $W; pkill -x TextEdit
-        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=/tmp/p --no-first-run --no-default-browser-check --window-size=900,760 --window-position=20,20 "file://$PWD/tests/desktop/harbour.html" > /dev/null 2>&1 & C=$!; sleep 9
-        echo "#### Chrome"; ./probe list $C; kill $C
     - name: Work on the desktop
       if: matrix.part == 'desktop'
       timeout-minutes: 12
@@ -153,7 +140,9 @@ jobs:
         NATTER_DESKTOP_POINTERS: auto,own,shared
       run: |
         swiftc -o harbour tests/desktop/window.swift
-        NATTER_WINDOW=$PWD/harbour cargo test -p autumn-natter-core --test real_desktop
+        export NATTER_WINDOW=$PWD/harbour
+        NATTER_DESKTOP_TEST=behind NATTER_DESKTOP_POINTERS=own cargo test -p autumn-natter-core --test real_desktop || behind=failed
+        cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
     - name: Test the core
       if: matrix.part == 'core'
       timeout-minutes: 12
