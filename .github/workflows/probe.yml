@@ -1,0 +1,22 @@
+name: Probe
+
+# Only for finding out how macOS behaves; removed when that is known.
+on:
+  push:
+    branches: [ "computer-use-rewrite" ]
+    paths: [ "tests/desktop/probe.swift", ".github/workflows/probe.yml" ]
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 8
+    steps:
+    - uses: actions/checkout@v4
+    - run: |
+        swiftc -O tests/desktop/probe.swift -o probe
+        ./probe window > window.txt 2>&1 & W=$!; sleep 3
+        echo "#### its program is in front"; ./probe send $W 2>&1 | tee -a window.txt > /dev/null; sleep 1; cat window.txt
+        open -a TextEdit; sleep 3; : > window.txt
+        echo "#### another program is in front"; ./probe send $W 2>&1 | tee -a window.txt > /dev/null; sleep 1; cat window.txt; kill $W
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --user-data-dir=/tmp/p --no-first-run --no-default-browser-check --window-size=900,760 --window-position=20,20 "file://$PWD/tests/desktop/harbour.html" > /dev/null 2>&1 & C=$!; sleep 9
+        echo "#### Chrome"; ./probe list $C; kill $C
