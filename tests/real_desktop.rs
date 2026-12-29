@@ -8,15 +8,17 @@
 //!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
-//! is read; `behind` (macOS, a pointer of its own) works in the window while the user is in another
-//! program and their pointer rests. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
+//! is read; `talk` presses the companion with the user's pointer and types into the box that
+//! opens there; `behind` (macOS, a pointer of its own) works in the window while the user is in
+//! another program and their pointer rests. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
 use autumn_natter_core::computer::{element::Kind, files, hands, machine, session};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
@@ -43,8 +45,13 @@ fn all(wanted: &str) -> bool {
     let reader = files::wait("latin", Duration::from_secs(240), || false);
     println!("recognition: {}", if reader.is_some() { "there" } else { "MISSING" });
     let mut good = reader.is_some();
-    for way in std::env::var("NATTER_DESKTOP_POINTERS").unwrap_or_else(|_| "auto".into()).split(',') {
+    for (round, way) in std::env::var("NATTER_DESKTOP_POINTERS").unwrap_or_else(|_| "auto".into()).split(',').enumerate() {
         for name in wanted.split(',') {
+            // The user types with the user's keyboard, whatever the model has.
+            let way = if name == "talk" { "shared" } else { way };
+            if name == "talk" && round > 0 {
+                continue;
+            }
             println!("\n######## {name}, pointer: {way}");
             let mut desk = Desk::open(way, reader.clone());
             let mut program = start(name);
@@ -52,6 +59,7 @@ fn all(wanted: &str) -> bool {
                 "mute" => mute(&mut desk),
                 "behind" => behind(&mut desk),
                 "carry" => carry(&mut desk),
+                "talk" => talk(&mut desk),
                 _ => scenario(&mut desk, name),
             }));
             desk.picture(&format!("{name}-{way}"));
@@ -118,6 +126,8 @@ fn start(name: &str) -> Child {
 struct Desk {
     session: session::Session,
     out: PathBuf,
+    /// What was typed at the companion.
+    said: Receiver<String>,
 }
 
 impl Desk {
@@ -125,11 +135,13 @@ impl Desk {
         let out = PathBuf::from(std::env::var("NATTER_DESKTOP_OUT").unwrap_or_else(|_| std::env::temp_dir().display().to_string()));
         let _ = std::fs::create_dir_all(&out);
         let wishes = session::Wishes { pictures: out.clone(), ..session::Wishes::default() };
-        let wanted = machine::Wanted { pointer: hands::Pointer::named(way), wishes, reader, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| println!("(the stop button)")), overlay: true };
+        let (to, said) = channel();
+        let to = Mutex::new(to);
+        let wanted = machine::Wanted { pointer: hands::Pointer::named(way), wishes, reader, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| println!("(the stop button)")), said: Arc::new(move |text| to.lock().unwrap().send(text).map_err(|e| e.to_string())), overlay: true };
         let mut session = machine::real(wanted).expect("the desktop");
         println!("input: {}", session.hands_name());
         session.begin();
-        Desk { session, out }
+        Desk { session, out, said }
     }
 
     /// One call of the model. Everything is printed, so that the log says what it saw.
@@ -246,6 +258,39 @@ fn mute(desk: &mut Desk) {
     desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");
     desk.does("pc_click", json!({"target": "Tools"}), "Clear");
     desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
+}
+
+/// The box at the companion gets what is typed there, with letters of other languages, and the
+/// window that had the keyboard before gets it back.
+fn talk(desk: &mut Desk) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !desk.call("pc_list", json!({})).seen.contains("] Overnight (off") {
+        assert!(Instant::now() < until, "the window does not come up");
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    desk.does("pc_click", json!({"target": "Vessel"}), "");
+    desk.does("pc_type", json!({"text": "Lotte"}), "Lotte");
+    desk.does("pc_note", json!({"text": "Which berth shall I take?"}), "");
+    let until = Instant::now() + Duration::from_secs(10);
+    while desk.session.companion().is_none() {
+        assert!(Instant::now() < until, "the companion cannot be pressed: {:?}", desk.session.stage_problem());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    desk.picture("talk-asks");
+    desk.session.try_box("Möwe an 13").unwrap_or_else(|why| panic!("{why}"));
+    let said = desk.said.recv_timeout(Duration::from_secs(8));
+    println!("typed at the companion: {said:?}");
+    assert_eq!(said.as_deref(), Ok("Möwe an 13"));
+    // Opened once more, for the picture, and closed again.
+    desk.session.open_box();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert!(desk.session.types(), "the box did not stay open");
+    desk.picture("talk-open");
+    desk.session.open_box();
+    std::thread::sleep(Duration::from_millis(1200));
+    let list = desk.call("pc_list", json!({}));
+    assert!(list.seen.contains("Lotte") && !list.seen.contains("Möwe an"), "the letters went to the window as well");
+    desk.does("pc_type", json!({"text": " II"}), "Lotte II");
 }
 
 /// Something is carried in a web page that is busy with other things: it has to arrive.

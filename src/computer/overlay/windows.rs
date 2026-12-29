@@ -5,14 +5,17 @@
 use super::super::desk::windows::{can_leave_out, layout, Aware};
 use super::super::desk::OVERLAY;
 use super::super::geometry::{Layout, Rect};
-use super::{bgra, Overlay, Sheet};
-use std::cell::RefCell;
+use super::{bgra, Overlay, Sheet, Typed};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, GetKeyState, SetFocus, VIRTUAL_KEY, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: &str = "AutumnNatterPointer";
@@ -22,10 +25,79 @@ const AGAIN: Duration = Duration::from_millis(700);
 
 thread_local! {
     static PRESSED: RefCell<Vec<isize>> = const { RefCell::new(Vec::new()) };
+    /// The window of the box in which the user types, 0 for none, and what was typed.
+    static BOX: Cell<isize> = const { Cell::new(0) };
+    static TYPED: RefCell<Vec<Typed>> = const { RefCell::new(Vec::new()) };
+    /// The first half of a letter that comes in two.
+    static HALF: Cell<u16> = const { Cell::new(0) };
+}
+
+fn typed(what: Typed) {
+    TYPED.with(|t| t.borrow_mut().push(what));
+}
+
+/// A letter, or what Ctrl makes of one: on every layout Ctrl+V is 0x16 and Ctrl+A is 1.
+fn letter(unit: u16) {
+    let first = HALF.replace(0);
+    match unit {
+        1 => typed(Typed::All),
+        0x16 => {
+            if let Some(text) = copied() {
+                typed(Typed::Text(text));
+            }
+        }
+        0xD800..=0xDBFF => HALF.set(unit),
+        0xDC00..=0xDFFF => typed(Typed::Text(String::from_utf16_lossy(&[first, unit]))),
+        0x20..=0x7E | 0xA0.. => typed(Typed::Text(String::from_utf16_lossy(&[unit]))),
+        _ => {}
+    }
+}
+
+fn key_name(key: u16) -> Option<&'static str> {
+    let names = [(VK_RETURN, "enter"), (VK_ESCAPE, "escape"), (VK_BACK, "backspace"), (VK_DELETE, "delete"), (VK_LEFT, "left"), (VK_RIGHT, "right"), (VK_UP, "up"), (VK_DOWN, "down"), (VK_HOME, "home"), (VK_END, "end")];
+    names.iter().find(|(VIRTUAL_KEY(code), _)| *code == key).map(|(_, name)| *name)
+}
+
+/// What was copied last, when it is text.
+fn copied() -> Option<String> {
+    /// CF_UNICODETEXT
+    const TEXT: u32 = 13;
+    unsafe {
+        OpenClipboard(None).ok()?;
+        let text = GetClipboardData(TEXT).ok().and_then(|held| {
+            let memory = HGLOBAL(held.0);
+            let at = GlobalLock(memory).cast::<u16>();
+            if at.is_null() {
+                return None;
+            }
+            let all = std::slice::from_raw_parts(at, GlobalSize(memory) / 2);
+            let text = String::from_utf16_lossy(&all[..all.iter().position(|u| *u == 0).unwrap_or(all.len())]);
+            let _ = GlobalUnlock(memory);
+            Some(text)
+        });
+        let _ = CloseClipboard();
+        text.filter(|t| !t.is_empty())
+    }
 }
 
 unsafe extern "system" fn hear(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let boxed = window.0 as isize == BOX.get() && !window.0.is_null();
     match message {
+        WM_MOUSEACTIVATE if boxed => LRESULT(MA_ACTIVATE as isize),
+        WM_LBUTTONDOWN if boxed => LRESULT(0),
+        WM_KILLFOCUS if boxed => {
+            typed(Typed::Left);
+            LRESULT(0)
+        }
+        WM_CHAR if boxed => {
+            letter(w.0 as u16);
+            LRESULT(0)
+        }
+        WM_KEYDOWN if boxed && key_name(w.0 as u16).is_some() => {
+            let held = |key: VIRTUAL_KEY| GetKeyState(i32::from(key.0)) < 0;
+            typed(Typed::Key { name: key_name(w.0 as u16).unwrap_or_default(), word: held(VK_CONTROL), shift: held(VK_SHIFT) });
+            LRESULT(0)
+        }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
         WM_LBUTTONDOWN | WM_POINTERDOWN => {
             PRESSED.with(|p| p.borrow_mut().push(window.0 as isize));
@@ -47,14 +119,28 @@ pub struct Desktop {
     layout: Layout,
     leaves: HashMap<u64, Leaf>,
     raised: Instant,
+    /// The window that was in front before the box took the keyboard.
+    before: HWND,
 }
 
-fn window(clicks: bool) -> Result<HWND, String> {
+enum Use {
+    /// Clicks go through it.
+    Seen,
+    Pressed,
+    /// It can have the keyboard.
+    Typed,
+}
+
+fn window(what: Use) -> Result<HWND, String> {
     let title: Vec<u16> = OVERLAY.encode_utf16().chain([0]).collect();
-    let through = if clicks { WINDOW_EX_STYLE(0) } else { WS_EX_TRANSPARENT };
+    let through = match what {
+        Use::Seen => WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+        Use::Pressed => WS_EX_NOACTIVATE,
+        Use::Typed => WINDOW_EX_STYLE(0),
+    };
     unsafe {
         let home = GetModuleHandleW(None).map_err(|e| e.to_string())?;
-        let made = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | through, CLASS_W, PCWSTR(title.as_ptr()), WS_POPUP, 0, 0, 1, 1, None, None, Some(home.into()), None).map_err(|e| format!("Windows made no window for the pointer: {}", e.message()))?;
+        let made = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | through, CLASS_W, PCWSTR(title.as_ptr()), WS_POPUP, 0, 0, 1, 1, None, None, Some(home.into()), None).map_err(|e| format!("Windows made no window for the pointer: {}", e.message()))?;
         if can_leave_out() {
             let _ = SetWindowDisplayAffinity(made, WDA_EXCLUDEFROMCAPTURE);
         }
@@ -106,7 +192,7 @@ impl Desktop {
             // It fails when it is there already, which is as good.
             RegisterClassW(&class);
         }
-        Ok(Desktop { layout: layout(), leaves: HashMap::new(), raised: Instant::now() })
+        Ok(Desktop { layout: layout(), leaves: HashMap::new(), raised: Instant::now(), before: HWND::default() })
     }
 
     /// Everything on top again, the lowest layer first.
@@ -138,7 +224,7 @@ impl Overlay for Desktop {
             if sheet.picture.is_none() {
                 return Ok(());
             }
-            self.leaves.insert(sheet.key, Leaf { window: window(false)?, layer: sheet.layer, at: (0, 0, 0, 0), pad: None });
+            self.leaves.insert(sheet.key, Leaf { window: window(if sheet.keys { Use::Typed } else { Use::Seen })?, layer: sheet.layer, at: (0, 0, 0, 0), pad: None });
         }
         let leaf = self.leaves.get_mut(&sheet.key).expect("made above");
         match sheet.picture {
@@ -152,12 +238,13 @@ impl Overlay for Desktop {
             }
             None => {}
         }
-        let button = sheet.button.map(|r: Rect| r.scale(scale)).map(|r| (r.x.round() as i32, r.y.round() as i32, r.w.round().max(1.0) as i32, r.h.round().max(1.0) as i32));
+        // The box takes its clicks itself.
+        let button = sheet.button.filter(|_| !sheet.keys).map(|r: Rect| r.scale(scale)).map(|r| (r.x.round() as i32, r.y.round() as i32, r.w.round().max(1.0) as i32, r.h.round().max(1.0) as i32));
         match (button, leaf.pad) {
             (Some(b), before) => {
                 let pad = match before {
                     Some((pad, _)) => pad,
-                    None => window(true)?,
+                    None => window(Use::Pressed)?,
                 };
                 // Seen by nobody, but there for the pointer.
                 if before.is_none_or(|(_, old)| old != b) {
@@ -177,8 +264,19 @@ impl Overlay for Desktop {
             (None, None) => {}
         }
         if new {
-            on_top(leaf.window, true);
+            let made = leaf.window;
+            on_top(made, true);
             self.raise();
+            if sheet.keys {
+                TYPED.with(|t| t.borrow_mut().clear());
+                BOX.set(made.0 as isize);
+                // Windows allows it to whoever the user has just pressed on.
+                unsafe {
+                    self.before = GetForegroundWindow();
+                    let _ = SetForegroundWindow(made);
+                    let _ = SetFocus(Some(made));
+                }
+            }
         }
         Ok(())
     }
@@ -186,6 +284,13 @@ impl Overlay for Desktop {
     fn remove(&mut self, key: u64) {
         if let Some(leaf) = self.leaves.remove(&key) {
             unsafe {
+                if BOX.get() == leaf.window.0 as isize {
+                    BOX.set(0);
+                    TYPED.with(|t| t.borrow_mut().clear());
+                    if GetForegroundWindow() == leaf.window && !self.before.is_invalid() {
+                        let _ = SetForegroundWindow(self.before);
+                    }
+                }
                 let _ = DestroyWindow(leaf.window);
                 if let Some((pad, _)) = leaf.pad {
                     let _ = DestroyWindow(pad);
@@ -198,6 +303,8 @@ impl Overlay for Desktop {
         unsafe {
             let mut message = MSG::default();
             while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                // Makes letters out of keys.
+                let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
@@ -212,6 +319,20 @@ impl Overlay for Desktop {
         let _ = self.flush();
         let pressed = PRESSED.with(|p| std::mem::take(&mut *p.borrow_mut()));
         pressed.iter().filter_map(|w| self.leaves.iter().find(|(_, l)| l.pad.is_some_and(|(pad, _)| pad.0 as isize == *w)).map(|(k, _)| *k)).collect()
+    }
+
+    fn types(&self) -> bool {
+        true
+    }
+
+    fn listens(&self) -> bool {
+        let made = BOX.get();
+        made != 0 && unsafe { GetFocus() }.0 as isize == made && unsafe { GetForegroundWindow() }.0 as isize == made
+    }
+
+    fn typed(&mut self) -> Vec<Typed> {
+        let _ = self.flush();
+        TYPED.with(|t| std::mem::take(&mut *t.borrow_mut()))
     }
 }
 

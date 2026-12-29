@@ -6,6 +6,7 @@ use super::hands::Pointer;
 use super::machine::Wanted;
 use super::session::Session;
 use super::settings::Settings;
+use super::stage::Said;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
@@ -71,6 +72,8 @@ pub struct Keeper {
     hears: AtomicBool,
     /// When a page last asked for the state of the window "Computer use"; None: it is closed.
     window: Mutex<Option<Instant>>,
+    /// Takes what the user types at the companion.
+    said: Mutex<Option<Said>>,
 }
 
 /// What the page shows of the user's desktop.
@@ -176,8 +179,21 @@ impl Keeper {
             reader: Self::reader(ask),
             stop: stop.clone(),
             ended: Arc::new(move || ended()),
+            said: self.said.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(|| Arc::new(|_| Err(String::from("Nobody takes messages here")))),
             overlay,
         }
+    }
+
+    /// Opens the box at the companion, as a press on it does.
+    #[cfg(test)]
+    pub fn type_to_it(&self) {
+        let held = self.inner().real.as_ref().map(|r| r.held.clone());
+        held.expect("a desktop is open").lock().open_box();
+    }
+
+    /// Who gets what the user types at the companion on the desktop.
+    pub fn tells(&self, said: Said) {
+        *self.said.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
     }
 
     /// The user's own desktop. The second value: the conversation was not told what is on it yet.
@@ -284,12 +300,18 @@ impl Keeper {
         if was == open {
             return;
         }
-        let Some(held) = self.inner().real.as_ref().filter(|r| !r.working).map(|r| r.held.clone()) else { return };
+        let held = self.inner().real.as_mut().filter(|r| !r.working).map(|r| {
+            r.resting &= !open;
+            r.held.clone()
+        });
+        let Some(held) = held else { return };
         // A call that is ending may still hold the desktop.
         std::thread::spawn(move || {
             let mut session = held.lock();
             session.show_pointer(open);
-            if !open {
+            if open {
+                session.show_taste();
+            } else {
                 session.hush();
             }
         });
@@ -328,7 +350,7 @@ impl Keeper {
         if let Ok(mut session) = held.session.try_lock() {
             session.wishes = super::session::Wishes { pixels: session.wishes.pixels, ..settings.wishes() };
             // The companion has gone, the pointer may still be there.
-            if resting { session.rest() } else { session.show_taste() }
+            if resting { let _ = session.rest(); } else { session.show_taste() }
         };
     }
 
@@ -552,12 +574,18 @@ impl Keeper {
                 let mut inner = keeper.inner();
                 let Some(real) = inner.real.as_mut().filter(|r| !r.working && !keeper.hears.load(Ordering::Relaxed)) else { continue };
                 let quiet = real.used.elapsed();
-                let rest = quiet >= REST && !real.resting;
+                // As long as the window is open the companion waits on the screen to be typed to.
+                let rest = quiet >= REST && !real.resting && !keeper.window_open();
                 real.resting |= rest;
                 (rest.then(|| real.held.clone()), quiet >= LEAVE && !keeper.window_open())
             };
             if let Some(held) = rest {
-                held.lock().rest();
+                if !held.lock().rest() {
+                    if let Some(real) = keeper.inner().real.as_mut() {
+                        (real.used, real.resting) = (Instant::now(), false);
+                    }
+                    continue;
+                }
             }
             if leave {
                 keeper.close_real();

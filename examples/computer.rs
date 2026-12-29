@@ -55,6 +55,10 @@ fn work() {
                 reader,
                 stop: Arc::new(AtomicBool::new(false)),
                 ended: Arc::new(|| println!("the stop button was pressed")),
+                said: Arc::new(|text| {
+                    println!("typed at the companion: {text}");
+                    Ok(())
+                }),
                 overlay: set("NOSTAGE").is_none(),
             };
             let started = Instant::now();

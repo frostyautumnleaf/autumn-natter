@@ -571,6 +571,26 @@ impl Engine {
     }
 
     /// Opens the microphone, or closes it. What is said goes to the chat of the window like a written message.
+    /// What the user types at the companion on their screen is a message like one from the window.
+    pub(super) fn hear_the_companion(state: &Arc<Mutex<State>>, jobs: &Sender<Job>) {
+        let (weak, jobs) = (Arc::downgrade(state), Mutex::new(jobs.clone()));
+        let said = move |text: String| {
+            let state = weak.upgrade().ok_or("The program is closing")?;
+            let jobs = jobs.lock().map_err(|_| "The program is closing")?.clone();
+            let sent = computer_send(&state, &jobs, text, Vec::new());
+            if let Ok(mut guard) = state.lock() {
+                if let Err(why) = &sent {
+                    guard.set_status(why);
+                }
+                guard.touch();
+            }
+            sent
+        };
+        if let Ok(guard) = state.lock() {
+            guard.keeper.tells(Arc::new(said));
+        }
+    }
+
     fn computer_voice(&self, on: bool) -> Result<(), String> {
         let mut state = self.state.lock().map_err(|_| "The program is busy")?;
         let keeper = state.keeper.clone();
@@ -824,6 +844,40 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // A new task begins without them.
         assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], true);
         assert_eq!(on_the_screen(&engine), None);
+    }
+
+    // The box at the companion: what is typed there is a message, and the window is not needed for it.
+    #[test]
+    fn what_is_typed_at_the_companion_is_sent_like_a_message_of_the_window() {
+        use crate::computer::overlay::Typed;
+        use crate::computer::pretend::TYPED;
+        let _guard = config::test_turn();
+        let _stage = OnStage::set();
+        let script = json!([
+            [["pc_note", { "text": "Which note?", "done": true }]],
+            [["pc_note", { "text": "The blue one it is.", "done": true }]],
+        ]);
+        let Some((engine, room)) = engine("typed-at-it", script) else { return };
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Read the note" }))["ok"], true);
+        quiet(&engine, &room, 1);
+        let keeper = engine.state.lock().unwrap().keeper.clone();
+        let write = |words: &str| {
+            keeper.type_to_it();
+            *TYPED.lock().unwrap() = vec![Typed::Text(words.into()), Typed::Key { name: "enter", word: false, shift: false }];
+        };
+        write("The blue one");
+        let state = quiet(&engine, &room, 2);
+        let told = asked(&room)[1]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        assert!(told.contains("The blue one"), "{told}");
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("The blue one it is."), "{state:#}");
+        // One that cannot be sent says why, and the model is asked nothing.
+        write("/plan the day");
+        let until = Instant::now() + Duration::from_secs(10);
+        while !engine.state.lock().unwrap().status.contains("only /summarise") {
+            assert!(Instant::now() < until, "{}", engine.state.lock().unwrap().status);
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        quiet(&engine, &room, 2);
     }
 
     // With the check for whole answers on, words alone may be a pause in the middle of the work.

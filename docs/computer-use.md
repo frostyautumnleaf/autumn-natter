@@ -86,6 +86,17 @@ Where something can be drawn over the desktop, the model is told to say everythi
 
 On a desktop where nothing can be drawn, the model answers in the window as in every chat.
 
+### Typing to it
+
+A click on the companion opens a box below it (`stage/field.rs`). What is typed there is a message like one from the window (`Engine::hear_the_companion`): it starts a task, answers a question, or is read at the next step while the model works.
+
+- **Keys**: Enter sends, as the round button does; Shift+Enter makes a new line; Escape or another click on the companion closes the box. Ctrl+A and Ctrl+V work as everywhere (Cmd on a Mac). Nothing is lost when it closes: the words are there the next time. After 30 seconds without a key it closes by itself.
+- **Whose turn it is** (`field::Turn`): the model holds its hands still while the box is open, so its letters never land in it, and the box only opens between two steps. A step that waited is done when the box closes without a message. After a message it is dropped, and the model is told to read first. It waits 90 seconds at most.
+- **A message that cannot be sent**, for example because no model is chosen, comes back into the box, and the bar says why.
+- The companion waits on the screen as long as the window "Computer use" is open, and says "Click me to type" or "Click me to answer". When the window is closed it goes 8 seconds after the last work.
+- **The keyboard**: the box is the only picture over the desktop that takes it (`Sheet::keys`), and gives it back when it closes. On Wayland it is a layer surface of its own, on X11 a window that asks for the focus, inside GNOME a window like any other, on Windows a window without a frame, on macOS a panel that does not bring the program to the front. A click on another window closes it, except on Sway, which leaves the keyboard with the box until it is closed.
+- **Letters** come from `libxkbcommon` on Linux (`overlay/letters.rs`), which knows every layout and the accent keys. It is opened at runtime; without it the companion takes no clicks. Input methods for Chinese, Japanese and Korean work on Windows and macOS, not on Linux: there such a message is written in the window.
+
 ## How a step runs
 
 1. `engine/computer_use.rs` gets the call and takes the session from the `Keeper`.
@@ -110,7 +121,7 @@ On a desktop where nothing can be drawn, the model answers in the window as in e
 | Scene | `scene.rs`, `watch.rs` | Numbers, changes, the text for the model |
 | Hands | `hands/{linux,windows,macos}.rs` | See "The pointer" |
 | Pictures | `picture/{linux,windows,macos}.rs` | Leave the model's own pointer out where the system can |
-| Stage | `stage/` | Pointer, companion, status bar, drawings, notes |
+| Stage | `stage/` | Pointer, companion, status bar, the box to type in, drawings, notes |
 | Overlay | `overlay/{wayland,x11,windows,macos}.rs` | Windows that lie over everything and let clicks through |
 | Workspace | `room.rs`, `showing.rs` | The private desktop |
 | Voice | `voice/` | Whisper in plain Rust, off by default |
@@ -221,7 +232,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 | Draw, highlight, write, erase, screenshot, switch monitor | Kept as `pc_draw`, `pc_highlight`, `pc_note`, `pc_draw_erase`, `pc_screenshot`, `pc_screen` |
 | Input ladder: KWin touch, virtual pointer, portal, touch on Windows | Kept, and X11 second pointer, macOS and "own / shared" added |
 | Cursor designs | Dropped. New arrow that stretches and becomes a dot |
-| Companions Mistral and Drift | Kept, with a new bar below them: state and objective, and the stop button |
+| Companions Mistral and Drift | Kept, with a new bar below them: state and objective, and the stop button. A click opens a box to type in |
 | Voice by whisper.cpp | Whisper in plain Rust, no C++ compiler needed |
 | – | New: `pc_objective`, `pc_list`, `pc_read`, `pc_focus`, `pc_wait`, scroll until, private workspace, corner stop |
 
@@ -231,11 +242,11 @@ Off by default. When it is on, everything that is heard while the microphone is 
 
 **Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on. `node tests/scripts.mjs` checks that every script of the pages can be read; a slip in one of them stops the whole page, and no Rust test notices.
 
-**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools. It moves the pointer, so it only runs when it is told to:
+**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, and types into the box at the companion (`talk`). It moves the pointer, so it only runs when it is told to:
 
 ```
 cargo test -p autumn-natter-core --test real_desktop --no-run
-NATTER_DESKTOP_TEST=window,page,mute NATTER_BROWSER=firefox tests/desktop/linux.sh sway THE-BUILT-TEST
+NATTER_DESKTOP_TEST=window,page,mute,talk NATTER_BROWSER=firefox tests/desktop/linux.sh sway THE-BUILT-TEST
 ```
 
 `linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same at every push (`.github/workflows/desktop.yml`) and keeps the pictures:

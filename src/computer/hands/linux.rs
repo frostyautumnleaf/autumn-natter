@@ -125,12 +125,7 @@ impl Link {
             let _keyboard = seat.get_keyboard(&qh, ());
             self.sync().ok()?;
             let (file, size) = self.state.keymap.take()?;
-            use std::io::{Read, Seek};
-            let mut file = std::fs::File::from(file);
-            let mut bytes = Vec::new();
-            file.rewind().ok()?;
-            file.take(u64::from(size)).read_to_end(&mut bytes).ok()?;
-            Some(String::from_utf8_lossy(&bytes).into_owned())
+            crate::computer::picture::linux::text_of(file, size as usize)
         });
         Layout::read(&text.unwrap_or_default())
     }

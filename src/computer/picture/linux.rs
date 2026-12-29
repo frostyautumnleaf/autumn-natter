@@ -235,6 +235,16 @@ fn rgba(bytes: &[u8], w: u32, h: u32, stride: usize, red_first: bool) -> Result<
     RgbaImage::from_raw(w, h, out).ok_or_else(|| String::from("the picture is not complete"))
 }
 
+/// The text in a file the desktop handed over, such as the layout of the keyboard.
+pub fn text_of(file: OwnedFd, size: usize) -> Option<String> {
+    use std::io::{Read, Seek};
+    let mut file = std::fs::File::from(file);
+    let mut bytes = Vec::new();
+    file.rewind().ok()?;
+    file.take(size as u64).read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Memory both this program and the desktop can write to.
 pub struct Memory {
     pub file: OwnedFd,

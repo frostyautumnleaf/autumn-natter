@@ -4,17 +4,18 @@
 
 use super::super::desk::OVERLAY;
 use super::super::geometry::Rect;
-use super::{Overlay, Sheet};
+use super::{Overlay, Sheet, Typed};
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSPanel, NSView, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask};
+use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
+use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSColor, NSEvent, NSEventModifierFlags, NSPanel, NSPasteboard, NSPasteboardTypeString, NSTextInputClient, NSView, NSWindowCollectionBehavior, NSWindowSharingType, NSWindowStyleMask};
 use objc2_core_foundation::{CFData, CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGDisplayBounds, CGImage, CGImageAlphaInfo, CGMainDisplayID};
-use objc2_foundation::NSString;
-use std::cell::RefCell;
+use objc2_foundation::{NSArray, NSAttributedString, NSAttributedStringKey, NSNotFound, NSPoint, NSRange, NSRangePointer, NSRect, NSString};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -25,6 +26,15 @@ const HEIGHT: isize = 1000;
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 static PRESSED: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+/// What was typed into the box of whom, and whether a box has the keyboard.
+static TYPED: Mutex<Vec<(u64, Typed)>> = Mutex::new(Vec::new());
+static LISTENS: AtomicBool = AtomicBool::new(false);
+
+fn typed(owner: u64, what: Typed) {
+    if let Ok(mut all) = TYPED.lock() {
+        all.push((owner, what));
+    }
+}
 
 /// How many windows of the pointer are on the desktop.
 pub fn open_windows() -> usize {
@@ -84,6 +94,185 @@ define_class!(
     }
 );
 
+define_class!(
+    /// A panel that takes the keyboard while another program stays in front.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AutumnNatterBox"]
+    #[ivars = u64]
+    struct BoxPanel;
+
+    impl BoxPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_be_key(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(becomeKeyWindow))]
+        fn becomes_key(&self) {
+            let _: () = unsafe { msg_send![super(self), becomeKeyWindow] };
+            LISTENS.store(true, Ordering::Relaxed);
+        }
+
+        #[unsafe(method(resignKeyWindow))]
+        fn resigns_key(&self) {
+            let _: () = unsafe { msg_send![super(self), resignKeyWindow] };
+            LISTENS.store(false, Ordering::Relaxed);
+            typed(*self.ivars(), Typed::Left);
+        }
+    }
+);
+
+struct Writer {
+    owner: u64,
+    /// Letters that are not final yet, such as an accent that waits for its letter.
+    marked: Cell<usize>,
+}
+
+define_class!(
+    /// What gets the keys. The system makes letters out of them, whatever the keyboard.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "AutumnNatterBoxView"]
+    #[ivars = Writer]
+    struct BoxView;
+
+    unsafe impl NSObjectProtocol for BoxView {}
+
+    impl BoxView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_keys(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first(&self, _: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            // Return and Enter: with Shift they mean a new line, which the system does not tell.
+            if [36, 76].contains(&event.keyCode()) && self.ivars().marked.get() == 0 && event.modifierFlags().contains(NSEventModifierFlags::Shift) {
+                typed(self.ivars().owner, Typed::Key { name: "enter", word: false, shift: true });
+                return;
+            }
+            self.interpretKeyEvents(&NSArray::from_slice(&[event]));
+        }
+
+        #[unsafe(method(performKeyEquivalent:))]
+        fn shortcut(&self, event: &NSEvent) -> bool {
+            let letter = event.charactersIgnoringModifiers().map(|c| c.to_string()).filter(|_| event.modifierFlags().contains(NSEventModifierFlags::Command));
+            let owner = self.ivars().owner;
+            match letter.as_deref() {
+                Some("a") => typed(owner, Typed::All),
+                Some("v") => {
+                    if let Some(text) = NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }) {
+                        typed(owner, Typed::Text(text.to_string()));
+                    }
+                }
+                _ => {}
+            }
+            matches!(letter.as_deref(), Some("a" | "v"))
+        }
+    }
+
+    unsafe impl NSTextInputClient for BoxView {
+        #[unsafe(method(insertText:replacementRange:))]
+        fn insert(&self, text: &AnyObject, _: NSRange) {
+            self.ivars().marked.set(0);
+            let text = words_of(text);
+            if !text.is_empty() {
+                typed(self.ivars().owner, Typed::Text(text));
+            }
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        fn command(&self, what: Sel) {
+            let commands = [
+                (sel!(insertNewline:), "enter", false),
+                (sel!(cancelOperation:), "escape", false),
+                (sel!(deleteBackward:), "backspace", false),
+                (sel!(deleteForward:), "delete", false),
+                (sel!(deleteWordBackward:), "backspace", true),
+                (sel!(deleteWordForward:), "delete", true),
+                (sel!(moveLeft:), "left", false),
+                (sel!(moveRight:), "right", false),
+                (sel!(moveWordLeft:), "left", true),
+                (sel!(moveWordRight:), "right", true),
+                (sel!(moveUp:), "up", false),
+                (sel!(moveDown:), "down", false),
+                (sel!(moveToBeginningOfLine:), "home", false),
+                (sel!(moveToLeftEndOfLine:), "home", false),
+                (sel!(moveToEndOfLine:), "end", false),
+                (sel!(moveToRightEndOfLine:), "end", false),
+                (sel!(moveToBeginningOfDocument:), "home", true),
+                (sel!(moveToEndOfDocument:), "end", true),
+            ];
+            if let Some((_, name, word)) = commands.iter().find(|(command, ..)| *command == what) {
+                typed(self.ivars().owner, Typed::Key { name, word: *word, shift: false });
+            }
+        }
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        fn mark(&self, text: &AnyObject, _: NSRange, _: NSRange) {
+            self.ivars().marked.set(words_of(text).encode_utf16().count());
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmark(&self) {
+            self.ivars().marked.set(0);
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn chosen(&self) -> NSRange {
+            NSRange::new(0, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn marked(&self) -> NSRange {
+            match self.ivars().marked.get() {
+                0 => NSRange::new(NSNotFound as usize, 0),
+                long => NSRange::new(0, long),
+            }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn has_marked(&self) -> bool {
+            self.ivars().marked.get() > 0
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        fn part(&self, _: NSRange, _: NSRangePointer) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn attributes(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        /// Where a list of signs to choose from belongs.
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        fn place(&self, _: NSRange, _: NSRangePointer) -> NSRect {
+            self.window().map_or(NSRect::ZERO, |window| window.frame())
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn index(&self, _: NSPoint) -> usize {
+            0
+        }
+    }
+);
+
+/// The system gives plain text or text with a look.
+fn words_of(text: &AnyObject) -> String {
+    if let Some(plain) = text.downcast_ref::<NSString>() {
+        return plain.to_string();
+    }
+    text.downcast_ref::<NSAttributedString>().map(|with| with.string().to_string()).unwrap_or_default()
+}
+
 struct Leaf {
     panel: Retained<NSPanel>,
     pad: Option<(Retained<NSPanel>, Rect)>,
@@ -103,6 +292,25 @@ fn turned(r: &Rect) -> CGRect {
 fn panel(main: MainThreadMarker, at: &Rect, layer: u8, clicks: bool) -> Retained<NSPanel> {
     let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
     let panel = NSPanel::initWithContentRect_styleMask_backing_defer(NSPanel::alloc(main), turned(at), style, NSBackingStoreType::Buffered, false);
+    over_everything(&panel, layer, clicks);
+    panel
+}
+
+/// The panel of the box in which the user types.
+fn box_panel(main: MainThreadMarker, at: &Rect, layer: u8, owner: u64) -> Retained<NSPanel> {
+    let style = NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel;
+    let made = BoxPanel::alloc(main).set_ivars(owner);
+    let made: Retained<BoxPanel> = unsafe { msg_send![super(made), initWithContentRect: turned(at), styleMask: style, backing: NSBackingStoreType::Buffered, defer: false] };
+    let view = BoxView::alloc(main).set_ivars(Writer { owner, marked: Cell::new(0) });
+    let view: Retained<BoxView> = unsafe { msg_send![super(view), initWithFrame: CGRect { origin: CGPoint { x: 0.0, y: 0.0 }, size: CGSize { width: at.w, height: at.h } }] };
+    made.setContentView(Some(&view));
+    made.makeFirstResponder(Some(&view));
+    let panel: Retained<NSPanel> = Retained::into_super(made);
+    over_everything(&panel, layer, true);
+    panel
+}
+
+fn over_everything(panel: &NSPanel, layer: u8, clicks: bool) {
     unsafe { panel.setReleasedWhenClosed(false) };
     panel.setTitle(&NSString::from_str(OVERLAY));
     panel.setOpaque(false);
@@ -118,7 +326,6 @@ fn panel(main: MainThreadMarker, at: &Rect, layer: u8, clicks: bool) -> Retained
         view.setWantsLayer(true);
     }
     OPEN.fetch_add(1, Ordering::Relaxed);
-    panel
 }
 
 fn close(panel: &NSPanel) {
@@ -153,7 +360,8 @@ impl Overlay for Desktop {
         let (me, key, layer, scale) = (self.me, sheet.key, sheet.layer, sheet.screen.scale);
         let (x, y) = (sheet.screen.area.x + sheet.place.x, sheet.screen.area.y + sheet.place.y);
         let content = sheet.picture.map(|p| (p.data().to_vec(), p.width(), p.height()));
-        let button = sheet.button;
+        // The box takes its clicks itself.
+        let (button, keys) = (sheet.button.filter(|_| !sheet.keys), sheet.keys);
         if !self.known.contains(&key) {
             if content.is_none() {
                 return Ok(());
@@ -165,7 +373,10 @@ impl Overlay for Desktop {
             LEAVES.with(|leaves| {
                 let mut leaves = leaves.borrow_mut();
                 let new = !leaves.contains_key(&(me, key));
-                let leaf = leaves.entry((me, key)).or_insert_with(|| Leaf { panel: panel(main, &Rect::new(x, y, 1.0, 1.0), layer, false), pad: None });
+                let leaf = leaves.entry((me, key)).or_insert_with(|| {
+                    let at = Rect::new(x, y, 1.0, 1.0);
+                    Leaf { panel: if keys { box_panel(main, &at, layer, me) } else { panel(main, &at, layer, false) }, pad: None }
+                });
                 if let Some((data, w, h)) = content {
                     let size = Rect::new(x, y, f64::from(w) / scale, f64::from(h) / scale);
                     leaf.panel.setFrame_display(turned(&size), false);
@@ -179,7 +390,13 @@ impl Overlay for Desktop {
                     let at = turned(&Rect::new(x, y, now.width, now.height));
                     leaf.panel.setFrameOrigin(at.origin);
                 }
-                if new {
+                if new && keys {
+                    // What an earlier box still had to say does not count for this one.
+                    if let Ok(mut all) = TYPED.lock() {
+                        all.retain(|(owner, _)| *owner != me);
+                    }
+                    leaf.panel.makeKeyAndOrderFront(None);
+                } else if new {
                     leaf.panel.orderFrontRegardless();
                 }
                 match button {
@@ -232,6 +449,21 @@ impl Overlay for Desktop {
         let (mine, others) = std::mem::take(&mut *all).into_iter().partition::<Vec<_>, _>(|(owner, _)| *owner == self.me);
         *all = others;
         mine.into_iter().map(|(_, key)| key).collect()
+    }
+
+    fn types(&self) -> bool {
+        true
+    }
+
+    fn listens(&self) -> bool {
+        LISTENS.load(Ordering::Relaxed)
+    }
+
+    fn typed(&mut self) -> Vec<Typed> {
+        let Ok(mut all) = TYPED.lock() else { return Vec::new() };
+        let (mine, others) = std::mem::take(&mut *all).into_iter().partition::<Vec<_>, _>(|(owner, _)| *owner == self.me);
+        *all = others;
+        mine.into_iter().map(|(_, what)| what).collect()
     }
 }
 

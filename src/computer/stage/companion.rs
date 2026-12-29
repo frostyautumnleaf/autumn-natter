@@ -31,6 +31,8 @@ const LETTERS: f32 = 13.5;
 const WORDS: f32 = 330.0;
 /// Room around it for the shadow of the bar.
 const EDGE: f32 = 6.0;
+pub const HEAD: f32 = 3.0;
+pub const FOOT: f32 = BAR + 2.0 * EDGE;
 
 pub struct Companion {
     name: String,
@@ -116,20 +118,42 @@ impl Companion {
         self.stop.then_some((((w + self.wide) / 2.0 - 17.0, h - EDGE - BAR / 2.0), 11.0))
     }
 
+    /// Both together, for the settings.
     pub fn picture(&self, scale: f32, fonts: &Fonts) -> Option<Pixmap> {
         let (w, h) = self.size();
         let mut out = Pixmap::new((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)?;
         let place = Transform::from_scale(scale, scale);
-        let tree = usvg::Tree::from_str(&self.svg(), &usvg::Options::default()).ok()?;
+        self.body(&mut out, place.pre_translate((w - BODY) / 2.0, HEAD));
+        self.bar(&mut out, (w, h), fonts, place);
+        Some(out)
+    }
+
+    /// The companion without its bar, `BODY` wide and high. It stands `HEAD` below the upper edge of
+    /// the whole, in the middle.
+    pub fn body_picture(&self, scale: f32) -> Option<Pixmap> {
+        let side = (BODY * scale).round().max(1.0) as u32;
+        let mut out = Pixmap::new(side, side)?;
+        self.body(&mut out, Transform::from_scale(scale, scale));
+        Some(out)
+    }
+
+    /// The bar without the companion: the lowest `FOOT` of the whole.
+    pub fn bar_picture(&self, scale: f32, fonts: &Fonts) -> Option<Pixmap> {
+        let (w, h) = self.size();
+        let mut out = Pixmap::new((w * scale).round().max(1.0) as u32, (FOOT * scale).round().max(1.0) as u32)?;
+        self.bar(&mut out, (w, h), fonts, Transform::from_scale(scale, scale).pre_translate(0.0, FOOT - h));
+        Some(out)
+    }
+
+    fn body(&self, out: &mut Pixmap, place: Transform) {
+        let Ok(tree) = usvg::Tree::from_str(&self.svg(), &usvg::Options::default()) else { return };
         let fit = BODY / tree.size().width();
-        resvg::render(&tree, place.pre_translate((w - BODY) / 2.0, EDGE * 0.5).pre_scale(fit, fit), &mut out.as_mut());
+        resvg::render(&tree, place.pre_scale(fit, fit), &mut out.as_mut());
         if self.blue {
             for px in out.data_mut().chunks_exact_mut(4) {
                 px.swap(0, 2);
             }
         }
-        self.bar(&mut out, (w, h), fonts, place);
-        Some(out)
     }
 
     fn bar(&self, out: &mut Pixmap, (w, h): (f32, f32), fonts: &Fonts, place: Transform) {

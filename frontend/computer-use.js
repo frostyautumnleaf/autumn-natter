@@ -315,7 +315,7 @@
         firstKey = key;
         first.textContent = '';
         add(first, [h('h2', null, 'Work done on your own desktop'),
-          h('p', null, 'The model reads the buttons, texts and boxes your programs show, moves a pointer of its own to them, clicks and types. It takes a picture only when the list does not tell it enough. What it has to say it writes on your screen, beside its companion.'),
+          h('p', null, 'The model reads the buttons, texts and boxes your programs show, moves a pointer of its own to them, clicks and types. It takes a picture only when the list does not tell it enough. What it has to say it writes on your screen, near what it is about. Click its companion there to type to it.'),
           h('p', null, 'It works in the programs you have open, with what they may do. You can stop it here or at the companion on your screen, and by pushing your pointer into a corner of the screen.'),
           s.tasks.length ? taskRows(s.tasks.slice(0, 6), 'Earlier tasks') : null]);
         thread.replaceChildren(first);
@@ -485,7 +485,7 @@
     });
   }
 
-  // The pointer of the model stays on the screen as long as this window is open. The program knows
+  // The pointer of the model and its companion stay on the screen as long as this window is open. The program knows
   // that from being asked for the state; an answer still on its way would open it again.
   function closed() {
     if (!shown && !asking) { call({ op: 'closed' }).catch(function () {}); }

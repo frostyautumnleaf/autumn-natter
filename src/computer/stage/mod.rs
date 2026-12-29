@@ -2,6 +2,7 @@
 //! status bar, and what the model draws or writes. A thread of its own keeps it moving.
 
 pub mod companion;
+pub mod field;
 pub mod marks;
 pub mod shape;
 pub mod text;
@@ -10,10 +11,12 @@ use super::geometry::{corners, screen_at, screen_of, Rect, Screen};
 use super::overlay::{Overlay, Sheet};
 use companion::Companion;
 pub use companion::Mood;
+use field::{Did, Field, Grip, Held, Turn};
 use marks::Marks;
 use resvg::tiny_skia::{Path, PathBuilder, Pixmap, Transform};
 use shape::{design, outline, room, Morph, Pose};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -185,12 +188,18 @@ enum Do {
     Frame(Option<(Rect, bool)>),
     /// Nothing is drawn while a picture of the screen is taken; answers when it is gone.
     Away(bool, Sender<()>),
+    /// As if the user had pressed the companion.
+    Type,
 }
+
+/// What becomes of a message the user typed at the companion: sent, or why not.
+pub type Said = Arc<dyn Fn(String) -> Result<(), String> + Send + Sync>;
 
 /// The handle the rest of the program holds. The thread ends with it.
 pub struct Stage {
     to: Sender<Do>,
     seen: Arc<Mutex<Seen>>,
+    turn: Arc<Turn>,
     /// Seconds on this clock are what the marks count in.
     pub since: Instant,
 }
@@ -203,33 +212,39 @@ struct Seen {
     /// Where they were a moment ago: a picture may still show them there.
     before: Vec<(Rect, Instant)>,
     problem: Option<String>,
+    /// Where the companion can be pressed, to type to it.
+    body: Option<Rect>,
 }
 
 impl Stage {
     /// `overlay` is made on the thread that draws. `stopped` is called when the user presses the
-    /// stop button below the companion.
+    /// stop button below the companion, `said` with what they typed to it.
     pub fn open(
         overlay: impl FnOnce() -> Result<Box<dyn Overlay>, String> + Send + 'static,
         taste: Taste,
         screens: Vec<Screen>,
         stopped: impl Fn() + Send + 'static,
+        said: Said,
     ) -> Result<Stage, String> {
         let (to, from) = channel();
         let seen = Arc::new(Mutex::new(Seen::default()));
         let since = Instant::now();
         let (ready, opened) = channel();
         let told = seen.clone();
+        let turn = Arc::new(Turn::default());
+        let whose = turn.clone();
         std::thread::Builder::new()
             .name("computer use stage".into())
             .spawn(move || match overlay() {
                 Ok(overlay) => {
-                    let mut play = Play::new(overlay, taste, screens, since, told);
+                    let mut play = Play::new(overlay, taste, screens, since, told, whose.clone());
                     let first = play.draw();
                     let go = first.is_ok();
                     let _ = ready.send(first);
                     if go {
-                        play.run(&from, &stopped);
+                        play.run(&from, &stopped, &said);
                     }
+                    whose.over(false);
                 }
                 Err(problem) => {
                     let _ = ready.send(Err(problem));
@@ -237,7 +252,24 @@ impl Stage {
             })
             .map_err(|e| e.to_string())?;
         opened.recv_timeout(Duration::from_secs(6)).map_err(|_| String::from("the pictures over the desktop did not open in time"))??;
-        Ok(Stage { to, seen, since })
+        Ok(Stage { to, seen, turn, since })
+    }
+
+    /// The model wants to use the desktop: it waits while the user types to it.
+    pub fn hold(&self, stop: &AtomicBool) -> Result<Grip, Held> {
+        self.turn.model(stop, field::PATIENCE)
+    }
+    /// The user is typing at the companion.
+    pub fn types(&self) -> bool {
+        self.turn.types()
+    }
+    /// Opens the box to type in, or closes it, as a press on the companion does.
+    pub fn type_to_it(&self) {
+        self.tell(Do::Type);
+    }
+    /// Where the companion can be pressed.
+    pub fn body(&self) -> Option<Rect> {
+        self.seen.lock().ok().and_then(|s| s.body)
     }
 
     /// Where the desktop does not say where the user's pointer is: patches nobody sees, in the
@@ -305,6 +337,16 @@ impl Stage {
 const POINTER: u64 = 1;
 const COMPANION: u64 = 2;
 const FRAME: u64 = 3;
+/// The companion itself; `COMPANION` is the bar below it.
+const BODY: u64 = 4;
+const FIELD: u64 = 5;
+const SEND: u64 = 6;
+/// How long the bar says that a message has arrived, and why one did not.
+const GOT: &str = "Got it";
+const NEWS: Duration = Duration::from_millis(1600);
+const WHY: Duration = Duration::from_secs(8);
+/// The desktop has this long to give the box the keyboard.
+const KEYBOARD: Duration = Duration::from_secs(3);
 /// The corners of the desktop, one after the other.
 const CORNERS: u64 = 10;
 /// How large a patch in a corner is, and how long a pointer that is there already is not meant.
@@ -344,10 +386,26 @@ struct Play {
     /// Since when the patches in the corners are there; None: they are not wanted.
     corners: Option<Option<Instant>>,
     busy: bool,
+    /// What the bar says when there is nothing more important.
+    words: String,
+    turn: Arc<Turn>,
+    field: Field,
+    /// The box is open, since when, and whether it had the keyboard.
+    open: Option<(Instant, bool)>,
+    /// The user pressed the companion in the middle of a step: it opens after that.
+    wanted: bool,
+    /// Something is said in the bar until then.
+    news: Option<(String, Instant)>,
+    /// How the box was drawn last: with the caret, and what it asks for.
+    field_drawn: Option<(bool, &'static str)>,
+    send_drawn: bool,
+    /// A message is on its way, and what came of it when it was not taken.
+    sending: Arc<AtomicBool>,
+    refused: Arc<Mutex<Option<(String, String)>>>,
 }
 
 impl Play {
-    fn new(overlay: Box<dyn Overlay>, taste: Taste, screens: Vec<Screen>, since: Instant, seen: Arc<Mutex<Seen>>) -> Play {
+    fn new(overlay: Box<dyn Overlay>, taste: Taste, screens: Vec<Screen>, since: Instant, seen: Arc<Mutex<Seen>>, turn: Arc<Turn>) -> Play {
         let main = screens.iter().find(|s| s.main).or(screens.first()).map_or(Rect::default(), |s| s.area);
         let now = Instant::now();
         let mut play = Play {
@@ -377,12 +435,22 @@ impl Play {
             companion_drawn: now,
             corners: None,
             busy: true,
+            words: String::new(),
+            turn,
+            field: Field::default(),
+            open: None,
+            wanted: false,
+            news: None,
+            field_drawn: None,
+            send_drawn: false,
+            sending: Arc::default(),
+            refused: Arc::default(),
         };
         play.dress(taste);
         play
     }
 
-    fn run(mut self, from: &Receiver<Do>, stopped: &dyn Fn()) {
+    fn run(mut self, from: &Receiver<Do>, stopped: &dyn Fn(), said: &Said) {
         let mut acks: Vec<Sender<()>> = Vec::new();
         loop {
             let wait = self.next_picture();
@@ -406,15 +474,121 @@ impl Play {
             for done in acks.drain(..) {
                 let _ = done.send(());
             }
-            let pressed = self.overlay.pressed().contains(&COMPANION);
-            if self.pushed_away() || pressed {
+            let pressed = self.overlay.pressed();
+            if self.pushed_away() || pressed.contains(&COMPANION) {
                 stopped();
             }
+            // Not when the model itself pressed there.
+            if pressed.contains(&BODY) && !(self.turn.models() && self.sheets.get(&BODY).is_some_and(|r| r.grow(10.0).has(self.at.0, self.at.1))) {
+                self.pressed_body();
+            }
+            self.talk(pressed.contains(&SEND), said);
         }
+        self.shut();
         for key in self.sheets.keys() {
             self.overlay.remove(*key);
         }
         let _ = self.overlay.flush();
+    }
+
+    /// The user pressed the companion: the box opens, or closes.
+    fn pressed_body(&mut self) {
+        if self.open.is_some() {
+            self.shut();
+        } else {
+            self.wanted = !self.wanted;
+        }
+    }
+
+    /// Closes the box. What stands in it stays for the next time.
+    fn shut(&mut self) {
+        self.wanted = false;
+        if self.open.take().is_some() {
+            for key in [FIELD, SEND] {
+                if self.sheets.remove(&key).is_some() {
+                    self.overlay.remove(key);
+                }
+            }
+            let _ = self.overlay.flush();
+            if !self.sending.load(Ordering::Relaxed) {
+                self.turn.over(false);
+            }
+        }
+    }
+
+    /// Everything about the box: what was typed, whether it opens or closes.
+    fn talk(&mut self, send: bool, said: &Said) {
+        if let Some((text, why)) = self.refused.lock().ok().and_then(|mut r| r.take()) {
+            self.news = Some((why, Instant::now() + WHY));
+            if self.field.is_empty() {
+                self.field.put(&text);
+                self.field_drawn = None;
+            }
+        }
+        if self.wanted && self.companion.is_some() && !self.sending.load(Ordering::Relaxed) && self.turn.user() {
+            (self.wanted, self.open, self.field_drawn) = (false, Some((Instant::now(), false)), None);
+            self.field.used = Instant::now();
+            self.news = self.news.take().filter(|(words, _)| words != GOT);
+        }
+        let typed = self.overlay.typed();
+        let Some((since, had)) = &mut self.open else { return };
+        *had |= self.overlay.listens();
+        if !*had && since.elapsed() > KEYBOARD {
+            self.news = Some((String::from("The desktop kept the keyboard"), Instant::now() + WHY));
+            return self.shut();
+        }
+        let mut message = if send { self.field.take() } else { None };
+        for one in typed {
+            self.field_drawn = None;
+            match self.field.typed(one, &self.fonts) {
+                Did::Send(text) => message = Some(text),
+                Did::Close => return self.shut(),
+                Did::Changed => self.news = None,
+                Did::Nothing => {}
+            }
+        }
+        if let Some(text) = message {
+            self.sending.store(true, Ordering::Relaxed);
+            self.shut();
+            self.news = Some((GOT.to_string(), Instant::now() + NEWS));
+            let (said, turn, sending, refused) = (said.clone(), self.turn.clone(), self.sending.clone(), self.refused.clone());
+            // Whoever takes the message may be waiting for this thread.
+            std::thread::spawn(move || {
+                let taken = said(text.clone());
+                let sent = taken.is_ok();
+                if let (Err(why), Ok(mut refused)) = (taken, refused.lock()) {
+                    *refused = Some((text, why));
+                }
+                // A step that was held back goes on only now, when the message is there to be read.
+                turn.over(sent);
+                sending.store(false, Ordering::Relaxed);
+            });
+        } else if self.field.used.elapsed() > field::QUIET {
+            self.shut();
+        }
+    }
+
+    fn asked(&self) -> bool {
+        self.marks.notes.values().any(|n| n.spoken && n.text.trim_end().ends_with('?'))
+    }
+
+    /// What the bar says now.
+    fn bar_words(&self) -> &str {
+        let idle = self.companion.as_ref().is_some_and(|c| c.mood == Mood::Idle && !c.stop);
+        match &self.news {
+            Some((words, until)) if Instant::now() < *until => words,
+            _ if self.wanted => "One moment",
+            _ if idle && self.open.is_none() && self.overlay.types() => {
+                if !self.field.is_empty() {
+                    "Click me to go on"
+                } else if self.asked() {
+                    "Click me to answer"
+                } else {
+                    "Click me to type"
+                }
+            }
+            _ => &self.words,
+        }
     }
 
     /// Has the user pushed their pointer into a corner? Not when it was there from the start, and
@@ -436,7 +610,7 @@ impl Play {
         let since = self.drawn.elapsed();
         let every = |ms: u64| Duration::from_millis(ms).saturating_sub(since).max(Duration::from_millis(1));
         if self.away {
-            return Duration::from_millis(200);
+            return Duration::from_millis(if self.open.is_some() { 30 } else { 200 });
         }
         if self.shown && (self.way.is_some() || !self.morph.at_rest()) {
             return Duration::from_micros(8_300).saturating_sub(since).max(Duration::from_micros(500));
@@ -444,7 +618,7 @@ impl Play {
         let drawing = self.marks.drawings.values().any(|d| d.lines.iter().any(|l| l.done(now) < 1.0 || now - d.shift.since < 0.5));
         let writing = self.marks.notes.values().any(|n| n.letters(now) < n.text.chars().count() || now - n.at.since < 0.5);
         let fading = self.marks.notes.values().any(|n| (0.001..1.0).contains(&n.strength(now)));
-        if drawing || writing || fading || self.flash > 0.0 {
+        if drawing || writing || fading || self.flash > 0.0 || self.open.is_some() || self.wanted {
             return every(16);
         }
         match &self.companion {
@@ -469,9 +643,14 @@ impl Play {
                     c.wear(&design(&taste.pointer));
                 }
             }
-            None => self.companion = None,
+            None => {
+                self.companion = None;
+                self.shut();
+            }
         }
-        self.corner = taste.corner;
+        if self.open.is_none() {
+            self.corner = taste.corner;
+        }
         self.pose = None;
         self.taste = taste;
     }
@@ -513,8 +692,9 @@ impl Play {
                 self.busy = busy;
             }
             Do::Status { mood, words, stop } => {
+                self.words = words;
                 if let Some(c) = &mut self.companion {
-                    (c.mood, c.words, c.stop) = (mood, words, stop);
+                    (c.mood, c.stop) = (mood, stop);
                 }
             }
             Do::Marks(marks) => {
@@ -538,14 +718,18 @@ impl Play {
                 }
                 acks.push(done);
             }
+            Do::Type => self.pressed_body(),
         }
     }
 
-    /// Takes everything off the screens; the next picture brings it back.
+    /// Takes everything off the screens; the next picture brings it back. The box stays: it would
+    /// lose the keyboard while somebody types.
     fn forget(&mut self) {
+        let box_at = self.sheets.remove(&FIELD).filter(|_| self.open.is_some());
         for key in std::mem::take(&mut self.sheets).into_keys() {
             self.overlay.remove(key);
         }
+        self.sheets.extend(box_at.map(|place| (FIELD, place)));
         self.finished.clear();
         self.pose = None;
         self.corners = self.corners.map(|_| None);
@@ -554,6 +738,10 @@ impl Play {
     /// The companion is where the user wants it, and steps aside while the model works or draws
     /// there, or where the words below it stand.
     fn make_room(&mut self, to: (f64, f64)) {
+        // Nobody wants the box to run away while they type.
+        if self.open.is_some() {
+            return;
+        }
         let Some(screen) = screen_at(&self.screens, to.0, to.1).map(|s| s.area) else { return };
         let size = self.companion.as_ref().map_or(self.stood, Companion::size);
         let words = self.marks.notes.values().find(|n| n.beside).map(|n| n.room(&self.fonts));
@@ -578,8 +766,18 @@ impl Play {
     /// The place of what the model says: below the companion, or above one at the lower edge. It
     /// stays there when the companion has gone.
     fn beside_companion(&self, room: (f32, f32), pointer: (f64, f64)) -> Option<Rect> {
-        let by = self.area_of(self.companion.as_ref().map_or(self.stood, Companion::size), pointer)?;
+        let mut by = self.area_of(self.companion.as_ref().map_or(self.stood, Companion::size), pointer)?;
+        if self.open.is_some() {
+            by = by.join(&self.box_area(pointer)?);
+        }
         Some(words_at(self.corner, &by, room, &screen_at(&self.screens, pointer.0, pointer.1)?.area))
+    }
+
+    /// The box with its button: next to the companion's bar.
+    fn box_area(&self, pointer: (f64, f64)) -> Option<Rect> {
+        let by = self.companion_area(pointer)?;
+        let (w, h) = self.field.size(&self.fonts);
+        Some(words_at(self.corner, &by, (w + field::send_size() - 8.0, h.max(field::send_size())), &screen_at(&self.screens, pointer.0, pointer.1)?.area))
     }
 
     fn area_of(&self, size: (f32, f32), pointer: (f64, f64)) -> Option<Rect> {
@@ -592,7 +790,7 @@ impl Play {
             None => screen_of(&self.screens, &place),
         };
         let Some(screen) = screen else { return Ok(()) };
-        self.overlay.show(&Sheet { key, layer, screen, place, picture, button })?;
+        self.overlay.show(&Sheet { key, layer, screen, place, picture, button, keys: key == FIELD })?;
         self.sheets.insert(key, place);
         Ok(())
     }
@@ -607,6 +805,7 @@ impl Play {
         self.draw_marks(now)?;
         self.draw_frame(dt)?;
         self.draw_companion()?;
+        self.draw_field()?;
         self.draw_pointer(now, dt)?;
         self.lay_corners()?;
         self.overlay.flush()?;
@@ -616,6 +815,7 @@ impl Play {
             seen.before.retain(|(_, at)| at.elapsed() < Duration::from_millis(300));
             seen.before.extend(gone);
             seen.taken = now;
+            seen.body = self.sheets.get(&BODY).copied().filter(|_| self.overlay.types());
         }
         Ok(())
     }
@@ -689,9 +889,12 @@ impl Play {
             self.stood = companion.size();
         }
         let since = self.companion_drawn.elapsed();
+        let words = self.bar_words().to_string();
         let Some(companion) = &mut self.companion else {
-            if self.sheets.remove(&COMPANION).is_some() {
-                self.overlay.remove(COMPANION);
+            for key in [COMPANION, BODY] {
+                if self.sheets.remove(&key).is_some() {
+                    self.overlay.remove(key);
+                }
             }
             return Ok(());
         };
@@ -700,13 +903,53 @@ impl Play {
             return Ok(());
         }
         self.companion_drawn = Instant::now();
+        companion.words = words;
         companion.step(since.as_secs_f32().min(0.1), &self.fonts);
         let Some(place) = self.companion_area(self.at) else { return Ok(()) };
         let companion = self.companion.as_ref().expect("looked at above");
         let scale = screen_at(&self.screens, self.at.0, self.at.1).map_or(1.0, |s| self.overlay.scale(s) as f32);
-        let Some(picture) = companion.picture(scale, &self.fonts) else { return Ok(()) };
-        let button = companion.button().map(|((x, y), r)| Rect::new(f64::from(x - r), f64::from(y - r), f64::from(2.0 * r), f64::from(2.0 * r)));
-        self.show(COMPANION, 8, place, Some(&picture), button, Some(self.at))
+        let (Some(bar), Some(body)) = (companion.bar_picture(scale, &self.fonts), companion.body_picture(scale)) else { return Ok(()) };
+        let foot = f64::from(companion::FOOT);
+        let button = companion.button().map(|((x, y), r)| Rect::new(f64::from(x - r), f64::from(y - r) - place.h + foot, f64::from(2.0 * r), f64::from(2.0 * r)));
+        self.show(COMPANION, 8, Rect { y: place.bottom() - foot, h: foot, ..place }, Some(&bar), button, Some(self.at))?;
+        let side = f64::from(companion::BODY);
+        let at = Rect::new(place.x + (place.w - side) / 2.0, place.y + f64::from(companion::HEAD), side, side);
+        // The model's pointer may have to go where it stands: then its click has to go through.
+        let free = self.overlay.types() && !at.grow(4.0).has(self.at.0, self.at.1);
+        let pad = free.then(|| Rect::new(14.0, 8.0, side - 28.0, side - 14.0));
+        self.show(BODY, 8, at, Some(&body), pad, Some(self.at))
+    }
+
+    /// The box in which the user types, and the button beside it.
+    fn draw_field(&mut self) -> Result<(), String> {
+        if self.open.is_none() {
+            return Ok(());
+        }
+        let Some(all) = self.box_area(self.at) else { return Ok(()) };
+        let scale = screen_at(&self.screens, self.at.0, self.at.1).map_or(1.0, |s| self.overlay.scale(s) as f32);
+        let (w, h) = self.field.size(&self.fonts);
+        let place = Rect::new(all.x, all.y, f64::from(w), f64::from(h));
+        let look = (self.field.blinks(), if self.asked() { "Type your answer" } else { "Type a message" });
+        if self.field_drawn != Some(look) || self.sheets.get(&FIELD) != Some(&place) {
+            let Some(picture) = self.field.picture(scale, &self.fonts, look.1) else { return Ok(()) };
+            if self.show(FIELD, 9, place, Some(&picture), Some(Rect::new(0.0, 0.0, place.w, place.h)), Some(self.at)).is_err() {
+                // Everything else on the desktop goes on without it.
+                self.news = Some((String::from("I cannot show a box here"), Instant::now() + WHY));
+                self.shut();
+                return Ok(());
+            }
+            self.field_drawn = Some(look);
+        }
+        let (side, ready) = (f64::from(field::send_size()), !self.field.is_empty());
+        let place = Rect::new(all.right() - side, place.bottom() - side, side, side);
+        if self.sheets.get(&SEND) != Some(&place) || self.send_drawn != ready {
+            let Some(picture) = field::send_button(scale, ready) else { return Ok(()) };
+            let edge = (side - f64::from(field::SEND)) / 2.0;
+            let button = ready.then(|| Rect::new(edge, edge, side - 2.0 * edge, side - 2.0 * edge));
+            self.show(SEND, 8, place, Some(&picture), button, Some(self.at))?;
+            self.send_drawn = ready;
+        }
+        Ok(())
     }
 
     fn draw_marks(&mut self, now: f64) -> Result<(), String> {
@@ -903,7 +1146,7 @@ mod tests {
         let run = |corner: u64, own: (f64, f64), watched: bool, stops_it: bool| {
             let stops = Arc::new(Mutex::new(0));
             let count = stops.clone();
-            let stage = Stage::open(move || Ok(Box::new(Pushed(CORNERS + corner))), Taste::default(), screens(), move || *count.lock().unwrap() += 1).unwrap();
+            let stage = Stage::open(move || Ok(Box::new(Pushed(CORNERS + corner))), Taste::default(), screens(), move || *count.lock().unwrap() += 1, Arc::new(|_| Ok(()))).unwrap();
             if watched {
                 stage.watch_corners();
             }
@@ -923,6 +1166,80 @@ mod tests {
         assert_eq!(run(0, (500.0, 500.0), true, true), (0, true));
         assert_eq!(run(0, (-998.0, 2.0), true, false), (0, false), "the model's own pointer");
         assert_eq!(run(0, (500.0, 500.0), false, false), (0, false), "not asked for");
+    }
+
+    /// Somebody presses the companion and types: what they press, what they type, and the box.
+    #[derive(Clone, Default)]
+    struct Typist(Arc<Mutex<(Vec<u64>, Vec<super::super::overlay::Typed>, bool)>>);
+
+    impl Overlay for Typist {
+        fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
+            self.0.lock().unwrap().2 |= sheet.keys;
+            Ok(())
+        }
+        fn remove(&mut self, key: u64) {
+            self.0.lock().unwrap().2 &= key != FIELD;
+        }
+        fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn pressed(&mut self) -> Vec<u64> {
+            std::mem::take(&mut self.0.lock().unwrap().0)
+        }
+        fn types(&self) -> bool {
+            true
+        }
+        fn typed(&mut self) -> Vec<super::super::overlay::Typed> {
+            let mut now = self.0.lock().unwrap();
+            if now.2 { std::mem::take(&mut now.1) } else { Vec::new() }
+        }
+    }
+
+    #[test]
+    fn what_is_typed_at_the_companion_is_sent_and_never_lost() {
+        use super::super::overlay::Typed;
+        let (typist, sent) = (Typist::default(), Arc::new(Mutex::new(Vec::new())));
+        let (hand, taken) = (typist.clone(), sent.clone());
+        // The first one is refused.
+        let said = move |text: String| {
+            let mut all = taken.lock().unwrap();
+            all.push(text);
+            if all.len() == 1 { Err(String::from("Choose a model first")) } else { Ok(()) }
+        };
+        let stage = Stage::open(move || Ok(Box::new(hand)), Taste::default(), screens(), || {}, Arc::new(said)).unwrap();
+        stage.status(Mood::Idle, "Ready", false);
+        let press = |key: u64| typist.0.lock().unwrap().0.push(key);
+        let types = |what: Typed| typist.0.lock().unwrap().1.push(what);
+        let key = |name: &'static str| Typed::Key { name, word: false, shift: false };
+        press(BODY);
+        comes("the box", || typist.0.lock().unwrap().2 && stage.types());
+        types(Typed::Text("Open the map".into()));
+        types(key("enter"));
+        comes("the first message", || sent.lock().unwrap().len() == 1);
+        comes("the box gone", || !typist.0.lock().unwrap().2 && !stage.types());
+        // It stands in the box again, and goes on from there; closing the box keeps it as well.
+        press(BODY);
+        types(Typed::Text(" of".into()));
+        types(key("escape"));
+        comes("the box closed", || typist.0.lock().unwrap().1.is_empty() && !stage.types());
+        // The button beside the box.
+        press(BODY);
+        comes("the box again", || stage.types());
+        types(Typed::Text(" today".into()));
+        comes("the letters", || typist.0.lock().unwrap().1.is_empty());
+        press(SEND);
+        comes("the second message", || sent.lock().unwrap().len() == 2);
+        assert_eq!(*sent.lock().unwrap(), ["Open the map", "Open the map of today"]);
+        // In the middle of a step it opens after that.
+        comes("nobody types", || !stage.types());
+        let grip = stage.hold(&AtomicBool::new(false)).ok().unwrap();
+        press(BODY);
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!stage.types());
+        drop(grip);
+        comes("the box after the step", || stage.types());
+        stage.taste(Taste { companion: None, ..Taste::default() });
+        comes("no box without a companion", || !stage.types());
     }
 
     #[test]
@@ -947,35 +1264,35 @@ mod tests {
     fn the_pointer_flies_over_two_screens_and_the_companion_steps_aside() {
         let fake = Fake::default();
         let to = fake.clone();
-        let stage = Stage::open(move || Ok(Box::new(to)), Taste::default(), screens(), || {}).unwrap();
+        let stage = Stage::open(move || Ok(Box::new(to)), Taste::default(), screens(), || {}, Arc::new(|_| Ok(()))).unwrap();
         let last = |key: u64| fake.0.lock().unwrap().iter().rfind(|s| s.0 == key).map(|s| (s.1, s.2));
         stage.status(Mood::Working, "Opening the map", true);
-        comes("the companion at the top in the middle", || last(COMPANION).is_some_and(|(_, at)| (at.middle().0 - 960.0).abs() < 2.0 && at.y < 60.0));
+        comes("the companion at the top in the middle", || last(BODY).is_some_and(|(_, at)| (at.middle().0 - 960.0).abs() < 2.0 && at.y < 60.0));
         // Right below the companion: it goes to another corner of the same screen.
-        let (x, y) = last(COMPANION).unwrap().1.middle();
+        let (x, y) = last(BODY).unwrap().1.middle();
         stage.go(Way::glide((1200.0, 300.0), (x, y), Duration::from_millis(100)));
-        comes("the companion in a corner", || last(COMPANION).is_some_and(|(_, at)| at.x > 1500.0 && at.y < 100.0));
+        comes("the companion in a corner", || last(BODY).is_some_and(|(_, at)| at.x > 1500.0 && at.y < 100.0));
         // To the screen on the left, and the companion goes with it.
         stage.go(Way::glide((x, y), (-500.0, 400.0), Duration::from_millis(600)));
         comes("the pointer on the left screen, at rest", || last(POINTER).is_some_and(|(screen, at)| screen == 1 && at.has(-500.0, 400.0) && at.w < 60.0));
-        comes("the companion on the left screen", || last(COMPANION).is_some_and(|(screen, _)| screen == 1));
+        comes("the companion on the left screen", || last(BODY).is_some_and(|(screen, _)| screen == 1));
         let seen = fake.0.lock().unwrap().clone();
         let pointer: Vec<_> = seen.iter().filter(|s| s.0 == POINTER).collect();
         assert!(pointer.iter().any(|s| !s.2.has(x, y) && !s.2.has(-500.0, 400.0)), "it was never seen on its way");
         assert!(pointer.iter().any(|s| s.2.w > 100.0), "it never stretched");
-        comes("the places of both", || stage.seen.lock().unwrap().taken.len() == 2);
+        comes("the places of all three", || stage.seen.lock().unwrap().taken.len() == 3);
         stage.away(true);
-        comes("both gone", || [POINTER, COMPANION].iter().all(|key| fake.1.lock().unwrap().contains(key)));
+        comes("all gone", || [POINTER, COMPANION, BODY].iter().all(|key| fake.1.lock().unwrap().contains(key)));
         let before = fake.0.lock().unwrap().len();
         stage.away(false);
-        comes("both back", || [POINTER, COMPANION].iter().all(|key| fake.0.lock().unwrap()[before..].iter().any(|s| s.0 == *key)));
+        comes("all back", || [POINTER, COMPANION, BODY].iter().all(|key| fake.0.lock().unwrap()[before..].iter().any(|s| s.0 == *key)));
     }
 
     #[test]
     fn a_finished_mark_is_only_moved_not_drawn_again() {
         let fake = Fake::default();
         let since = Instant::now();
-        let mut play = Play::new(Box::new(fake.clone()), Taste { companion: None, ..Taste::default() }, screens(), since, Arc::default());
+        let mut play = Play::new(Box::new(fake.clone()), Taste { companion: None, ..Taste::default() }, screens(), since, Arc::default(), Arc::default());
         let now = || since.elapsed().as_secs_f64();
         // Picture after picture, as the stage does it, until it is so.
         let until = |play: &mut Play, there: &dyn Fn(&Play) -> bool| {

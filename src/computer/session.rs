@@ -11,6 +11,7 @@ use super::rules;
 use super::scene::{called, Placed, Thing};
 use super::shots;
 use super::stage::companion::Mood;
+use super::stage::field::Held;
 use super::stage::marks::{bare, Color, Drawing, Glide, Line, Marks, Note};
 use super::stage::shape::{design, SETTLE_MS};
 use super::stage::text::Fonts;
@@ -271,10 +272,58 @@ impl Session {
     }
 
     /// Nothing was asked of it for a while: the companion goes too. The next `begin` brings it back.
-    pub fn rest(&mut self) {
+    /// False: the user is typing to it, so it stays.
+    pub fn rest(&mut self) -> bool {
+        if self.types() {
+            return false;
+        }
         if let Some(stage) = &self.stage {
             stage.taste(Taste { companion: None, ..self.wishes.taste.clone() });
         }
+        true
+    }
+
+    /// The user is typing at the companion.
+    pub fn types(&self) -> bool {
+        self.stage.as_ref().is_some_and(Stage::types)
+    }
+
+    /// Where the companion can be pressed to type to it.
+    pub fn companion(&self) -> Option<Rect> {
+        self.stage.as_ref().and_then(Stage::body)
+    }
+
+    /// Opens the box at the companion, or closes it, as a press on it does.
+    pub fn open_box(&self) {
+        if let Some(stage) = &self.stage {
+            stage.type_to_it();
+        }
+    }
+
+    /// For trying it out on a real desktop: opens the box at the companion with a press on it, and
+    /// types into it.
+    pub fn try_box(&mut self, text: &str) -> Result<(), String> {
+        let (x, y) = self.companion().ok_or("the companion takes no clicks")?.middle();
+        self.hands.go(x, y)?;
+        std::thread::sleep(Duration::from_millis(120));
+        self.hands.press(Button::Left, true)?;
+        std::thread::sleep(Duration::from_millis(40));
+        self.hands.release(Button::Left)?;
+        let since = Instant::now();
+        while !self.types() {
+            if since.elapsed() > Duration::from_secs(4) {
+                return Err("the box did not open".into());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The desktop hands over the keyboard.
+        std::thread::sleep(Duration::from_millis(700));
+        self.hands.text(text)?;
+        std::thread::sleep(Duration::from_millis(300));
+        self.hands.key("enter", true)?;
+        self.hands.key("enter", false)?;
+        self.hands.let_go();
+        Ok(())
     }
 
     pub fn show_taste(&self) {
@@ -393,6 +442,20 @@ impl Session {
         if self.stop.load(Ordering::Relaxed) {
             return Answer { said: STOPPED.into(), ..Answer::default() };
         }
+        // While the user types to it the keyboard is theirs, and so is what happens next.
+        let own = op.shows() || matches!(op, Op::Objective(_) | Op::Wait { .. });
+        let _grip = match self.stage.as_ref().filter(|_| !own).map(|stage| stage.hold(&self.stop)) {
+            Some(Err(why)) => {
+                let said = match why {
+                    Held::Wrote => "Not done: the user wrote to you while this step was waiting. Read that first.",
+                    Held::Types => "Not done: the user is typing a message to you right now. Call pc_wait until it is there.",
+                    Held::Stopped => STOPPED,
+                };
+                return Answer { said: said.into(), ..Answer::default() };
+            }
+            Some(Ok(grip)) => Some(grip),
+            None => None,
+        };
         self.mood(Mood::Working);
         self.since_screen = self.since_screen.saturating_add(1);
         let acts = op.acts();

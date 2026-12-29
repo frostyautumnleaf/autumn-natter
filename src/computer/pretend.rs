@@ -5,7 +5,7 @@ use super::element::{Element, Kind, Role, States, Told, Window};
 use super::geometry::{Rect, Screen};
 use super::hands::{Button, Hands};
 use super::machine::Wanted;
-use super::overlay::{Overlay, Sheet};
+use super::overlay::{Overlay, Sheet, Typed};
 use super::session::{Host, Session};
 use super::stage::Stage;
 use super::watch::{Eyes, Watcher};
@@ -171,15 +171,23 @@ pub type Sheets = Arc<Mutex<std::collections::HashMap<u64, Rect>>>;
 /// The tests of the engine that need something to draw on switch it on for as long as they run.
 pub static STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-struct Glass(Sheets);
+/// What the user types into the box at the companion, once it is open.
+pub static TYPED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
+
+/// `open`: the number of the box, while it is there.
+struct Glass(Sheets, Option<u64>);
 
 impl Overlay for Glass {
     fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
         self.0.lock().unwrap().insert(sheet.key, sheet.place);
+        if sheet.keys {
+            self.1 = Some(sheet.key);
+        }
         Ok(())
     }
     fn remove(&mut self, key: u64) {
         self.0.lock().unwrap().remove(&key);
+        self.1 = self.1.filter(|open| *open != key);
     }
     fn flush(&mut self) -> Result<(), String> {
         Ok(())
@@ -187,14 +195,20 @@ impl Overlay for Glass {
     fn pressed(&mut self) -> Vec<u64> {
         Vec::new()
     }
+    fn types(&self) -> bool {
+        true
+    }
+    fn typed(&mut self) -> Vec<Typed> {
+        self.1.map(|_| std::mem::take(&mut *TYPED.lock().unwrap())).unwrap_or_default()
+    }
 }
 
 /// The same desktop with something to draw on over it, and no companion.
 pub fn with_stage(wanted: Wanted) -> Result<(Session, Shared, Sheets), String> {
     let (world, sheets) = (Shared::default(), Sheets::default());
     let mut sight = Sight(world.clone());
-    let (glass, screens) = (Glass(sheets.clone()), sight.screens()?);
-    let stage = Stage::open(move || Ok(Box::new(glass)), wanted.wishes.taste.clone(), screens, || {})?;
+    let (glass, screens) = (Glass(sheets.clone(), None), sight.screens()?);
+    let stage = Stage::open(move || Ok(Box::new(glass)), wanted.wishes.taste.clone(), screens, || {}, wanted.said.clone())?;
     stage.watch_corners();
     let watcher = Watcher::new(Box::new(sight), None, |_| false);
     let mut session = Session::new(watcher, Box::new(Fingers(world.clone())), Box::new(Desk(world.clone())), Some(stage), wanted.wishes, wanted.stop);
@@ -220,12 +234,57 @@ mod tests {
 
     fn new(pixels: bool) -> (Session, Shared) {
         let wishes = Wishes { pixels, ..Wishes::default() };
-        session(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap()
+        session(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), said: Arc::new(|_| Ok(())), overlay: false }).unwrap()
+    }
+
+    /// A step of the model never falls into the box in which the user types.
+    #[test]
+    fn a_step_waits_while_the_user_types_and_is_dropped_when_they_wrote() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (taken, stop) = (sent.clone(), Arc::new(AtomicBool::new(false)));
+        let said = move |text: String| {
+            taken.lock().unwrap().push(text);
+            Ok(())
+        };
+        let wanted = Wanted { pointer: super::super::hands::Pointer::Own, wishes: Wishes::default(), reader: None, stop: stop.clone(), ended: Arc::new(|| {}), said: Arc::new(said), overlay: false };
+        let (mut session, world, sheets) = with_stage(wanted).unwrap();
+        session.begin();
+        let until = |what: &str, there: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !there() {
+                assert!(since.elapsed() < Duration::from_secs(8), "{what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let count = || sheets.lock().unwrap().len();
+        until("the companion", &|| session.companion().is_some());
+        let before = count();
+        session.open_box();
+        until("the box and its button", &|| session.types() && count() >= before + 2);
+        // Words of the model do not need the keyboard; a click would take it from the user.
+        assert!(call(&mut session, "pc_note", json!({ "text": "Take your time" })).0);
+        let presses = world.lock().unwrap().presses;
+        let other = stop.clone();
+        let stops = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            other.store(true, Ordering::Relaxed);
+        });
+        let (did, why) = call(&mut session, "pc_click", json!({ "target": "Save" }));
+        assert!(!did && why.contains("Stopped by the user"), "{why}");
+        stops.join().unwrap();
+        stop.store(false, Ordering::Relaxed);
+        assert_eq!(world.lock().unwrap().presses, presses);
+        // Closed without a word: the step is done.
+        session.open_box();
+        until("the box to close", &|| !session.types());
+        assert!(call(&mut session, "pc_click", json!({ "target": "Save" })).0);
+        assert!(world.lock().unwrap().presses > presses && sent.lock().unwrap().is_empty());
+        assert!(session.rest(), "nobody types, so it may go");
     }
 
     fn on_stage(pixels: bool) -> (Session, Shared, Sheets) {
         let wishes = Wishes { pixels, taste: Taste { companion: None, ..Taste::default() }, ..Wishes::default() };
-        with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap()
+        with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), said: Arc::new(|_| Ok(())), overlay: false }).unwrap()
     }
 
     /// Where the points of a line are on the desktop.
@@ -354,9 +413,9 @@ mod tests {
     #[test]
     fn what_it_says_stands_near_what_it_is_about() {
         let wishes = Wishes::default();
-        let (mut session, _world, sheets) = with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap();
+        let (mut session, _world, sheets) = with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), said: Arc::new(|_| Ok(())), overlay: false }).unwrap();
         session.begin();
-        let companion = |sheets: &Sheets| sheets.lock().unwrap().get(&2).copied();
+        let companion = |sheets: &Sheets| sheets.lock().unwrap().get(&4).copied();
         let words = |sheets: &Sheets| sheets.lock().unwrap().iter().filter(|(key, _)| **key >= 100).map(|(_, at)| *at).max_by(|a, b| a.y.total_cmp(&b.y));
         comes("the companion at the top in the middle", || companion(&sheets).is_some_and(|at| (at.middle().0 - 640.0).abs() < 2.0 && at.y < 60.0));
         let before = session.spot.get();
@@ -365,7 +424,7 @@ mod tests {
         assert!(call(&mut session, "pc_note", json!({"text": long})).0);
         assert!(started.elapsed() < Duration::from_millis(600), "the work does not wait for the writing");
         assert_eq!(session.spot.get(), before, "the pointer does not go there");
-        comes("the words below it", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| (w.middle().0 - 640.0).abs() < 2.0 && w.y >= c.bottom() && w.y < c.bottom() + 20.0));
+        comes("the words below it", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| (w.middle().0 - 640.0).abs() < 2.0 && w.y >= c.bottom() + 40.0 && w.y < c.bottom() + 65.0));
         // They step aside together when the model works below the words, and come back after.
         let at = words(&sheets).unwrap().middle();
         assert!(call(&mut session, "pc_click", json!({"x": at.0 / 1.28, "y": at.1 / 0.8})).0);

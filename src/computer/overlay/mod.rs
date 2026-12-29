@@ -8,6 +8,8 @@ use resvg::tiny_skia::Pixmap;
 #[cfg(target_os = "macos")]
 pub mod macos;
 #[cfg(target_os = "linux")]
+pub mod letters;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(windows)]
 pub mod windows;
@@ -26,7 +28,25 @@ pub struct Sheet<'a> {
     pub picture: Option<&'a Pixmap>,
     /// The part of it, from its own corner, that takes clicks.
     pub button: Option<Rect>,
+    /// The user types into it: it takes the keyboard as long as it is there. All of it takes clicks.
+    pub keys: bool,
 }
+
+/// What the user types into the sheet that has the keyboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// Letters, or what was pasted.
+    Text(String),
+    /// A key by its name in `keys`. `word`: with the key that makes it go by words.
+    Key { name: &'static str, word: bool, shift: bool },
+    /// Everything is to be chosen.
+    All,
+    /// The keyboard went elsewhere.
+    Left,
+}
+
+/// The keys a text box knows.
+pub const KEYS: [&str; 10] = ["enter", "escape", "backspace", "delete", "left", "right", "up", "down", "home", "end"];
 
 pub trait Overlay {
     /// Real pixels to one unit of the desktop, for the pictures on this screen.
@@ -44,6 +64,18 @@ pub trait Overlay {
     fn pressed(&mut self) -> Vec<u64>;
     /// The sheets onto whose button a pointer has come since the last call.
     fn touched(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
+    /// Whether a sheet can take the keyboard here.
+    fn types(&self) -> bool {
+        false
+    }
+    /// Whether the sheet for typing has the keyboard now.
+    fn listens(&self) -> bool {
+        true
+    }
+    /// What was typed since the last call.
+    fn typed(&mut self) -> Vec<Typed> {
         Vec::new()
     }
 }

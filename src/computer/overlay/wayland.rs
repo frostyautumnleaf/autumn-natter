@@ -3,17 +3,24 @@
 //! Every screen gets one empty surface over everything; the pictures are small surfaces inside it.
 //! Place and picture change in the same moment, and nothing has to be drawn a screen large.
 
-use super::{bgra, Overlay, Sheet};
+use super::letters::{Letters, Pressed};
+use super::{bgra, Overlay, Sheet, Typed};
 use crate::computer::picture::linux::Memory;
 use std::collections::HashMap;
-use std::os::fd::AsFd;
+use std::io::Read as _;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_compositor::WlCompositor,
+    wl_data_device::{self, WlDataDevice},
+    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_offer::{self, WlDataOffer},
+    wl_keyboard::{self, WlKeyboard},
     wl_output::{self, WlOutput},
     wl_pointer::{self, WlPointer},
     wl_region::WlRegion,
@@ -26,7 +33,11 @@ use wayland_client::protocol::{
     wl_surface::WlSurface,
     wl_touch::{self, WlTouch},
 };
-use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_client::{delegate_noop, event_created_child, Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_shell_v1::{Layer, ZwlrLayerShellV1},
@@ -53,17 +64,28 @@ struct Leaf {
     screen: String,
     layer: u8,
     surface: WlSurface,
-    sub: WlSubsurface,
+    held: By,
     view: WpViewport,
     buffers: Vec<Buffer>,
     place: (i32, i32),
     button: Option<(i32, i32, i32, i32)>,
 }
 
+/// What a picture is part of.
+enum By {
+    /// The empty surface over its screen.
+    Ground(WlSubsurface),
+    /// Nothing else: only so it can have the keyboard, and only it has it.
+    Itself(ZwlrLayerSurfaceV1, (i32, i32)),
+}
+
 impl Leaf {
     fn close(&self) {
         self.view.destroy();
-        self.sub.destroy();
+        match &self.held {
+            By::Ground(sub) => sub.destroy(),
+            By::Itself(layer, _) => layer.destroy(),
+        }
         self.surface.destroy();
     }
 }
@@ -87,6 +109,34 @@ struct State {
     touches: Vec<WlSurface>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
+    seat: Option<WlSeat>,
+    keyboard: Option<WlKeyboard>,
+    letters: Option<Letters>,
+    /// The box, while there is one, and whether it has the keyboard.
+    own: Option<WlSurface>,
+    typing: Option<WlSurface>,
+    typed: Vec<Typed>,
+    /// How often a key that is held comes again in a second, and after how many milliseconds.
+    pace: (u32, u64),
+    again: Option<(u32, Instant)>,
+    /// Ctrl+V was pressed.
+    paste: bool,
+    copied: Option<WlDataOffer>,
+    /// The kinds of text the offers have, by their numbers.
+    offers: Vec<(WlDataOffer, Vec<String>)>,
+    shapes: Option<WpCursorShapeManagerV1>,
+    shape: Option<WpCursorShapeDeviceV1>,
+}
+
+impl State {
+    fn press(&mut self, symbol: u32) {
+        let Some(letters) = &mut self.letters else { return };
+        match letters.typed(symbol) {
+            Pressed::Key(what) => self.typed.push(what),
+            Pressed::Paste => self.paste = true,
+            Pressed::Nothing => {}
+        }
+    }
 }
 
 pub struct Wayland {
@@ -104,6 +154,11 @@ pub struct Wayland {
     clear: Option<Buffer>,
     /// The pictures are away for a moment only.
     held: bool,
+    copies: Option<(WlDataDeviceManager, Option<WlDataDevice>)>,
+    /// Since when the box may lose the keyboard to a window the user presses on.
+    loose: Option<Instant>,
+    /// This desktop takes the keyboard away at once then, so the box keeps it to itself.
+    strict: bool,
 }
 
 impl Wayland {
@@ -117,7 +172,9 @@ impl Wayland {
         let subs = globals.bind(&hand, 1..=1, ()).map_err(|_| no("subsurfaces"))?;
         let shm = globals.bind(&hand, 1..=1, ()).map_err(|_| no("shared memory"))?;
         let viewer = globals.bind(&hand, 1..=1, ()).map_err(|_| no("viewports"))?;
-        let mut state = State::default();
+        let mut state = State { letters: Letters::open(), pace: (25, 500), ..State::default() };
+        state.shapes = globals.bind(&hand, 1..=1, ()).ok();
+        let copies = globals.bind(&hand, 1..=3, ()).ok().map(|manager| (manager, None));
         let listed = globals.contents().clone_list();
         for global in listed {
             match global.interface.as_str() {
@@ -133,7 +190,7 @@ impl Wayland {
         }
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
-        Ok(Wayland { connection, queue, state, compositor, subs, shm, viewer, shell, grounds: HashMap::new(), leaves: HashMap::new(), clear: None, held: false })
+        Ok(Wayland { connection, queue, state, compositor, subs, shm, viewer, shell, grounds: HashMap::new(), leaves: HashMap::new(), clear: None, held: false, copies, loose: None, strict: false })
     }
 
     fn buffer(&self, size: (u32, u32)) -> Result<Buffer, String> {
@@ -191,6 +248,10 @@ impl Wayland {
                 self.clear = Some(self.buffer((1, 1))?);
             }
             let clear = self.clear.as_ref().expect("made above");
+            if self.leaves.values().any(|l| matches!(&l.held, By::Itself(own, _) if *own == layer)) {
+                layer.ack_configure(serial);
+                continue;
+            }
             if let Some(ground) = self.grounds.values_mut().find(|g| g.layer == layer) {
                 layer.ack_configure(serial);
                 ground.view.set_destination(w.max(1) as i32, h.max(1) as i32);
@@ -201,6 +262,9 @@ impl Wayland {
             }
         }
         for layer in std::mem::take(&mut self.state.closed) {
+            if self.leaves.values().any(|l| matches!(&l.held, By::Itself(own, _) if *own == layer)) {
+                self.state.typed.push(Typed::Left);
+            }
             let gone: Vec<String> = self.grounds.iter().filter(|(_, g)| g.layer == layer).map(|(n, _)| n.clone()).collect();
             for name in gone {
                 self.close_ground(&name);
@@ -228,6 +292,87 @@ impl Wayland {
         surfaces.iter().filter_map(|s| self.leaves.iter().find(|(_, l)| l.surface == *s).map(|(k, _)| *k)).collect()
     }
 
+    /// A surface of its own, which has the keyboard as long as it is there.
+    fn typing(&mut self, sheet: &Sheet, place: (i32, i32)) -> Result<Leaf, String> {
+        let screen = &sheet.screen.name;
+        let output = self.state.outputs.iter().find(|(_, name)| name == screen).or(self.state.outputs.first()).map(|(o, _)| o.clone()).ok_or("no screen for the box")?;
+        let hand = self.queue.handle();
+        let seat = self.state.seat.clone().ok_or("no keyboard")?;
+        if self.state.keyboard.is_none() {
+            self.state.keyboard = Some(seat.get_keyboard(&hand, ()));
+        }
+        if let Some((manager, device @ None)) = &mut self.copies {
+            *device = Some(manager.get_data_device(&seat, &hand, ()));
+        }
+        let surface = self.compositor.create_surface(&hand, ());
+        let layer = self.shell.get_layer_surface(&surface, Some(&output), Layer::Overlay, NAME.into(), &hand, ());
+        let size = (sheet.place.w.round().max(1.0) as i32, sheet.place.h.round().max(1.0) as i32);
+        layer.set_anchor(Anchor::Top | Anchor::Left);
+        layer.set_size(size.0 as u32, size.1 as u32);
+        layer.set_margin(place.1, 0, 0, place.0);
+        layer.set_exclusive_zone(-1);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        let view = self.viewer.get_viewport(&surface, &hand, ());
+        surface.commit();
+        (self.loose, self.state.again, self.state.own) = (None, None, Some(surface.clone()));
+        self.state.typed.clear();
+        for _ in 0..4 {
+            self.queue.roundtrip(&mut self.state).map_err(|e| e.to_string())?;
+            if let Some(at) = self.state.sized.iter().position(|(l, ..)| *l == layer) {
+                layer.ack_configure(self.state.sized.remove(at).1);
+                return Ok(Leaf { screen: screen.clone(), layer: sheet.layer, surface, held: By::Itself(layer, size), view, buffers: Vec::new(), place, button: None });
+            }
+        }
+        self.state.own = None;
+        view.destroy();
+        layer.destroy();
+        surface.destroy();
+        Err(format!("the desktop gave the box no place on {screen}"))
+    }
+
+    /// The box took the keyboard; from now on a press on another window may take it away again.
+    /// Desktops that would take it away at once keep giving it.
+    fn loosen(&mut self) {
+        let Some((leaf, layer)) = self.leaves.values().find_map(|l| if let By::Itself(layer, _) = &l.held { Some((l, layer)) } else { None }) else { return };
+        let has = self.state.typing.as_ref() == Some(&leaf.surface);
+        if has && self.loose.is_none() && !self.strict && wayland_client::Proxy::version(&self.shell) >= 4 {
+            layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
+            leaf.surface.commit();
+            self.loose = Some(Instant::now());
+        } else if !has && self.loose.is_some_and(|since| since.elapsed() < Duration::from_millis(400)) {
+            (self.strict, self.loose) = (true, None);
+            self.state.typed.retain(|t| *t != Typed::Left);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            leaf.surface.commit();
+        }
+    }
+
+    /// What was copied last, in whatever program.
+    fn copied(&mut self) -> Option<String> {
+        const KINDS: [&str; 4] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "TEXT"];
+        let offer = self.state.copied.clone()?;
+        let has = &self.state.offers.iter().find(|(o, _)| *o == offer)?.1;
+        let kind = KINDS.iter().find(|kind| has.iter().any(|h| h == *kind))?;
+        let (from, to) = pipe()?;
+        offer.receive((*kind).to_string(), to.as_fd());
+        self.connection.flush().ok()?;
+        drop(to);
+        let mut file = std::fs::File::from(from);
+        let (mut all, mut part, since) = (Vec::new(), [0u8; 16 * 1024], Instant::now());
+        // The other program may be busy, or say nothing at all.
+        while since.elapsed() < Duration::from_millis(900) && all.len() < 1_000_000 {
+            let mut poll = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&file), events: libc::POLLIN, revents: 0 };
+            // SAFETY: one entry, which lives as long as the call.
+            if unsafe { libc::poll(&mut poll, 1, 100) } > 0 {
+                match file.read(&mut part) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => all.extend_from_slice(&part[..n]),
+                }
+            }
+        }
+        Some(String::from_utf8_lossy(&all).into_owned()).filter(|t| !t.is_empty())
+    }
+
     /// Takes in what the desktop has sent, without waiting for it.
     fn hear(&mut self) -> Result<(), String> {
         let lost = |e: String| format!("the desktop closed the connection for the pointer: {e}");
@@ -248,20 +393,26 @@ impl Wayland {
 impl Overlay for Wayland {
     fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
         let screen = &sheet.screen.name;
-        self.ground(screen)?;
+        if !sheet.keys {
+            self.ground(screen)?;
+        }
         if self.leaves.get(&sheet.key).is_some_and(|l| l.screen != *screen) {
             self.remove(sheet.key);
         }
         let place = ((sheet.place.x - sheet.screen.area.x).round() as i32, (sheet.place.y - sheet.screen.area.y).round() as i32);
         let hand = self.queue.handle();
-        let ground = self.grounds.get(screen).ok_or("no ground")?.surface.clone();
-        if !self.leaves.contains_key(&sheet.key) {
-            if sheet.picture.is_none() {
-                return Ok(());
-            }
+        let there = self.leaves.contains_key(&sheet.key);
+        if !there && sheet.picture.is_none() {
+            return Ok(());
+        }
+        if !there && sheet.keys {
+            let leaf = self.typing(sheet, place)?;
+            self.leaves.insert(sheet.key, leaf);
+        } else if !there {
+            let ground = self.grounds.get(screen).ok_or("no ground")?.surface.clone();
             let surface = self.compositor.create_surface(&hand, ());
             let sub = self.subs.get_subsurface(&surface, &ground, &hand, ());
-            if let Some(over) = self.leaves.values().filter(|l| l.screen == *screen && l.layer > sheet.layer).min_by_key(|l| l.layer) {
+            if let Some(over) = self.leaves.values().filter(|l| l.screen == *screen && l.layer > sheet.layer && matches!(l.held, By::Ground(_))).min_by_key(|l| l.layer) {
                 sub.place_below(&over.surface);
             }
             sub.set_position(place.0, place.1);
@@ -269,7 +420,7 @@ impl Overlay for Wayland {
             let region = self.region(None);
             surface.set_input_region(Some(&region));
             region.destroy();
-            self.leaves.insert(sheet.key, Leaf { screen: screen.clone(), layer: sheet.layer, surface, sub, view, buffers: Vec::new(), place, button: None });
+            self.leaves.insert(sheet.key, Leaf { screen: screen.clone(), layer: sheet.layer, surface, held: By::Ground(sub), view, buffers: Vec::new(), place, button: None });
         }
         let button = sheet.button.map(|r| (r.x.round() as i32, r.y.round() as i32, r.w.round() as i32, r.h.round() as i32));
         let region = (self.leaves[&sheet.key].button != button).then(|| self.region(button));
@@ -295,9 +446,19 @@ impl Overlay for Wayland {
             leaf.surface.set_input_region(Some(&region));
             region.destroy();
         }
-        if leaf.place != place {
-            leaf.place = place;
-            leaf.sub.set_position(place.0, place.1);
+        let moved = std::mem::replace(&mut leaf.place, place) != place;
+        match &mut leaf.held {
+            By::Ground(sub) if moved => sub.set_position(place.0, place.1),
+            By::Ground(_) => {}
+            By::Itself(layer, size) => {
+                let now = (sheet.place.w.round().max(1.0) as i32, sheet.place.h.round().max(1.0) as i32);
+                if std::mem::replace(size, now) != now {
+                    layer.set_size(now.0 as u32, now.1 as u32);
+                }
+                if moved {
+                    layer.set_margin(place.1, 0, 0, place.0);
+                }
+            }
         }
         if let Some(picture) = sheet.picture {
             leaf.buffers.extend(new);
@@ -328,6 +489,10 @@ impl Overlay for Wayland {
     fn remove(&mut self, key: u64) {
         if let Some(leaf) = self.leaves.remove(&key) {
             leaf.close();
+            if matches!(leaf.held, By::Itself(..)) {
+                (self.state.own, self.state.typing, self.state.again, self.state.paste) = (None, None, None, false);
+                self.state.typed.clear();
+            }
             if let Some(ground) = self.grounds.get_mut(&leaf.screen) {
                 ground.changed = true;
             }
@@ -357,6 +522,38 @@ impl Overlay for Wayland {
         let _ = self.hear();
         let touches = std::mem::take(&mut self.state.touches);
         self.keys(&touches)
+    }
+
+    fn types(&self) -> bool {
+        self.state.letters.is_some() && self.state.seat.is_some()
+    }
+
+    fn listens(&self) -> bool {
+        self.state.typing.is_some()
+    }
+
+    fn typed(&mut self) -> Vec<Typed> {
+        let _ = self.hear();
+        self.loosen();
+        while let Some((code, at)) = self.state.again.filter(|(_, at)| *at <= Instant::now()) {
+            self.state.again = Some((code, at + Duration::from_millis(1000 / u64::from(self.state.pace.0.max(1)))));
+            let symbol = self.state.letters.as_ref().map_or(0, |l| l.symbol(code));
+            self.state.press(symbol);
+        }
+        if std::mem::take(&mut self.state.paste) {
+            if let Some(text) = self.copied() {
+                self.state.typed.push(Typed::Text(text));
+            }
+        }
+        std::mem::take(&mut self.state.typed)
+    }
+}
+
+fn pipe() -> Option<(OwnedFd, OwnedFd)> {
+    let mut ends = [0; 2];
+    // SAFETY: both ends are new and belong to nobody else.
+    unsafe {
+        (libc::pipe2(ends.as_mut_ptr(), libc::O_CLOEXEC) == 0).then(|| (std::os::fd::FromRawFd::from_raw_fd(ends[0]), std::os::fd::FromRawFd::from_raw_fd(ends[1])))
     }
 }
 
@@ -414,7 +611,13 @@ impl Dispatch<WlSeat, ()> for State {
     fn event(state: &mut State, seat: &WlSeat, event: wl_seat::Event, _: &(), _: &Connection, hand: &QueueHandle<State>) {
         if let wl_seat::Event::Capabilities { capabilities: WEnum::Value(can) } = event {
             if can.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
-                state.pointer = Some(seat.get_pointer(hand, ()));
+                let pointer = seat.get_pointer(hand, ());
+                state.shape = state.shapes.as_ref().map(|shapes| shapes.get_pointer(&pointer, hand, ()));
+                state.pointer = Some(pointer);
+            }
+            // The keyboard itself is only asked for when there is a box to type in.
+            if can.contains(wl_seat::Capability::Keyboard) {
+                state.seat = Some(seat.clone());
             }
             if can.contains(wl_seat::Capability::Touch) && state.touch.is_none() {
                 state.touch = Some(seat.get_touch(hand, ()));
@@ -426,7 +629,10 @@ impl Dispatch<WlSeat, ()> for State {
 impl Dispatch<WlPointer, ()> for State {
     fn event(state: &mut State, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match event {
-            wl_pointer::Event::Enter { surface, .. } => {
+            wl_pointer::Event::Enter { serial, surface, .. } => {
+                if let Some(shape) = &state.shape {
+                    shape.set_shape(serial, if state.own.as_ref() == Some(&surface) { Shape::Text } else { Shape::Pointer });
+                }
                 state.touches.push(surface.clone());
                 state.hover = Some(surface);
             }
@@ -445,6 +651,83 @@ impl Dispatch<WlTouch, ()> for State {
     }
 }
 
+impl Dispatch<WlKeyboard, ()> for State {
+    fn event(state: &mut State, _: &WlKeyboard, event: wl_keyboard::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        match event {
+            wl_keyboard::Event::Keymap { format: WEnum::Value(wl_keyboard::KeymapFormat::XkbV1), fd, size } => {
+                let (Some(text), Some(letters)) = (crate::computer::picture::linux::text_of(fd, size as usize), &mut state.letters) else { return };
+                letters.layout(&text);
+            }
+            // Some desktops hand it to the empty surface for a moment when the box goes.
+            wl_keyboard::Event::Enter { surface, .. } if state.own.as_ref() == Some(&surface) => {
+                state.typing = Some(surface);
+                if let Some(letters) = &mut state.letters {
+                    letters.forget();
+                }
+            }
+            wl_keyboard::Event::Leave { surface, .. } => {
+                if state.typing.as_ref() == Some(&surface) {
+                    state.typed.push(Typed::Left);
+                }
+                (state.typing, state.again) = (None, None);
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+                if let Some(letters) = &mut state.letters {
+                    letters.held(mods_depressed, mods_latched, mods_locked, group);
+                }
+            }
+            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Pressed), .. } if state.typing.is_some() => {
+                let Some((symbol, repeats)) = state.letters.as_ref().map(|l| (l.symbol(key), l.repeats(key))) else { return };
+                if repeats && state.pace.0 > 0 {
+                    state.again = Some((key, Instant::now() + Duration::from_millis(state.pace.1)));
+                }
+                state.press(symbol);
+            }
+            wl_keyboard::Event::Key { key, state: WEnum::Value(wl_keyboard::KeyState::Released), .. } => {
+                state.again = state.again.filter(|(code, _)| *code != key);
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => state.pace = (rate.max(0) as u32, delay.max(0) as u64),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for State {
+    fn event(state: &mut State, _: &WlDataDevice, event: wl_data_device::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        match event {
+            wl_data_device::Event::DataOffer { id } => state.offers.push((id, Vec::new())),
+            wl_data_device::Event::Selection { id } => {
+                state.offers.retain(|(offer, _)| {
+                    let stays = Some(offer) == id.as_ref();
+                    if !stays {
+                        offer.destroy();
+                    }
+                    stays
+                });
+                state.copied = id;
+            }
+            _ => {}
+        }
+    }
+
+    event_created_child!(State, WlDataDevice, [
+        wl_data_device::EVT_DATA_OFFER_OPCODE => (WlDataOffer, ()),
+    ]);
+}
+
+impl Dispatch<WlDataOffer, ()> for State {
+    fn event(state: &mut State, offer: &WlDataOffer, event: wl_data_offer::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
+        if let wl_data_offer::Event::Offer { mime_type } = event {
+            if let Some((_, kinds)) = state.offers.iter_mut().find(|(o, _)| o == offer) {
+                kinds.push(mime_type);
+            }
+        }
+    }
+}
+
+delegate_noop!(State: ignore WlDataDeviceManager);
+delegate_noop!(State: ignore WpCursorShapeManagerV1);
+delegate_noop!(State: ignore WpCursorShapeDeviceV1);
 delegate_noop!(State: ignore WlCompositor);
 delegate_noop!(State: ignore WlSubcompositor);
 delegate_noop!(State: ignore WlSubsurface);

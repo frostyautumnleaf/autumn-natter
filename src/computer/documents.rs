@@ -305,7 +305,9 @@ mod tests {
             ("~/work/none.md", None),
             ("", None),
         ] {
-            assert_eq!(places.find(asked), found, "{asked}");
+            // Windows and macOS find a file under any spelling, so the name comes back as it was asked for.
+            let real = |path: Option<PathBuf>| path.map(|p| p.canonicalize().unwrap());
+            assert_eq!(real(places.find(asked)), real(found), "{asked}");
         }
         // What may be a program as well is left open.
         assert!(surely_in(&places, "photos").is_none() && surely_in(&places, "pears idea").is_none());

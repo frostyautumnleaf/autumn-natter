@@ -6,7 +6,7 @@ use super::hands::Pointer;
 use super::ocr;
 use super::rules;
 use super::session::{Host, Session, Wishes};
-use super::stage::Stage;
+use super::stage::{Said, Stage};
 use super::watch::{Eyes, Watcher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,6 +20,8 @@ pub struct Wanted {
     pub stop: Arc<AtomicBool>,
     /// Called when the user presses the button on the desktop that ends it.
     pub ended: Arc<dyn Fn() + Send + Sync>,
+    /// Gets what the user types at the companion, and says why when it cannot be sent.
+    pub said: Said,
     /// Draw the pointer, the companion and the notes over the desktop.
     pub overlay: bool,
 }
@@ -175,6 +177,7 @@ mod system {
                     stop.store(true, Ordering::Relaxed);
                     ended();
                 },
+                wanted.said.clone(),
             )?;
             if silent {
                 stage.watch_corners();
@@ -298,6 +301,7 @@ mod system {
                     stop.store(true, Ordering::Relaxed);
                     ended();
                 },
+                wanted.said.clone(),
             )?)
         } else {
             None

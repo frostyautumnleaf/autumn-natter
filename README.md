@@ -242,7 +242,8 @@ them, reads what their windows show, clicks and types.
   draws is recognised on your processor. After each step the model hears only what changed, usually 20 to 80 tokens, where a
   picture of the screen costs 1,000 or more. A model that cannot see pictures can use it too.
 - **It talks to you on the screen.** What it has to say appears in a few words beside the thing it is about and goes away by
-  itself; a question stays until you answer. The window keeps every step to read later.
+  itself; a question stays until you answer. Click its companion to type to it right there. The window keeps every step to
+  read later.
 - **It opens your files by name.** Ask for "the shopping list on my desktop", and it comes up in the program you use for it.
 - **You keep your pointer** wherever the system allows it. The model's own pointer shows where it is working.
 - **You can stop it at any time**: in the window, at the companion on your screen, or by pushing your pointer into a corner

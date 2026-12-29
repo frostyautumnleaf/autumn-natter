@@ -7316,6 +7316,7 @@ impl Engine {
         let worker_sender = sender.clone();
         let worker = std::thread::spawn(move || worker(worker_state, receiver, worker_sender));
         Self::watch_models(&state);
+        Self::hear_the_companion(&state, &sender);
 
         Engine {
             state,
