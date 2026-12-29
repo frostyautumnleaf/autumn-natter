@@ -168,9 +168,11 @@ pub fn rest(lines: Vec<Line>, known: &[Rect], words: &[String]) -> Vec<Line> {
     paragraphs(without_line_numbers(unsaid(free, words)))
 }
 
-/// An editor counts its lines at the side: 1, 2, 3 … below each other are no news.
+/// An editor counts its lines at the side: 1, 2, 3 … below each other are no news. Without a text
+/// beside them they are something else: the choices of a list, the days of a calendar.
 fn without_line_numbers(lines: Vec<Line>) -> Vec<Line> {
     let number = |l: &Line| l.text.trim().parse::<u32>().ok();
+    let beside = |place: &Rect| lines.iter().any(|l| number(l).is_none() && l.at.x >= place.right() && l.at.x < place.right() + place.h * 12.0 && l.at.y < place.y + place.h * 0.6 && l.at.bottom() > place.y + place.h * 0.4);
     let numbers: Vec<(usize, u32, Rect)> = lines.iter().enumerate().filter_map(|(at, l)| number(l).map(|n| (at, n, l.at))).collect();
     let mut drop = vec![false; lines.len()];
     for (at, n, place) in &numbers {
@@ -179,7 +181,8 @@ fn without_line_numbers(lines: Vec<Line>) -> Vec<Line> {
             let (steps, way) = (f64::from(*m) - f64::from(*n), p.y - place.y);
             other != at && steps != 0.0 && (p.right() - place.right()).abs().min((p.x - place.x).abs()) < 6.0 && way / steps > place.h * 0.7 && way / steps < place.h * 3.0
         });
-        drop[*at] = along.count() >= 2;
+        let along: Vec<_> = along.collect();
+        drop[*at] = along.len() >= 2 && (beside(place) || along.iter().any(|(_, _, p)| beside(p)));
     }
     let mut at = 0;
     lines.into_iter().filter(|_| {
@@ -415,7 +418,12 @@ mod tests {
         let mut all: Vec<Line> = (1..6).map(|n| line(&n.to_string(), 10.0, f64::from(n) * 20.0, 8.0)).collect();
         all.push(line("17", 300.0, 60.0, 16.0));
         all.push(line("42", 300.0, 80.0, 16.0));
-        assert_eq!(without_line_numbers(all).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["17", "42"]);
+        // One of the lines has a text; the others are empty.
+        all.push(line("fn main() {", 40.0, 40.0, 90.0));
+        assert_eq!(without_line_numbers(all).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["17", "42", "fn main() {"]);
+        // The choices of a list that folded out.
+        let choices: Vec<Line> = (12..15).map(|n| line(&n.to_string(), 5.0, f64::from(n) * 24.0, 16.0)).collect();
+        assert_eq!(without_line_numbers(choices).len(), 3);
     }
 
     #[test]

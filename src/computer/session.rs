@@ -997,39 +997,51 @@ impl Session {
     }
 
     fn scroll(&mut self, at: Option<&Place>, right: i32, down: i32, until: Option<&str>) -> Result<Answer, String> {
-        let (to, thing) = match at {
-            Some(place) => match (self.find(place), place) {
+        if let Some(place) = at {
+            let (to, thing) = match (self.find(place), place) {
                 (Err(problem), Place::Named(name)) => (self.under_heading(name).ok_or(problem)?, None),
                 (found, _) => found?,
-            },
-            None => {
-                self.fresh()?;
-                // Where it scrolled last, else the middle of the front window.
-                let scene = &self.watcher.scene;
-                let window = scene.focus().and_then(|f| scene.window(f)).or_else(|| scene.front()).ok_or("No window is open.")?;
-                let (area, number) = (window.window.inside, window.number);
-                let again = self.scrolled.filter(|at| scene.window_at(at.0, at.1).is_some_and(|w| w.number == number));
-                // The largest list or page; without one the middle of the window.
-                let large = scene
-                    .things
-                    .iter()
-                    .filter(|t| t.window == number && !t.under && matches!(t.item.role, Role::Document | Role::List | Role::Table | Role::Tree | Role::TextBox | Role::Canvas) && t.item.at.area() > area.area() * 0.2)
-                    .max_by(|a, b| a.item.at.area().total_cmp(&b.item.at.area()))
-                    .and_then(|t| t.item.at.cut(&area));
-                let middle = large.unwrap_or(area).middle();
-                (again.unwrap_or_else(|| onto_a_screen(self.screens(), middle.0, middle.1)), None)
+            };
+            return self.turn_wheel(to, thing.as_ref(), right, down, until).map(|(answer, _)| answer);
+        }
+        self.fresh()?;
+        let scene = &self.watcher.scene;
+        let window = scene.focus().and_then(|f| scene.window(f)).or_else(|| scene.front()).ok_or("No window is open.")?;
+        let (area, number) = (window.window.inside, window.number);
+        // Where the model has its pointer, as with a real wheel.
+        let pointer = Some(self.at).filter(|at| (self.clicked.is_some() || self.scrolled.is_some()) && scene.window_at(at.0, at.1).is_some_and(|w| w.number == number));
+        // The largest list or page; without one the middle of the window.
+        let large = scene
+            .things
+            .iter()
+            .filter(|t| t.window == number && !t.under && matches!(t.item.role, Role::Document | Role::List | Role::Table | Role::Tree | Role::TextBox | Role::Canvas) && t.item.at.area() > area.area() * 0.2)
+            .max_by(|a, b| a.item.at.area().total_cmp(&b.item.at.area()))
+            .and_then(|t| t.item.at.cut(&area));
+        let middle = large.unwrap_or(area).middle();
+        let middle = onto_a_screen(self.screens(), middle.0, middle.1);
+        if let Some(pointer) = pointer {
+            let (answer, moved) = self.turn_wheel(pointer, None, right, down, until)?;
+            if moved || (pointer.0 - middle.0).hypot(pointer.1 - middle.1) < 30.0 {
+                return Ok(answer);
             }
-        };
-        self.allowed(to, thing.as_ref().filter(|t| !t.item.states.disabled))?;
+        }
+        self.turn_wheel(middle, None, right, down, until).map(|(answer, _)| answer)
+    }
+
+    /// The wheel over a place, and whether anything moved or what was looked for is there.
+    fn turn_wheel(&mut self, to: (f64, f64), thing: Option<&Thing>, right: i32, down: i32, until: Option<&str>) -> Result<(Answer, bool), String> {
+        self.allowed(to, thing.filter(|t| !t.item.states.disabled))?;
         self.fly(to)?;
         self.scrolled = Some(to);
         let steps = right.abs().max(down.abs());
         let already = until.is_some_and(|words| self.in_sight(words));
         if already {
-            return Ok(Answer::done(format!("“{}” is in sight already; nothing was scrolled.", until.unwrap_or(""))));
+            return Ok((Answer::done(format!("“{}” is in sight already; nothing was scrolled.", until.unwrap_or(""))), true));
         }
+        let window = self.watcher.scene.window_at(to.0, to.1).map(|w| w.number);
         let most = if until.is_some() { steps.max(60) } else { steps };
-        let mut mark = self.sight();
+        let start = self.sight(window);
+        let mut mark = start.clone();
         let (mut turned, mut looked, mut stride) = (0, 0, 1);
         while turned < most {
             self.guard()?;
@@ -1039,11 +1051,11 @@ impl Session {
             if let Some(words) = until.filter(|_| turned - looked >= stride || turned == most) {
                 self.settle(500)?;
                 if self.in_sight(words) {
-                    return Ok(Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))));
+                    return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
                 }
-                let now = self.sight();
+                let now = self.sight(window);
                 if now == mark {
-                    return Ok(Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))));
+                    return Ok((Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))), now != start));
                 }
                 // Where only the picture tells, rows are not known well enough to skip any.
                 let silent = self.watcher.scene.window_at(to.0, to.1).is_some_and(|w| w.silent.is_some());
@@ -1052,18 +1064,21 @@ impl Session {
             }
         }
         if let Some(words) = until {
-            return Ok(Answer::done(format!("Scrolled {turned} steps; “{}” is not in sight yet.", one_line(words, 60))));
+            return Ok((Answer::done(format!("Scrolled {turned} steps; “{}” is not in sight yet.", one_line(words, 60))), true));
         }
         self.settle(700)?;
-        if self.sight() == mark {
-            return Ok(Answer::done("Nothing moved: this is the end, or it does not scroll here."));
+        let now = self.sight(window);
+        if now == start {
+            return Ok((Answer::done("Nothing moved: this is the end, or it does not scroll here."), false));
         }
-        Ok(Answer::done(format!("Scrolled {}.", if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" })))
+        let way = if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" };
+        let unread = if passed_unread(&start, &now) { " What lies between went by unread: to find something, scroll with until and its words." } else { "" };
+        Ok((Answer::done(format!("Scrolled {way}.{unread}")), true))
     }
 
-    /// Which thing is where: the same as long as nothing moved.
-    fn sight(&self) -> Vec<(u32, i64, i64)> {
-        self.watcher.scene.things.iter().map(|t| (t.number, t.item.at.x.round() as i64, t.item.at.y.round() as i64)).collect()
+    /// Which thing of a window is where: the same as long as nothing moved.
+    fn sight(&self, window: Option<u32>) -> Vec<(u32, i64, i64)> {
+        self.watcher.scene.things.iter().filter(|t| window.is_none_or(|w| t.window == w)).map(|t| (t.number, t.item.at.x.round() as i64, t.item.at.y.round() as i64)).collect()
     }
 
     fn in_sight(&self, words: &str) -> bool {
@@ -1131,7 +1146,10 @@ impl Session {
             self.pause(Duration::from_millis(60))?;
             self.chord(&Chord { mods: Vec::new(), key: Some("enter".into()) })?;
         }
-        let into = keyboard.filter(|t| t.item.role.takes_text()).map_or_else(String::new, |t| format!(" into [{}] {}", t.number, one_line(&t.item.name, 40)));
+        let into = keyboard.filter(|t| t.item.role.takes_text()).map_or_else(String::new, |t| {
+            let name = one_line(&t.item.name, 40);
+            format!(" into [{}] {}", t.number, if name.is_empty() { t.item.role.word() } else { &name })
+        });
         Ok(Answer::done(format!("Typed {} letters{into}{}.", letters.len(), if submit { " and pressed enter" } else { "" })))
     }
 
@@ -1389,6 +1407,16 @@ fn there(names: &str) -> String {
     if names.is_empty() { String::from("Nothing of yours is on the screen.") } else { format!("There are {names}.") }
 }
 
+/// Whether so much was scrolled at once that nothing of what was in sight is left: then something may
+/// lie between that nobody read.
+fn passed_unread(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)]) -> bool {
+    let place = |list: &[(u32, i64, i64)], n: u32| list.iter().find(|t| t.0 == n).map(|t| (t.1, t.2));
+    let gone = before.iter().filter(|t| place(after, t.0).is_none()).count();
+    let new = after.iter().filter(|t| place(before, t.0).is_none()).count();
+    let moved = before.iter().any(|t| place(after, t.0).is_some_and(|at| at != (t.1, t.2)));
+    gone >= 3 && new >= 3 && !moved
+}
+
 /// How many steps of the wheel may go by before the next look, so that no row of the list goes by
 /// unseen: what moved last tells how far a step goes and how high the list is.
 fn steps_a_look(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)], steps: i32, across: bool) -> i32 {
@@ -1407,6 +1435,16 @@ fn steps_a_look(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)], steps: i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_way_at_once_is_told_to_have_skipped_something() {
+        // A heading that stays (1) and rows of a list.
+        let rows = |from: u32| std::iter::once((1, 0, 0)).chain((0..5).map(|n| (from + n, 10, 20 + i64::from(n) * 20))).collect::<Vec<_>>();
+        assert!(passed_unread(&rows(10), &rows(40)));
+        // One row is in sight before and after: nothing was missed.
+        assert!(!passed_unread(&rows(10), &rows(14)));
+        assert!(!passed_unread(&rows(10), &rows(10)));
+    }
 
     #[test]
     fn a_small_list_is_looked_at_after_every_step_of_the_wheel() {

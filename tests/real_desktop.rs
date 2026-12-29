@@ -10,7 +10,7 @@
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
 //! is read. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
-use autumn_natter_core::computer::{files, hands, machine, session, tools};
+use autumn_natter_core::computer::{element::Kind, files, hands, machine, session, tools};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -82,7 +82,9 @@ fn start(name: &str) -> Child {
         let browser = std::env::var("NATTER_BROWSER").expect("NATTER_BROWSER");
         let page = folder.join("harbour.html");
         let page = if cfg!(windows) { format!("file:///{}", page.display().to_string().replace('\\', "/")) } else { format!("file://{}", page.display()) };
-        let own = std::env::temp_dir().join(format!("natter-browser-{}", std::process::id()));
+        // A new one every time: after a browser was ended by force it asks whether to bring its pages back.
+        static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let own = std::env::temp_dir().join(format!("natter-browser-{}-{}", std::process::id(), STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let mut call = Command::new(&browser);
         if browser.to_lowercase().contains("firefox") {
             // A new profile greets with dialogs and pages of its own.
@@ -90,6 +92,9 @@ fn start(name: &str) -> Child {
             let _ = std::fs::create_dir_all(&own);
             let _ = std::fs::write(own.join("user.js"), quiet.map(|name| format!("user_pref(\"{name}\", false);\n")).concat());
             call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
+        } else if browser.to_lowercase().contains("falkon") {
+            // Chromium's engine in a Qt window. As root, in a container, it has no sandbox.
+            call.env("QTWEBENGINE_DISABLE_SANDBOX", "1").args(["--no-remote", "--private-browsing"]).arg(page);
         } else {
             call.arg(format!("--user-data-dir={}", own.display())).args(["--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=900,760", "--window-position=20,20", "--new-window"]).arg(page);
         }
@@ -137,11 +142,12 @@ impl Desk {
         }
     }
 
-    /// The number of what is called so in the window in front, as a model reads it from the list.
+    /// The number of what is called so in the window in front or in a list that folded out of it, as
+    /// a model reads it from the list.
     fn number(&self, name: &str) -> String {
         let scene = &self.session.watcher.scene;
-        let front = scene.front().map(|w| w.number);
-        let found = scene.things.iter().find(|t| Some(t.window) == front && !t.under && t.item.name.trim() == name);
+        let near: Vec<u32> = scene.windows.iter().filter(|w| w.window.front || w.window.kind == Kind::Popup).map(|w| w.number).collect();
+        let found = scene.things.iter().find(|t| near.contains(&t.window) && !t.under && t.item.name.trim() == name);
         format!("[{}]", found.unwrap_or_else(|| panic!("“{name}” is not in the list")).number)
     }
 

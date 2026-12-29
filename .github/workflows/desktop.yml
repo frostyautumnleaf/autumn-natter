@@ -40,10 +40,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { name: Ubuntu X11, kind: x11, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common adwaita-icon-theme fonts-dejavu-core ca-certificates curl xz-utils libasound2t64 libdbus-glib-1-2 && curl -sL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar xJ -C /opt && ln -s /opt/firefox/firefox /usr/bin/firefox" }
-        - { name: Fedora Sway, kind: sway, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
-        - { name: Arch KDE, kind: kwin, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject python-cairo gtk3 librsvg firefox ttf-dejavu mesa" }
-        - { name: Fedora GNOME, kind: gnome, image: "fedora:latest", install: "dnf install -y gnome-shell xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject python3-dbusmock gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
+        - { name: Ubuntu X11, kind: x11, browser: falkon, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common adwaita-icon-theme fonts-dejavu-core falkon" }
+        - { name: Fedora Sway, kind: sway, browser: firefox, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
+        - { name: Arch KDE, kind: kwin, browser: firefox, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject python-cairo gtk3 librsvg firefox ttf-dejavu mesa" }
+        - { name: Fedora GNOME, kind: gnome, browser: firefox, image: "fedora:latest", install: "dnf install -y gnome-shell xorg-x11-server-Xwayland xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject python3-dbusmock gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -55,15 +55,20 @@ jobs:
     - name: Make a graphics card
       if: matrix.kind == 'kwin'
       run: |
-        sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)"
-        sudo modprobe vgem && sleep 1 && sudo chmod a+rw /dev/dri/* ; ls -l /dev/dri
+        find "/lib/modules/$(uname -r)" -name 'vgem*' -o -name 'vkms*'
+        if ! sudo modprobe vgem; then
+          sudo apt-get update; apt-cache search --names-only '^linux-(image|modules).*azure' | tail -30
+          sudo apt-get install -y "linux-modules-extra-$(uname -r)" || sudo apt-get install -y "linux-modules-$(uname -r)" || true
+          sudo modprobe vgem || sudo modprobe vkms
+        fi
+        sleep 1; sudo chmod a+rw /dev/dri/*; ls -l /dev/dri
     - name: Work on it
       env:
         INSTALL: ${{ matrix.install }}
       run: |
         chmod +x real_desktop; mkdir -p desktop-out
         docker run --rm --init --shm-size=2g $([ -e /dev/dri ] && echo --device /dev/dri) -v "$PWD:/work" -w /work \
-          -e INSTALL -e NATTER_BROWSER=firefox -e NATTER_DESKTOP_TEST=window,page,mute ${{ matrix.image }} \
+          -e INSTALL -e NATTER_BROWSER=${{ matrix.browser }} -e NATTER_DESKTOP_TEST=window,page,mute ${{ matrix.image }} \
           bash -c '(eval "$INSTALL") > desktop-out/install.txt 2>&1 || { tail -30 desktop-out/install.txt; exit 1; }; timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop'
     - uses: actions/upload-artifact@v4
       if: always()

@@ -132,7 +132,7 @@ fn within(a: &Value, name: &str, normal: f64, least: f64, most: f64) -> f64 {
     a.get(name).and_then(number).unwrap_or(normal).clamp(least, most)
 }
 
-/// The number of a thing: 12, "12", "[12]", "#12".
+/// The number of a thing: 12, "12", "[12]", "#12", or a piece of the list: "[12] button Save".
 fn thing(v: &Value) -> Option<u32> {
     if let Some(n) = v.as_u64() {
         return u32::try_from(n).ok();
@@ -140,7 +140,9 @@ fn thing(v: &Value) -> Option<u32> {
     if let Some(n) = v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0) {
         return Some(n as u32);
     }
-    v.as_str()?.trim().trim_start_matches(['[', '#']).trim_end_matches(']').trim().parse().ok()
+    let text = v.as_str()?.trim();
+    let listed = text.strip_prefix('[').and_then(|t| t.split_once(']')).map(|(n, _)| n);
+    listed.unwrap_or_else(|| text.trim_start_matches(['[', '#'])).trim().parse().ok()
 }
 
 /// A thing by its number, or by its name when the text is no number.
@@ -498,6 +500,7 @@ mod tests {
         assert_eq!(at(json!({"target": " 12"})), Ok(Place::Either(12, "12".into())));
         assert_eq!(at(json!({"x": "500", "y": 250})), Ok(Place::At(500.0, 250.0)));
         assert_eq!(at(json!({"target": "Save as"})), Ok(Place::Named("Save as".into())));
+        assert_eq!(at(json!({"target": "[134] item Ship 4"})), Ok(Place::Thing(134)));
         assert!(at(json!({"x": 1600, "y": 300})).unwrap_err().contains("0 to 1000"));
         assert!(at(json!({"x": 5})).is_err() && at(json!({})).is_err() && read("pc_click", &Value::Null).is_err());
         // A null beside the used way is what strict formats send.

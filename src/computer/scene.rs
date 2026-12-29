@@ -211,9 +211,13 @@ impl Scene {
             return Err(String::from("Name a window by its number (w1) or its title."));
         }
         let all = || self.windows.iter().filter(|w| !w.own && w.window.kind != Kind::Back);
+        // A whole line of the list: w6 Firefox “News” (in front, screen 1).
+        let first = asked.split(|c: char| !c.is_ascii_alphanumeric()).next().and_then(|w| w.strip_prefix(['w', 'W'])).and_then(|n| n.parse::<u32>().ok());
         all()
             .find(|w| plain(&w.window.title) == name || plain(&w.window.app) == name)
+            .or_else(|| all().find(|w| Some(w.number) == first))
             .or_else(|| all().find(|w| plain(&w.window.title).contains(&name) || plain(&w.window.app).contains(&name) || plain(&w.window.app_id).contains(&name)))
+            .or_else(|| all().find(|w| plain(&w.window.title).len() > 3 && name.contains(&plain(&w.window.title))))
             .or_else(|| all().find(|w| name.contains(&plain(&w.window.app)) && !plain(&w.window.app).is_empty()))
             .ok_or_else(|| format!("No window is called “{}”. {}", one_line(asked, 60), self.window_names()))
     }
@@ -383,8 +387,10 @@ impl Scene {
         if window.beyond > 0 && asked.is_none() {
             let _ = writeln!(out, "(more is out of sight: scroll)");
         }
-        // From now on the model knows this window.
-        self.known.insert(number);
+        // From now on the model knows this window. After a search it knows only what was found.
+        if asked.is_none() {
+            self.known.insert(number);
+        }
         for thing in things {
             self.said.insert(thing.number, said(&thing, 0));
         }
@@ -445,12 +451,12 @@ impl Scene {
                 let _ = writeln!(out, "- window w{number} {name} closed");
             }
         }
-        if front != self.front {
-            if let Some(w) = windows.iter().find(|w| Some(w.number) == front).filter(|w| !open.contains(&w.number)) {
+        if let Some(w) = windows.iter().find(|w| Some(w.number) == front).filter(|w| !open.contains(&w.number)) {
+            if front != self.front {
                 let _ = writeln!(out, "~ w{} {} is in front now", w.number, called(&w.window));
-                if !self.known.contains(&w.number) && here(w) {
-                    open.push(w.number);
-                }
+            }
+            if !self.known.contains(&w.number) && here(w) && !w.own {
+                open.push(w.number);
             }
         }
         // Things in windows the model knows.
@@ -501,8 +507,12 @@ impl Scene {
             }
         }
         let there: HashSet<u32> = self.things.iter().map(|t| t.number).collect();
+        // A window in front cuts through texts in the picture of this one: that is no news of it.
+        new.retain(|t| t.item.role != Role::Seen || !self.is_cut(w.number, &t.item.at));
         // What only lies under something for now is not gone.
-        let mut gone: Vec<u32> = self.said.iter().filter(|(n, s)| s.window == w.number && !there.contains(n) && !self.is_under(w.number, &s.at)).map(|(n, _)| *n).collect();
+        let drawn = Role::Seen.word();
+        let covered = |s: &Said| self.is_under(w.number, &s.at) || (s.words.starts_with(drawn) && self.is_cut(w.number, &s.at));
+        let mut gone: Vec<u32> = self.said.iter().filter(|(n, s)| s.window == w.number && !there.contains(n) && !covered(s)).map(|(n, _)| *n).collect();
         gone.sort_unstable();
         let mut out = String::new();
         // What the model has read a few steps ago and is as it was needs no second telling.
@@ -539,6 +549,11 @@ impl Scene {
         thing.item.role == Role::Seen
             && thing.item.at.w < before.at.w - 4.0
             && (self.popups.iter().any(|(_, r)| over(r)) || self.windows.iter().take_while(|w| w.number != thing.window).any(|w| !w.window.minimized && over(&w.window.frame)))
+    }
+
+    /// Whether a window in front lies over a part of this place or ends right beside it.
+    fn is_cut(&self, window: u32, at: &Rect) -> bool {
+        self.windows.iter().take_while(|w| w.number != window).any(|w| !w.window.minimized && w.window.frame.grow(at.h.max(8.0)).cut(at).is_some())
     }
 
     /// Whether a place of a window is covered by its own open menu or by a window in front of it.
@@ -1084,6 +1099,9 @@ mod tests {
         for (which, number) in [("w1", 1), ("2", 2), ("firefox", 2), ("News", 2), ("kwrite", 1), ("[w2]", 2)] {
             assert_eq!(scene.find_window(which).unwrap().number, number, "{which}");
         }
+        // As a model copies it from the list, although another window has the word in its title.
+        assert_eq!(scene.find_window("w1 KWrite “News of the day” (in front, screen 1)").unwrap().number, 1);
+        assert_eq!(scene.find_window("the window News — Firefox").unwrap().number, 2);
         assert!(scene.find_window("GIMP").unwrap_err().contains("w1 KWrite “notes”"));
     }
 }

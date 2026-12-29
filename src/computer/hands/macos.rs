@@ -26,8 +26,8 @@ pub struct Mouse {
     held: CGEventFlags,
     keys: Vec<(u16, CGEventFlags)>,
     button: Option<Button>,
-    /// The program and the window the button went down in.
-    into: Option<(i32, i64)>,
+    /// The program and the window the button went down in, and the corner of that window.
+    into: Option<(i32, i64, (f64, f64))>,
     clicks: (i64, Option<Instant>, (f64, f64)),
     letters: HashMap<char, (u16, bool)>,
 }
@@ -122,6 +122,17 @@ fn letters() -> HashMap<char, (u16, bool)> {
     all
 }
 
+type Tell = unsafe extern "C" fn(*const CGEvent, CGPoint);
+
+/// Says where in its window an event is. macOS has a function for it, but no header.
+fn window_location() -> Option<Tell> {
+    static FOUND: std::sync::OnceLock<Option<Tell>> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| {
+        let at = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr()) };
+        (!at.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, Tell>(at) })
+    })
+}
+
 impl Mouse {
     fn post(&self, event: &CGEvent, to: Option<i32>) {
         match to {
@@ -134,11 +145,16 @@ impl Mouse {
         let event = CGEvent::new_mouse_event(Some(&self.source), kind, CGPoint { x: self.at.0, y: self.at.1 }, button).ok_or("macOS did not take the click.")?;
         CGEvent::set_flags(Some(&event), self.held);
         CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventClickState, self.clicks.0.max(1));
-        if let Some((_, window)) = self.into {
+        if let Some((_, window, corner)) = self.into {
+            // The window server tells a program where in its window a click is. Without it the program
+            // takes the corner of the screen, which opens the Apple menu.
+            if let Some(tell) = window_location() {
+                unsafe { tell(&*event, CGPoint { x: self.at.0 - corner.0, y: self.at.1 - corner.1 }) };
+            }
             CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventWindowUnderMousePointer, window);
             CGEvent::set_integer_value_field(Some(&event), CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent, window);
         }
-        self.post(&event, self.into.map(|(pid, _)| pid));
+        self.post(&event, self.into.map(|(pid, ..)| pid));
         Ok(())
     }
 
@@ -164,10 +180,10 @@ impl Mouse {
     }
 
     /// The program and the window under the model's pointer.
-    fn under(&self) -> Option<(i32, i64)> {
+    fn under(&self) -> Option<(i32, i64, (f64, f64))> {
         let all = windows();
         let hit = all.iter().find(|w| w.frame.has(self.at.0, self.at.1) && !w.minimized)?;
-        Some((hit.pid as i32, hit.key.parse().ok().filter(|_| hit.kind != Kind::Panel).unwrap_or(0)))
+        Some((hit.pid as i32, hit.key.parse().ok().filter(|_| hit.kind != Kind::Panel).unwrap_or(0), (hit.frame.x, hit.frame.y)))
     }
 
     fn code(&mut self, code: u16, flag: u64, down: bool) -> Result<(), String> {
@@ -243,7 +259,7 @@ impl Hands for Mouse {
     }
     fn wheel(&mut self, right: i32, down: i32) -> Result<(), String> {
         let to = if self.pointer == Pointer::Own {
-            self.under().map(|(pid, _)| pid)
+            self.under().map(|(pid, ..)| pid)
         } else {
             self.borrow()?;
             None

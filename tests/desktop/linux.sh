@@ -52,7 +52,8 @@ if [ "$kind" != x11 ]; then
 fi
 sleep 1.5
 if [ "$kind" = gnome ]; then
-  sleep 4; dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
+  sleep 4; export DISPLAY=$(grep -oE 'X11 display :[0-9]+' "$log" | head -1 | grep -oE ':[0-9]+') XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
+  echo "X11 display: $DISPLAY"; dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
   python3 "$here/allow.py" > "$NATTER_DESKTOP_OUT/allow.txt" 2>&1 &
 fi
 "$test"; code=$?

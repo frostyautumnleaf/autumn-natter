@@ -405,7 +405,7 @@ impl Asked {
         let said = value.as_deref().and_then(as_text);
         let number = value.as_deref().and_then(as_number);
         match role {
-            Role::Text => {
+            Role::Text | Role::Item if kind == "AXStaticText" => {
                 if let Some(said) = said.filter(|t| !t.trim().is_empty()) {
                     element.name = said;
                 }
@@ -508,6 +508,7 @@ impl Asked {
         element.popup = kind == "AXPopover" || (kind == "AXMenu" && !element.at.is_empty());
         let shown = if element.at.is_empty() && (role.works() || role.takes_text() || kind == "AXMenu") { Shown::No } else { Shown::Yes };
         let leaf = match role {
+            Role::Item if kind == "AXStaticText" => true,
             Role::Text | Role::Password | Role::Slider | Role::Progress | Role::Checkbox | Role::Radio | Role::Switch | Role::Tab => true,
             // The menu below it is read where its own window lies.
             Role::MenuItem => true,
@@ -544,6 +545,10 @@ fn shortcut(letter: &str, held: u32) -> String {
 }
 
 fn role_of(kind: &str, more: &str, above: &str) -> Role {
+    if kind == "AXStaticText" && above == "AXList" {
+        // What Chrome makes of the choices of a list.
+        return Role::Item;
+    }
     match more {
         "AXSwitch" => return Role::Switch,
         "AXToggle" | "AXToggleButton" => return Role::Toggle,
