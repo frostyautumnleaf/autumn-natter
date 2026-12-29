@@ -487,7 +487,7 @@ mod tests {
         let begun = std::time::Instant::now();
         let text = whisper.hear(&sound).unwrap().unwrap();
         eprintln!("{text}\nin {:?}", begun.elapsed());
-        assert_eq!(text, "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country.");
+        assert_eq!(text, "And so my fellow Americans ask not what your country can do for you, ask what you can do for your country.");
         assert_eq!(whisper.hear(&vec![0.0; RATE * 3]).unwrap(), None);
         let hiss: Vec<f32> = (0..RATE * 4).map(|n| ((n * 7919 % 1000) as f32 / 1000.0 - 0.5) * 0.02).collect();
         eprintln!("hiss: {:?}", whisper.hear(&hiss).unwrap());

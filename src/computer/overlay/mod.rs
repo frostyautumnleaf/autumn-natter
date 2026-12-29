@@ -35,6 +35,10 @@ pub trait Overlay {
     fn flush(&mut self) -> Result<(), String>;
     /// The sheets whose button the user has pressed since the last call.
     fn pressed(&mut self) -> Vec<u64>;
+    /// The sheets onto whose button a pointer has come since the last call.
+    fn touched(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
 }
 
 /// Pixels as the desktop wants them: blue, green, red, with the colours already dimmed by their

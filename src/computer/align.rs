@@ -18,6 +18,26 @@ pub fn plain(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 
+/// Whether the words stand in the text, whatever their case and what is between them. A number is a
+/// whole one: "Ship 31" is not in "Ship 316".
+pub fn holds(text: &str, words: &str) -> bool {
+    let asked = plain(words);
+    let (Some(first), Some(last)) = (asked.chars().next(), asked.chars().next_back()) else { return false };
+    if !first.is_ascii_digit() && !last.is_ascii_digit() {
+        return plain(text).contains(&asked);
+    }
+    // Where each letter was, to see what stands beside the place.
+    let all: Vec<char> = text.chars().collect();
+    let kept: Vec<(usize, char)> = all.iter().enumerate().filter(|(_, c)| c.is_alphanumeric()).flat_map(|(n, c)| c.to_lowercase().map(move |c| (n, c))).collect();
+    let asked: Vec<char> = asked.chars().collect();
+    let digit = |at: Option<usize>| at.and_then(|at| all.get(at)).is_some_and(char::is_ascii_digit);
+    kept.windows(asked.len()).any(|part| {
+        part.iter().map(|(_, c)| c).eq(asked.iter())
+            && !(first.is_ascii_digit() && digit(part[0].0.checked_sub(1)))
+            && !(last.is_ascii_digit() && digit(Some(part[asked.len() - 1].0 + 1)))
+    })
+}
+
 /// How alike two texts are, 0 to 1: the share of letters that need no change.
 pub fn alike(a: &str, b: &str) -> f64 {
     if a == b {
@@ -52,10 +72,9 @@ struct Find {
     dy: f64,
 }
 
-/// Which words of the list are in the picture, and how far off they are.
-/// `far`: how far to look; None: anywhere.
-fn finds(elements: &[Element], lines: &[Line], far: Option<f64>) -> Vec<Find> {
-    let read: Vec<(String, &Line)> = lines.iter().map(|l| (plain(&l.text), l)).filter(|(t, _)| t.len() >= 2).collect();
+/// Every place where the words of the list stand in the picture, for each element that has some.
+fn hits(elements: &[Element], lines: &[Line], shortest: usize) -> Vec<Vec<Find>> {
+    let read: Vec<(String, &Line)> = lines.iter().map(|l| (plain(&l.text), l)).filter(|(t, _)| t.len() >= shortest).collect();
     let mut found = Vec::new();
     for (at, element) in elements.iter().enumerate() {
         // Containers are named for something else than what is written at their place.
@@ -69,7 +88,7 @@ fn finds(elements: &[Element], lines: &[Line], far: Option<f64>) -> Vec<Find> {
             continue;
         }
         let name = plain(&element.name);
-        if name.len() < 2 || name.len() > 80 {
+        if name.len() < shortest || name.len() > 80 {
             continue;
         }
         let (x, y) = element.at.middle();
@@ -83,24 +102,26 @@ fn finds(elements: &[Element], lines: &[Line], far: Option<f64>) -> Vec<Find> {
                 let dx = if wide && element.role == Role::Text { line.at.x + 3.0 - element.at.x } else { lx - x };
                 Find { element: at, dx, dy: ly - y }
             })
-            .filter(|f| far.is_none_or(|far| f.dx.abs() <= far && f.dy.abs() <= far))
             .collect();
-        // A word that is there several times says nothing about which one this is, unless one is much nearer.
-        match hits.as_slice() {
-            [] => {}
-            [one] => found.push(*one),
-            many if far.is_some() => {
-                let way = |f: &Find| f.dx.hypot(f.dy);
-                let mut sorted: Vec<&Find> = many.iter().collect();
-                sorted.sort_by(|a, b| way(a).total_cmp(&way(b)));
-                if way(sorted[0]) * 2.0 + 4.0 < way(sorted[1]) {
-                    found.push(*sorted[0]);
-                }
-            }
-            _ => {}
+        if !hits.is_empty() {
+            found.push(hits);
         }
     }
     found
+}
+
+/// Which words of the list are near their place in the picture, and how far off they are.
+fn finds(elements: &[Element], lines: &[Line], far: f64) -> Vec<Find> {
+    let way = |f: &Find| f.dx.hypot(f.dy);
+    hits(elements, lines, 2)
+        .into_iter()
+        .filter_map(|mut hits| {
+            hits.retain(|f| f.dx.abs() <= far && f.dy.abs() <= far);
+            hits.sort_by(|a, b| way(a).total_cmp(&way(b)));
+            // A word that is there several times says nothing about which one this is, unless one is much nearer.
+            (hits.len() == 1 || (hits.len() > 1 && way(&hits[0]) * 2.0 + 4.0 < way(&hits[1]))).then(|| hits[0])
+        })
+        .collect()
 }
 
 /// The way most of them go: (x, y, how many agree).
@@ -115,12 +136,23 @@ fn majority(finds: &[Find]) -> Option<(f64, f64, usize)> {
     Some((middle(group.iter().map(|f| f.dx).collect()), middle(group.iter().map(|f| f.dy).collect()), group.len()))
 }
 
-/// Where a window lies whose place nobody tells: how far its elements have to be moved. None: too
-/// few of its words were found to be sure.
+/// Where a window lies whose place nobody tells: how far its elements have to be moved. Every place
+/// where one of its words stands is a vote ("File" is in many windows, all of "File, Edit, 7, 8" at
+/// their distances only in one). None: too few agree, or another place has nearly as many.
 pub fn whereabouts(elements: &[Element], lines: &[Line]) -> Option<(f64, f64)> {
-    let all = finds(elements, lines, None);
-    let (dx, dy, agree) = majority(&all)?;
-    (agree >= 3 || (agree == all.len() && agree >= 2)).then_some((dx, dy))
+    let mut all = hits(elements, lines, 1);
+    // Rare words first: from them come the places that are counted.
+    all.sort_by_key(Vec::len);
+    let word = |find: &Find| if plain(&elements[find.element].name).chars().count() < 2 { 0.5 } else { 1.0 };
+    let near = |a: &Find, b: &Find| (a.dx - b.dx).abs() <= 5.0 && (a.dy - b.dy).abs() <= 5.0;
+    let votes = |at: &Find| -> f64 { all.iter().filter_map(|hits| hits.iter().find(|b| near(at, b))).map(word).sum() };
+    let places: Vec<(Find, f64)> = all.iter().flatten().take(500).map(|find| (*find, votes(find))).collect();
+    let (best, most) = places.iter().copied().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let second = places.iter().filter(|(p, _)| (p.dx - best.dx).abs() > 12.0 || (p.dy - best.dy).abs() > 12.0).map(|p| p.1).fold(0.0, f64::max);
+    let enough = most >= 3.0 || (most >= 2.0 && most >= all.len() as f64);
+    let agree: Vec<Find> = all.iter().filter_map(|hits| hits.iter().find(|b| near(&best, b))).copied().collect();
+    let (dx, dy, _) = majority(&agree)?;
+    (enough && most >= second * 1.35 + 0.6).then_some((dx, dy))
 }
 
 /// Move every group of a window to where its words are. Gives how far each element was moved.
@@ -130,7 +162,7 @@ pub fn straighten(elements: &mut [Element], lines: &[Line]) -> Vec<(f64, f64)> {
     if count == 0 {
         return moved;
     }
-    let finds = finds(elements, lines, Some(REACH));
+    let finds = finds(elements, lines, REACH);
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); count];
     let mut tops = Vec::new();
     for (at, element) in elements.iter().enumerate() {
@@ -222,6 +254,13 @@ mod tests {
     }
 
     #[test]
+    fn words_are_found_with_their_whole_numbers() {
+        assert!(holds("• Ship 31", "ship 31") && holds("Ship 31 6 items", "Ship 31") && holds("Zeile 5, Spalte 3", "zeile 5"));
+        assert!(!holds("Ship 316", "Ship 31") && !holds("231 ships", "31 ships") && !holds("anything", " ·"));
+        assert!(holds("Save as…", "save AS") && holds("Preferences", "refer"));
+    }
+
+    #[test]
     fn texts_are_compared_by_their_letters() {
         assert_eq!(plain("Save As…"), "saveas");
         assert!(alike("harbourform", "harbourforn") > 0.85);
@@ -294,5 +333,23 @@ mod tests {
         let (x, y) = whereabouts(&all, &words).unwrap();
         assert!((x - 1000.0).abs() < 6.0 && (y - 200.0).abs() < 6.0, "{x} {y}");
         assert!(whereabouts(&all, &[line("File", [5.0, 5.0, 30.0, 18.0])]).is_none());
+    }
+
+    #[test]
+    fn a_window_is_found_although_its_words_are_in_other_windows_too() {
+        let button = |name: &str, x: f64, y: f64| Element { name: name.into(), role: Role::Button, at: Rect::new(x, y, 40.0, 20.0), ..Element::default() };
+        let line = |text: &str, x: f64, y: f64| Line { text: text.into(), sure: 1.0, at: Rect::new(x, y, 40.0, 20.0) };
+        let calculator = [button("File", 0.0, 0.0), button("Edit", 50.0, 0.0), button("Help", 100.0, 0.0), button("7", 0.0, 40.0), button("8", 50.0, 40.0), button("9", 100.0, 40.0)];
+        let editor = [line("File", 900.0, 10.0), line("Edit", 950.0, 10.0), line("View", 1000.0, 10.0), line("Help", 1050.0, 10.0)];
+        let mut lines: Vec<Line> = editor.to_vec();
+        for one in &calculator {
+            lines.push(line(&one.name, one.at.x + 300.0, one.at.y + 200.0));
+        }
+        assert_eq!(whereabouts(&calculator, &lines), Some((300.0, 200.0)));
+        // Two of the same: nobody can tell which one is meant.
+        for one in &calculator {
+            lines.push(line(&one.name, one.at.x + 700.0, one.at.y + 500.0));
+        }
+        assert_eq!(whereabouts(&calculator, &lines), None);
     }
 }

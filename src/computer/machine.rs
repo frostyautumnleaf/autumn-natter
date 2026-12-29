@@ -149,8 +149,10 @@ mod system {
         let hands = hands::linux::open(&source, None, &screens, wanted.pointer)?;
         let stage = if wanted.overlay {
             let x11 = source == Source::X11;
+            // KDE and X11 can be asked where the user's pointer is.
+            let silent = !matches!(source, Source::X11 | Source::Kde);
             let (stop, ended) = (wanted.stop.clone(), wanted.ended.clone());
-            Some(Stage::open(
+            let stage = Stage::open(
                 move || -> Result<Box<dyn Overlay>, String> {
                     if x11 {
                         return Ok(Box::new(X11::open(false)?));
@@ -167,7 +169,11 @@ mod system {
                     stop.store(true, Ordering::Relaxed);
                     ended();
                 },
-            )?)
+            )?;
+            if silent {
+                stage.watch_corners();
+            }
+            Some(stage)
         } else {
             None
         };

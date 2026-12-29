@@ -36,7 +36,7 @@ pub enum View {
 pub enum Op {
     Objective(String),
     List { window: Option<String>, find: Option<String>, part: usize },
-    Read(u32),
+    Read(Place),
     Focus(Option<String>),
     Look { what: View, why: String },
     Open(String),
@@ -239,6 +239,10 @@ fn view(a: &Value) -> Result<View, String> {
     if let Some(window) = a.get("window").filter(|v| !v.is_null()) {
         return Ok(View::Window(window.as_str().map(str::to_string).unwrap_or_else(|| window.to_string())));
     }
+    let whole = |v: &Value| v.as_str().is_some_and(|t| matches!(t.trim().to_lowercase().as_str(), "screen" | "desktop" | "everything" | "whole screen"));
+    if a.get("target").is_some_and(whole) || a.get("what").is_some_and(whole) {
+        return Ok(View::Screen);
+    }
     if let Some(at) = place(a)? {
         return match at {
             Place::At(x, y) => Ok(View::Area([(x - 100.0).max(0.0), (y - 100.0).max(0.0), 200.0, 200.0])),
@@ -247,7 +251,6 @@ fn view(a: &Value) -> Result<View, String> {
     }
     match a.get("what") {
         Some(v) if thing(v).is_some() => Ok(View::Place(Place::Thing(thing(v).expect("asked above")))),
-        Some(Value::String(t)) if matches!(t.trim().to_lowercase().as_str(), "screen" | "desktop" | "everything") => Ok(View::Screen),
         Some(Value::String(t)) if !t.trim().is_empty() => Ok(View::Window(t.trim().to_string())),
         _ => Err(String::from("Say what to look at: target (a number), window, an area with x, y, w, h, or what: \"screen\".")),
     }
@@ -305,7 +308,7 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
     Ok(match name {
         "pc_objective" => Op::Objective(words(a, &["text", "objective"]).ok_or("text is missing: what you are doing now, in a few words.")?.chars().take(120).collect()),
         "pc_list" => Op::List { window: words(a, &["window"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())), find: words(a, &["find"]).map(str::to_string), part: within(a, "part", 1.0, 1.0, 99.0) as usize },
-        "pc_read" => Op::Read(a.get("target").and_then(thing).ok_or("target is missing: the number of the thing to read.")?),
+        "pc_read" => Op::Read(a.get("target").map(place).transpose()?.flatten().filter(|p| !matches!(p, Place::At(..))).ok_or("target is missing: the number of the thing to read.")?),
         "pc_focus" => {
             let window = words(a, &["window", "program", "target"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())).ok_or("window is missing: a window, or \"desktop\".")?;
             Op::Focus((!matches!(window.to_lowercase().as_str(), "desktop" | "none" | "all" | "screen")).then_some(window))
@@ -521,6 +524,7 @@ mod tests {
     fn a_look_needs_a_reason_and_a_thing() {
         assert!(read("pc_look", &json!({"target": 3})).unwrap_err().contains("why"));
         assert_eq!(read("pc_look", &json!({"what": "screen", "why": "x"})).unwrap(), Op::Look { what: View::Screen, why: "x".into() });
+        assert_eq!(read("pc_look", &json!({"target": "screen", "why": "x"})).unwrap(), Op::Look { what: View::Screen, why: "x".into() });
         assert!(matches!(read("pc_look", &json!({"window": "KCalc", "why": "x"})).unwrap(), Op::Look { what: View::Window(w), .. } if w == "KCalc"));
         assert!(matches!(read("pc_look", &json!({"x": 1, "y": 2, "w": 30, "h": 40, "why": "x"})).unwrap(), Op::Look { what: View::Area([_, _, w, _]), .. } if w == 30.0));
         assert!(read("pc_look", &json!({"why": "x"})).is_err());

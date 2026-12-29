@@ -84,6 +84,7 @@ struct State {
     closed: Vec<ZwlrLayerSurfaceV1>,
     hover: Option<WlSurface>,
     presses: Vec<WlSurface>,
+    touches: Vec<WlSurface>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
 }
@@ -220,6 +221,11 @@ impl Wayland {
         }
     }
 
+    /// Whose surfaces these are.
+    fn keys(&self, surfaces: &[WlSurface]) -> Vec<u64> {
+        surfaces.iter().filter_map(|s| self.leaves.iter().find(|(_, l)| l.surface == *s).map(|(k, _)| *k)).collect()
+    }
+
     /// Takes in what the desktop has sent, without waiting for it.
     fn hear(&mut self) -> Result<(), String> {
         let lost = |e: String| format!("the desktop closed the connection for the pointer: {e}");
@@ -338,7 +344,13 @@ impl Overlay for Wayland {
     fn pressed(&mut self) -> Vec<u64> {
         let _ = self.hear();
         let presses = std::mem::take(&mut self.state.presses);
-        presses.iter().filter_map(|s| self.leaves.iter().find(|(_, l)| l.surface == *s).map(|(k, _)| *k)).collect()
+        self.keys(&presses)
+    }
+
+    fn touched(&mut self) -> Vec<u64> {
+        let _ = self.hear();
+        let touches = std::mem::take(&mut self.state.touches);
+        self.keys(&touches)
     }
 }
 
@@ -408,7 +420,10 @@ impl Dispatch<WlSeat, ()> for State {
 impl Dispatch<WlPointer, ()> for State {
     fn event(state: &mut State, _: &WlPointer, event: wl_pointer::Event, _: &(), _: &Connection, _: &QueueHandle<State>) {
         match event {
-            wl_pointer::Event::Enter { surface, .. } => state.hover = Some(surface),
+            wl_pointer::Event::Enter { surface, .. } => {
+                state.touches.push(surface.clone());
+                state.hover = Some(surface);
+            }
             wl_pointer::Event::Leave { .. } => state.hover = None,
             wl_pointer::Event::Button { state: WEnum::Value(wl_pointer::ButtonState::Pressed), .. } => state.presses.extend(state.hover.clone()),
             _ => {}

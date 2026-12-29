@@ -1,9 +1,9 @@
 //! One stretch of work on a desktop: it looks, moves the pointer, presses and types, and tells what
 //! changed. Everything above it (the chat, the window "Computer use") only knows its answers.
 
-use super::align::plain;
+use super::align::{holds, plain};
 use super::element::{one_line, Kind, Role, Window};
-use super::geometry::{onto_a_screen, screen_at, screen_of, Rect, Screen};
+use super::geometry::{corners, onto_a_screen, screen_at, screen_of, Rect, Screen};
 use super::hands::{Button, Hands};
 use super::keys::{chord_text, Chord};
 use super::rules;
@@ -395,12 +395,11 @@ impl Session {
                 .iter()
                 .filter(|t| !t.under && t.item.role.works() != texts && (everywhere || Some(t.window) == front))
                 .filter(|t| {
-                    let words = plain(&t.item.name);
-                    if exact { words == asked } else { words.contains(&asked) }
+                    if exact { plain(&t.item.name) == asked } else { holds(&t.item.name, name) }
                 })
                 .collect()
         };
-        for (exact, everywhere, texts) in [(true, false, false), (true, true, false), (false, false, false), (true, false, true), (false, false, true)] {
+        for (exact, everywhere, texts) in [(true, false, false), (true, true, false), (false, false, false), (true, false, true), (false, false, true), (true, true, true)] {
             match &fits(exact, everywhere, texts)[..] {
                 [] => {}
                 [one] => return Ok((*one).clone()),
@@ -409,6 +408,11 @@ impl Session {
                     return Err(format!("Several things are called “{}”: {}. Use the number.", one_line(name, 60), list.join(", ")));
                 }
             }
+        }
+        // "drawn area", "slider": what has no name is called by its kind.
+        let kinds: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && plain(t.item.role.word()) == asked).collect();
+        if let [one] = kinds[..] {
+            return Ok(one.clone());
         }
         Err(format!("Nothing here is called “{}”. Use a number from the list.", one_line(name, 60)))
     }
@@ -465,10 +469,7 @@ impl Session {
         let (Some(before), Some(now)) = (self.user, self.host.pointer()) else { return Ok(()) };
         let moved = (now.0 - before.0).abs() > MOVED || (now.1 - before.1).abs() > MOVED;
         let mine = (now.0 - self.at.0).abs() < 3.0 && (now.1 - self.at.1).abs() < 3.0;
-        let corner = self.screens().iter().any(|s| {
-            let a = s.area;
-            s.area.grow(1.0).has(now.0, now.1) && (now.0 <= a.x + 2.0 || now.0 >= a.right() - 3.0) && (now.1 <= a.y + 2.0 || now.1 >= a.bottom() - 3.0)
-        });
+        let corner = corners(self.screens()).iter().any(|(x, y)| (now.0 - x).abs() <= 3.0 && (now.1 - y).abs() <= 3.0);
         if moved && corner && !mine {
             self.stop.store(true, Ordering::Relaxed);
             return Err(String::from("The user moved their pointer into a corner of the screen to take back control. Computer use has stopped; do not go on, tell the user."));
@@ -593,8 +594,8 @@ impl Session {
                 Ok(Answer::done("ok"))
             }
             Op::List { window, find, part } => self.list(window.as_deref(), find.as_deref(), part),
-            Op::Read(number) => {
-                self.fresh()?;
+            Op::Read(place) => {
+                let number = self.find(&place)?.1.ok_or("target is missing: the number of the thing to read.")?.number;
                 let seen = self.watcher.scene.details(number)?;
                 Ok(Answer { ok: true, seen, ..Answer::default() })
             }
@@ -699,7 +700,7 @@ impl Session {
             let open: Vec<u32> = self.watcher.scene.windows.iter().filter(|w| !w.own && !w.window.minimized && w.window.kind != Kind::Back && w.covered < 0.98).map(|w| w.number).collect();
             let found: Vec<String> = open.iter().filter(|n| self.watcher.scene.has(**n, find)).copied().collect::<Vec<_>>().into_iter().map(|n| self.watcher.scene.window_text(n, Some(find), part)).collect();
             if found.is_empty() {
-                format!("Nothing in sight matches “{}”.", one_line(find, 60))
+                format!("Nothing in sight matches “{}”. Further down a list or page it is found by pc_scroll with until.", one_line(find, 60))
             } else {
                 found.join("\n")
             }
@@ -944,13 +945,13 @@ impl Session {
         }
         let most = if until.is_some() { steps.max(60) } else { steps };
         let mut mark = self.sight();
-        let mut turned = 0;
+        let (mut turned, mut looked, mut stride) = (0, 0, 1);
         while turned < most {
             self.guard()?;
             self.hands.wheel(right.signum(), down.signum())?;
             turned += 1;
             self.pause(Duration::from_millis(32))?;
-            if let Some(words) = until.filter(|_| turned % 3 == 0 || turned == most) {
+            if let Some(words) = until.filter(|_| turned - looked >= stride || turned == most) {
                 self.settle(500)?;
                 if self.in_sight(words) {
                     return Ok(Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))));
@@ -959,7 +960,8 @@ impl Session {
                 if now == mark {
                     return Ok(Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))));
                 }
-                mark = now;
+                stride = steps_a_look(&mark, &now, turned - looked, down == 0);
+                (mark, looked) = (now, turned);
             }
         }
         if let Some(words) = until {
@@ -972,7 +974,7 @@ impl Session {
         Ok(Answer::done(format!("Scrolled {}.", if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" })))
     }
 
-    /// Something that is the same as long as nothing moved.
+    /// Which thing is where: the same as long as nothing moved.
     fn sight(&self) -> Vec<(u32, i64, i64)> {
         self.watcher.scene.things.iter().map(|t| (t.number, t.item.at.x.round() as i64, t.item.at.y.round() as i64)).collect()
     }
@@ -1298,4 +1300,32 @@ impl Session {
 
 fn there(names: &str) -> String {
     if names.is_empty() { String::from("Nothing of yours is on the screen.") } else { format!("There are {names}.") }
+}
+
+/// How many steps of the wheel may go by before the next look, so that no row of the list goes by
+/// unseen: what moved last tells how far a step goes and how high the list is.
+fn steps_a_look(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)], steps: i32, across: bool) -> i32 {
+    let along = |one: &(u32, i64, i64)| if across { one.1 } else { one.2 };
+    let moved: Vec<(i64, i64)> = after.iter().filter_map(|a| before.iter().find(|b| b.0 == a.0).map(|b| (along(b), along(a)))).filter(|(b, a)| a != b).collect();
+    let mut far: Vec<i64> = moved.iter().map(|(b, a)| (a - b).abs()).collect();
+    far.sort_unstable();
+    // Nothing of what was there is there still: every step goes by a whole list.
+    let Some(far) = far.get(far.len() / 2).copied() else { return 1 };
+    let places = || moved.iter().flat_map(|(b, a)| [*b, *a]);
+    let high = places().max().unwrap_or(0) - places().min().unwrap_or(0);
+    let one = (far / i64::from(steps.max(1))).max(1);
+    (high * 7 / 10 / one).clamp(1, 5) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_list_is_looked_at_after_every_step_of_the_wheel() {
+        let rows = |from: i64, high: i64| -> Vec<(u32, i64, i64)> { (0..60).map(|n| (n as u32, 10, n * 20 - from)).filter(|r| (0..high).contains(&r.2)).collect() };
+        assert_eq!(steps_a_look(&rows(0, 220), &rows(120, 220), 1, false), 1);
+        assert_eq!(steps_a_look(&rows(0, 900), &rows(120, 900), 1, false), 5);
+        assert_eq!(steps_a_look(&rows(0, 200), &rows(600, 200), 1, false), 1);
+    }
 }

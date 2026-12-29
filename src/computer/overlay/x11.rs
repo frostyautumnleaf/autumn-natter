@@ -32,6 +32,7 @@ pub struct X11 {
     outputs: Vec<(String, Rect)>,
     leaves: HashMap<u64, Leaf>,
     pressed: Vec<u64>,
+    touched: Vec<u64>,
     title: xproto::Atom,
 }
 
@@ -58,7 +59,7 @@ impl X11 {
         let manager = connection.intern_atom(false, format!("_NET_WM_CM_S{number}").as_bytes())?.reply()?.atom;
         let glass = inside || connection.get_selection_owner(manager)?.reply()?.owner != x11rb::NONE;
         let title = connection.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom;
-        let mut new = X11 { connection, root, visual, colors, glass, outputs: Vec::new(), leaves: HashMap::new(), pressed: Vec::new(), title };
+        let mut new = X11 { connection, root, visual, colors, glass, outputs: Vec::new(), leaves: HashMap::new(), pressed: Vec::new(), touched: Vec::new(), title };
         new.outputs = new.outputs()?;
         Ok(new)
     }
@@ -91,7 +92,7 @@ impl X11 {
         let c = &self.connection;
         if known.is_none() {
             let window = c.generate_id()?;
-            let look = xproto::CreateWindowAux::new().override_redirect(1).border_pixel(0).background_pixel(0).colormap(self.colors).event_mask(xproto::EventMask::BUTTON_PRESS);
+            let look = xproto::CreateWindowAux::new().override_redirect(1).border_pixel(0).background_pixel(0).colormap(self.colors).event_mask(xproto::EventMask::BUTTON_PRESS | xproto::EventMask::ENTER_WINDOW);
             c.create_window(32, window, self.root, x as i16, y as i16, w as u16, h as u16, 0, xproto::WindowClass::INPUT_OUTPUT, self.visual, &look)?;
             c.change_property8(xproto::PropMode::REPLACE, window, self.title, xproto::AtomEnum::STRING, crate::computer::desk::OVERLAY.as_bytes())?;
             c.shape_rectangles(shape::SO::SET, shape::SK::INPUT, xproto::ClipOrdering::UNSORTED, window, 0, 0, &[])?;
@@ -183,8 +184,11 @@ impl Overlay for X11 {
     fn flush(&mut self) -> Result<(), String> {
         self.connection.flush().map_err(|e| e.to_string())?;
         while let Some(event) = self.connection.poll_for_event().map_err(|e| e.to_string())? {
-            if let Event::ButtonPress(press) = event {
-                self.pressed.extend(self.leaves.iter().find(|(_, l)| l.window == press.event).map(|(k, _)| *k));
+            let key = |window: xproto::Window| self.leaves.iter().find(|(_, l)| l.window == window).map(|(k, _)| *k);
+            match event {
+                Event::ButtonPress(press) => self.pressed.extend(key(press.event)),
+                Event::EnterNotify(enter) => self.touched.extend(key(enter.event)),
+                _ => {}
             }
         }
         Ok(())
@@ -193,6 +197,11 @@ impl Overlay for X11 {
     fn pressed(&mut self) -> Vec<u64> {
         let _ = self.flush();
         std::mem::take(&mut self.pressed)
+    }
+
+    fn touched(&mut self) -> Vec<u64> {
+        let _ = self.flush();
+        std::mem::take(&mut self.touched)
     }
 }
 

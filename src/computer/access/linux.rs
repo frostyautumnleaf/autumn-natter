@@ -472,7 +472,7 @@ impl Reader {
         let shown = states.has(state::SHOWING);
         let at = step.place.on_desktop(&raw);
         // GTK 4 hangs a folded-out list below its button; it lies over everything.
-        let popup = step.popup || step.over.is_some_and(|over| !at.is_empty() && at.share_in(&over.grow(4.0)) < 0.5 && matches!(number, 98 | 33 | 41 | 39 | 31 | 64))
+        let popup = step.popup || step.over.is_some_and(|over| !at.is_empty() && at.share_in(&over.grow(4.0)) < 0.5 && over.share_in(&at) < 0.5 && matches!(number, 98 | 33 | 41 | 39 | 31 | 64))
             || (matches!(number, 33 | 41) && !step.in_bar && at.h > 44.0);
         let inside = popup || at.is_empty() || at.cut(&step.clip).is_some();
         if !shown || !inside {
@@ -563,7 +563,9 @@ impl Reader {
         }
         // Pages make buttons of anything that can be clicked.
         if *role == Role::Plain && has(ACTION) && states.has(state::FOCUSABLE) && !element.name.is_empty() && !matches!(number, 23 | 69 | 95) {
-            *role = Role::Button;
+            // One that only takes the keyboard is a part that scrolls, with a name for its heading.
+            let does = self.property::<i32>(thing, ACTION, "NActions").await.unwrap_or(1) > 0;
+            *role = if does { Role::Button } else { Role::Panel };
         }
     }
 
@@ -575,12 +577,39 @@ impl Reader {
         self.ask::<_, String>(thing, TEXT, "GetText", &(0i32, count.min(most))).await
     }
 
+    /// How often what a list says to be at a place really is there, when places are counted so.
+    async fn asked_right(&self, step: &Step, area: &Rect, kind: u32, by: f64) -> i32 {
+        let places = [(0.12, 0.2), (0.12, 0.5), (0.12, 0.8), (0.5, 0.35), (0.5, 0.65)].map(|(x, y)| (area.x + area.w * x, area.y + area.h * y));
+        let right = join_all(places.iter().map(|(x, y)| async move {
+            let hit: Ref = self.ask(&step.thing, COMPONENT, "GetAccessibleAtPoint", &((x * by) as i32, (y * by) as i32, kind)).await?;
+            if hit.1.as_str() == NOTHING || hit == step.thing {
+                return None;
+            }
+            let at = self.extents(&hit, step.screen).await.grow(2.0);
+            Some(if *x >= at.x && *x <= at.right() && *y >= at.y && *y <= at.bottom() { 1 } else { -2 })
+        }))
+        .await;
+        right.into_iter().flatten().sum()
+    }
+
     /// The rows of a long list that are in sight: asked by place, so a table of a million rows
     /// costs no more than one of forty.
     async fn in_sight(&self, step: &Step, raw: &Rect, at: &Rect) -> Vec<Ref> {
         let Some(shown) = at.cut(&step.clip) else { return Vec::new() };
         let area = step.place.in_program(&shown, raw, at);
         let kind: u32 = if step.screen { 0 } else { 1 };
+        // Firefox tells places in points and wants to be asked in the pixels of the screen, which are
+        // finer on a sharp one.
+        let mut by = 1.0;
+        let mut best = self.asked_right(step, &area, kind, 1.0).await;
+        if best <= 0 {
+            let others = [1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0];
+            for (other, right) in others.iter().zip(join_all(others.iter().map(|other| self.asked_right(step, &area, kind, *other))).await) {
+                if right > best.max(0) {
+                    (by, best) = (*other, right);
+                }
+            }
+        }
         let mut found: Vec<Ref> = Vec::new();
         let mut held: HashSet<Ref> = HashSet::new();
         let (across, down) = ((area.w / 60.0).ceil().clamp(1.0, 24.0) as usize, (area.h / 12.0).ceil().clamp(1.0, 90.0) as usize);
@@ -589,7 +618,7 @@ impl Reader {
             .map(|(c, r)| {
                 let x = area.x + (c as f64 + 0.5) * area.w / across as f64;
                 let y = area.y + (r as f64 + 0.5) * area.h / down as f64;
-                (x as i32, y as i32)
+                ((x * by) as i32, (y * by) as i32)
             })
             .collect();
         for part in places.chunks(256) {
@@ -599,6 +628,29 @@ impl Reader {
                     found.push(hit);
                 }
             }
+        }
+        // Asked by place it names the innermost thing, here the link in a row and there the row itself.
+        // Wanted are the rows, so the way is followed up to them.
+        for _ in 0..8 {
+            let above = join_all(found.iter().map(|one| self.property::<Ref>(one, ACCESSIBLE, "Parent"))).await;
+            let mut rows: Vec<Ref> = Vec::with_capacity(found.len());
+            let mut climbed = false;
+            for (one, above) in found.iter().zip(above) {
+                let row = match above {
+                    Some(above) if above != step.thing && above.1.as_str() != NOTHING && above.0 == step.thing.0 => {
+                        climbed = true;
+                        above
+                    }
+                    _ => one.clone(),
+                };
+                if !rows.contains(&row) {
+                    rows.push(row);
+                }
+            }
+            if !climbed {
+                break;
+            }
+            found = rows;
         }
         if found.is_empty() {
             // It cannot be asked by place: take the first ones.

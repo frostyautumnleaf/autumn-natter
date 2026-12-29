@@ -1,7 +1,7 @@
 //! What the model is told: every window and every thing in it with a short number that stays, only
 //! what can be seen, and after a step only what changed since it was told last.
 
-use super::align::{alike, plain};
+use super::align::{alike, holds, plain};
 use super::element::{one_line, Kind, Role, Silent, Tick, Window};
 use super::geometry::{screen_of, uncovered, Rect, Screen};
 use super::tidy::Item;
@@ -255,10 +255,8 @@ impl Scene {
 
     /// Whether these words are in sight in a window.
     pub fn has(&self, window: u32, words: &str) -> bool {
-        let asked = plain(words);
-        !asked.is_empty()
-            && (self.window(window).is_some_and(|w| plain(&w.window.title).contains(&asked))
-                || self.things.iter().any(|t| t.window == window && !t.under && [&t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().any(|part| plain(part).contains(&asked))))
+        self.window(window).is_some_and(|w| holds(&w.window.title, words))
+            || self.things.iter().any(|t| t.window == window && !t.under && [&t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().any(|part| holds(part, words)))
     }
 
     pub fn window_at(&self, x: f64, y: f64) -> Option<&Placed> {
@@ -348,17 +346,17 @@ impl Scene {
             out.push_str("It is minimized; open it to see what is in it.\n");
             return out;
         }
-        let asked = find.map(plain).filter(|f| !f.is_empty());
+        let asked = find.filter(|f| !plain(f).is_empty());
         let things: Vec<Thing> = self
             .things
             .iter()
             .filter(|t| t.window == number && !t.under)
             .filter(|t| {
-                asked.as_ref().is_none_or(|asked| {
+                asked.is_none_or(|asked| {
                     // Each part by itself: "Back" and "Navigation" have no "kn" in them.
-                    let all: Vec<String> = [t.item.role.word(), &t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().chain(t.item.group.iter().map(String::as_str)).map(plain).collect();
-                    let has = |words: &str| all.iter().any(|part| part.contains(words));
-                    has(asked) || find.unwrap_or("").split_whitespace().map(plain).filter(|w| !w.is_empty()).all(|w| has(&w))
+                    let all: Vec<&str> = [t.item.role.word(), &t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().chain(t.item.group.iter().map(String::as_str)).collect();
+                    let has = |words: &str| all.iter().any(|part| holds(part, words));
+                    has(asked) || asked.split_whitespace().filter(|w| !plain(w).is_empty()).all(has)
                 })
             })
             .cloned()
@@ -374,6 +372,9 @@ impl Scene {
         }
         let refs: Vec<&Thing> = things.iter().collect();
         let (text, parts) = pages(&refs, MOST_LETTERS, part.max(1));
+        if parts <= 1 && part > 1 {
+            return format!("The list of w{number} has only one part, and you have it.\n");
+        }
         out.push_str(&text);
         if parts > 1 {
             let _ = writeln!(out, "(part {} of {parts}; ask for part {} or search with find)", part.max(1).min(parts), if part.max(1) >= parts { 1 } else { part.max(1) + 1 });

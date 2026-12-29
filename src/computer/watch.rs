@@ -154,10 +154,18 @@ impl Watcher {
                     }
                     None => told.elements.clear(),
                 }
-                if !window.lost && !window.front {
-                    // What lies over it is unknown: what cannot be read at its place is covered.
-                    told.elements = only_readable(std::mem::take(&mut told.elements), &screen_lines);
+                if !window.lost && window.front {
+                    // What stands on it is no word of the windows below.
+                    screen_lines.retain(|l| l.at.share_in(&window.frame) < 0.5);
                 }
+            }
+            // Which of the others lies over which is unknown: where two are at the same place, only
+            // what can be read there is in sight.
+            let places: Vec<Rect> = windows.iter().map(|w| if w.lost || w.minimized { Rect::default() } else { w.frame }).collect();
+            for (at, told) in told.iter_mut().enumerate().filter(|(at, _)| !windows[*at].front && !places[*at].is_empty()) {
+                let Some(told) = told else { continue };
+                let others: Vec<Rect> = places.iter().enumerate().filter(|(n, r)| *n != at && !r.is_empty()).map(|(_, r)| *r).collect();
+                told.elements = only_readable(std::mem::take(&mut told.elements), &screen_lines, &others);
             }
             reading += since.elapsed();
         }
@@ -287,9 +295,12 @@ fn alone(window: &Window, screens: &[Screen]) -> Option<(f64, f64)> {
     fitting.next().is_none().then_some((one.area.x, one.area.bottom() - window.frame.h))
 }
 
-/// Of a window that may be covered: what can be read at its place, and what lies between.
-fn only_readable(elements: Vec<Element>, lines: &[Line]) -> Vec<Element> {
+/// Of a window that may be covered by others: what can be read at its place, and what lies between.
+fn only_readable(elements: Vec<Element>, lines: &[Line], others: &[Rect]) -> Vec<Element> {
     let read = |e: &Element| {
+        if !others.iter().any(|o| e.at.share_in(o) > 0.4) {
+            return true;
+        }
         let name = plain(&e.name);
         name.len() >= 2 && lines.iter().any(|l| l.at.cut(&e.at.grow(6.0)).is_some() && plain(&l.text).contains(&name))
     };
@@ -393,7 +404,9 @@ mod tests {
         let element = |parent: Option<usize>, name: &str, y: f64| Element { parent, name: name.into(), role: Role::Button, at: Rect::new(0.0, y, 80.0, 20.0), ..Element::default() };
         let all = vec![Element { role: Role::Panel, at: Rect::new(0.0, 0.0, 500.0, 500.0), ..Element::default() }, element(Some(0), "Open", 0.0), element(Some(0), "Close", 40.0)];
         let lines = [Line { text: "Open".into(), sure: 1.0, at: Rect::new(10.0, 2.0, 40.0, 14.0) }];
-        let left = only_readable(all, &lines);
+        let left = only_readable(all.clone(), &lines, &[Rect::new(300.0, 300.0, 500.0, 500.0)]);
+        assert_eq!(left.len(), 3, "nothing lies over them");
+        let left = only_readable(all, &lines, &[Rect::new(0.0, 0.0, 500.0, 500.0)]);
         assert_eq!(left.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["", "Open"]);
     }
 }

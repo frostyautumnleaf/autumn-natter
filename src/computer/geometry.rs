@@ -169,12 +169,43 @@ pub fn onto_a_screen(screens: &[Screen], x: f64, y: f64) -> (f64, f64) {
     }
 }
 
+/// The corners a pointer can be pushed into: where the desktop ends on two sides. Where another
+/// screen follows, the pointer only passes by. Each is the outermost point of its screen.
+pub fn corners(screens: &[Screen]) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for screen in screens {
+        let a = screen.area;
+        for (x, across) in [(a.x, -3.0), (a.right(), 3.0)] {
+            for (y, down) in [(a.y, -3.0), (a.bottom(), 3.0)] {
+                let next = |x: f64, y: f64| screens.iter().any(|s| s.area.has(x, y));
+                // From a little inside, so that the neighbour above is not met by looking aside.
+                if !next(x + across, y - down) && !next(x - across, y + down) {
+                    out.push((x, y));
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn screen(name: &str, x: f64, y: f64, w: f64, h: f64) -> Screen {
         Screen { number: 0, name: name.into(), area: Rect::new(x, y, w, h), scale: 1.0, main: x == 0.0 }
+    }
+
+    #[test]
+    fn only_corners_at_the_end_of_the_desktop_stop_a_pointer() {
+        let one = screen("a", 0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(corners(std::slice::from_ref(&one)).len(), 4);
+        // The same height side by side: the four in the middle are ways through.
+        let two = [one.clone(), screen("b", 1920.0, 0.0, 1920.0, 1080.0)];
+        assert_eq!(corners(&two), [(0.0, 0.0), (0.0, 1080.0), (3840.0, 0.0), (3840.0, 1080.0)]);
+        // The second one stands lower and is smaller: its lower corner to the left ends at the first one's side.
+        let lower = [one, screen("b", 1920.0, 200.0, 800.0, 600.0)];
+        assert_eq!(corners(&lower), [(0.0, 0.0), (0.0, 1080.0), (1920.0, 0.0), (1920.0, 1080.0), (2720.0, 200.0), (2720.0, 800.0)]);
     }
 
     #[test]

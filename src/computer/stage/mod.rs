@@ -6,7 +6,7 @@ pub mod marks;
 pub mod shape;
 pub mod text;
 
-use super::geometry::{screen_at, screen_of, Rect, Screen};
+use super::geometry::{corners, screen_at, screen_of, Rect, Screen};
 use super::overlay::{Overlay, Sheet};
 use companion::Companion;
 pub use companion::Mood;
@@ -163,6 +163,8 @@ impl Default for Taste {
 }
 
 enum Do {
+    /// Notice a pointer that is pushed into a corner of the desktop.
+    Corners,
     Taste(Taste),
     Screens(Vec<Screen>),
     Go(Way),
@@ -231,6 +233,12 @@ impl Stage {
         Ok(Stage { to, seen, since })
     }
 
+    /// Where the desktop does not say where the user's pointer is: patches nobody sees, in the
+    /// corners, notice it, and count as the stop button.
+    pub fn watch_corners(&self) {
+        self.tell(Do::Corners);
+    }
+
     fn tell(&self, what: Do) {
         let _ = self.to.send(what);
     }
@@ -287,6 +295,11 @@ impl Stage {
 const POINTER: u64 = 1;
 const COMPANION: u64 = 2;
 const FRAME: u64 = 3;
+/// The corners of the desktop, one after the other.
+const CORNERS: u64 = 10;
+/// How large a patch in a corner is, and how long a pointer that is there already is not meant.
+const PATCH: f64 = 2.0;
+const SETTLED: Duration = Duration::from_millis(500);
 /// Lines and notes have their own numbers after this.
 const MARKS: u64 = 100;
 
@@ -316,6 +329,8 @@ struct Play {
     finished: HashSet<u64>,
     drawn: Instant,
     companion_drawn: Instant,
+    /// Since when the patches in the corners are there; None: they are not wanted.
+    corners: Option<Option<Instant>>,
 }
 
 impl Play {
@@ -346,6 +361,7 @@ impl Play {
             finished: HashSet::new(),
             drawn: now,
             companion_drawn: now,
+            corners: None,
         };
         play.dress(taste);
         play
@@ -375,7 +391,8 @@ impl Play {
             for done in acks.drain(..) {
                 let _ = done.send(());
             }
-            if self.overlay.pressed().contains(&COMPANION) {
+            let pressed = self.overlay.pressed().contains(&COMPANION);
+            if self.pushed_away() || pressed {
                 stopped();
             }
         }
@@ -383,6 +400,19 @@ impl Play {
             self.overlay.remove(*key);
         }
         let _ = self.overlay.flush();
+    }
+
+    /// Has the user pushed their pointer into a corner? Not when it was there from the start, and
+    /// not when the model went there itself.
+    fn pushed_away(&mut self) -> bool {
+        let touched = self.overlay.touched();
+        let Some(Some(since)) = self.corners else { return false };
+        since.elapsed() > SETTLED
+            && corners(&self.screens).iter().enumerate().any(|(n, (x, y))| {
+                let to = self.way.as_ref().map_or(self.at, Way::end);
+                let own = [self.at, to].iter().any(|at| (at.0 - x).hypot(at.1 - y) < 24.0);
+                touched.contains(&(CORNERS + n as u64)) && !own
+            })
     }
 
     /// How long nothing changes by itself.
@@ -433,6 +463,7 @@ impl Play {
     fn take(&mut self, what: Do, acks: &mut Vec<Sender<()>>) {
         match what {
             Do::Taste(taste) => self.dress(taste),
+            Do::Corners => self.corners = Some(None),
             Do::Screens(screens) => {
                 if screens != self.screens {
                     self.screens = screens;
@@ -474,6 +505,7 @@ impl Play {
         }
         self.finished.clear();
         self.pose = None;
+        self.corners = self.corners.map(|_| None);
     }
 
     /// The companion steps aside when the model wants to work below it.
@@ -525,14 +557,31 @@ impl Play {
         self.draw_frame(dt)?;
         self.draw_companion()?;
         self.draw_pointer(now, dt)?;
+        self.lay_corners()?;
         self.overlay.flush()?;
         if let Ok(mut seen) = self.seen.lock() {
-            let now: Vec<Rect> = self.sheets.values().copied().collect();
+            let now: Vec<Rect> = self.sheets.iter().filter(|(key, _)| !(CORNERS..MARKS).contains(*key)).map(|(_, place)| *place).collect();
             let gone: Vec<(Rect, Instant)> = seen.taken.iter().filter(|r| !now.contains(r)).map(|r| (*r, Instant::now())).collect();
             seen.before.retain(|(_, at)| at.elapsed() < Duration::from_millis(300));
             seen.before.extend(gone);
             seen.taken = now;
         }
+        Ok(())
+    }
+
+    fn lay_corners(&mut self) -> Result<(), String> {
+        if self.corners != Some(None) {
+            return Ok(());
+        }
+        for (n, (x, y)) in corners(&self.screens).into_iter().enumerate() {
+            let inside = |v: f64, from: f64, to: f64| if v - from < to - v { from } else { to - PATCH };
+            let Some(screen) = self.screens.iter().find(|s| s.area.grow(0.5).has(x, y)) else { continue };
+            let place = Rect::new(inside(x, screen.area.x, screen.area.right()), inside(y, screen.area.y, screen.area.bottom()), PATCH, PATCH);
+            let side = (PATCH * self.overlay.scale(screen)).round().max(1.0) as u32;
+            let Some(clear) = Pixmap::new(side, side) else { continue };
+            self.show(CORNERS + n as u64, 1, place, Some(&clear), Some(Rect::new(0.0, 0.0, PATCH, PATCH)), Some(place.middle()))?;
+        }
+        self.corners = Some(Some(Instant::now()));
         Ok(())
     }
 
@@ -744,6 +793,47 @@ mod tests {
             Screen { number: 1, name: "a".into(), area: Rect::new(-1000.0, 0.0, 1000.0, 800.0), scale: 1.5, main: false },
             Screen { number: 2, name: "b".into(), area: Rect::new(0.0, 0.0, 1920.0, 1080.0), scale: 1.0, main: true },
         ]
+    }
+
+    /// Says that a pointer comes to a corner whenever it is asked.
+    struct Pushed(u64);
+
+    impl Overlay for Pushed {
+        fn show(&mut self, _: &Sheet) -> Result<(), String> {
+            Ok(())
+        }
+        fn remove(&mut self, _: u64) {}
+        fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn pressed(&mut self) -> Vec<u64> {
+            Vec::new()
+        }
+        fn touched(&mut self) -> Vec<u64> {
+            vec![self.0]
+        }
+    }
+
+    #[test]
+    fn a_pointer_pushed_into_a_corner_stops_the_model() {
+        // The corners of the two screens that end the desktop: 0 to 2 on the left one, 3 to 5 on the right one.
+        let run = |corner: u64, own: (f64, f64), watched: bool| {
+            let stops = Arc::new(Mutex::new(0));
+            let count = stops.clone();
+            let stage = Stage::open(move || Ok(Box::new(Pushed(CORNERS + corner))), Taste::default(), screens(), move || *count.lock().unwrap() += 1).unwrap();
+            if watched {
+                stage.watch_corners();
+            }
+            stage.go(Way::glide(own, own, Duration::from_millis(1)));
+            std::thread::sleep(Duration::from_millis(300));
+            let early = *stops.lock().unwrap();
+            std::thread::sleep(Duration::from_millis(450));
+            let late = *stops.lock().unwrap();
+            (early, late > 0)
+        };
+        assert_eq!(run(0, (500.0, 500.0), true), (0, true));
+        assert_eq!(run(0, (-998.0, 2.0), true), (0, false), "the model's own pointer");
+        assert_eq!(run(0, (500.0, 500.0), false), (0, false), "not asked for");
     }
 
     #[test]
