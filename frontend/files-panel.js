@@ -207,7 +207,12 @@
     designs.textContent = 'Designs';
     designs.style.padding = '0 14px';
     var ways = el('div', 'fp-ways');
-    ways.append(tasks, designs);
+    var copy = press('fp-act', '', null, function () {
+      if (window.autumnSafeCopy) { window.autumnSafeCopy.open(record.id); }
+    });
+    copy.textContent = 'Safe copy';
+    copy.style.padding = '0 14px';
+    ways.append(tasks, designs, copy);
     page.append(box, results, said, ways);
     var record = sidebar.add({ label: 'New tab', icon: '', fresh: true, closable: false, input: input });
     record.pane.appendChild(page);

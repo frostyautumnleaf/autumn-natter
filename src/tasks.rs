@@ -98,6 +98,8 @@ pub struct Task {
 // named the same way. Nothing of the chat is in the key: two chats of one repository ask the
 // same key and so read one list.
 pub fn key_of(workdir: &std::path::Path) -> String {
+    // The copy of a project has the tasks and the sources of the project.
+    let workdir = &crate::safecopy::shown(workdir);
     let made = workdir
         .canonicalize()
         .unwrap_or_else(|_| workdir.to_path_buf());

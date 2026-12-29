@@ -625,6 +625,12 @@ pub(crate) fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
     args.push("--bind".into());
     args.push(wd.clone());
     args.push(wd.clone());
+    // A copy of a project stands in the place of the project as well, so every path in it stays right.
+    let copied = crate::safecopy::real_of(Path::new(&wd)).map(|real| real.display().to_string());
+    if let Some(real) = &copied {
+        args.extend(["--bind".into(), wd.clone(), real.clone()]);
+    }
+    let wd = copied.unwrap_or(wd);
     // The environment of the host is removed inside the sandbox, so no variable of the user can
     // point a command at a place of the computer.
     args.push("--clearenv".into());
@@ -732,7 +738,8 @@ fn venv_room(workdir: &Path, wanted: bool) -> VenvRoom {
     let Some(bin) = venv_bin(&venv) else {
         return VenvRoom::default();
     };
-    VenvRoom { paths: Some(bin), env: Some(venv.display().to_string()) }
+    let seen = |place: &Path| crate::safecopy::shown(place).display().to_string();
+    VenvRoom { paths: Some(seen(Path::new(&bin))), env: Some(seen(&venv)) }
 }
 
 // The environments this run of the program has been asked to make.
@@ -867,7 +874,9 @@ pub fn run_watched(
     }
     let _ = std::fs::create_dir_all(workdir);
     // Very destructive deletions run in no chat, sandbox or not: see `destructive`.
-    if let Some(reason) = crate::destructive::refusal(command, workdir) {
+    let refused_here = crate::destructive::refusal(command, workdir);
+    let refused_there = || crate::safecopy::real_of(workdir).and_then(|real| crate::destructive::refusal(command, &real));
+    if let Some(reason) = refused_here.or_else(refused_there) {
         return Outcome {
             ok: false,
             output: reason,
@@ -980,6 +989,40 @@ fn shell_args(shell: &Shell, command: &str, room: &Path, seen: &str) -> Result<(
     Ok((args, Some(ScriptFile(place))))
 }
 
+// What keeps a command without the sandbox out of the project while the chat works in a copy of it. On
+// Linux the copy stands in the place of the project, on macOS nothing there may be written. Everything
+// else of the computer is as it is. Nothing returns when there is no copy, or no way to do it.
+#[cfg(unix)]
+fn shield(workdir: &Path) -> Option<Command> {
+    let real = crate::safecopy::real_of(workdir)?;
+    #[cfg(target_os = "macos")]
+    {
+        let keeper = Path::new("/usr/bin/sandbox-exec");
+        let mut command = Command::new(keeper.is_file().then_some(keeper)?);
+        command
+            .arg("-D").arg(format!("REAL={}", real.canonicalize().unwrap_or(real).display()))
+            .args(["-p", "(version 1)(allow default)(deny file-write* (subpath (param \"REAL\")))", SHELL]);
+        Some(command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let mut command = Command::new(bwrap_path()?);
+        command
+            .args(["--dev-bind", "/", "/", "--bind"]).arg(workdir).arg(&real)
+            .args(["--die-with-parent", "--chdir"]).arg(&real)
+            .args(["--", SHELL]);
+        Some(command)
+    }
+}
+
+/// Whether a command of a chat that works in a copy is kept out of the project itself.
+pub fn is_guarded(sandbox: bool) -> bool {
+    if cfg!(target_os = "macos") {
+        return Path::new("/usr/bin/sandbox-exec").is_file();
+    }
+    cfg!(unix) && (sandbox || bwrap_path().is_some())
+}
+
 // Run one command with no sandbox around it.
 #[cfg(unix)]
 fn run_plain(shell: &Shell, command: &str, workdir: &Path, watch: &util::Watch) -> Outcome {
@@ -988,7 +1031,10 @@ fn run_plain(shell: &Shell, command: &str, workdir: &Path, watch: &util::Watch) 
         Ok(made) => made,
         Err(output) => return Outcome { ok: false, output, sandboxed: false, timed_out: false },
     };
-    let mut program = Command::new(SHELL);
+    let mut program = match shield(workdir) {
+        Some(shield) => shield,
+        None => Command::new(SHELL),
+    };
     // A bash that is handed a command reads the file this names first, which is the user's own.
     program.args(args).current_dir(workdir).env_remove("BASH_ENV");
     finish(util::capture_command(program, watch), false)

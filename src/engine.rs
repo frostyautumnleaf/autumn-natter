@@ -50,7 +50,9 @@ use crate::viewimage;
 
 mod live_python;
 mod meanwhile;
+mod safe_copy;
 mod second_opinion;
+pub use safe_copy::CopySnap;
 pub use meanwhile::TaskRow;
 use meanwhile::TakenIn;
 use crate::viewpage;
@@ -1735,6 +1737,7 @@ pub struct Snap {
     pub chat_title: String,
     // The open chat is a temporary one, or the first screen is there to begin one.
     pub temporary: bool,
+    pub safe_copy: CopySnap,
     pub context_used: u64,
     pub context_total: u64,
     // Where the summarisation of the handoff begins, in the text of the conversation, for the
@@ -2235,6 +2238,10 @@ pub struct State {
     pub new_preserve: bool,
     // The chat that is begun from the first screen is a temporary one.
     pub new_temporary: bool,
+    // The chat that is begun from the first screen works in a copy of its repository.
+    pub new_safe_copy: bool,
+    // What was counted of the copies of the chats.
+    copies: std::collections::HashMap<String, CopySnap>,
     // Where the badges of a new chat are kept between runs. None keeps nothing, which is what
     // the tests want: they share one data folder and must not hand each other their choices.
     pub new_chat_file: Option<PathBuf>,
@@ -4681,7 +4688,11 @@ impl State {
         ok: bool,
         pictures: Vec<Attachment>,
     ) {
-        let text = self.with_stopped_head(chat_id, output);
+        let output = match self.chat_of(chat_id).filter(|chat| self.copy_for(chat).is_some()) {
+            Some(chat) => crate::safecopy::words_out(&self.workdir_for(chat), output),
+            None => output.into(),
+        };
+        let text = self.with_stopped_head(chat_id, &output);
         let took = self
             .live_ref(chat_id)
             .running
@@ -4714,7 +4725,7 @@ impl State {
                 ok,
             });
         } else {
-            self.corporate_finish_in(chat_id, id, output, ok);
+            self.corporate_finish_in(chat_id, id, &output, ok);
         }
         self.persist_in(chat_id);
         self.touch();
@@ -5021,7 +5032,7 @@ impl State {
         // evaluation chat is not told it, as it is not told the hour: its first words are the same
         // in every chat.
         if self.cfg.chat_file_links {
-            let folder = chat.meta.evaluation.is_none().then(|| self.workdir_for(chat));
+            let folder = chat.meta.evaluation.is_none().then(|| crate::safecopy::shown(&self.workdir_for(chat)));
             last.push(file_link_words(folder.as_deref()));
         }
         if chat.meta.planning {
@@ -5941,6 +5952,10 @@ impl State {
         chat.meta.mcp = self.new_mcp.clone();
         chat.meta.opened = store::now_secs();
         chat.meta.temporary = std::mem::take(&mut self.new_temporary);
+        if std::mem::take(&mut self.new_safe_copy) && !self.scope_repo.is_empty() {
+            chat.meta.safe_copy = true;
+            crate::news::put(&mut chat.meta.news, "copy:state", &safe_copy::opened_words());
+        }
         self.chats.insert(0, chat);
         self.note_temporary();
         self.current = Some(self.chats[0].meta.id.clone());
@@ -6001,6 +6016,7 @@ impl State {
     fn open_home(&mut self) {
         self.current = None;
         self.new_temporary = false;
+        self.new_safe_copy = false;
         self.live_write().ctx_used = 0;
         self.touch_structure();
     }
@@ -6293,6 +6309,9 @@ impl State {
     // Directory a tool run starts in. A repository chat works inside its repository, and a
     // loose chat gets its own folder.
     fn workdir_for(&self, chat: &Chat) -> PathBuf {
+        if let Some((owner, real)) = self.copy_for(chat) {
+            return crate::safecopy::place(&owner, &real);
+        }
         if !chat.meta.repo_id.is_empty() {
             if let Some(path) = self.store.repo_path(&chat.meta.repo_id) {
                 return path;
@@ -6351,7 +6370,8 @@ impl State {
     // before that.
     fn sources_workdir(&self) -> Option<PathBuf> {
         if let Some(chat) = self.chat() {
-            return Some(self.workdir_for(chat));
+            // The sources stay with the project, also while the chat works in a copy of it.
+            return Some(self.copy_for(chat).map_or_else(|| self.workdir_for(chat), |(_, real)| real));
         }
         if self.scope_repo.is_empty() {
             return None;
@@ -6639,6 +6659,7 @@ impl State {
             repository_id: self.scope_repo.clone(),
             repository_name,
             temporary: chat.map_or(self.new_temporary, |one| one.meta.temporary),
+            safe_copy: self.copy_snap(),
             chat_title: chat
                 .map(|c| c.meta.title.clone())
                 .unwrap_or_else(|| String::from("No chat")),
@@ -7137,6 +7158,8 @@ impl Engine {
             // choice.
             new_preserve: true,
             new_temporary: false,
+            new_safe_copy: false,
+            copies: Default::default(),
             new_chat_file: memory_file,
             thinking_kept: String::from("off"),
         };
@@ -9399,6 +9422,7 @@ impl Engine {
             }
         }
         let made = crate::undo::take(chat, set, (!path.is_empty()).then_some(path), again, over)?;
+        safe_copy::look_again(&self.state, chat);
         let mut state = self.state.lock().map_err(|_| "The program is busy")?;
         if let Some(one) = state.chat_of_mut(chat) {
             for path in &made.done {
@@ -9449,6 +9473,7 @@ impl Engine {
         crate::agentic::close_computer_workspace(&id);
         state.drop_players(&id);
         state.store.delete_chat(&chat.meta.repo_id, &id);
+        state.forget_copy(&id);
         // The waiting list of the chat goes with it: the messages of a chat that is removed
         // have no answer left to wait for.
         state.queue_drop(&id);
@@ -9493,6 +9518,7 @@ impl Engine {
             crate::agentic::close_computer_workspace(id);
             state.drop_players(id);
             state.store.delete_chat("", id);
+            state.forget_copy(id);
             state.queue_drop(id);
             state.live_drop(id);
         }
@@ -9565,6 +9591,7 @@ impl Engine {
             let (repo, chat_id) = (chat.meta.repo_id.clone(), chat.meta.id.clone());
             state.drop_players(&chat_id);
             state.store.delete_chat(&repo, &chat_id);
+            state.forget_copy(&chat_id);
             state.chats.retain(|one| one.meta.id != chat_id);
             state.open_home();
             state.touch_structure();
@@ -9639,6 +9666,7 @@ impl Engine {
         state.measure_cut_chat();
         if empty {
             state.store.delete_chat(&repo, &chat_id);
+            state.forget_copy(&chat_id);
             state.touch_structure();
         } else {
             state.persist();
@@ -9935,6 +9963,7 @@ impl Engine {
             state.drop_players(one);
             state.chats.retain(|c| c.meta.id != *one);
             state.store.delete_chat(&id, one);
+            state.forget_copy(one);
             chats += 1;
         }
         // The tasks of the directory go with it: a list keyed by a directory that is no longer
@@ -10690,6 +10719,7 @@ impl Snap {
             repository_name: String::new(),
             chat_title: String::new(),
             temporary: false,
+            safe_copy: CopySnap::default(),
             context_used: 0,
             context_total: 0,
             context_cut: 0,
@@ -15297,8 +15327,8 @@ fn run_turn(
     };
 
     // Make sure a server runs for this model. This can take a long time, and the state lock is
-    // not held while it happens.
-    let ready = ensure_server(state, server, &model, &settings, cancel, chat);
+    // not held while it happens. The copy a chat works in has to be there as well.
+    let ready = safe_copy::ready_copy(state, chat).and_then(|()| ensure_server(state, server, &model, &settings, cancel, chat));
     match ready {
         Ok(total) => {
             let Ok(mut state) = state.lock() else { return Ended::Halted };
@@ -16908,8 +16938,13 @@ fn changes_ahead(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, call: &T
 fn note_changes(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, touched: &mut Option<(String, crate::changes::Touch)>) {
     let Some((call, touch)) = touched.take() else { return };
     let Some(set) = crate::changes::after(chat, workdir, &touch) else { return };
+    let mut copy = None;
     if let Ok(mut guard) = state.lock() {
         guard.set_changes_in(chat, &call, set);
+        copy = guard.chat_of(chat).and_then(|one| guard.copy_for(one));
+    }
+    if let Some((owner, _)) = copy {
+        safe_copy::look_again(state, &owner);
     }
 }
 
@@ -18016,7 +18051,8 @@ fn run_program_tool(
                 // marker that stops the answer could do anything. The call is answered now as a
                 // command of the same error is answered, and what the server does after the
                 // clock is removed is not known.
-                let words = call.arguments.clone();
+                // The servers do not see the copy in the place of the project.
+                let words = crate::safecopy::words_in(workdir, &call.arguments);
                 match crate::util::within(&watch, move || mcp::run(&server, &tool, &words)) {
                     Some(report) => report,
                     None => mcp::Report {
@@ -30631,6 +30667,89 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             // Both are worked through in one slot, so the head is not read twice.
             assert_eq!(sub_first["slot"], seen[0]["slot"], "{name}");
         }
+    }
+
+    // A chat in a safe copy, from its first message to the end: the real project changes only by what the
+    // user takes over, the model is told, and what was made in a closed copy is not put into the project.
+    #[cfg(unix)]
+    #[test]
+    fn a_chat_in_a_safe_copy_leaves_the_project_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-safe-copy");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        let (from, to) = (SUBCHAT_SERVER.find("        if not sub:\n").unwrap(), SUBCHAT_SERVER.find("        self.send_response(200)\n        self.send_header('Content-Type', 'text/event-stream')").unwrap());
+        let server = format!("{}{}{}", &SUBCHAT_SERVER[..from], r#"        with open(LOG, 'a') as log:
+            log.write(json.dumps({'all': everything}) + '\n')
+        if last.get('role') == 'tool':
+            words = 'Done.'
+        else:
+            name = [one for one in messages if one.get('role') == 'user'][-1]['content']
+            name = (name if isinstance(name, str) else name[-1]['text']).split()[-1]
+            call = ('create_file', {'path': name, 'content': 'by the model\n'})
+"#, &SUBCHAT_SERVER[to..]);
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, server).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            repositories_dir: room.join("repos").display().to_string(),
+            ..Config::default()
+        });
+        let ask = |body: Value| engine.safe_copy(&body);
+        assert!(ask(json!({ "do": "on" })).unwrap_err().contains("repository"), "nothing to copy without one");
+        engine.create_repository(String::from("shop"));
+        let real = {
+            let state = engine.state.lock().unwrap();
+            state.store.repo_path(&state.scope_repo).unwrap()
+        };
+        std::fs::write(real.join("mine.txt"), "mine\n").unwrap();
+        engine.state.lock().unwrap().open_home();
+        engine.set_code(true);
+        engine.set_tool_switch("files", true);
+        ask(json!({ "do": "on" })).unwrap();
+        assert!(engine.snapshot().safe_copy.on, "chosen on the first screen");
+        let talk = |words: &str, answers: usize| {
+            engine.prompt(words.to_string(), Vec::new());
+            let until = Instant::now() + Duration::from_secs(40);
+            loop {
+                let snap = engine.snapshot();
+                if !snap.generating && snap.messages.iter().filter(|one| one.body.contains("Done.")).count() == answers {
+                    return snap;
+                }
+                let said: Vec<String> = snap.messages.iter().map(|one| format!("{} {} {}", one.role, one.body, one.tool)).collect();
+                assert!(Instant::now() < until, "{said:#?}");
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let snap = talk("Write one.txt", 1);
+        let chat = snap.chat_id.clone();
+        assert!(snap.safe_copy.on && !real.join("one.txt").exists(), "the file is in the copy only");
+        assert!(ask(json!({ "do": "take" })).unwrap()["made"]["done"] == json!(["one.txt"]));
+        assert_eq!(std::fs::read_to_string(real.join("one.txt")).unwrap(), "by the model\n");
+        let snap = talk("Write two.txt", 2);
+        let log = std::fs::read_to_string(room.join("asked.jsonl")).unwrap();
+        assert!(log.contains("safe copy of the project") && log.contains("took these files over"), "the model reads it");
+        assert!(snap.messages.iter().any(|one| one.news.contains("safe copy of the project")));
+        assert!(snap.messages.iter().any(|one| one.news.contains("`one.txt`")));
+        let set = snap.messages.iter().filter_map(|one| one.changes.as_ref()).next_back().unwrap().id.clone();
+        assert!(ask(json!({ "do": "close" })).unwrap()["closed"] == json!(true));
+        assert!(!engine.snapshot().safe_copy.on && !real.join("two.txt").exists());
+        assert!(engine.take_back(&chat, &set, "", false, true).unwrap_err().contains("closed"));
+        let snap = talk("Write three.txt", 3);
+        assert!(real.join("three.txt").exists(), "in the project itself again");
+        assert!(snap.messages.iter().any(|one| one.news.contains("gone with the copy") && one.news.contains("`two.txt`")));
+        engine.shutdown();
+        crate::safecopy::forget(&chat);
+        let _ = std::fs::remove_dir_all(&room);
     }
 
     // A second opinion: the other chat is given the user's words and what came of them, never how it was

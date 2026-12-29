@@ -4366,10 +4366,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="draft-markdown.js?v=3"></script>
 <script src="../frontend/corporate.js?v=32"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=16"></script>
-<script src="files-panel.js?v=4"></script>
+<script src="agentic-browser.js?v=17"></script>
+<script src="files-panel.js?v=5"></script>
 <script src="mockup-canvas.js?v=1"></script>
 <script src="tasks-panel.js?v=3"></script>
+<script src="safe-copy.js?v=1"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
@@ -4384,7 +4385,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
 <script src="chat-search.js?v=1"></script>
-<script src="commands.js?v=5"></script>
+<script src="commands.js?v=6"></script>
 <script>'use strict';
 
 // The page sends requests to the engine over the small HTTP server of the remote mode. The
@@ -5741,6 +5742,13 @@ function fillSandboxMenu(s) {
   ];
   for (var n = 0; n < gates.length; n++) {
     menu.appendChild(gateLine(gates[n][0], gates[n][1], gates[n][2], !!s['sandbox_' + gates[n][0]]));
+  }
+  // The copy of the project the chat works in, in frontend/safe-copy.js. Only a repository can be copied.
+  var copy = (s.chat && s.chat.safe_copy) || {};
+  if (copy.can && window.autumnSafeCopy) {
+    menu.appendChild(switchLine('Safe copy',
+      'The model works in a copy of your project. You see what would change, and take over all of it or only the parts you like. Off by default.',
+      !!copy.on, function () { window.autumnSafeCopy.toggle(); }));
   }
 }
 
@@ -18149,7 +18157,8 @@ function sideOpenMenu(kind, item, where, anchor) {
     menu.appendChild(sideNode('div', 'sep'));
     menu.appendChild(sideItem('Delete', function () {
       sideAskYes('Delete this chat?', 'The words of “' + (item.title || 'A new chat') +
-        '” are gone, and the chat is not brought back.', 'Delete', function () {
+        '” are gone, and the chat is not brought back.' +
+        (item.safe_copy ? ' Its safe copy goes with it, and every change in there that you did not take over.' : ''), 'Delete', function () {
         post('/api/delete_chat', { id: item.id });
       });
     }, true));

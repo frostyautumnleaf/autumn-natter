@@ -74,7 +74,7 @@ fn new_aside() -> Option<PathBuf> {
 
 // A copy that shares the blocks of the file, where the disk can do that. It takes no time and no room.
 #[cfg(target_os = "linux")]
-fn share(from: &Path, to: &Path) -> bool {
+pub(crate) fn share(from: &Path, to: &Path) -> bool {
     use std::os::fd::AsRawFd;
     const FICLONE: libc::c_ulong = 0x4004_9409;
     let (Ok(source), Ok(made)) = (fs::File::open(from), fs::File::create(to)) else { return false };
@@ -87,7 +87,7 @@ fn share(from: &Path, to: &Path) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn share(from: &Path, to: &Path) -> bool {
+pub(crate) fn share(from: &Path, to: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let name = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes()).ok();
     let (Some(from), Some(to)) = (name(from), name(to)) else { return false };
@@ -96,7 +96,7 @@ fn share(from: &Path, to: &Path) -> bool {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn share(_from: &Path, _to: &Path) -> bool {
+pub(crate) fn share(_from: &Path, _to: &Path) -> bool {
     false
 }
 
@@ -219,7 +219,7 @@ fn write_list(chat: &str, set: &str, list: &List) -> Result<(), String> {
 }
 
 // A file is written beside its place and moved there, so it is never half written.
-fn write_whole(place: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
+pub(crate) fn write_whole(place: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
     let beside = beside(place);
     let made = fs::write(&beside, bytes).and_then(|()| settle(&beside, place, mode));
     made.map_err(|problem| {
@@ -228,12 +228,12 @@ fn write_whole(place: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), Stri
     })
 }
 
-fn beside(place: &Path) -> PathBuf {
+pub(crate) fn beside(place: &Path) -> PathBuf {
     let name = place.file_name().unwrap_or_default().to_string_lossy().into_owned();
     place.with_file_name(format!(".{name}.{}.natter", crate::store::new_id()))
 }
 
-fn settle(made: &Path, place: &Path, mode: Option<u32>) -> std::io::Result<()> {
+pub(crate) fn settle(made: &Path, place: &Path, mode: Option<u32>) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -396,6 +396,9 @@ pub fn take(chat: &str, set: &str, path: Option<&str>, again: bool, over: bool) 
     let mut list = read_list(chat, set).ok_or("What these files held before is not kept any more")?;
     let mut out = Moved::default();
     let mut steps: Vec<(String, Step, State)> = Vec::new();
+    if list.iter().any(|(_, entry)| crate::safecopy::is_gone(&entry.place)) {
+        return Err(String::from("These changes were made in a safe copy that is closed now. What was taken over from it can be taken back in the Safe copy tab."));
+    }
     for (name, entry) in &list {
         if path.is_some_and(|one| one != name) || entry.back.is_some() != again {
             continue;
@@ -507,6 +510,34 @@ fn merged(chat: &str, left: &State, stands: &State, wanted: &State) -> Option<Ve
     merge(&text(left)?, &text(stands)?, &text(wanted)?).map(String::into_bytes)
 }
 
+/// Every change from one text to another: which lines of the first it takes out, and what it puts there.
+pub(crate) fn hunks(base: &[String], new: &[String]) -> Vec<(usize, usize, Vec<String>)> {
+    let old: Vec<&str> = base.iter().map(String::as_str).collect();
+    let new: Vec<&str> = new.iter().map(String::as_str).collect();
+    let mut out: Vec<(usize, usize, Vec<String>)> = Vec::new();
+    let mut at = 0usize;
+    let mut open = false;
+    for line in workspace::compare(&old, &new) {
+        if line.kind == ' ' {
+            at += 1;
+            open = false;
+            continue;
+        }
+        if !open {
+            out.push((at, at, Vec::new()));
+            open = true;
+        }
+        let Some(last) = out.last_mut() else { continue };
+        if line.kind == '-' {
+            at += 1;
+            last.1 = at;
+        } else {
+            last.2.push(line.text);
+        }
+    }
+    out
+}
+
 // Two changes of one text put together, when they are in different places of it.
 pub(crate) fn merge(base: &str, one: &str, two: &str) -> Option<String> {
     let split = |text: &str| -> Vec<String> { text.split_inclusive('\n').map(String::from).collect() };
@@ -514,34 +545,7 @@ pub(crate) fn merge(base: &str, one: &str, two: &str) -> Option<String> {
     if base.len().max(one.len()).max(two.len()) > MOST_MERGED {
         return None;
     }
-    // Every change: which lines of the base it takes out, and what it puts there.
-    let hunks = |new: &[String]| -> Vec<(usize, usize, Vec<String>)> {
-        let old: Vec<&str> = base.iter().map(String::as_str).collect();
-        let new: Vec<&str> = new.iter().map(String::as_str).collect();
-        let mut out: Vec<(usize, usize, Vec<String>)> = Vec::new();
-        let mut at = 0usize;
-        let mut open = false;
-        for line in workspace::compare(&old, &new) {
-            if line.kind == ' ' {
-                at += 1;
-                open = false;
-                continue;
-            }
-            if !open {
-                out.push((at, at, Vec::new()));
-                open = true;
-            }
-            let Some(last) = out.last_mut() else { continue };
-            if line.kind == '-' {
-                at += 1;
-                last.1 = at;
-            } else {
-                last.2.push(line.text);
-            }
-        }
-        out
-    };
-    let (first, second) = (hunks(&one), hunks(&two));
+    let (first, second) = (hunks(&base, &one), hunks(&base, &two));
     let mut all: Vec<(usize, usize, Vec<String>)> = first.clone();
     for hunk in second {
         if first.contains(&hunk) {

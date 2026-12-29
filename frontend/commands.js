@@ -19,6 +19,7 @@
     '/review': 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.1 10.1l3.3 3.3M5.2 7.1 6.6 8.5 9 5.8',
     '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
     tasks: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
+    copy: 'M5.6 5.6h7.6v7.6H5.6zM3.6 10.4H2.8V2.8h7.6v.8',
     now: 'M3 8h9M8.6 4.4 12.2 8l-3.6 3.6',
   };
   var CROSS = 'M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2';
@@ -500,9 +501,12 @@
     var waiting = cur && !cur.home ? queuePlanned : [];
     var now = cur && !cur.home && cur.queue ? cur.queue.now || [] : [];
     var tasks = cur && !cur.home ? cur.tasks || [] : [];
+    // The first screen has one as well: the copy is made with the first message.
+    var copy = (cur && cur.chat && cur.chat.safe_copy) || {};
+    var making = copy.on && typeof copy.making === 'number' ? Math.round(copy.making * 100) : -1;
     var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, chat.orchestra, !!(cur && cur.players), !!(cur && cur.generating), queueHeld,
       waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; }),
-      now.map(function (one) { return [one.id, one.text]; }), tasks.map(function (one) { return one.id; })]);
+      now.map(function (one) { return [one.id, one.text]; }), copy.on, making, copy.files, tasks.map(function (one) { return one.id; })]);
     // A message that is being written again keeps its tag until it is done.
     if (made !== tagMark && !el.cmtags.querySelector('.qedit-box')) {
       tagMark = made;
@@ -536,6 +540,19 @@
         end.disabled = !!cur.generating;
         test.appendChild(end);
         el.cmtags.appendChild(test);
+      }
+      if (copy.on && window.autumnSafeCopy) {
+        var safe = tag(MARKS.copy, 'Safe copy', making >= 0 ? 'being made, ' + making + '%' : copy.files ? (copy.files === 1 ? '1 file changed' : copy.files + ' files changed') : '',
+          'The model works in a copy of the project. Nothing is in the real one until you take it over.');
+        if (making < 0 && !cur.home) {
+          var see = make('button', 'word');
+          see.type = 'button';
+          see.textContent = 'Show';
+          see.addEventListener('click', function () { window.autumnSafeCopy.open(); });
+          safe.appendChild(see);
+        }
+        safe.appendChild(button('cm-x', CROSS, 'Work in the project itself again', function () { window.autumnSafeCopy.toggle(); }));
+        el.cmtags.appendChild(safe);
       }
       if (tasks.length) {
         var many = tag(MARKS.tasks, tasks.length === 1 ? '1 background task' : tasks.length + ' background tasks',

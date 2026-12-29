@@ -406,7 +406,7 @@ fn workspace_file_request(path: &str, workdir: &std::path::Path) -> Result<Value
     } else {
         std::path::PathBuf::from(path)
     };
-    let joined = if expanded.is_absolute() { expanded } else { root.join(&expanded) };
+    let joined = if expanded.is_absolute() { crate::safecopy::inward(workdir, &expanded) } else { root.join(&expanded) };
     // Resolve `..` and links without needing the file to exist yet.
     let full = joined.canonicalize().unwrap_or_else(|_| {
         let mut clean = std::path::PathBuf::new();

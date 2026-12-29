@@ -34,6 +34,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/files-panel.js"),
             include_str!("../frontend/mockup-canvas.js"),
             include_str!("../frontend/tasks-panel.js"),
+            include_str!("../frontend/safe-copy.js"),
             include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/changed-files.js"),
             include_str!("../frontend/reading-status.js"),
@@ -451,6 +452,15 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             "title": snap.chat_title,
             // True of a chat that is never saved, and of the first screen when it is there to begin one.
             "temporary": snap.temporary,
+            "safe_copy": {
+                "on": snap.safe_copy.on,
+                "can": snap.safe_copy.can,
+                "making": snap.safe_copy.making,
+                "files": snap.safe_copy.files,
+                "add": snap.safe_copy.add,
+                "cut": snap.safe_copy.cut,
+                "rev": snap.safe_copy.rev,
+            },
             // Planning mode. The heading over the conversation and the border of the chat
             // composer come from these two: one reports the chat is planning now, and the other
             // that a plan was let go and may still be read.
@@ -913,6 +923,7 @@ pub fn lists_value(engine: &crate::engine::Engine) -> Value {
             "pinned": chat.meta.pinned,
             "archived": chat.meta.archived,
             "active": chat.meta.id == open,
+            "safe_copy": chat.meta.safe_copy,
             "messages": chat.messages.len(),
             "preview": store::preview(&chat.messages),
         })
@@ -1997,6 +2008,8 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             done()
         }
         // A chat that is never saved: the first screen for one, closing it, and how many files go with it.
+        // The copy of the project the chat works in: see `crate::safecopy`.
+        "/api/safe_copy" | "safe_copy" => engine.safe_copy(&value).unwrap_or_else(|why| refused(&why)),
         "/api/second_opinion" | "second_opinion" => {
             let begun = engine.second_opinion();
             json!({ "ok": begun })

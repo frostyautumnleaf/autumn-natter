@@ -208,20 +208,20 @@ fn missing_over(path: &Path) -> Vec<PathBuf> {
     path.ancestors().skip(1).take_while(|one| !one.as_os_str().is_empty() && !one.exists()).map(Path::to_path_buf).collect()
 }
 
-fn first_now(path: &Path) -> First {
+pub(crate) fn first_now(path: &Path) -> First {
     let mode = fs::symlink_metadata(path).ok().and_then(|about| mode_of(&about));
     First { held: read_now(path), mode, made: missing_over(path) }
 }
 
 // What the disk says of a file without reading it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stat {
-    size: u64,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Stat {
+    pub size: u64,
     written: (u64, u32),
     // When the file was last touched in any way, where the system keeps it: a program may set the
     // time of writing back.
     touched: (i64, i64),
-    mode: Option<u32>,
+    pub mode: Option<u32>,
 }
 
 fn moment(when: std::io::Result<SystemTime>) -> (u64, u32) {
@@ -232,7 +232,12 @@ fn moment(when: std::io::Result<SystemTime>) -> (u64, u32) {
 }
 
 impl Stat {
-    fn of(about: &fs::Metadata) -> Stat {
+    // What a copy of the file has in common with it.
+    pub fn told(self) -> (u64, (u64, u32)) {
+        (self.size, self.written)
+    }
+
+    pub fn of(about: &fs::Metadata) -> Stat {
         #[cfg(unix)]
         let touched = {
             use std::os::unix::fs::MetadataExt;
@@ -246,14 +251,14 @@ impl Stat {
 
 // The files of a folder, and the folders in it.
 #[derive(Default)]
-struct Seen {
-    files: HashMap<PathBuf, Stat>,
+pub(crate) struct Seen {
+    pub files: HashMap<PathBuf, Stat>,
     folders: HashSet<PathBuf>,
 }
 
 // Every file of the folder that is somebody's work, by its path from the top. Nothing when the
 // folder is too large. Links are not followed.
-fn walk(root: &Path, git: bool, most: usize, until: Option<Instant>) -> Option<Seen> {
+pub(crate) fn walk(root: &Path, git: bool, most: usize, until: Option<Instant>) -> Option<Seen> {
     let mut out = Seen::default();
     let mut waiting = vec![PathBuf::new()];
     let mut walked = 0usize;
@@ -305,13 +310,13 @@ fn git(root: &Path, args: &[&str], given: Vec<u8>) -> Option<Vec<u8>> {
     matches!(made.status.code(), Some(0 | 1)).then_some(made.stdout)
 }
 
-fn slashed(path: &Path) -> String {
+pub(crate) fn slashed(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) { text.replace('\\', "/") } else { text.into_owned() }
 }
 
 // Those of the paths the repository ignores.
-fn ignored(root: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
+pub(crate) fn ignored(root: &Path, paths: &[PathBuf]) -> HashSet<PathBuf> {
     let given: Vec<u8> = paths.iter().flat_map(|path| format!("{}\0", slashed(path)).into_bytes()).collect();
     git(root, &["check-ignore", "-z", "--stdin"], given)
         .map(|said| {
@@ -644,6 +649,7 @@ fn told_by_git(
 fn named_in(text: &str, root: &Path) -> Vec<PathBuf> {
     let home = dirs::home_dir();
     let mut out: Vec<PathBuf> = Vec::new();
+    let text = &crate::safecopy::words_in(root, text);
     let mut base = root.to_path_buf();
     let mut entering = false;
     // The first word of a command is the program it runs.
@@ -726,7 +732,7 @@ fn words_of(text: &str) -> Vec<String> {
 
 // Whether a place is too much, or nobody's work: the whole disk, the home of the user, what the
 // system keeps for itself.
-fn too_wide(place: &Path) -> bool {
+pub(crate) fn too_wide(place: &Path) -> bool {
     let own = ["/dev", "/proc", "/sys", "/run"];
     place.parent().is_none()
         || own.iter().any(|one| place.starts_with(one))

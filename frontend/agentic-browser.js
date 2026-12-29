@@ -197,6 +197,8 @@
     plus: 'M8 3v10M3 8h10',
     // Two terminal windows, one at work behind the other.
     tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',
+    // A sheet, and the copy in front of it.
+    copy: 'M5.6 5.6h7.6v7.6H5.6zM3.6 10.4H2.8V2.8h7.6v.8',
     // Two speech bubbles, one inside the reach of the other.
     subchat: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6',
     // One that leads, and the three it leads.

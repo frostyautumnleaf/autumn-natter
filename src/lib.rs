@@ -86,6 +86,7 @@ pub mod remote;
 pub mod search;
 pub mod sheet;
 mod shell;
+pub mod safecopy;
 pub mod store;
 pub mod steps;
 pub mod strata_args;

@@ -504,7 +504,7 @@ pub fn place_kept(workdir: &Path, raw: &str, in_room: bool) -> Result<PathBuf, S
     let the_room = room(workdir);
     let cut = habit(name);
     let joined = if Path::new(cut).is_absolute() {
-        PathBuf::from(cut)
+        crate::safecopy::inward(workdir, Path::new(cut))
     } else {
         the_room.join(cut)
     };

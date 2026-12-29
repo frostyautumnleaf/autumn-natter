@@ -704,6 +704,9 @@ pub struct ChatMeta {
     // True of a chat that is never saved, and is gone when it is closed. See `crate::temporary`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary: bool,
+    // The chat works in a copy of its repository. See `crate::safecopy`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub safe_copy: bool,
     // The parts of the tools on demand that the model has loaded in this chat.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub tools_loaded: std::collections::BTreeSet<String>,
@@ -767,6 +770,7 @@ impl Default for ChatMeta {
             orchestra: None,
             player: None,
             temporary: false,
+            safe_copy: false,
             tools_loaded: Default::default(),
             tasks_made: 0,
             news: Vec::new(),

@@ -14,7 +14,7 @@ use crate::viewimage::{Opening, Picture};
 
 pub const NAME: &str = "view_html";
 
-const DRIVER: &str = include_str!("viewpage.py");
+pub(crate) const DRIVER: &str = include_str!("viewpage.py");
 
 const KINDS: [&str; 4] = ["html", "htm", "xhtml", "svg"];
 
@@ -86,7 +86,7 @@ fn text<'a>(call: &'a Value, key: &str) -> Option<&'a str> {
     call.get(key).and_then(Value::as_str).filter(|one| !one.trim().is_empty())
 }
 
-fn program(names: &[&str]) -> Option<PathBuf> {
+pub(crate) fn program(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let usual = [PathBuf::from("/usr/bin"), PathBuf::from("/usr/local/bin")];
     names
@@ -103,7 +103,7 @@ fn refused(reason: &str) -> Opening {
 }
 
 // A folder of one look, removed when the look is over however it ended.
-struct Room(PathBuf);
+pub(crate) struct Room(pub PathBuf);
 
 impl Drop for Room {
     fn drop(&mut self) {
@@ -111,7 +111,7 @@ impl Drop for Room {
     }
 }
 
-fn quoted(place: &Path) -> String {
+pub(crate) fn quoted(place: &Path) -> String {
     format!("'{}'", place.display().to_string().replace('\'', "'\\''"))
 }
 

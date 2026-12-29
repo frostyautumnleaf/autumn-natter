@@ -73,7 +73,13 @@ pub fn follow(root: Option<&Path>, asked: &str, jailed: bool) -> Option<(PathBuf
             Some(rest) => dirs::home_dir()?.join(rest),
             None => PathBuf::from(name),
         };
-        if path.is_absolute() { path } else { root?.join(path) }.canonicalize().ok()
+        match (path.is_absolute(), root) {
+            (true, Some(root)) => crate::safecopy::inward(root, &path),
+            (true, None) => path,
+            (false, root) => root?.join(path),
+        }
+        .canonicalize()
+        .ok()
     };
     let plain = urlencoding::decode(bare).map(|one| one.into_owned()).unwrap_or_else(|_| bare.to_string());
     let read = |name: &str| {

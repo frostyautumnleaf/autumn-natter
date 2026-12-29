@@ -130,6 +130,11 @@ def port_of(profile, process):
     raise RuntimeError("Firefox did not start")
 
 
+def address_of(page):
+    # A page is a file, or what a program on this computer serves.
+    return page if page.startswith(("http://", "https://")) else pathlib.Path(page).as_uri()
+
+
 def look(page, request, folder, number):
     wide, high = request["width"], request["height"]
     # A window of the browser is never narrower than 500 pixels, so the window is made larger than
@@ -142,7 +147,7 @@ def look(page, request, folder, number):
     page.ask("Marionette:SetContext", {"value": "content"})
     result = {"notes": [], "shots": []}
     try:
-        page.ask("WebDriver:Navigate", {"url": pathlib.Path(request["page"]).as_uri()})
+        page.ask("WebDriver:Navigate", {"url": address_of(request["page"])})
     except RuntimeError as problem:
         result["notes"].append("The page did not finish loading: %s" % problem)
     time.sleep(request["wait_ms"] / 1000)
@@ -256,7 +261,7 @@ def main():
                 lines = held.read().decode(errors="replace").splitlines()
             # The browser's own messages start with the bare name of a part of it, as "RSLoader:"; what a
             # page writes comes quoted or in brackets.
-            here = pathlib.Path(one["page"]).parent.as_uri() + "/"
+            here = address_of(one["page"]).rsplit("/", 1)[0] + "/"
             said = [line.replace(here, "")[:300] for line in lines
                     if line.startswith(("console.error:", "console.warn:")) and not OWN.match(line)]
             result["console"] = (said + result.get("console", []))[:20]
