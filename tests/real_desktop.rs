@@ -88,9 +88,11 @@ fn start(name: &str) -> Child {
         let mut call = Command::new(&browser);
         if browser.to_lowercase().contains("firefox") {
             // A new profile greets with dialogs and pages of its own.
-            let quiet = ["browser.preonboarding.enabled", "browser.aboutwelcome.enabled", "datareporting.policy.dataSubmissionEnabled", "browser.shell.checkDefaultBrowser"];
+            let quiet = ["browser.aboutwelcome.enabled", "datareporting.policy.dataSubmissionEnabled", "browser.shell.checkDefaultBrowser"];
             let _ = std::fs::create_dir_all(&own);
-            let _ = std::fs::write(own.join("user.js"), quiet.map(|name| format!("user_pref(\"{name}\", false);\n")).concat());
+            // The graphics card of a test machine is a sham: Firefox stands still when it tries it.
+            let draws = "user_pref(\"gfx.webrender.software\", true);\nuser_pref(\"widget.dmabuf.enabled\", false);\n";
+            let _ = std::fs::write(own.join("user.js"), quiet.map(|name| format!("user_pref(\"{name}\", false);\n")).concat() + draws);
             call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
         } else if browser.to_lowercase().contains("falkon") {
             // Chromium's engine in a Qt window. As root, in a container, it has no sandbox.
@@ -221,7 +223,9 @@ fn mute(desk: &mut Desk) {
         std::thread::sleep(Duration::from_millis(700));
     }
     let ticked = desk.call("pc_click", json!({"target": "Overnight"}));
-    assert!(ticked.ok && ticked.said.contains("the picture did"), "{}", ticked.said);
+    // The empty box can have been read as a "0", which is gone then.
+    let seen = format!("{} {}", ticked.said, ticked.seen);
+    assert!(ticked.ok && (seen.contains("the picture did") || seen.contains("gone:")), "{seen}");
     desk.does("pc_click", json!({"target": "Book"}), "at 12 overnight");
     desk.does("pc_scroll", json!({"target": "Ship 3", "direction": "down", "until": "Ship 42", "steps": 40}), "Ship 42");
     desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");

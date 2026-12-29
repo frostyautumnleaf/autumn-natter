@@ -893,13 +893,16 @@ impl Session {
                 self.opened = Some(window.number);
                 return Ok(Answer::done(format!("w{} {} is in front already.", window.number, called(&window.window))));
             }
-            let raised = self.host.raise(&window.window) || (!window.window.app_id.is_empty() && self.host.open(&window.window.app).is_ok());
+            // A browser that is started again would only open one more window.
+            let raised = self.host.raise(&window.window) || (!window.window.app_id.is_empty() && super::programs::comes_forward(&window.window.app) && self.host.open(&window.window.app).is_ok());
             if raised {
                 self.wait_for_front(Some(window.number), Duration::from_secs(4))?;
-                self.opened = Some(window.number);
-                return Ok(Answer::done(format!("Brought w{} {} to the front.", window.number, called(&window.window))));
+                if self.watcher.scene.window(window.number).is_some_and(|w| w.window.front) {
+                    self.opened = Some(window.number);
+                    return Ok(Answer::done(format!("Brought w{} {} to the front.", window.number, called(&window.window))));
+                }
             }
-            return Err(format!("This desktop lets no program bring w{} to the front. Click a part of it that is in sight, or its entry in the panel.", window.number));
+            return Err(format!("This desktop lets no program bring w{} to the front. Click a part of it that is in sight or its entry in the panel, or press super and choose it there.", window.number));
         }
         let before = self.watcher.scene.windows.iter().map(|w| w.number).max();
         let started = self.host.open(name)?;

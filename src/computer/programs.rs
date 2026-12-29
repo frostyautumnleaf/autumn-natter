@@ -28,11 +28,13 @@ mod system {
         hidden: bool,
         /// A window for commands.
         pub terminal: bool,
+        /// Starting it again brings its window to the front instead of opening another one.
+        single: bool,
     }
 
     fn read(path: PathBuf, stem: &str) -> Option<Entry> {
         let text = std::fs::read_to_string(&path).ok()?;
-        let mut entry = Entry { path, stem: stem.to_string(), shown: String::new(), command: String::new(), class: String::new(), hidden: false, terminal: false };
+        let mut entry = Entry { path, stem: stem.to_string(), shown: String::new(), command: String::new(), class: String::new(), hidden: false, terminal: false, single: false };
         let mut section = String::new();
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
@@ -49,6 +51,8 @@ mod system {
                 entry.terminal = kinds.split(';').any(|k| k.trim() == "TerminalEmulator");
             } else if line == "NoDisplay=true" || line == "Hidden=true" {
                 entry.hidden = true;
+            } else if line == "DBusActivatable=true" || line == "SingleMainWindow=true" || line == "X-GNOME-SingleWindow=true" {
+                entry.single = true;
             }
         }
         (!entry.shown.is_empty()).then_some(entry)
@@ -86,6 +90,11 @@ mod system {
             .find(|word| *word != "env" && !word.contains('='))
             .map(|word| word.trim_matches('"').rsplit('/').next().unwrap_or("").to_lowercase())
             .unwrap_or_default()
+    }
+
+    /// Whether starting this program again shows the window it has.
+    pub fn comes_forward(name: &str) -> bool {
+        find(name).is_some_and(|e| e.single)
     }
 
     pub fn find(name: &str) -> Option<Entry> {
@@ -195,6 +204,11 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
+    /// Starting a program again shows the window it has.
+    pub fn comes_forward(_name: &str) -> bool {
+        true
+    }
+
     pub fn called(_id: &str) -> Option<String> {
         None
     }
@@ -215,6 +229,11 @@ mod system {
 
 #[cfg(windows)]
 mod system {
+    /// Starting a program again shows the window it has.
+    pub fn comes_forward(_name: &str) -> bool {
+        true
+    }
+
     pub fn called(_id: &str) -> Option<String> {
         None
     }
@@ -251,7 +270,7 @@ mod system {
 
 #[cfg(target_os = "linux")]
 pub use system::{find, words};
-pub use system::{called, open};
+pub use system::{called, comes_forward, open};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

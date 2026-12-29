@@ -25,17 +25,20 @@ case $kind in
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway; bare sway
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=2 sway -c "$HOME/sway.conf" > "$log" 2>&1 & ;;
   kwin)
-    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE; bare kwin_wayland
+    # Browsers shall not try a graphics card that only exists for KWin.
+    export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE; bare kwin_wayland
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --output-count 2 --width 1600 --height 900 --no-lockscreen > "$log" 2>&1 & ;;
   gnome)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME; bare gnome-shell
+    # Else the portal is started without knowing the desktop, and then it has no screens to offer.
+    dbus-update-activation-environment XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
     [ -e /run/dbus/system_bus_socket ] || { mkdir -p /run/dbus; dbus-daemon --system --fork; }
     # GNOME Shell does not start without the service for logins; its own tests use this stand-in too.
     busctl --system status org.freedesktop.login1 > /dev/null 2>&1 || { python3 -m dbusmock --system --template logind > "$NATTER_DESKTOP_OUT/logind.log" 2>&1 & sleep 1.5; }
     gsettings set org.gnome.desktop.interface toolkit-accessibility true; gsettings set org.gnome.desktop.interface enable-animations false
     gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
     pipewire > "$NATTER_DESKTOP_OUT/pipewire.log" 2>&1 & sleep .3; wireplumber > "$NATTER_DESKTOP_OUT/wireplumber.log" 2>&1 &
-    gnome-shell --headless --virtual-monitor 1600x900 --virtual-monitor 1280x1024 > "$log" 2>&1 & ;;
+    gnome-shell --headless --unsafe-mode --virtual-monitor 1600x900 --virtual-monitor 1280x1024 > "$log" 2>&1 & ;;
   x11)
     export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=X DISPLAY=:77 GDK_BACKEND=x11
     # Without -noreset the two monitors are gone as soon as xrandr ends.
@@ -54,7 +57,12 @@ sleep 1.5
 if [ "$kind" = gnome ]; then
   sleep 4; export DISPLAY=$(grep -oE 'X11 display :[0-9]+' "$log" | head -1 | grep -oE ':[0-9]+') XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
   echo "X11 display: $DISPLAY"; dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
+  p=$(gdbus call --session --dest org.freedesktop.DBus --object-path / --method org.freedesktop.DBus.GetConnectionUnixProcessID org.freedesktop.portal.Desktop 2>/dev/null | sed 's/uint32//' | tr -dc 0-9)
+  [ -n "$p" ] && kill "$p" && echo "the portal starts anew"
+  # A new session starts in the overview; people are out of it when they work.
+  gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'Main.overview.hide()'
   python3 "$here/allow.py" > "$NATTER_DESKTOP_OUT/allow.txt" 2>&1 &
 fi
+[ -n "${NATTER_DESKTOP_TREE:-}" ] && { python3 "$here/tree.py" > "$NATTER_DESKTOP_OUT/tree.txt" 2>&1 & }
 "$test"; code=$?
 kill $desk 2>/dev/null; exit $code
