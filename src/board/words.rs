@@ -39,7 +39,7 @@ pub fn definitions() -> Vec<Value> {
                     "kind": kind,
                     "text": { "type": "string", "description": "One thought in one or two short sentences." },
                     "source": { "type": "string", "description": "Needed for a fact: a place in a file (src/main.rs:12), an address, or the exact words of a log, a command or the user." },
-                    "group": { "type": "string", "description": "A short name. Cards with the same one stand together." },
+                    "group": { "type": "string", "description": "A short heading in plain words. Cards with the same one stand together, so give it to several." },
                     "links": { "type": "array", "description": "Threads from this card to others.", "items": { "type": "object", "required": ["to", "how"], "properties": {
                         "to": { "type": "string", "description": "The id of a card on the board such as c3, or #2 for the second card of this call." },
                         "how": how

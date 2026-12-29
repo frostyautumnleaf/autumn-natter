@@ -442,8 +442,43 @@
     field.select();
   }
 
-  // The line between two cards: straight across where they face each other, curved where they do not.
-  function lineOf(a, b) {
+  // Whether a curve (its four points) stays off all these boxes.
+  function runsFree(c, boxes) {
+    for (let n = 1; n < 24; n++) {
+      const t = n / 24, u = 1 - t, at = k => u * u * u * c[0][k] + 3 * u * u * t * c[1][k] + 3 * u * t * t * c[2][k] + t * t * t * c[3][k];
+      const x = at(0), y = at(1);
+      if (boxes.some(one => x > one.x - 4 && x < one.r + 4 && y > one.y - 4 && y < one.l + 4)) { return false; }
+    }
+    return true;
+  }
+  const drawn = c => `M${c[0].join(' ')}C${c[1].join(' ')} ${c[2].join(' ')} ${c[3].join(' ')}`;
+
+  // A way around the cards that stand between two others: a bow over or under them, or beside them.
+  function around(a, b, others, flat) {
+    const reach = [a, b].concat(others.filter(one => flat ? one.r > Math.min(a.x, b.x) && one.x < Math.max(a.r, b.r) : one.l > Math.min(a.y, b.y) && one.y < Math.max(a.l, b.l)));
+    const from = flat ? (a.x + a.r) / 2 : (a.y + a.l) / 2, to = flat ? (b.x + b.r) / 2 : (b.y + b.l) / 2;
+    for (const off of [24, 48, 90, 150]) {
+      const ways = [-1, 1].map(side => {
+        const edge = box => side < 0 ? (flat ? box.y : box.x) : (flat ? box.l : box.r);
+        // The cards right between them count, not everything far above or below.
+        const near = reach.filter(box => box === a || box === b || (flat ? box.y < Math.max(a.l, b.l) + 40 && box.l > Math.min(a.y, b.y) - 40 : box.x < Math.max(a.r, b.r) + 40 && box.r > Math.min(a.x, b.x) - 40));
+        const top = side < 0 ? Math.min.apply(null, near.map(edge)) - off : Math.max.apply(null, near.map(edge)) + off;
+        const p = edge(a) + 4 * side, q = edge(b) + 5 * side, high = (top - (p + q) / 8) / .75;
+        const at = (along, across) => flat ? [along, across] : [across, along];
+        return { side, c: [at(from, p), at(from, high), at(to, high), at(to, q)], long: Math.abs(top - p) + Math.abs(top - q), mid: at((from + to) / 2, top) };
+      }).filter(way => runsFree(way.c, others)).sort((one, two) => one.long - two.long);
+      if (ways.length) {
+        const way = ways[0], q = way.c[3], s = way.side;
+        const tip = flat ? `M${q[0] - 5} ${q[1] + 8 * s}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] + 8 * s}` : `M${q[0] + 8 * s} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] + 8 * s} ${q[1] + 5}`;
+        return { d: drawn(way.c), tip, mid: way.mid };
+      }
+    }
+    return null;
+  }
+
+  // The line between two cards: straight across where they face each other, curved where they do not,
+  // and around the cards that stand in between.
+  function lineOf(a, b, others) {
     const beside = Math.max(b.x - a.r, a.x - b.r), under = Math.max(b.y - a.l, a.y - b.l);
     const middle = (lo, hi, l, h) => { const low = Math.max(lo, l), high = Math.min(hi, h); return high - low > 24 ? [(low + high) / 2, (low + high) / 2] : [(lo + hi) / 2, (l + h) / 2]; };
     let p, q, bend, way, flat = beside >= under;
@@ -459,16 +494,18 @@
     const far = Math.max(8, Math.abs(flat ? q[0] - p[0] : q[1] - p[1]) / 2) * way;
     bend = flat ? [p[0] + far, p[1], q[0] - far, q[1]] : [p[0], p[1] + far, q[0], q[1] - far];
     const tip = flat ? `M${q[0] - 8 * way} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] - 8 * way} ${q[1] + 5}` : `M${q[0] - 5} ${q[1] - 8 * way}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] - 8 * way}`;
-    return { d: `M${p[0]} ${p[1]}C${bend.join(' ')} ${q[0]} ${q[1]}`, tip, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
+    const curve = [p, bend.slice(0, 2), bend.slice(2), q];
+    return (!runsFree(curve, others) && around(a, b, others, flat)) || { d: drawn(curve), tip, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
   }
 
   function drawThreads() {
     const SVG = 'http://www.w3.org/2000/svg';
-    const lines = [], words = [];
+    const lines = [], words = [], boxes = new Map();
+    (board ? board.board.cards : []).forEach(card => { const box = sizeOf(card.id); if (box) { boxes.set(card.id, box); } });
     (board ? board.board.threads : []).forEach(one => {
-      const from = sizeOf(one.from), to = sizeOf(one.to);
+      const from = boxes.get(one.from), to = boxes.get(one.to);
       if (!from || !to) { return; }
-      const made = lineOf(from, to);
+      const made = lineOf(from, to, Array.from(boxes.values()).filter(box => box !== from && box !== to));
       const hold = document.createElementNS(SVG, 'g');
       const path = (d, cls) => { const node = document.createElementNS(SVG, 'path'); node.setAttribute('d', d); if (cls) { node.setAttribute('class', cls); } hold.appendChild(node); return node; };
       path(made.d, one.how);

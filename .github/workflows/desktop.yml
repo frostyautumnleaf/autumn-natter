@@ -116,9 +116,13 @@ jobs:
   macos:
     strategy:
       fail-fast: false
-      matrix: { part: [desktop, core] }
+      # An Intel Mac for the core: the newer ones are often all taken, and both kinds are tested so.
+      matrix:
+        include:
+        - { part: desktop, os: macos-latest }
+        - { part: core, os: macos-15-intel }
     name: macOS ${{ matrix.part }}
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
@@ -127,7 +131,7 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        key: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
         restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
     - name: Build
       run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
@@ -145,7 +149,7 @@ jobs:
         cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
     - name: Test the core
       if: matrix.part == 'core'
-      timeout-minutes: 12
+      timeout-minutes: 20
       run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
     - uses: actions/upload-artifact@v4
       if: matrix.part == 'desktop' && !cancelled()

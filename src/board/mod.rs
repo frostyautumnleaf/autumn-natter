@@ -477,7 +477,11 @@ impl Board {
 
     // The name of a group as the board has it already, so that one is not made twice by its spelling.
     fn group_named(&self, asked: &str) -> String {
-        let asked = one_line(asked, LONGEST_NAME);
+        let mut asked = one_line(asked, LONGEST_NAME);
+        // Written like a name in a program, `where_it_stands` is still a heading.
+        if !asked.contains(' ') {
+            asked = asked.replace('_', " ");
+        }
         self.cards.iter().find(|one| one.group.eq_ignore_ascii_case(&asked)).map_or(asked, |one| one.group.clone())
     }
 
@@ -811,6 +815,17 @@ fn add(board: &mut Board, reader: &Reader, args: &Value) -> (bool, String, Vec<S
     if !added.is_empty() {
         let named: Vec<String> = added.iter().filter_map(|id| board.card(id)).map(|card| format!("{} ({})", card.id, card.kind.word())).collect();
         out.push(format!("Added {}.", named.join(", ")));
+        // What stands together, so that one name written in two ways is noticed.
+        let mut groups: Vec<&str> = Vec::new();
+        for group in added.iter().filter_map(|id| board.card(id)).map(|card| card.group.as_str()).filter(|name| !name.is_empty()) {
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        if !groups.is_empty() {
+            let held = |group: &str| board.cards.iter().filter(|card| card.group == group).map(|card| card.id.as_str()).collect::<Vec<_>>().join(", ");
+            out.push(format!("Groups: {}.", groups.iter().map(|group| format!("{group} ({})", held(group))).collect::<Vec<_>>().join("; ")));
+        }
     }
     if !refused.is_empty() {
         out.push(format!("Not added:\n{}", refused.join("\n")));

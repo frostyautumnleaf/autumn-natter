@@ -33,7 +33,7 @@ fn a_fact_needs_a_source_and_nothing_is_put_up_twice() {
     ] }));
     assert!(made.ok, "{}", made.output);
     assert_eq!(made.added, ["c1", "c2", "c3"]);
-    for words in ["Added c1 (idea), c2 (fact), c3 (question).", "a fact needs a source", "\"general knowledge\" is no source", "src/not-there.rs is not there", "has it already as c1", "there is no card c9"] {
+    for words in ["Added c1 (idea), c2 (fact), c3 (question).\nGroups: Display (c1, c2).", "a fact needs a source", "\"general knowledge\" is no source", "src/not-there.rs is not there", "has it already as c1", "there is no card c9"] {
         assert!(made.output.contains(words), "{words}\n{}", made.output);
     }
     assert_eq!(card(&chat, "c2").group, "Display", "the same group in other letters");
@@ -46,6 +46,8 @@ fn a_fact_needs_a_source_and_nothing_is_put_up_twice() {
     let tired = Reader { added: MOST_IN_ANSWER - 1, ..reader(&chat, "") };
     let made = run(&chat, &tired, ADD_NAME, &json!({ "cards": ["Water the hedge", "Cut the lawn"] }).to_string());
     assert_eq!(made.added.len(), 1, "{}", made.output);
+    let made = call(&chat, "", ADD_NAME, json!({ "cards": [{ "kind": "idea", "text": "A bench below the oak", "group": "where_to_sit" }] }));
+    assert!(made.output.contains("Groups: where to sit (c13)."), "{}", made.output);
     forget(&chat);
 }
 
