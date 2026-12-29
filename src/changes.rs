@@ -984,8 +984,29 @@ fn database() -> Result<Arc<db::Db>, String> {
     db::open(&config::paths().data.join(db::CHATS_DB), db::Kind::Chats)
 }
 
+// The rows of the chats that are never saved: by chat, and there by set and path.
+type Unsaved = HashMap<String, HashMap<(String, String), String>>;
+static UNSAVED: LazyLock<Mutex<Unsaved>> = LazyLock::new(Default::default);
+
+/// The changed lines of this chat are kept in memory and not in the database, until it is dropped.
+pub fn never_saved(chat: &str) {
+    if let Ok(mut all) = UNSAVED.lock() {
+        all.entry(chat.to_string()).or_default();
+    }
+}
+
 fn write_rows(chat: &str, set: &str, rows: &[(String, Option<String>)]) -> Result<(), String> {
     if rows.is_empty() {
+        return Ok(());
+    }
+    if let Some(held) = UNSAVED.lock().map_err(|_| "it is busy")?.get_mut(chat) {
+        for (path, words) in rows {
+            let key = (set.to_string(), path.clone());
+            match words {
+                Some(words) => held.insert(key, words.clone()),
+                None => held.remove(&key),
+            };
+        }
         return Ok(());
     }
     database()?.write(|conn| {
@@ -1007,7 +1028,8 @@ fn write_rows(chat: &str, set: &str, rows: &[(String, Option<String>)]) -> Resul
 /// The changed lines of one file. `asked` is the id of the set, a line end, and the path.
 pub fn lines(chat: &str, asked: &str) -> Value {
     let (set, path) = asked.split_once('\n').unwrap_or_default();
-    let found = database().and_then(|database| {
+    let unsaved = UNSAVED.lock().ok().and_then(|all| all.get(chat).map(|held| held.get(&(set.to_string(), path.to_string())).cloned()));
+    let found = unsaved.map(Ok).unwrap_or_else(|| database().and_then(|database| {
         database.read(|conn| {
             Ok(conn
                 .query_row(
@@ -1018,7 +1040,7 @@ pub fn lines(chat: &str, asked: &str) -> Value {
                 .optional()
                 .map_err(db::fault)?)
         })
-    });
+    }));
     match found.ok().flatten().and_then(|words| serde_json::from_str::<Value>(&words).ok()) {
         Some(mut made) => {
             made["ok"] = json!(true);
@@ -1033,6 +1055,11 @@ pub fn lines(chat: &str, asked: &str) -> Value {
 pub fn begin(chat: &str, carried: &[&str]) {
     if let Ok(mut all) = WATCHES.lock() {
         all.remove(chat);
+    }
+    if let Some(held) = UNSAVED.lock().ok().as_mut().and_then(|all| all.get_mut(chat)) {
+        held.retain(|(set, _), _| carried.contains(&set.as_str()));
+        undo::sweep(chat, carried);
+        return;
     }
     let gone = database().and_then(|database| {
         database.write(|conn| {
@@ -1070,6 +1097,9 @@ pub fn rest(chat: &str) {
 /// A chat that is removed takes its lines with it.
 pub fn drop_chat(chat: &str) {
     begin(chat, &[]);
+    if let Ok(mut all) = UNSAVED.lock() {
+        all.remove(chat);
+    }
 }
 
 #[cfg(test)]
@@ -1151,6 +1181,28 @@ mod tests {
         // Another chat is not given them.
         assert_eq!(super::lines("aaaaaaaaa2", &format!("{}\nsrc/a.txt", set.id))["ok"], false);
         assert!(command("aaaaaaaaa1", &room, || {}).is_none(), "nothing changed");
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    // The lines of a chat that is never saved are shown while it is open, and never reach the database.
+    #[test]
+    fn the_lines_of_a_temporary_chat_stay_in_memory() {
+        let _turn = config::test_turn();
+        setup();
+        let room = room("unsaved");
+        let chat = "aaaaaaaaa9";
+        never_saved(chat);
+        begin(chat, &[]);
+        let set = command(chat, &room, || fs::write(room.join("a.txt"), "secret\n").unwrap()).unwrap();
+        let asked = format!("{}\na.txt", set.id);
+        assert!(lines(chat, &asked)["lines"].to_string().contains("secret"));
+        let held = |database: Arc<db::Db>| database.read(|conn| conn.query_row("SELECT COUNT(*) FROM changes WHERE chat_id = ?1", params![chat], |row| row.get::<_, i64>(0)).map_err(db::fault));
+        assert_eq!(database().and_then(held).unwrap(), 0);
+        // The next message keeps what the chat still shows; a closed chat keeps nothing.
+        begin(chat, &[&set.id]);
+        assert_eq!(lines(chat, &asked)["ok"], true);
+        drop_chat(chat);
+        assert_eq!(lines(chat, &asked)["ok"], false);
         let _ = fs::remove_dir_all(&room);
     }
 

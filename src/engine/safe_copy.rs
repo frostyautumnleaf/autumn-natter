@@ -374,6 +374,6 @@ impl Engine {
 /// What the model is told when its chat begins to work in a copy.
 pub(super) fn opened_words() -> String {
     String::from(
-        "From now on you work in a safe copy of the project. Everything you read, write and run is in the copy, under the usual paths; the user looks at the result and decides which files, or which parts of them, go into the real project. Work as always. Only what is in the files reaches the user: a commit stays in the copy, and nothing outside the project is protected, so do not push, deploy, or change a database or service unless the user asks for it.",
+        "From now on you work in a safe copy of the project. Everything you read, write and run is in the copy, under the usual paths; the user looks at the result in the Safe copy tab beside the chat and takes over with a button there which files, or which parts of them, go into the real project. Nobody has to move anything by hand. Work as always. Only what is in the files reaches the user: a commit stays in the copy, and nothing outside the project is protected, so do not push, deploy, or change a database or service unless the user asks for it.",
     )
 }

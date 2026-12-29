@@ -1147,11 +1147,10 @@ struct Fail {
 // program.
 fn open_log(place: Option<&Path>) -> Option<fs::File> {
     let place = place?;
-    fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(place)
-        .ok()
+    fs::OpenOptions::new().write(true).truncate(true).open(place).ok()?;
+    // Every line goes to the end the file has then: what a temporary chat wrote is cut out of it while
+    // the server writes on (see `crate::temporary`).
+    fs::OpenOptions::new().append(true).open(place).ok()
 }
 
 // Read the end of a text file, for an error message. No place at all, and no file at all, give

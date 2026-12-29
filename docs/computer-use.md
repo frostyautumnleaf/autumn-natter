@@ -11,6 +11,7 @@ This document is for whoever works on the computer use next, a person or a model
 - **Nothing is pressed "from afar".** There is no "invoke button" command: the pointer flies to the thing and clicks it, a text box is clicked before anything is typed.
 - There are two desktops: the **user's own** (window "Computer use" in the side bar) and a **private workspace** per chat (Tools menu, Linux only).
 - It runs on Linux (KDE, Sway and relatives, X11, GNOME), Windows and macOS, with any number of screens.
+- "Browser use" is another tool with code of its own (`src/agentic.rs`). It reads web pages in a panel of Autumn Natter and has nothing to do with this.
 
 ## What the model sees
 
@@ -37,6 +38,7 @@ seen [84] Sound horn; [85] Gusts up to 38 knots
 - `w1` is a window. `[72]` is a thing; the number stays as long as the thing is there.
 - `#` lines are the parts of the window. Things of one kind and part share a line.
 - `seen` is text that was read from the picture. It is used like anything else.
+- `(60 rows)` behind a list: it has so many. Only what is in sight is told; a stretch that was scrolled past unread is named, so the model does not take a gap for the end.
 - After an action: `+` is new, `~` is different, `gone` is no longer there. `in sight again, as before: 77–82` stands for things the model has read already.
 - When nothing readable changed but the picture did (a box ticked in a game), the answer says so.
 
@@ -78,10 +80,12 @@ When several calls come in one message, only the last one carries the changes.
 | Part | Files | What to know |
 | --- | --- | --- |
 | Desktop space | `geometry.rs` | One coordinate space over all screens, in the desktop's own units. Places can be negative. Only pictures are in pixels |
-| Windows and screens | `desk/{linux,windows,macos}.rs` | Linux: a KWin script, Sway's and Hyprland's own interfaces, X11. GNOME on Wayland tells nobody where windows are |
+| Windows and screens | `desk/{linux,windows,macos}.rs` | Linux: a KWin script, Sway's and Hyprland's own interfaces, X11. GNOME on Wayland tells it only to screen readers: see below |
 | Element list | `access/{linux,windows,macos}.rs`, `tree.rs` | AT-SPI, UI Automation, AXUIElement |
 | Putting places right | `align.rs` | Moves lists whose places are off to where their words are in the picture |
 | Tidying | `tidy.rs` | Drops fillers and repeated names, finds the headings and open menus |
+| Buttons of drawn title bars | `titlebar.rs` | Close, minimise and maximise of bars the desktop draws, found in the picture |
+| Going in circles | `rounds.rs` | Notices when a menu is opened and closed again and again, and tells the model |
 | Text recognition | `ocr.rs`, `gaps.rs`, `files.rs` | PP-OCRv5 by `rten`, pure Rust, on the processor |
 | Scene | `scene.rs`, `watch.rs` | Numbers, changes, the text for the model |
 | Hands | `hands/{linux,windows,macos}.rs` | See "The pointer" |
@@ -96,11 +100,17 @@ When several calls come in one message, only the last one carries the changes.
 ### The element list
 
 - **Linux.** AT-SPI over D-Bus, asked for a whole level at once so that a large window takes milliseconds. KDE keeps the service off by default: it is switched on while the desktop is in use and put back after (`access::linux::switch`). Chrome and Electron programs decide at their start; programs opened by the model get `ACCESSIBILITY_ENABLED=1`, and a switch in the window sets it at login (`login.rs`).
+- **GNOME on Wayland** tells programs nothing about other windows. Its shell has an element list of its own, though: the windows' places and their order are read there. Programs that tell nothing are found by the shell alone, and the menus of GTK 3 are joined with their drawn popup.
 - **Windows.** UI Automation with one cached request per level.
 - **macOS.** AXUIElement. Chrome and Electron are asked by `AXManualAccessibility`, taken back at the end. It needs two permissions from the user: Accessibility and Screen Recording.
 - **Long lists** are only read where they are in sight. Tables with a million rows cost no more than small ones.
 
-Known faults of toolkits that are worked around: GTK 4 leaves out borders in its places (`align::straighten`); GTK 3 counts open menus from the corner of the menu; Firefox wants to be asked in pixels on a scaled screen; Firefox in a narrow tile is wider than its window.
+Known faults of toolkits that are worked around:
+
+- GTK 4 leaves out borders in its places (`align::straighten`), and a list can drift further off the longer it is. Words are found again in the picture, and what is off is moved.
+- GTK 3 counts open menus from the corner of the menu.
+- Firefox wants to be asked in pixels on a scaled screen, and in a narrow tile it is wider than its window. Only the part that can be seen is told.
+- Chromium counts its places from the corner of the shadow around its window, and not every desktop says how large that is (`shadow` in `access/linux.rs`).
 
 ### Text recognition
 
@@ -108,6 +118,7 @@ Known faults of toolkits that are worked around: GTK 4 leaves out borders in its
 - The picture is compared with the one before in tiles of 16 pixels. Only what changed is read again, always with whole lines. A look costs about 50 to 100 ms.
 - What keeps moving is a film and is not read until it stands still.
 - Lines are cut at wide gaps, so the words of a drawn menu bar are separate things.
+- Words the model waits for or scrolls to count only when they stand at the same place in two looks, one after the other. A list that still rolls would else be clicked beside the word.
 - Below the model's own pointer nothing can be read on Sway, X11 and GNOME. Old lines there count as they were. When something new ends right beside the pointer, there is one look without it (`Stage::away`).
 - The models (about 37 MB) are fetched once from Hugging Face, checked by their hash.
 
@@ -119,12 +130,32 @@ The user keeps their own pointer wherever the system allows it.
 | --- | --- |
 | KDE | Touch by KWin's fake input for clicks; the user's pointer stays |
 | Sway, Hyprland and others with wlroots protocols | A virtual pointer; the user's is put back |
-| X11 | A second pointer (XInput 2) |
+| X11 | A second pointer (XInput 2), beside the user's |
 | GNOME on Wayland | The desktop portal; GNOME asks the user once |
 | Windows | Touch injection for plain left clicks, else the mouse is borrowed and put back |
 | macOS | The pointer is borrowed for the click and put back |
 
-The setting has two more: **own** (never the user's pointer; a right click becomes a long press) and **shared** (the user's pointer, not put back).
+The setting has two more:
+
+| System | "own": never the user's pointer | "shared": the user's pointer, not put back |
+| --- | --- | --- |
+| KDE, Windows | Touch for everything; a right click is a long press and dragging is done with a finger. Only the wheel has to borrow the pointer for a moment | The mouse |
+| Sway and relatives | The same as "auto" | The same, left where it is |
+| X11 | The second pointer | The mouse |
+| GNOME on Wayland | Not possible; the same as "auto" | The same |
+| macOS | Clicks go straight to the program below. Only menus, the menu bar, the Dock and carrying something borrow the pointer | The mouse |
+
+**The second pointer on X11** (`hands/x11.rs`). It is a real second pointer with a keyboard of its own, so the user can go on working and typing meanwhile: in a test 240 of 240 letters typed by the user arrived. One thing stands in the way: programs with Chromium 137 to 159 inside (Chrome, Electron) only listen to the last keyboard that was added. While such a program has the keyboard, the second pointer is there only for the moment of an action, waits 300 ms before the first key, and hands on what the user types in that moment. Chromium 160 does it right; when the older ones are gone, that part can go. A second pointer outlives its program, so a small helper process removes it after a crash, and every start sweeps away what an earlier run left.
+
+**"Own" on macOS** (`hands/macos.rs`). The click has to be made by `NSEvent` for the number of the window, then get its place on the screen, its place in the window (`CGEventSetWindowLocation`) and the window number in field 51. Without all of that it lands in the corner of the screen and opens the Apple menu. It also works in a window that lies behind others.
+
+### The keyboard
+
+- Text boxes are clicked first. What is in them can be replaced (`replace`), and the change is checked in the list afterwards.
+- KDE, Sway and the workspace get letters by a virtual keyboard with a layout of its own.
+- X11: keys of the user's own layout are pressed as they are, with Shift where it is needed; Caps Lock and a second layout are taken into account. Letters the layout does not have are lent to spare keys for as long as the hands are in use. Under Xwayland, Shift does not arrive with such keys, so letters come from spare keys there.
+- GNOME: letters the layout has are typed; all other text is pasted through the portal's clipboard, and what was in the clipboard is put back (`ctrl+shift+v` in terminals). Where that is not possible, letters are typed by their number (`ctrl+shift+u`).
+- Windows and macOS take any letter directly.
 
 The picture of the pointer is separate from the real one. `stage/shape.rs` draws it: a rounded arrow in autumn colours, maple or blue. It stretches the faster it flies, is a dot when it arrives and becomes the arrow again. A click makes it smaller for a moment. The flight lasts 120 to 480 ms, by distance.
 
@@ -146,7 +177,7 @@ The picture of the pointer is separate from the real one. `stage/shape.rs` draws
 ### The private workspace (Linux)
 
 - A headless Sway of its own, 1440×900, with a bus, an accessibility service and settings of its own. Nothing on the user's desktop changes.
-- Up to four at a time. The user can watch it in the general side bar.
+- Up to four at a time. The user can watch it in the general side bar. Its tab opens by itself with the first window, not before: a plain terminal command shows nothing.
 - Programs the model starts with the terminal open their windows there too. Such commands stay in the chat's sandbox. **Programs opened by `pc_open` do not run in the sandbox**, which is why terminals are refused there while the sandbox is on.
 - The safe copy uses the same thing to take a picture of a program before and after a change (`showing.rs`).
 
@@ -173,7 +204,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 
 ## Working on it
 
-**Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on.
+**Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on. `node tests/scripts.mjs` checks that every script of the pages can be read; a slip in one of them stops the whole page, and no Rust test notices.
 
 **On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools. It moves the pointer, so it only runs when it is told to:
 
@@ -182,7 +213,19 @@ cargo test -p autumn-natter-core --test real_desktop --no-run
 NATTER_DESKTOP_TEST=window,page,mute NATTER_BROWSER=firefox tests/desktop/linux.sh sway THE-BUILT-TEST
 ```
 
-`linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same on Ubuntu, Fedora, Arch, Windows and macOS (`.github/workflows/desktop.yml`) and keeps the pictures.
+`linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same at every push (`.github/workflows/desktop.yml`) and keeps the pictures:
+
+| Job | Desktop | Browser |
+| --- | --- | --- |
+| Ubuntu | X11 | Chrome |
+| Fedora (two jobs) | GNOME on Wayland; Sway | Firefox |
+| Arch | KDE Plasma | Chromium |
+| Windows | its own, with all three pointer settings | Edge |
+| macOS | its own, with all three pointer settings and once behind another window | Chrome |
+
+The core's own tests run on Windows and on an Intel Mac besides. A failed desktop test leaves pictures with the name of the step, and with `NATTER_DESKTOP_TREE=1` the whole raw list; `tests/desktop/tree.py` prints one by hand.
+
+**Windows without a Windows computer**: the test program of the core, cross-built with the target `x86_64-pc-windows-gnu`, runs under Wine. Five tests fail there because of Wine itself (fonts, git, file rights). Use a Wine folder of its own, never `~/.wine`.
 
 **By hand**: `cargo run -p autumn-natter-core --example computer -- real 'pc_list {}' 'pc_click {"target": 7}'` does calls on the desktop it is started on. `elements` prints the raw list, `screens FOLDER` saves pictures.
 
@@ -197,8 +240,12 @@ NATTER_DESKTOP_TEST=window,page,mute NATTER_BROWSER=firefox tests/desktop/linux.
 - Wine has no UI Automation tree worth testing and stops at touch injection.
 - The Windows and macOS overlays are left out of every screen recording, not only of our own pictures.
 
+- Keys with Ctrl or Shift that come from an XTEST device lose them under Xwayland. A test that types Ctrl+A into an X11 program on a Wayland desktop fails for that reason, not because of this code.
+
 ### Limits
 
 - The private workspace exists only on Linux.
-- On GNOME with Wayland the places of windows are found by their words, so two windows with the same content can be mixed up.
-- Programs without a list and without text (some games) need `pc_look`.
+- GNOME on Wayland asks the user once before the pointer can be used, and has no second pointer.
+- Programs without a list and without text (some games) need `pc_look`, so a model that sees.
+- Tried only in tests, not by hand: Windows with several scaled screens, programs that run as administrator on Windows (the system lets nobody else click in them), macOS before version 14.
+- A small model (4B) does everyday tasks of up to about ten steps. It gets lost in long ones; larger ones have not been tried here.

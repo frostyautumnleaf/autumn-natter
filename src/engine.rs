@@ -4378,6 +4378,9 @@ impl State {
             .chat_of(chat_id)
             .map(|chat| chat.messages.iter().filter_map(|m| m.changes.as_ref()).map(|one| one.id.as_str()).collect())
             .unwrap_or_default();
+        if self.chat_of(chat_id).is_some_and(|one| one.meta.temporary) {
+            crate::changes::never_saved(chat_id);
+        }
         crate::changes::begin(chat_id, &carried);
     }
 
@@ -6021,6 +6024,17 @@ impl State {
         self.touch_structure();
     }
 
+    // The temporary chat this one is, or works for.
+    fn temporary_of(&self, chat: &str) -> Option<String> {
+        let meta = &self.chat_of(chat)?.meta;
+        let owner = match (&meta.subchat, &meta.player) {
+            (Some(link), _) => link.parent.clone(),
+            (None, Some(player)) => player.parent.clone(),
+            (None, None) => meta.id.clone(),
+        };
+        (meta.temporary || self.chat_of(&owner).is_some_and(|one| one.meta.temporary)).then_some(owner)
+    }
+
     // The temporary chats that are open, for the next start should this run be ended by force.
     fn note_temporary(&self) {
         let open: Vec<String> = self.chats.iter().filter(|one| one.meta.temporary).map(|one| one.meta.id.clone()).collect();
@@ -6057,7 +6071,14 @@ impl State {
             return;
         }
         let shelf = attach::shelf(&self.workdir_for(chat));
-        crate::temporary::clear(chat, &shelf);
+        // The conversations of other chats stay in the slots of the server.
+        let others: Vec<usize> = self
+            .context_holds
+            .iter()
+            .filter(|(_, who)| self.chat_of(who).is_some_and(|one| !one.meta.temporary))
+            .map(|(slot, _)| *slot)
+            .collect();
+        crate::temporary::clear(chat, &shelf, &others);
         contexts::drop_of_chat(&config::contexts_dir(&self.cfg), &context_prefix(&chat.meta.id));
     }
 
@@ -10594,7 +10615,7 @@ impl Engine {
             for chat in state.chats.iter().filter(|one| one.meta.temporary) {
                 state.clear_temporary(chat);
             }
-            crate::temporary::note(&[]);
+            crate::temporary::finish();
         }
     }
 
@@ -11508,6 +11529,9 @@ fn spawn_turn(
     let tx = sender.clone();
     std::thread::spawn(move || {
         computer_use::begins(&st, &cancel, &chat);
+        // What the server writes of a temporary chat is cut out of its log when the chat is closed.
+        let unsaved = st.lock().ok().and_then(|guard| guard.temporary_of(&chat));
+        crate::temporary::turn_begins(unsaved.as_deref());
         match what {
             Turn2::Send(sent) => run_send(&st, &srv, &cancel, Some(sent), &chat),
             Turn2::Woken => run_send(&st, &srv, &cancel, None, &chat),
@@ -11537,6 +11561,7 @@ fn spawn_turn(
             Turn2::Player(turn) => run_player(&st, &srv, &cancel, &chat, turn),
         }
         computer_use::ends(&st, &chat);
+        crate::temporary::turn_ends(unsaved.as_deref());
         // A command in the background goes on changing files.
         if !st.lock().is_ok_and(|guard| guard.tasks_run(&chat)) {
             crate::changes::rest(&chat);
@@ -18620,6 +18645,8 @@ fn load_server(
             let notes = started.notes.clone();
             let splits = started.splits_tools;
             let video = started.video;
+            // Its log is a new one.
+            crate::temporary::server_started(&started.url, settings.parallel.max(1) as usize);
             *held = Some(started);
             drop(held);
             if let Ok(mut state) = state.lock() {
@@ -18819,6 +18846,8 @@ fn ensure_linked(
     // the model was loaded with the ones the host has.
     let fresh = link::models(wire, token).ok();
     let started = Server::linked(bridge.to_string(), model.id(), served.ctx_total, served.video, served.splits_tools, served.notes.clone());
+    // Its log is on the other computer.
+    crate::temporary::server_started(&started.url, 0);
     *held = Some(started);
     drop(held);
     if let Ok(mut guard) = state.lock() {

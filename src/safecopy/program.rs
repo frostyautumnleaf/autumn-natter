@@ -371,7 +371,18 @@ fn guess_in(folder: &Path) -> String {
     if read("Makefile").lines().any(|line| line.starts_with("run:")) {
         return String::from("make run");
     }
-    String::new()
+    // A small project of one Python file: that one is the program.
+    let scripts: Vec<String> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|one| one.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".py"))
+        .collect();
+    match scripts.as_slice() {
+        [one] if one.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) => format!("python3 {one}"),
+        _ => String::new(),
+    }
 }
 
 #[cfg(test)]
