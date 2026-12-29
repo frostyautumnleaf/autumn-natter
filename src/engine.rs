@@ -53,6 +53,7 @@ mod meanwhile;
 mod board;
 mod safe_copy;
 mod second_opinion;
+mod computer_use;
 pub use board::BoardSnap;
 pub use safe_copy::CopySnap;
 pub use meanwhile::TaskRow;
@@ -557,7 +558,13 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(search::partial_words(raw), "the web"),
         ),
-        name if crate::agentic::is_tool(name) => (
+        name if crate::computer::tools::is_tool(name) => (
+            serde_json::from_str::<Value>(raw).ok().and_then(|args| crate::computer::words::doing(name, &args))
+                .or_else(|| crate::computer::words::plain(name).map(|words| words[0].to_string())).unwrap_or_default(),
+            String::new(),
+            String::new(),
+        ),
+        name if crate::agentic::is_browser(name) => (
             crate::agentic::live_words(name, raw),
             String::new(),
             String::new(),
@@ -1747,6 +1754,7 @@ pub struct Snap {
     pub temporary: bool,
     pub safe_copy: CopySnap,
     pub board: BoardSnap,
+    pub desk: computer_use::DeskSnap,
     pub context_used: u64,
     pub context_total: u64,
     // Where the summarisation of the handoff begins, in the text of the conversation, for the
@@ -2184,6 +2192,13 @@ pub struct State {
     // place when it is requested them; this list is the place the open chat is in.
     pub chats: Vec<Chat>,
     pub current: Option<String>,
+    // The task of the window "Computer use", what its desktop is like, and the earlier tasks as the
+    // window lists them. See `computer_use`.
+    desk: Option<Chat>,
+    desk_facts: computer_use::Facts,
+    desk_tasks: Option<Vec<Value>>,
+    // The desktops that are open: the user's own, and the private workspaces of the chats.
+    keeper: Arc<crate::computer::keeper::Keeper>,
     // The waiting lists, one to a chat. A message written while the model is writing is here
     // until the answer it waited for is over, and the worker sends it then - which it does as
     // well when no page is left to look at the chat, for the list belongs to the program and
@@ -2477,12 +2492,16 @@ impl State {
             .iter()
             .find(|one| one.meta.id == chat)
             .or_else(|| self.subchats.iter().find(|one| one.meta.id == chat))
+            .or_else(|| self.desk.as_ref().filter(|one| one.meta.id == chat))
     }
 
     // The chat named, when the memory holds it, to be changed.
     fn chat_of_mut(&mut self, chat: &str) -> Option<&mut Chat> {
         if let Some(place) = self.chats.iter().position(|one| one.meta.id == chat) {
             return self.chats.get_mut(place);
+        }
+        if self.is_desk(chat) {
+            return self.desk.as_mut();
         }
         self.subchats.iter_mut().find(|one| one.meta.id == chat)
     }
@@ -2564,7 +2583,7 @@ impl State {
         self.subchats.remove(place);
         self.live_drop(sub);
         crate::changes::drop_chat(sub);
-        crate::agentic::close_computer_workspace(sub);
+        self.keeper.close_private(sub);
         if let Some(slot) = self.context_slot.remove(sub) {
             if self.context_holds.get(&slot).is_some_and(|held| held == sub) {
                 self.context_holds.remove(&slot);
@@ -3732,7 +3751,7 @@ impl State {
         let screenshot_ids: Vec<_> = snapshot
             .messages
             .iter()
-            .filter(|message| message.role == "Tool" && crate::agentic::is_tool(&message.tool_name))
+            .filter(|message| message.role == "Tool" && (crate::agentic::is_browser(&message.tool_name) || message.tool_name.starts_with("computer_")))
             .flat_map(|message| &message.attachments)
             .filter(|attachment| attachment.image)
             .map(|attachment| attachment.id.clone())
@@ -3864,6 +3883,12 @@ impl State {
         }
         // A subchat is not kept: it has no file, and its text is gone when it finishes.
         if self.is_subchat(chat) {
+            return;
+        }
+        if let Some(task) = self.desk.as_ref().filter(|one| one.meta.id == chat) {
+            if let Err(problem) = self.store.save_task(task) {
+                self.note_write_problem(&problem);
+            }
             return;
         }
         let Some(chat) = self.chat_of(chat) else { return };
@@ -4369,8 +4394,8 @@ impl State {
     // The corporate display keeps the summary of the work beside the answer: a block for every
     // call the model made, and the headers the model wrote for its own. These two hold it while
     // an answer arrives, and the message of the answer keeps it after.
-    fn corporate_on_in(&self, _chat_id: &str) -> bool {
-        config::display_is_corporate(&self.cfg.chat_display)
+    fn corporate_on_in(&self, chat_id: &str) -> bool {
+        config::display_is_corporate(&self.cfg.chat_display) || self.is_desk(chat_id)
     }
 
     // True when the settings make the space of a conversation by a handoff summary. With
@@ -5008,6 +5033,9 @@ impl State {
     // The words at the head of a conversation that are not about a tool: those in front of the
     // texts of the tools, and those behind them.
     fn head_words(&self, chat: &Chat) -> (Vec<String>, Vec<String>) {
+        if chat.meta.desk {
+            return (self.desk_words(chat), Vec::new());
+        }
         let mut header: Vec<String> = Vec::new();
         // The day and the clock first: the model reads them before it reads how to write. An
         // evaluation chat has none: the moment the chat began is in it, so the same messages in
@@ -5114,12 +5142,14 @@ impl State {
     }
 
     fn offered_split_in(&self, chat_id: &str) -> (Vec<Value>, Vec<crate::toolload::Group>) {
+        if self.is_desk(chat_id) {
+            return (self.desk_definitions(chat_id), Vec::new());
+        }
         let held = self.chat_of(chat_id);
         let mut switches = held.map(|c| c.meta.tools.clone()).unwrap_or_default();
         // The model is looked at only when it matters, for this runs as a call is written.
-        if switches.computer_use && !(self.computer_use_available && self.pictures_can_go_in(chat_id)) {
-            switches.computer_use = false;
-        }
+        let workspace = if self.workspace_in(chat_id) { self.workspace_definitions(chat_id) } else { Vec::new() };
+        switches.computer_use = false;
         let mut list = offered_with_goal(
             held.is_some_and(|c| c.meta.sandbox_enabled),
             self.planning_open_in(chat_id),
@@ -5138,6 +5168,7 @@ impl State {
             crate::reason::require_in(&mut list);
         }
         let mut list = list.as_array().cloned().unwrap_or_default();
+        list.extend(workspace);
         // A subchat has no name of its own to give: the chat that made it is named by the user's
         // work, and the name of a subchat is its task. The progress the user watches is that of the
         // chat they are in, of which a subchat is one step.
@@ -5273,6 +5304,9 @@ impl State {
         if !base.subchats && new.contains(crate::subchat::CREATE_NAME) {
             texts.push(crate::subchat::main_prompt());
         }
+        if !base.computer && new.iter().any(|name| crate::computer::tools::is_tool(name)) {
+            texts.push(crate::computer::prompt::private());
+        }
         if base.rag.is_none() && new.contains(rag::NAME) {
             texts.push(self.rag_words_for(chat).to_string());
         }
@@ -5396,6 +5430,7 @@ impl State {
                 media: chat.meta.tools.media && Self::part_at_hand(&chat.meta, "media"),
                 mockup: chat.meta.tools.mockup && Self::part_at_hand(&chat.meta, "mockup"),
                 board: chat.meta.tools.board && Self::part_at_hand(&chat.meta, "board"),
+                computer: self.workspace_in(chat_id) && Self::part_at_hand(&chat.meta, "computer_use"),
                 pictures: self.frames_can_go_in(chat_id) && Self::part_at_hand(&chat.meta, "picture"),
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none() && Self::part_at_hand(&chat.meta, "subchats"),
                 later: self.waiting_now_in(chat_id),
@@ -5510,6 +5545,9 @@ impl State {
         }
         if base.map_or(chat.meta.tools.board && at_hand("board"), |base| base.board) {
             header.push(crate::board::system_prompt(Self::board_is_shared(chat)));
+        }
+        if base.map_or(self.workspace_in(&chat.meta.id) && at_hand("computer_use"), |base| base.computer) {
+            header.push(crate::computer::prompt::private());
         }
         if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none() && at_hand("subchats"), |base| base.subchats) {
             header.push(crate::subchat::main_prompt());
@@ -5984,6 +6022,30 @@ impl State {
     fn note_temporary(&self) {
         let open: Vec<String> = self.chats.iter().filter(|one| one.meta.temporary).map(|one| one.meta.id.clone()).collect();
         crate::temporary::note(&open);
+    }
+
+    // See `Engine::cancel_chat`.
+    fn cancel_chat_in(&mut self, chat: &str) {
+        let state = self;
+        let flag = state.turn_cancel.get(chat).cloned();
+        if let Some(flag) = flag.as_ref() {
+            flag.store(true, Ordering::SeqCst);
+            state.live_mut(chat).quiet = true;
+        }
+        if let Some(one) = state.live_of(chat).and_then(|one| one.running.as_ref()) {
+            one.watch.stop_now();
+            state.set_status(if flag.is_some() {
+                "The call is being stopped with the answer"
+            } else {
+                "The call is being stopped"
+            });
+            return;
+        }
+        state.set_status(if flag.is_some() {
+            "The answer is being stopped"
+        } else {
+            "Nothing of this chat is being written"
+        });
     }
 
     // What a temporary chat has on the disk goes with it.
@@ -6646,7 +6708,7 @@ impl State {
         let mut tool_switches = chat
             .map(|c| c.meta.tools.clone())
             .unwrap_or_else(|| self.new_tools.clone());
-        if !self.computer_use_available {
+        if !(self.computer_use_available && cfg!(target_os = "linux")) {
             tool_switches.computer_use = false;
         }
         Snap {
@@ -6677,6 +6739,7 @@ impl State {
             temporary: chat.map_or(self.new_temporary, |one| one.meta.temporary),
             safe_copy: self.copy_snap(),
             board: self.board_snap(),
+            desk: self.desk_snap(),
             chat_title: chat
                 .map(|c| c.meta.title.clone())
                 .unwrap_or_else(|| String::from("No chat")),
@@ -7111,6 +7174,7 @@ impl Engine {
         };
         let sandbox_available = tools::jail_check().is_ok();
         embed::open();
+        crate::computer::keeper::after_a_crash();
         let hold = llama::Hold::default();
         let mut state = State {
             cfg,
@@ -7167,6 +7231,10 @@ impl Engine {
             context_holds: std::collections::BTreeMap::new(),
             context_at_work: std::collections::BTreeMap::new(),
             subchats: Vec::new(),
+            desk: None,
+            desk_facts: Default::default(),
+            desk_tasks: None,
+            keeper: Default::default(),
             player_shown: std::collections::BTreeMap::new(),
             jobs: None,
             new_thinking: String::from("off"),
@@ -8005,28 +8073,9 @@ impl Engine {
     // still goes back to the model under the word that the user stopped it. The lock is waited
     // for, and held over both: a call that was missed would run on until its own clock.
     pub fn cancel_chat(&self, chat: &str) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
-        let flag = state.turn_cancel.get(chat).cloned();
-        if let Some(flag) = flag.as_ref() {
-            flag.store(true, Ordering::SeqCst);
-            state.live_mut(chat).quiet = true;
+        if let Ok(mut state) = self.state.lock() {
+            state.cancel_chat_in(chat);
         }
-        if let Some(one) = state.live_of(chat).and_then(|one| one.running.as_ref()) {
-            one.watch.stop_now();
-            state.set_status(if flag.is_some() {
-                "The call is being stopped with the answer"
-            } else {
-                "The call is being stopped"
-            });
-            return;
-        }
-        state.set_status(if flag.is_some() {
-            "The answer is being stopped"
-        } else {
-            "Nothing of this chat is being written"
-        });
     }
 
     // The tools of the open chat: the terminal tool, and the tools that work on the files of
@@ -8183,7 +8232,7 @@ impl Engine {
             state.report_problem("Computer use is available only in the desktop app");
             return;
         }
-        if matches!(part, "browser_use" | "computer_use" | "dangerous_shortcuts" | "full_resolution" | "subchats" | "review") {
+        if matches!(part, "browser_use" | "computer_use" | "subchats" | "review") {
             let active_chat = state.chat().map(|chat| chat.meta.id.clone());
             if let Some(chat) = state.chat_mut() {
                 if !chat.meta.tools.set(part, on) {
@@ -8196,18 +8245,14 @@ impl Engine {
             if part == "computer_use" && !on {
                 if let Some(chat) = active_chat.as_deref() {
                     Self::stop_computer_use(&state, chat);
-                    crate::agentic::close_computer_workspace(chat);
+                    state.keeper.close_private(chat);
                 }
             }
             state.remember_new_chat();
             state.persist_async();
             state.set_status(match (part, on) {
-                ("computer_use", true) => "Computer use is enabled for this chat",
-                ("computer_use", false) => "Computer use is off",
-                ("dangerous_shortcuts", true) => "Computer use may send dangerous shortcuts",
-                ("dangerous_shortcuts", false) => "Computer use refuses dangerous shortcuts",
-                ("full_resolution", true) => "Computer use sends screenshots at full resolution",
-                ("full_resolution", false) => "Computer use sends scaled-down screenshots",
+                ("computer_use", true) => "The model has a private workspace in this chat",
+                ("computer_use", false) => "The private workspace is closed",
                 ("subchats", true) => "The model may hand tasks to subchats",
                 ("subchats", false) => "Subchats are off",
                 ("review", true) => "The model may have its work checked by a second chat",
@@ -8316,40 +8361,11 @@ impl Engine {
         true
     }
 
-    pub fn set_computer_target(&self, target: store::ComputerTarget) -> bool {
-        let Ok(mut state) = self.state.lock() else {
-            return false;
-        };
-        if !state.computer_use_available
-            || (target == store::ComputerTarget::Workspace && !cfg!(target_os = "linux"))
-        {
-            return false;
-        }
-        if let Some(chat) = state.chat() {
-            if chat.meta.tools.computer_target != target {
-                let id = chat.meta.id.clone();
-                Self::stop_computer_use(&state, &id);
-                crate::agentic::clear_computer_screenshot(&id);
-                if let Some(chat) = state.chat_mut() {
-                    chat.meta.tools.computer_target = target;
-                }
-            }
-        }
-        state.new_tools.computer_target = target;
-        state.remember_new_chat();
-        state.persist_async();
-        state.set_status(match target {
-            store::ComputerTarget::Desktop => "Computer use will use the real desktop",
-            store::ComputerTarget::Workspace => "Computer use will use a private workspace",
-        });
-        true
-    }
-
     fn stop_computer_use(state: &State, chat: &str) {
         if let Some(running) = state.live_of(chat).and_then(|live| live.running.as_ref()) {
             let is_computer = state.chat_of(chat).is_some_and(|one| {
                 one.messages.iter().any(|message| {
-                    message.id == running.id && message.tool_name == crate::agentic::COMPUTER_NAME
+                    message.id == running.id && crate::computer::tools::is_tool(&message.tool_name)
                 })
             });
             if is_computer {
@@ -9487,7 +9503,7 @@ impl Engine {
             );
             return;
         }
-        crate::agentic::close_computer_workspace(&id);
+        state.keeper.close_private(&id);
         state.drop_players(&id);
         state.store.delete_chat(&chat.meta.repo_id, &id);
         state.forget_copy(&id);
@@ -9532,7 +9548,7 @@ impl Engine {
             return;
         }
         for id in &mine {
-            crate::agentic::close_computer_workspace(id);
+            state.keeper.close_private(id);
             state.drop_players(id);
             state.store.delete_chat("", id);
             state.forget_copy(id);
@@ -10548,11 +10564,11 @@ impl Engine {
         }
         crate::background::stop_all(&tasks, meanwhile::TASKS_CLOSE);
         let _ = self.jobs.send(Job::Shutdown);
+        // The desktop is as it was before, and no private workspace is left behind.
+        let keeper = self.state.lock().ok().map(|state| state.keeper.clone());
+        keeper.iter().for_each(|keeper| keeper.close());
         #[cfg(target_os = "linux")]
-        {
-            crate::agent_pointer::close();
-            crate::wayland_workspace::close_all();
-        }
+        crate::agent_pointer::close();
         // The server of the embeddings is a child of this process, as the server of the answers
         // is, so it is stopped here as well: a model left running after the program went would
         // hold memory of the computer for nothing.
@@ -10738,6 +10754,7 @@ impl Snap {
             temporary: false,
             safe_copy: CopySnap::default(),
             board: BoardSnap::default(),
+            desk: Default::default(),
             context_used: 0,
             context_total: 0,
             context_cut: 0,
@@ -11488,6 +11505,7 @@ fn spawn_turn(
     let srv = server.clone();
     let tx = sender.clone();
     std::thread::spawn(move || {
+        computer_use::begins(&st, &cancel, &chat);
         match what {
             Turn2::Send(sent) => run_send(&st, &srv, &cancel, Some(sent), &chat),
             Turn2::Woken => run_send(&st, &srv, &cancel, None, &chat),
@@ -11516,6 +11534,7 @@ fn spawn_turn(
             }
             Turn2::Player(turn) => run_player(&st, &srv, &cancel, &chat, turn),
         }
+        computer_use::ends(&st, &chat);
         // A command in the background goes on changing files.
         if !st.lock().is_ok_and(|guard| guard.tasks_run(&chat)) {
             crate::changes::rest(&chat);
@@ -15574,7 +15593,6 @@ fn run_turn(
         };
         // The prompt keeps the list the chat was first sent, whatever has been switched since.
         let use_tools = !resuming && (!tools_listed.is_empty() || tools_unheard);
-        crate::agentic::note_model(&model.id());
         let mut body = json!({
             "stream": true,
             // The usage numbers drive the context meter.
@@ -15615,7 +15633,7 @@ fn run_turn(
             let total = guard.ctx_total;
             (total, guard.room_limit_in(chat), engines::llama_dir(&guard.cfg))
         };
-        crate::agentic::note_server(&base_url, total);
+        crate::computer::shots::note_server(&base_url, total);
         crate::tokens::note_request(&body);
         let room = threshold.saturating_sub(1).min(total.saturating_sub(
             if compaction_on { RESULT_HANDOFF_RESERVE } else { RESULT_ROOM_MARGIN }
@@ -16743,7 +16761,9 @@ fn run_turn(
         // calls ran in is the order the model reads them back in.
         let mut ordered: Vec<&ToolCall> = step_runs.iter().collect();
         ordered.sort_by_key(|call| call.name != crate::goal::CRITERIA_NAME);
-        for call in ordered {
+        let last_telling = computer_use::last_telling(&ordered);
+        let mut hands_failed = false;
+        for (at, call) in ordered.into_iter().enumerate() {
             // What the call before this one changed on the disk is noted before anything else runs.
             note_changes(state, chat, &workdir, &mut touched);
             touched = changes_ahead(state, chat, &workdir, call);
@@ -16860,6 +16880,13 @@ fn run_turn(
             if call.name == crate::background::NAME {
                 let thinking = std::mem::take(&mut thoughts);
                 meanwhile::run_task_tool(call, &thinking, thought_ms, state, cancel, chat);
+                continue;
+            }
+            if crate::computer::tools::is_tool(&call.name) {
+                let thinking = std::mem::take(&mut thoughts);
+                let last = last_telling.is_none_or(|last| at >= last);
+                let ok = computer_use::run_computer_tool(call, &thinking, thought_ms, state, cancel, chat, last, hands_failed);
+                hands_failed |= !ok && crate::computer::tools::tells(&call.name);
                 continue;
             }
             if call.name == crate::python::NAME {
@@ -16993,7 +17020,7 @@ fn group_of_program(part: &str) -> bool {
 fn group_of(name: &str) -> Option<&'static str> {
     match name {
         name if crate::agentic::is_browser(name) => Some("browser_use"),
-        crate::agentic::COMPUTER_NAME | crate::agentic::COMPUTER_ASSIST_NAME => Some("computer_use"),
+        name if crate::computer::tools::is_tool(name) => Some("computer_use"),
         crate::goal::CRITERIA_NAME
         | crate::goal::COMPLETE_NAME
         | crate::goal::PAUSE_NAME
@@ -17090,6 +17117,12 @@ fn tool_allowed_in(state: &Arc<Mutex<State>>, chat: &str, name: &str) -> bool {
                     || !one.meta.goal_criteria.is_empty())
         });
     }
+    // The window "Computer use" has a list of its own.
+    if let Ok(guard) = state.lock() {
+        if guard.is_desk(chat) {
+            return guard.desk_definitions(chat).iter().any(|one| crate::toolnotes::name_of(one) == name);
+        }
+    }
     // The search of the sources is on the badge of retrieval and not behind the badge of the
     // tools, so it is gated by its own switch.
     if name == rag::NAME {
@@ -17148,7 +17181,7 @@ fn tool_group_word(part: &str) -> String {
         "commands" => String::from("Terminal commands"),
         "python" => String::from("Live Python"),
         "browser_use" => String::from("Browser use"),
-        "computer_use" => String::from("Computer use"),
+        "computer_use" => String::from("Private workspace"),
         "files" => String::from("File management"),
         "picture" => String::from("View images"),
         "hand_out" => String::from("Offer files"),
@@ -17286,10 +17319,6 @@ fn offered(
     let mut list: Vec<Value> = Vec::new();
     if switches.browser_use {
         list.extend(crate::agentic::browser_definitions());
-    }
-    if switches.computer_use {
-        list.push(crate::agentic::computer_definition(switches.computer_target));
-        list.push(crate::agentic::computer_assist_definition());
     }
     // The main chat is given the two tools that hand a task over; a subchat has the other two,
     // which `offered_now_in` swaps in.
@@ -17757,8 +17786,6 @@ fn run_program_tool(
     let shown = if target.is_empty() { shown } else { target };
     let doing = match call.name.as_str() {
         name if crate::agentic::is_browser(name) => "Using the browser",
-        crate::agentic::COMPUTER_NAME => "Using the computer",
-        crate::agentic::COMPUTER_ASSIST_NAME => "Looking at the screen with the helper view",
         name if mcp::is_tool(name) => "A tool of a server",
         editfile::EDIT_NAME => "Editing a file",
         editfile::CREATE_NAME => "Creating a file",
@@ -17849,66 +17876,6 @@ fn run_program_tool(
         let picture = crate::agentic::take_browser_screenshot(chat);
         let Ok(mut guard) = state.lock() else { return };
         guard.finish_screenshots_tool_in(chat, &message_id, made, picture.into_iter().collect());
-        return;
-    }
-    if call.name == crate::agentic::COMPUTER_NAME || call.name == crate::agentic::COMPUTER_ASSIST_NAME {
-        let helper = call.name == crate::agentic::COMPUTER_ASSIST_NAME;
-        let (switches, available, vision) = state
-            .lock()
-            .map(|guard| (
-                guard.chat_of(chat).map(|one| one.meta.tools.clone()).unwrap_or_default(),
-                guard.computer_use_available,
-                guard.pictures_can_go_in(chat),
-            ))
-            .unwrap_or_default();
-        let words = call.arguments.clone();
-        let chat_id = chat.to_string();
-        let stop_watch = watch.clone();
-        let made = if !available {
-            crate::agentic::ComputerResult {
-                report: tools::Report {
-                    ok: false,
-                    output: String::from("Computer use is available only in the desktop app."),
-                },
-                image: None,
-                extra: Vec::new(),
-            }
-        } else if !switches.computer_use {
-            crate::agentic::ComputerResult {
-                report: tools::Report {
-                    ok: false,
-                    output: String::from("Computer use was turned off before this action began."),
-                },
-                image: None,
-                extra: Vec::new(),
-            }
-        } else {
-            match crate::util::within(&watch, move || {
-                let run = if helper { crate::agentic::computer_assist_run } else { crate::agentic::computer_run };
-                run(
-                    &words,
-                    &chat_id,
-                    switches.computer_target,
-                    switches.dangerous_shortcuts,
-                    switches.full_resolution,
-                    vision,
-                    &stop_watch,
-                )
-            }) {
-                Some(made) => made,
-                None => crate::agentic::ComputerResult {
-                    report: tools::Report {
-                        ok: false,
-                        output: String::from("The computer action was stopped or timed out."),
-                    },
-                    image: None,
-                    extra: Vec::new(),
-                },
-            }
-        };
-        let Ok(mut guard) = state.lock() else { return };
-        let pictures: Vec<attach::Incoming> = made.image.into_iter().chain(made.extra).collect();
-        guard.finish_screenshots_tool_in(chat, &message_id, made.report, pictures);
         return;
     }
     if call.name == crate::goal::CRITERIA_NAME {
@@ -19145,7 +19112,7 @@ mod tests {
     // folder. They take turns through the lock of the config, and each one empties the tables
     // of the database of the chats first.
 
-    fn setup() {
+    pub(super) fn setup() {
         config::set_data_dir(PathBuf::from("uidata/engine-tests"));
         let _ = config::ensure_dirs();
         let store = store::Store::new(config::repositories_dir(&Config::default()));
@@ -22561,12 +22528,8 @@ mod tests {
             // A tool finishing in the background still belongs to the chat that called it.
             state.open_home();
             let cases = [
-                (
-                    crate::agentic::COMPUTER_NAME,
-                    "screenshot",
-                    "desktop-screenshot.png",
-                ),
-                (crate::agentic::COMPUTER_NAME, "zoom", "desktop-zoom.png"),
+                ("computer_use", "screenshot", "desktop-screenshot.png"),
+                ("pc_look", "look", "look-1.jpg"),
                 (
                     "browser_screenshot",
                     "screenshot",
@@ -26386,7 +26349,6 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             tasks: true,
             summarise: true,
             browser_use: true,
-            computer_use: true,
             ..Default::default()
         };
         let all = offered_with_goal(
@@ -26415,12 +26377,10 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             let waiting = corporate::streaming_block(name, "1", "c", "", "");
             assert!(!waiting.head.starts_with(&bare), "{name} streams as {}", waiting.head);
         }
-        // An action on the computer is headed by what it does, in both tenses.
-        let click = json!({ "action": "click", "x": 1, "y": 2, "then": [{ "action": "type", "text": "a" }] });
-        let mut clicked = corporate::block_for(crate::agentic::COMPUTER_NAME, "1", &click);
-        assert_eq!(clicked.head, "Clicking (+1 more)");
-        corporate::settle(&mut clicked);
-        assert_eq!(clicked.head, "Clicked (+1 more)");
+        for (name, _) in crate::computer::tools::NAMES {
+            let block = corporate::block_for(name, "1", &json!({}));
+            assert!(!block.head.starts_with("Work") && !block.head.starts_with("pc") && block.head.starts_with(char::is_uppercase), "{name}: {}", block.head);
+        }
         let mut viewed = corporate::block_for(tasks::VIEW_ALL_NAME, "1", &json!({}));
         assert_eq!(viewed.head, "Viewing tasks");
         corporate::settle(&mut viewed);

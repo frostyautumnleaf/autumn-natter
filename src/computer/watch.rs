@@ -80,6 +80,19 @@ impl Shots<'_> {
 }
 
 impl Watcher {
+    /// Another text recognition, or none. What was read before is read again with it.
+    pub fn reads_with(&mut self, reader: Option<Arc<Reader>>) {
+        let same = match (&self.reader, &reader) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.gaps = Gaps::default();
+            self.reader = reader;
+        }
+    }
+
     pub fn new(eyes: Box<dyn Eyes>, reader: Option<Arc<Reader>>, own: fn(&Window) -> bool) -> Watcher {
         Watcher { eyes, reader, gaps: Gaps::default(), scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
     }

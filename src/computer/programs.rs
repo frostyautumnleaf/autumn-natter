@@ -26,11 +26,13 @@ mod system {
         /// The class its windows have, when it says so.
         class: String,
         hidden: bool,
+        /// A window for commands.
+        pub terminal: bool,
     }
 
     fn read(path: PathBuf, stem: &str) -> Option<Entry> {
         let text = std::fs::read_to_string(&path).ok()?;
-        let mut entry = Entry { path, stem: stem.to_string(), shown: String::new(), command: String::new(), class: String::new(), hidden: false };
+        let mut entry = Entry { path, stem: stem.to_string(), shown: String::new(), command: String::new(), class: String::new(), hidden: false, terminal: false };
         let mut section = String::new();
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
@@ -43,6 +45,8 @@ mod system {
                 entry.command = value.to_string();
             } else if let Some(value) = line.strip_prefix("StartupWMClass=") {
                 entry.class = value.to_lowercase();
+            } else if let Some(kinds) = line.strip_prefix("Categories=") {
+                entry.terminal = kinds.split(';').any(|k| k.trim() == "TerminalEmulator");
             } else if line == "NoDisplay=true" || line == "Hidden=true" {
                 entry.hidden = true;
             }

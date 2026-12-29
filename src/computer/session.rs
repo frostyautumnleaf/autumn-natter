@@ -8,6 +8,7 @@ use super::hands::{Button, Hands};
 use super::keys::{chord_text, Chord};
 use super::rules;
 use super::scene::{called, Thing};
+use super::shots;
 use super::stage::companion::Mood;
 use super::stage::marks::{Color, Glide, Line, Marks, Note};
 use super::stage::shape::{design, SETTLE_MS};
@@ -16,7 +17,7 @@ use super::tools::{Op, Place, Press, View};
 use super::watch::Watcher;
 use image::RgbaImage;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -81,11 +82,26 @@ pub struct Wishes {
     pub dangerous: bool,
     /// Where saved pictures go.
     pub pictures: PathBuf,
+    /// Pictures go to the model in the size they have.
+    pub full: bool,
+    /// The model counts places in a picture in its pixels.
+    pub pixels: bool,
 }
 
 impl Default for Wishes {
     fn default() -> Wishes {
-        Wishes { taste: Taste::default(), dangerous: false, pictures: std::env::temp_dir() }
+        Wishes { taste: Taste::default(), dangerous: false, pictures: std::env::temp_dir(), full: false, pixels: false }
+    }
+}
+
+/// Where the pointer is, for whoever shows the desktop to the user meanwhile.
+#[derive(Clone, Default)]
+pub struct Spot(Arc<AtomicU64>);
+
+impl Spot {
+    pub fn get(&self) -> (f64, f64) {
+        let both = self.0.load(Ordering::Relaxed);
+        (f64::from(f32::from_bits((both >> 32) as u32)), f64::from(f32::from_bits(both as u32)))
     }
 }
 
@@ -96,10 +112,16 @@ pub struct Session {
     stage: Option<Stage>,
     pub wishes: Wishes,
     stop: Arc<AtomicBool>,
+    /// The user wrote something: waiting ends early.
+    pub hurry: Arc<AtomicBool>,
     /// Where the model's pointer is.
-    pub at: (f64, f64),
+    at: (f64, f64),
+    /// The same for others to read while the session works: see `Spot`.
+    pub spot: Spot,
     /// What x and y are counted in: the picture looked at last.
     view: Option<Rect>,
+    /// The size of that picture as the model has it.
+    sent: (u32, u32),
     /// The number of the screen the model works on.
     screen: usize,
     pub marks: Marks,
@@ -132,7 +154,10 @@ impl Session {
             wishes,
             stop,
             at: (0.0, 0.0),
+            spot: Spot::default(),
             view: None,
+            sent: (0, 0),
+            hurry: Arc::default(),
             screen: 0,
             marks: Marks::default(),
             objective: String::new(),
@@ -161,9 +186,8 @@ impl Session {
     pub fn begin(&mut self) {
         self.user = self.host.pointer();
         self.looked = None;
-        if let Some(stage) = &self.stage {
-            stage.taste(self.wishes.taste.clone());
-        }
+        self.objective.clear();
+        self.show_taste();
         self.mood(Mood::Thinking);
     }
 
@@ -174,6 +198,50 @@ impl Session {
             stage.pointer(false);
             stage.status(Mood::Idle, "Ready", false);
         }
+    }
+
+    /// Nothing was asked of it for a while: the companion goes too. The next `begin` brings it back.
+    pub fn rest(&mut self) {
+        if let Some(stage) = &self.stage {
+            stage.taste(Taste { companion: None, ..self.wishes.taste.clone() });
+        }
+    }
+
+    pub fn show_taste(&self) {
+        if let Some(stage) = &self.stage {
+            stage.taste(self.wishes.taste.clone());
+        }
+    }
+
+    /// Whether the next answer has the whole list.
+    pub fn tells_anew(&self) -> bool {
+        !self.told
+    }
+
+    /// The model no longer has what it was told, so the next answer has the whole list again.
+    pub fn retell(&mut self) {
+        self.told = false;
+    }
+
+    /// Says something below the companion that is not the objective.
+    pub fn say(&self, words: &str) {
+        if let Some(stage) = &self.stage {
+            stage.status(Mood::Thinking, words, true);
+        }
+    }
+
+    /// The size of the picture places are counted in, for a model that counts in pixels.
+    pub fn counted_in(&self) -> Option<(f64, f64)> {
+        (self.wishes.pixels && self.view.is_some()).then_some((f64::from(self.sent.0), f64::from(self.sent.1)))
+    }
+
+    pub fn own_pointer(&self) -> bool {
+        self.hands.own_pointer()
+    }
+
+    /// Why nothing is drawn over the desktop, if that is so.
+    pub fn stage_problem(&self) -> Option<String> {
+        self.stage.as_ref().and_then(Stage::problem)
     }
 
     pub fn mood(&self, mood: Mood) {
@@ -272,7 +340,7 @@ impl Session {
             let front = self.watcher.scene.front().and_then(|w| screen_of(screens, &w.window.frame));
             self.screen = front.or_else(|| screens.iter().find(|s| s.main)).or(screens.first()).map_or(0, |s| s.number);
             if self.at == (0.0, 0.0) {
-                self.at = self.here().middle();
+                self.stand(self.here().middle());
             }
         }
         if let Some(stage) = &self.stage {
@@ -408,6 +476,11 @@ impl Session {
 
     // ---- the pointer ------------------------------------------------------------------------
 
+    fn stand(&mut self, at: (f64, f64)) {
+        self.at = at;
+        self.spot.0.store((u64::from((at.0 as f32).to_bits()) << 32) | u64::from((at.1 as f32).to_bits()), Ordering::Relaxed);
+    }
+
     /// Follows a way with the hand, while the stage draws it.
     fn follow(&mut self, way: &Way, holding: bool) -> Result<(), String> {
         if let Some(stage) = &self.stage {
@@ -419,14 +492,14 @@ impl Session {
                     return Err(STOPPED.into());
                 }
                 let (x, y) = way.now();
-                self.at = (x, y);
+                self.stand((x, y));
                 self.hands.go(x, y)?;
                 std::thread::sleep(Duration::from_millis(7));
             }
         } else {
             self.pause(way.long())?;
         }
-        self.at = way.end();
+        self.stand(way.end());
         self.hands.go(self.at.0, self.at.1)
     }
 
@@ -442,7 +515,7 @@ impl Session {
                 self.pause(Duration::from_millis(SETTLE_MS))?;
             }
         } else {
-            self.at = to;
+            self.stand(to);
             if let Some(stage) = &self.stage {
                 stage.go(Way::glide(to, to, Duration::ZERO));
             }
@@ -513,7 +586,7 @@ impl Session {
                 Ok(Answer { ok: true, seen, ..Answer::default() })
             }
             Op::Focus(window) => self.focus(window.as_deref()),
-            Op::Look { what, why } => self.look_at(&what, &why),
+            Op::Look { what, .. } => self.look_at(&what),
             Op::Open(name) => self.open(&name),
             Op::Screen(which) => self.change_screen(&which),
             Op::Move(place) => {
@@ -685,7 +758,7 @@ impl Session {
         })
     }
 
-    fn look_at(&mut self, what: &View, why: &str) -> Result<Answer, String> {
+    fn look_at(&mut self, what: &View) -> Result<Answer, String> {
         if *what == View::Screen {
             if self.since_screen < 4 {
                 return Err(String::from("You looked at the whole screen a moment ago. Search with pc_list and find, or look at one window or thing."));
@@ -698,15 +771,21 @@ impl Session {
             return Err(String::from("That is not on any screen."));
         }
         // Another window over it: the picture would show that one.
-        let mut said = format!("{name}. x and y now count from 0 to 1000 in this picture.");
+        let mut said = String::new();
         if let View::Window(which) = what {
             if let Some(covered) = self.watcher.scene.find_window(which).ok().filter(|w| w.covered > 0.3) {
-                said = format!("Other windows cover w{} partly; pc_open brings it to the front. {said}", covered.number);
+                said = format!("Other windows cover w{} partly; pc_open brings it to the front. ", covered.number);
             }
         }
         let image = self.picture(&shown)?;
+        let image = shots::shrink(image, shots::size(shown.w.round() as u32, shown.h.round() as u32, self.wishes.full));
         self.view = Some(shown);
-        let _ = why;
+        self.sent = image.dimensions();
+        said.push_str(&if self.wishes.pixels {
+            format!("{name}. This picture is {} pixels wide and {} high; x and y now count in its pixels.", self.sent.0, self.sent.1)
+        } else {
+            format!("{name}. x and y now count from 0 to 1000 in this picture.")
+        });
         Ok(Answer { ok: true, said, pictures: vec![Shot { image, about: name }], ..Answer::default() })
     }
 
@@ -982,8 +1061,15 @@ impl Session {
     fn wait(&mut self, ms: u64, until: Option<&str>, gone: bool) -> Result<Answer, String> {
         let started = Instant::now();
         let most = Duration::from_millis(ms);
+        const CUT: &str = "The waiting was cut short: the user wrote something.";
+        self.hurry.store(false, Ordering::Relaxed);
         let Some(words) = until else {
-            self.pause(most)?;
+            while started.elapsed() < most && !self.hurry.load(Ordering::Relaxed) {
+                self.pause(Duration::from_millis(100).min(most.saturating_sub(started.elapsed())))?;
+            }
+            if self.hurry.load(Ordering::Relaxed) {
+                return Ok(Answer::done(CUT));
+            }
             self.look()?;
             return Ok(Answer::done(format!("Waited {:.1} s.", started.elapsed().as_secs_f64())));
         };
@@ -991,6 +1077,9 @@ impl Session {
             self.look()?;
             if self.in_sight(words) != gone {
                 return Ok(Answer::done(format!("“{}” {} after {:.1} s.", one_line(words, 60), if gone { "is gone" } else { "is there" }, started.elapsed().as_secs_f64())));
+            }
+            if self.hurry.load(Ordering::Relaxed) {
+                return Ok(Answer::done(CUT));
             }
             if started.elapsed() >= most {
                 return Err(format!("“{}” {} after {:.0} s.", one_line(words, 60), if gone { "is still there" } else { "did not appear" }, most.as_secs_f64()));
@@ -1051,12 +1140,12 @@ impl Session {
         }
         // Only the drawn pointer goes: the desktop below notices nothing.
         self.pause(way.long())?;
-        self.at = to;
+        self.stand(to);
         Ok(())
     }
 
     fn pen_done(&mut self, at: (f64, f64)) {
-        self.at = at;
+        self.stand(at);
         if let Some(stage) = &self.stage {
             stage.dot(false);
         }

@@ -276,6 +276,24 @@ pub fn picture(design: &Design, scale: f32) -> (Pixmap, P) {
     (out, (-left * scale, -top * scale))
 }
 
+/// Puts the pointer into a picture of a desktop, its tip at this place.
+pub fn onto(picture: &mut image::RgbaImage, at: (f64, f64), name: &str) {
+    let (pointer, tip) = self::picture(&design(name), 1.0);
+    let (left, top) = (at.0 - f64::from(tip.0), at.1 - f64::from(tip.1));
+    for (n, pixel) in pointer.pixels().iter().enumerate() {
+        let n = n as u32;
+        let (x, y) = (left as i64 + i64::from(n % pointer.width()), top as i64 + i64::from(n / pointer.width()));
+        if x < 0 || y < 0 || x >= i64::from(picture.width()) || y >= i64::from(picture.height()) {
+            continue;
+        }
+        let below = picture.get_pixel_mut(x as u32, y as u32);
+        let rest = 255 - u32::from(pixel.alpha());
+        for (below, over) in below.0.iter_mut().zip([pixel.red(), pixel.green(), pixel.blue()]) {
+            *below = (u32::from(over) + u32::from(*below) * rest / 255).min(255) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -392,6 +392,11 @@ impl Scene {
         out
     }
 
+    /// How many windows of programs are open.
+    pub fn count(&self) -> usize {
+        self.windows.iter().filter(|w| w.window.kind == Kind::Normal && !w.own).count()
+    }
+
     fn say_windows(&mut self) {
         self.said_windows = self.windows.iter().filter(|w| w.window.kind != Kind::Back).map(|w| (w.number, called(&w.window))).collect();
         self.front = self.front().map(|w| w.number);

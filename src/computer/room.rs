@@ -61,6 +61,20 @@ impl Drop for Folder {
     }
 }
 
+/// A session bus without a folder of services.
+const BUS_RULES: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
 pub struct Room {
     apps: Vec<Child>,
     /// The bus for the programs, the bus for their elements, its registry, the desktop.
@@ -71,6 +85,8 @@ pub struct Room {
     pub ipc: PathBuf,
     /// None: this computer has no accessibility service; programs are read from their picture.
     pub bus: Option<String>,
+    /// The commands of the chat run in a sandbox, so a window for commands is not opened here.
+    pub sandboxed: bool,
 }
 
 fn quiet(command: &mut Command) -> &mut Command {
@@ -126,8 +142,13 @@ impl Room {
         // open its next window there.
         let session = at.join("bus");
         let address = format!("unix:path={}", session.display());
+        // It starts no services. The installed ones run outside of every sandbox, and one of them
+        // (org.freedesktop.Flatpak) runs any command it is given: a command in a sandbox that may talk
+        // to this bus would get out through it.
+        let rules = at.join("bus.conf");
+        fs::write(&rules, BUS_RULES).map_err(|e| e.to_string())?;
         let mut command = Command::new("dbus-daemon");
-        command.args(["--session", "--nofork", "--nopidfile"]).arg(format!("--address={address}")).envs(env.iter().map(|(k, v)| (*k, v))).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        command.arg(format!("--config-file={}", rules.display())).args(["--nofork", "--nopidfile"]).arg(format!("--address={address}")).envs(env.iter().map(|(k, v)| (*k, v))).env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
         let has_bus = tether::spawn(quiet(&mut command), Duration::from_millis(300)).map(|t| parts.push(t)).is_ok() && listens(&session, Duration::from_secs(3));
         // Without one, better none than the user's.
         env.push(("DBUS_SESSION_BUS_ADDRESS", if has_bus { address.clone().into() } else { format!("unix:path={}/none", at.display()).into() }));
@@ -190,7 +211,7 @@ impl Room {
             }
         })?;
         parts.push(sway);
-        let mut room = Room { apps: Vec::new(), parts, folder, env, display: PathBuf::new(), ipc: PathBuf::new(), bus };
+        let mut room = Room { apps: Vec::new(), parts, folder, env, display: PathBuf::new(), ipc: PathBuf::new(), bus, sandboxed: false };
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             if stopped() || Instant::now() > until {
@@ -224,14 +245,26 @@ impl Room {
         &self.env
     }
 
-    /// The same for commands of the chat's terminal, which keep the user's settings.
+    /// The same for commands of the chat's terminal, which keep the user's settings. The way to give
+    /// orders to the desktop itself is left out: through it a command would get out of its sandbox.
     pub fn env_for_commands(&self) -> Vec<(String, OsString)> {
-        self.env.iter().filter(|(k, _)| !matches!(*k, "XDG_CONFIG_HOME" | "XDG_STATE_HOME" | "DBUS_SESSION_BUS_ADDRESS" | "XDG_CURRENT_DESKTOP")).map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+        self.env.iter().filter(|(k, _)| !matches!(*k, "XDG_CONFIG_HOME" | "XDG_STATE_HOME" | "XDG_CURRENT_DESKTOP" | "SWAYSOCK")).map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+    }
+
+    /// The files such a command has to reach: the screen and the two buses.
+    pub fn doors(&self) -> Vec<PathBuf> {
+        let mut doors = vec![self.display.clone(), self.folder.0.join("bus"), self.folder.0.join("a11y")];
+        if let Some((_, x)) = self.env.iter().find(|(k, _)| *k == "DISPLAY") {
+            let number: String = x.to_string_lossy().trim_start_matches(':').chars().take_while(char::is_ascii_digit).collect();
+            doors.push(PathBuf::from(format!("/tmp/.X11-unix/X{number}")));
+        }
+        doors.retain(|d| d.exists());
+        doors
     }
 
     /// What must not reach a program from the user's desktop.
     pub fn without(&self) -> impl Iterator<Item = &'static str> + '_ {
-        ["DISPLAY", "WAYLAND_SOCKET", "I3SOCK", "XAUTHORITY"].into_iter().filter(|name| !self.env.iter().any(|(k, _)| k == name))
+        ["DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK", "XAUTHORITY"].into_iter().filter(|name| !self.env.iter().any(|(k, _)| k == name))
     }
 
     /// Whether the desktop still runs.
@@ -242,6 +275,9 @@ impl Room {
     /// Starts an installed program in here; its full name.
     pub fn start(&mut self, name: &str) -> Result<String, String> {
         let entry = super::programs::find(name).ok_or_else(|| format!("No program called “{name}” is installed."))?;
+        if self.sandboxed && entry.terminal {
+            return Err(format!("{} is not opened here, because the commands of this chat run in a sandbox. Use the terminal tool; windows of programs started there open in this workspace.", entry.shown));
+        }
         let mut words = super::programs::words(&entry.command);
         if words.is_empty() {
             return Err(format!("{} has no command.", entry.shown));

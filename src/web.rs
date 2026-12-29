@@ -122,6 +122,10 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
             worded.image_count = block.image_count;
             if block.done {
                 corporate::settle(&mut worded);
+                // The answer names the thing itself where the call had only its number.
+                if let Some(said) = crate::computer::words::done(&m.tool_name, &m.tool) {
+                    worded.head = said;
+                }
             }
             block.head = worded.head;
         }
@@ -163,7 +167,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
     // The weights are changed on threads that know nothing of the state, so they count for themselves.
     let rev = snap.rev.rotate_left(17)
         ^ crate::agentic::browser_revision(&snap.chat_id)
-        ^ crate::live::stamp().rotate_left(41);
+        ^ crate::live::stamp().rotate_left(41)
+        ^ snap.desk.rev.rotate_left(53);
     if since == Some(rev) {
         return json!({ "unchanged": true, "rev": rev, "build": build_id() });
     }
@@ -322,7 +327,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "answer_head": summary,
                 "work": &m.work,
                 "work_head": &m.work_head,
-                "tool": m.tool,
+                "tool": if crate::computer::tools::is_tool(&m.tool_name) { crate::computer::words::shown(&m.tool) } else { m.tool.clone() },
                 // Which tool this run was: the page puts the marker and the text of that tool
                 // on the header of the block.
                 "tool_name": m.tool_name,
@@ -730,8 +735,12 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "link": { "host": snap.link_host, "connecting": snap.link_connecting, "note": snap.link_note },
         "link_request": snap.link_request.as_ref().map(|(id, name, address, code)| json!({ "id": id, "name": name, "address": address, "code": code })),
         "computer_workspace_available": snap.computer_use_available && cfg!(target_os = "linux"),
-        "computer_target": snap.tool_switches.computer_target,
-        "computer_cursor_shared": snap.computer_use_available && computer_cursor_shared(),
+        // The window "Computer use": whether it is at work, and which chats have a workspace open.
+        "computer": {
+            "working": snap.desk.working,
+            "objective": snap.desk.objective,
+            "rooms": snap.desk.rooms,
+        },
         // The lines of the drop-down of the badge of the tools. The badge itself is the switch
         // over all of them, so a tool that is switched on here is proposed only while the badge
         // is on. The map is made from the same list the window of the program reads, so a line
@@ -864,17 +873,6 @@ fn tool_switches_value(switches: &store::ToolSwitches) -> Value {
         held.insert(part.to_string(), json!(on));
     }
     Value::Object(held)
-}
-
-fn computer_cursor_shared() -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        crate::desktop::is_wayland()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        false
-    }
 }
 
 // Part of the context meter, between 0 and 1.
@@ -1759,18 +1757,8 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
                 refused("A tool is on, on demand or off")
             }
         }
-        "/api/computer_target" | "computer_target" => {
-            let target = match text_field(&value, "target").as_str() {
-                "desktop" => store::ComputerTarget::Desktop,
-                "workspace" => store::ComputerTarget::Workspace,
-                _ => return refused("Choose Real desktop or Private workspace."),
-            };
-            if engine.set_computer_target(target) {
-                done()
-            } else {
-                refused("That computer use target is unavailable.")
-            }
-        }
+        // Everything the window "Computer use" asks for: see `engine::computer_use`.
+        "/api/computer" | "computer" => engine.computer(&value),
         "/api/browser_tab" | "browser_tab" => {
             let Some(tab) = value.get("tab").and_then(Value::as_u64) else {
                 return refused("Choose a browser tab number.");
@@ -2182,29 +2170,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_computer_target_is_chosen_separately_from_enabling_computer_use() {
+    fn the_window_of_the_computer_use_keeps_its_settings() {
         let _guard = config::test_turn();
         config::set_data_dir(std::path::PathBuf::from("uidata/web-tests"));
         let _ = config::ensure_dirs();
         let mut engine = crate::engine::Engine::start(Config::default());
-        engine.new_chat();
-        let page = || state(&engine.snapshot(), None);
-        assert_eq!(page()["computer_target"], "desktop");
-        assert_eq!(page()["computer_workspace_available"], true);
-        let result = action(&engine, "/api/computer_target", r#"{"target":"workspace"}"#);
-        assert_eq!(result["ok"], true);
-        assert_eq!(page()["computer_target"], "workspace");
-        assert_eq!(page()["tool_switches"]["computer_use"], false);
-        let tools = engine.snapshot().tool_switches;
-        let saved: store::ToolSwitches = serde_json::from_value(json!(tools)).unwrap();
-        assert_eq!(saved.computer_target, store::ComputerTarget::Workspace);
-        action(&engine, "/api/computer_target", r#"{"target":"desktop"}"#);
-        assert_eq!(page()["computer_target"], "desktop");
-
+        let ask = |body: Value| action(&engine, "/api/computer", &body.to_string());
+        let first = ask(json!({ "op": "state" }));
+        assert_eq!((first["settings"]["pointer"].as_str(), first["working"].as_bool(), first["chat"].is_null()), (Some("autumn"), Some(false), true), "{first}");
+        assert_eq!(ask(json!({ "op": "set", "settings": { "pointer": "blue", "size": 40, "companion": "" } }))["ok"], true);
+        let then = ask(json!({ "op": "state" }));
+        assert_eq!(then["settings"]["pointer"], "blue");
+        assert_eq!(then["settings"]["size"], 2.5);
+        assert_eq!(then["settings"]["companion"], "");
+        assert_eq!(ask(json!({ "op": "set", "settings": { "colour": "red" } }))["ok"], false);
+        assert_eq!(ask(json!({ "op": "set", "settings": { "dangerous": "maybe" } }))["ok"], false);
+        assert_eq!(config::load().computer.pointer, "blue");
+        // Nothing is sent without a model, and nothing is left behind of the try.
+        let sent = ask(json!({ "op": "send", "text": "Open the clock" }));
+        assert_eq!(sent["status"], "Choose a model in the top bar first");
         engine.set_computer_use_available(false);
-        let result = action(&engine, "/api/computer_target", r#"{"target":"workspace"}"#);
-        assert_eq!(result["ok"], false);
         assert_eq!(state(&engine.snapshot(), None)["computer_workspace_available"], false);
+        assert_eq!(action(&engine, "/api/computer", r#"{"op":"send","text":"hello"}"#)["ok"], false);
     }
 
     #[test]

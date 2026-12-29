@@ -18,6 +18,8 @@ pub struct Wanted {
     pub reader: Option<Arc<ocr::Reader>>,
     /// Set by whoever wants everything to end.
     pub stop: Arc<AtomicBool>,
+    /// Called when the user presses the button on the desktop that ends it.
+    pub ended: Arc<dyn Fn() + Send + Sync>,
     /// Draw the pointer, the companion and the notes over the desktop.
     pub overlay: bool,
 }
@@ -34,7 +36,7 @@ fn finish(wanted: Wanted, eyes: Box<dyn Eyes>, hands: Box<dyn super::hands::Hand
 }
 
 #[cfg(target_os = "linux")]
-pub use system::{eyes, private, real};
+pub use system::{eyes, private, real, Viewer};
 
 /// Everything the programs tell, as it comes: for looking into a program that is told wrongly.
 pub fn print_elements() {
@@ -147,7 +149,7 @@ mod system {
         let hands = hands::linux::open(&source, None, &screens, wanted.pointer)?;
         let stage = if wanted.overlay {
             let x11 = source == Source::X11;
-            let stop = wanted.stop.clone();
+            let (stop, ended) = (wanted.stop.clone(), wanted.ended.clone());
             Some(Stage::open(
                 move || -> Result<Box<dyn Overlay>, String> {
                     if x11 {
@@ -161,7 +163,10 @@ mod system {
                 },
                 wanted.wishes.taste.clone(),
                 screens,
-                move || stop.store(true, Ordering::Relaxed),
+                move || {
+                    stop.store(true, Ordering::Relaxed);
+                    ended();
+                },
             )?)
         } else {
             None
@@ -179,6 +184,24 @@ mod system {
         }
         fn raise(&mut self, window: &Window) -> bool {
             desk::raise(&self.1, window)
+        }
+    }
+
+    /// Pictures of a workspace for the user, taken without waiting for the model.
+    pub struct Viewer {
+        camera: Camera,
+        screens: Vec<Screen>,
+    }
+
+    impl Viewer {
+        pub fn open(room: &Arc<Mutex<Room>>) -> Result<Viewer, String> {
+            let room = room.lock().map_err(|_| "The private workspace is busy.")?;
+            let source = Source::Sway(room.ipc.clone());
+            let screens = desk::screens(&source, Some(&room.display))?;
+            Ok(Viewer { camera: Camera::new(source, Some(room.display.clone())), screens })
+        }
+        pub fn picture(&mut self) -> Result<RgbaImage, String> {
+            self.camera.screen(self.screens.first().ok_or("The workspace has no screen.")?)
         }
     }
 

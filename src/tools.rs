@@ -685,6 +685,30 @@ pub(crate) fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
     args
 }
 
+// The way to the private workspace of the chat: the sockets of its screen and its buses, and the
+// variables that name them. Nothing else of the folder they are in is to be seen.
+fn door_args(args: &mut Vec<String>, door: Option<&crate::computer::Doorway>) {
+    let Some(door) = door else { return };
+    let mut rooms: Vec<&Path> = Vec::new();
+    for socket in &door.doors {
+        let Some(room) = socket.parent().filter(|_| socket.to_str().is_some()) else { continue };
+        if !rooms.contains(&room) {
+            rooms.push(room);
+            // `/tmp` is a folder of the working directory, where a socket would leave a file behind.
+            if room.starts_with("/tmp/.X11-unix") {
+                args.extend(["--tmpfs".into(), room.display().to_string()]);
+            } else {
+                args.extend(["--perms".into(), "0700".into(), "--dir".into(), room.display().to_string()]);
+            }
+        }
+        let socket = socket.display().to_string();
+        args.extend(["--bind-try".into(), socket.clone(), socket]);
+    }
+    for (name, value) in &door.set {
+        args.extend(["--setenv".into(), name.clone(), value.to_string_lossy().into_owned()]);
+    }
+}
+
 // What the Python environment of a chat gave the sandbox: the directory of its programs, put at
 // the header of the path, and the directory of the environment itself.
 #[derive(Default)]
@@ -863,6 +887,18 @@ pub fn run_watched(
     access: Access,
     watch: &util::Watch,
 ) -> Outcome {
+    run_beside(command, workdir, sandbox, access, None, watch)
+}
+
+// The same, beside the private workspace of the chat: windows of what the command starts open there.
+pub fn run_beside(
+    command: &str,
+    workdir: &Path,
+    sandbox: bool,
+    access: Access,
+    door: Option<&crate::computer::Doorway>,
+    watch: &util::Watch,
+) -> Outcome {
     if command.trim().is_empty() {
         return Outcome {
             ok: false,
@@ -899,9 +935,9 @@ pub fn run_watched(
     #[cfg(unix)]
     {
         if sandbox {
-            return run_jailed(command, workdir, access, watch);
+            return run_jailed(command, workdir, access, door, watch);
         }
-        run_plain(shell(false), command, workdir, watch)
+        run_plain(shell(false), command, workdir, door, watch)
     }
     #[cfg(not(unix))]
     {
@@ -1025,7 +1061,7 @@ pub fn is_guarded(sandbox: bool) -> bool {
 
 // Run one command with no sandbox around it.
 #[cfg(unix)]
-fn run_plain(shell: &Shell, command: &str, workdir: &Path, watch: &util::Watch) -> Outcome {
+fn run_plain(shell: &Shell, command: &str, workdir: &Path, door: Option<&crate::computer::Doorway>, watch: &util::Watch) -> Outcome {
     let room = std::env::temp_dir();
     let (args, _file) = match shell_args(shell, command, &room, &room.display().to_string()) {
         Ok(made) => made,
@@ -1037,13 +1073,17 @@ fn run_plain(shell: &Shell, command: &str, workdir: &Path, watch: &util::Watch) 
     };
     // A bash that is handed a command reads the file this names first, which is the user's own.
     program.args(args).current_dir(workdir).env_remove("BASH_ENV");
+    if let Some(door) = door {
+        door.without.iter().for_each(|name| { program.env_remove(name); });
+        program.envs(door.set.iter().map(|(name, value)| (name, value)));
+    }
     finish(util::capture_command(program, watch), false)
 }
 
 // Run one command inside the sandbox. When the sandbox cannot be had, the command does not run
 // at all: a chat that requested the sandbox is never given a plain run behind its back.
 #[cfg(unix)]
-fn run_jailed(command: &str, workdir: &Path, access: Access, watch: &util::Watch) -> Outcome {
+fn run_jailed(command: &str, workdir: &Path, access: Access, door: Option<&crate::computer::Doorway>, watch: &util::Watch) -> Outcome {
     let failed = |reason: String| Outcome {
         ok: false,
         output: format!("The sandbox did not run this command: {}", reason),
@@ -1059,6 +1099,7 @@ fn run_jailed(command: &str, workdir: &Path, access: Access, watch: &util::Watch
         return failed(String::from("bubblewrap (bwrap) was not found"));
     };
     let mut args = jail_args(workdir, access);
+    door_args(&mut args, door);
     let shell = shell(true);
     let (run, _file) = match shell_args(shell, command, Path::new(&jail_tmp(workdir)), "/tmp") {
         Ok(made) => made,
@@ -2643,7 +2684,7 @@ mod tests {
         }
         if in_sh {
             let plain = Shell { path: SHELL.into(), kind: Kind::Plain };
-            out.push(("plain sh".into(), run_plain(&plain, command, workdir, &util::Watch::new(time))));
+            out.push(("plain sh".into(), run_plain(&plain, command, workdir, None, &util::Watch::new(time))));
         }
         out
     }

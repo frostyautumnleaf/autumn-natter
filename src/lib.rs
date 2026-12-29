@@ -42,11 +42,6 @@ pub mod destructive;
 mod agent_pointer;
 #[cfg(target_os = "linux")]
 pub mod pipewire_capture;
-#[cfg(target_os = "linux")]
-mod wayland_windows;
-#[cfg(target_os = "linux")]
-mod wayland_workspace;
-pub mod desk_windows;
 pub mod desktop;
 pub mod documents;
 pub mod display;

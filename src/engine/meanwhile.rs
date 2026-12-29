@@ -40,7 +40,7 @@ impl State {
         self.queue_of(chat).is_some_and(|one| !one.now.is_empty())
     }
 
-    fn say_now_in(&mut self, chat: &str, text: String, files: Vec<attach::Incoming>) {
+    pub(super) fn say_now_in(&mut self, chat: &str, text: String, files: Vec<attach::Incoming>) {
         let Some(list) = self.queue_mut(chat) else { return };
         list.seq += 1;
         let id = list.seq;
@@ -351,7 +351,8 @@ pub(super) fn run_or_leave(
     asked: bool,
 ) -> Result<background::End, String> {
     let jobs = state.lock().ok().and_then(|guard| guard.jobs.clone());
-    let run = Run::start(command.to_string(), workdir.to_path_buf(), sandbox, access, watch.clone(), move || {
+    let door = computer_use::doorway(state, chat, sandbox);
+    let run = Run::start(command.to_string(), workdir.to_path_buf(), sandbox, access, door, watch.clone(), move || {
         if let Some(jobs) = jobs {
             let _ = jobs.send(Job::Tick);
         }

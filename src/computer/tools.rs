@@ -100,6 +100,17 @@ pub fn is_tool(name: &str) -> bool {
     NAMES.iter().any(|(n, _)| *n == name)
 }
 
+/// Whether the model wants to know what changed after such a call. The others only show the user
+/// something.
+pub fn tells(name: &str) -> bool {
+    is_tool(name) && !matches!(name, "pc_objective" | "pc_screenshot") && !name.starts_with("pc_highlight") && !name.starts_with("pc_draw") && !name.starts_with("pc_note")
+}
+
+/// Whether it uses the pointer or the keyboard.
+pub fn acts(name: &str) -> bool {
+    matches!(name, "pc_click" | "pc_move" | "pc_drag" | "pc_scroll" | "pc_type" | "pc_key")
+}
+
 const MOST_POINTS: usize = 160;
 const MOST_TEXT: usize = 8000;
 
@@ -244,6 +255,46 @@ fn name_of(a: &Value) -> Result<String, String> {
     words(a, &["drawing", "name"]).map(str::to_string).ok_or_else(|| String::from("Give it a name."))
 }
 
+/// Turns places in pixels of a picture into the 0 to 1000 everything here is counted in. For models
+/// that answer in pixels whatever they are told: see `shots::counts_pixels`.
+pub fn from_pixels(args: &mut Value, picture: (f64, f64)) -> Result<(), String> {
+    fn turn(v: &mut Value, whole: f64, side: &str) -> Result<(), String> {
+        let Some(n) = number(v) else { return Ok(()) };
+        if n > whole + EDGE {
+            return Err(format!("{side} is {n}, but the last picture is only {whole} pixels there. Nothing was done."));
+        }
+        *v = json!(n * 1000.0 / whole);
+        Ok(())
+    }
+    let (wide, high) = (picture.0.max(1.0), picture.1.max(1.0));
+    match args {
+        Value::Object(all) => {
+            for (name, v) in all.iter_mut() {
+                match name.as_str() {
+                    "x" | "left" | "w" | "width" => turn(v, wide, "x")?,
+                    "y" | "top" | "h" | "height" => turn(v, high, "y")?,
+                    _ => from_pixels(v, picture)?,
+                }
+            }
+        }
+        Value::Array(all) => {
+            // [x, y], [x, y, ms] and [x, y, w, h] inside a list; a list of numbers alone is things.
+            for one in all.iter_mut() {
+                let Value::Array(numbers) = one else {
+                    from_pixels(one, picture)?;
+                    continue;
+                };
+                let box_of_four = numbers.len() == 4;
+                for (at, v) in numbers.iter_mut().enumerate().filter(|(at, _)| *at < 2 || box_of_four) {
+                    turn(v, if at % 2 == 0 { wide } else { high }, if at % 2 == 0 { "x" } else { "y" })?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Reads one call.
 pub fn read(name: &str, args: &Value) -> Result<Op, String> {
     let empty = json!({});
@@ -353,8 +404,8 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
 }
 
 /// The tools as the model is told of them. `real`: the user's own desktop; `screens`: how many it
-/// has; `sees`: the model can look at pictures.
-pub fn definitions(real: bool, screens: usize, sees: bool) -> Vec<Value> {
+/// has; `sees`: the model can look at pictures; `pixels`: it counts places in them in pixels.
+pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<Value> {
     let text = |d: &str| json!({"type": "string", "description": d});
     let whole = |d: &str| json!({"type": "integer", "description": d});
     let flag = |d: &str| json!({"type": "boolean", "description": d});
@@ -363,8 +414,9 @@ pub fn definitions(real: bool, screens: usize, sees: bool) -> Vec<Value> {
     let spot = |mut more: Value| {
         let all = more.as_object_mut().expect("made here");
         all.insert("target".into(), target());
-        all.insert("x".into(), json!({"type": "number", "description": "only without target: 0-1000 across the picture you looked at last, else the screen"}));
-        all.insert("y".into(), json!({"type": "number", "description": "0-1000 down"}));
+        let (x, y) = if pixels { ("only without target: pixels in the picture you looked at last", "pixels down") } else { ("only without target: 0-1000 across the picture you looked at last, else the screen", "0-1000 down") };
+        all.insert("x".into(), json!({"type": "number", "description": x}));
+        all.insert("y".into(), json!({"type": "number", "description": y}));
         more
     };
     let buttons = json!({"type": "string", "enum": ["left", "right", "middle"]});
@@ -385,7 +437,7 @@ pub fn definitions(real: bool, screens: usize, sees: bool) -> Vec<Value> {
         tool("pc_wait", "Wait until something appears (or is gone), or for a time.", json!({"until": text("words that have to appear"), "gone": flag("wait until these words are gone"), "ms": whole("longest time")}), &[]),
     ];
     if sees {
-        all.insert(4, tool("pc_look", "See a picture. Expensive: only when the list cannot tell you what you need, for drawings, photos, games, or something you cannot find. Look at one thing or window; the whole screen is the last resort.", json!({"target": target(), "window": text("w2 or part of its title"), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number", "description": "with x, y, w: a part of the last picture, 0-1000"}, "why": text("what the list does not tell")}), &["why"]));
+        all.insert(4, tool("pc_look", "See a picture. Expensive: only when the list cannot tell you what you need, for drawings, photos, games, or something you cannot find. Look at one thing or window; the whole screen is the last resort.", json!({"target": target(), "window": text("w2 or part of its title"), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number", "description": "with x, y, w: a part of the last picture"}, "why": text("what the list does not tell")}), &["why"]));
     }
     if !real {
         return all;
@@ -448,6 +500,17 @@ mod tests {
     }
 
     #[test]
+    fn pixels_of_a_picture_become_parts_of_it() {
+        let mut args = json!({"x": 640, "y": "180", "target": null, "steps": 5});
+        from_pixels(&mut args, (1280.0, 720.0)).unwrap();
+        assert_eq!((args["x"].as_f64(), args["y"].as_f64(), args["steps"].as_i64()), (Some(500.0), Some(250.0), Some(5)));
+        let mut args = json!({"points": [[128, 72, 400], {"x": 1280, "y": 720}], "what": [3, 4, [0, 0, 640, 360]]});
+        from_pixels(&mut args, (1280.0, 720.0)).unwrap();
+        assert_eq!(args, json!({"points": [[100.0, 100.0, 400], {"x": 1000.0, "y": 1000.0}], "what": [3, 4, [0.0, 0.0, 500.0, 500.0]]}));
+        assert!(from_pixels(&mut json!({"x": 1500, "y": 2}), (1280.0, 720.0)).unwrap_err().contains("1280"));
+    }
+
+    #[test]
     fn a_look_needs_a_reason_and_a_thing() {
         assert!(read("pc_look", &json!({"target": 3})).unwrap_err().contains("why"));
         assert_eq!(read("pc_look", &json!({"what": "screen", "why": "x"})).unwrap(), Op::Look { what: View::Screen, why: "x".into() });
@@ -468,12 +531,12 @@ mod tests {
 
     #[test]
     fn every_tool_is_defined_and_the_whole_stays_short() {
-        let named = |real, screens, sees| definitions(real, screens, sees).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let named = |real, screens, sees| definitions(real, screens, sees, false).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
         assert_eq!(named(true, 2, true), NAMES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>());
         assert!(!named(true, 1, true).contains(&"pc_screen".to_string()) && !named(true, 1, false).contains(&"pc_look".to_string()));
         assert!(named(false, 3, true).iter().all(|n| NAMES.iter().any(|(m, real)| m == n && !real)));
         // About four letters are a token.
-        let long = |real, screens| serde_json::to_string(&definitions(real, screens, true)).unwrap().len();
+        let long = |real, screens| serde_json::to_string(&definitions(real, screens, true, false)).unwrap().len();
         assert!(long(true, 2) < 11_500 && long(false, 1) < 7_000, "{} {}", long(true, 2), long(false, 1));
     }
 }

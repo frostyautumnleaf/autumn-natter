@@ -641,6 +641,9 @@ pub struct Config {
     // one remains, so the settings of them go grey over it.
     #[serde(default = "plain_display")]
     pub chat_display: String,
+    // What the user set in the window "Computer use".
+    #[serde(default)]
+    pub computer: crate::computer::settings::Settings,
     // True once the screen the program puts up when it is started for the very first time has
     // been removed through. A set of settings written by the program is with false, so the
     // screen remains; a set of settings that came from a file of a program that had no such
@@ -1228,6 +1231,7 @@ impl Default for Config {
             live_repeatable: true,
             chat_seamless: false,
             chat_display: plain_display(),
+            computer: Default::default(),
             welcomed: false,
             chat_silent_retries: 2,
             chat_end_marker: true,
@@ -1456,7 +1460,8 @@ pub fn paths() -> Paths {
 // Point the data directory somewhere else. Only the start-up code calls this, and it calls it
 // before any other code reads the paths.
 pub fn set_data_dir(dir: PathBuf) {
-    let _ = DATA_DIR.set(dir);
+    // A command in the sandbox starts in its own folder, where a relative path means another place.
+    let _ = DATA_DIR.set(std::path::absolute(&dir).unwrap_or(dir));
 }
 
 // The tests that write through the data folder take turns through this one lock, so no test

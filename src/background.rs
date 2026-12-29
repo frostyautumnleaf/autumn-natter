@@ -42,12 +42,12 @@ pub struct End {
 
 impl Run {
     /// Begin a command. `over` is called when it has ended, from the thread it ran on.
-    pub fn start(command: String, workdir: PathBuf, sandbox: bool, access: Access, watch: Watch, over: impl FnOnce() + Send + 'static) -> Run {
+    pub fn start(command: String, workdir: PathBuf, sandbox: bool, access: Access, door: Option<crate::computer::Doorway>, watch: Watch, over: impl FnOnce() + Send + 'static) -> Run {
         let run = Run { watch, end: Arc::default() };
         let (watch, end) = (run.watch.clone(), run.end.clone());
         std::thread::spawn(move || {
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                tools::run_watched(&command, &workdir, sandbox, access, &watch)
+                tools::run_beside(&command, &workdir, sandbox, access, door.as_ref(), &watch)
             }))
             .unwrap_or_else(|_| Outcome {
                 ok: false,
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
 
     fn begin(command: &str, watch: Watch) -> Task {
-        let run = Run::start(command.into(), std::env::temp_dir(), false, Access::default(), watch, || {});
+        let run = Run::start(command.into(), std::env::temp_dir(), false, Access::default(), None, watch, || {});
         Task {
             id: "t1".into(),
             chat: "c".into(),

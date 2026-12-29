@@ -220,8 +220,10 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         "browser_tabs" => ["Managing browser tabs", "Managed browser tabs", "Managing browser tabs", "Managed browser tabs"],
         "browser_read_file" => ["Reading a workspace file", "Read a workspace file", "Reading workspace files", "Read workspace files"],
         "browser_edit_file" => ["Editing a workspace file", "Edited a workspace file", "Editing workspace files", "Edited workspace files"],
-        crate::agentic::COMPUTER_NAME => ["Using the computer", "Used the computer", "Using the computer", "Used the computer"],
-        crate::agentic::COMPUTER_ASSIST_NAME => ["Studying the screen", "Studied the screen", "Studying the screen", "Studied the screen"],
+        name if crate::computer::tools::is_tool(name) => return crate::computer::words::plain(name),
+        // Tools of older versions, still in the chats of them.
+        "computer_use" => ["Using the computer", "Used the computer", "Using the computer", "Used the computer"],
+        "computer_assist" => ["Studying the screen", "Studied the screen", "Studying the screen", "Studied the screen"],
         NAME => ["Writing the short", "Wrote the short", "Writing the short", "Wrote the short"],
         FINISH_NAME => ["Finishing the answer", "Finished the answer", "Finishing the answer", "Finished the answer"],
         _ => return None,
@@ -269,13 +271,16 @@ fn own_words(name: &str, args: &Value) -> Option<(String, String)> {
         let what = crate::python::headline(args.get("code").and_then(Value::as_str)?);
         return (!what.is_empty()).then(|| (format!("Running Python: {what}"), format!("Ran Python: {what}")));
     }
+    if crate::computer::tools::is_tool(name) {
+        let doing = crate::computer::words::doing(name, args)?;
+        // An objective reads the same before and after; the rest is worded by its answer.
+        let done = if name == "pc_objective" { doing.clone() } else { String::from(crate::computer::words::plain(name)?[1]) };
+        return Some((doing, done));
+    }
     if name == crate::board::ADD_NAME {
         let many = args.get("cards").and_then(Value::as_array).map_or(0, Vec::len);
         let cards = if many == 1 { String::from("a card") } else { format!("{many} cards") };
         return (many > 0).then(|| (format!("Putting {cards} on the board"), format!("Put {cards} on the board")));
-    }
-    if name == crate::agentic::COMPUTER_NAME {
-        return crate::agentic::computer_words(args);
     }
     let (server, tool) = mcp::split_tool(name)?;
     let said = format!("{} on {}", tool.replace('_', " "), server.replace('_', " "));
@@ -523,7 +528,7 @@ pub fn streaming_block(
         Value::Null
     };
     let said = own_words(name, &args).filter(|_| read_files.is_none());
-    let head = if crate::agentic::is_tool(name) && !command.trim().is_empty() {
+    let head = if (crate::agentic::is_browser(name) || crate::computer::tools::is_tool(name)) && !command.trim().is_empty() {
         // The words of a tool of the browser or the computer are made as the call is read.
         one_line(String::from(command.trim()))
     } else if let Some((doing, _)) = &said {

@@ -117,7 +117,7 @@ mod tests {
 
     #[test]
     fn a_reviewer_reads_and_tries_and_changes_nothing() {
-        for name in ["edit_file", "create_file", "browser_edit_file", "ask_user", "media_render", "mockup_edit", "create_task", "computer_use", subchat::ASK_NAME] {
+        for name in ["edit_file", "create_file", "browser_edit_file", "ask_user", "media_render", "mockup_edit", "create_task", "pc_click", subchat::ASK_NAME] {
             assert!(!subchat::review_may(name), "{name}");
         }
         for name in [tools::TOOL_NAME, crate::python::NAME, search::NAME, viewimage::NAME, viewpage::NAME, "browser_navigate", mockup::LOOK_NAME, subchat::COMPLETE_NAME] {

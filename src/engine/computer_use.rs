@@ -1,0 +1,813 @@
+//! Computer use in the engine: the chat of the window "Computer use", which works on the user's own
+//! desktop, and the private workspace of the other chats.
+//!
+//! The chat of the window is a chat like any other, so sending, stopping, summaries and the drawing
+//! of it are the same. It is kept apart (`State::desk`), has only the tools of the desktop, and is
+//! in none of the lists of chats.
+
+use super::*;
+use crate::computer::keeper::{Ask, Keeper};
+use crate::computer::settings::Settings;
+use crate::computer::{files, prompt, shots, tools as pc, words, Doorway};
+
+/// How many tasks of the window are kept.
+const KEPT: usize = 60;
+/// A call that takes longer hangs: the longest wait the model may ask for is two minutes.
+const LONGEST: Duration = Duration::from_secs(180);
+const STOPPED: &str = "The user stopped this.";
+
+/// What was found out about the desktop when it was opened, for the head of the chat.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    screens: Vec<String>,
+    own_pointer: bool,
+}
+
+fn system_name() -> &'static str {
+    match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        _ => "Linux",
+    }
+}
+
+/// Everything a call has to know that is under the lock of the state.
+struct Known {
+    keeper: Arc<Keeper>,
+    settings: Settings,
+    desk: bool,
+    sandbox: bool,
+    pixels: bool,
+    summaries: usize,
+}
+
+impl State {
+    pub(super) fn is_desk(&self, chat: &str) -> bool {
+        self.desk.as_ref().is_some_and(|one| one.meta.id == chat)
+    }
+
+    /// Whether a chat may use a private workspace now.
+    pub(super) fn workspace_in(&self, chat: &str) -> bool {
+        cfg!(target_os = "linux")
+            && self.computer_use_available
+            && !self.is_desk(chat)
+            && self.chat_of(chat).is_some_and(|one| one.meta.tools.computer_use)
+    }
+
+    fn pixels_in(&self, chat: &str) -> bool {
+        self.model_of(chat).is_some_and(|model| shots::counts_pixels(&model.name))
+    }
+
+    pub(super) fn workspace_definitions(&self, chat: &str) -> Vec<Value> {
+        pc::definitions(false, 1, self.pictures_can_go_in(chat), self.pixels_in(chat))
+    }
+
+    /// The tools of the chat of the window.
+    pub(super) fn desk_definitions(&self, chat: &str) -> Vec<Value> {
+        let mut list = pc::definitions(true, self.desk_facts.screens.len().max(1), self.pictures_can_go_in(chat), self.pixels_in(chat));
+        if self.cfg.computer.search {
+            list.push(search::definition());
+        }
+        list
+    }
+
+    /// The head of the chat of the window: nothing of the user's chat settings but the day.
+    pub(super) fn desk_words(&self, chat: &Chat) -> Vec<String> {
+        let mut head: Vec<String> = Vec::new();
+        if let Some(line) = date_message(&self.cfg, began_of(chat)) {
+            head.extend(line["content"].as_str().map(str::to_string));
+        }
+        let sees = self.pictures_can_go_in(&chat.meta.id);
+        head.push(prompt::real(&self.desk_facts.screens, self.desk_facts.own_pointer, sees, system_name()));
+        if self.compaction_on() {
+            head.push(compaction_words());
+        }
+        head
+    }
+
+    fn known(&self, chat: &str) -> Option<Known> {
+        let one = self.chat_of(chat)?;
+        Some(Known {
+            keeper: self.keeper.clone(),
+            settings: self.cfg.computer.clone(),
+            desk: self.is_desk(chat),
+            sandbox: one.meta.sandbox_enabled,
+            pixels: self.pixels_in(chat),
+            summaries: one.messages.iter().filter(|m| m.role == "Summary").count(),
+        })
+    }
+
+    /// The conversation of the window, begun when there is none.
+    fn desk_chat(&mut self) -> String {
+        if let Some(desk) = &self.desk {
+            return desk.meta.id.clone();
+        }
+        let mut chat = Chat::new("", &self.current_model_id());
+        chat.meta.desk = true;
+        chat.meta.code_enabled = false;
+        let id = chat.meta.id.clone();
+        self.desk = Some(chat);
+        id
+    }
+
+    fn desk_works(&self) -> bool {
+        self.desk.as_ref().is_some_and(|one| self.live_ref(&one.meta.id).generating || self.live_ref(&one.meta.id).summarising)
+    }
+
+    /// Puts the conversation of the window away; it stays among the earlier tasks when it has any words.
+    fn leave_desk(&mut self) {
+        let Some(old) = self.desk.take() else { return };
+        self.queue_drop(&old.meta.id);
+        self.live_drop(&old.meta.id);
+        if let Some(slot) = self.context_slot.remove(&old.meta.id) {
+            if self.context_holds.get(&slot).is_some_and(|held| *held == old.meta.id) {
+                self.context_holds.remove(&slot);
+            }
+        }
+        self.desk_tasks = None;
+        self.touch();
+    }
+
+    fn remove_desk_task(&mut self, id: &str) {
+        self.store.delete_task(id);
+        contexts::drop_of_chat(&config::contexts_dir(&self.cfg), &context_prefix(id));
+        // Its pictures. The name of the folder is the id of the task and nothing else.
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            let _ = std::fs::remove_dir_all(config::paths().data.join("work").join(id));
+        }
+        self.desk_tasks = None;
+    }
+
+    /// The earlier tasks, newest first: id, title, when.
+    fn desk_tasks(&mut self) -> Vec<Value> {
+        if self.desk_tasks.is_none() {
+            let mut all = self.store.list_tasks();
+            for old in all.split_off(all.len().min(KEPT)) {
+                self.remove_desk_task(&old.meta.id);
+            }
+            let list = all.iter().map(|one| json!({ "id": one.meta.id, "title": one.meta.title, "when": store::format_day_clock(one.meta.updated) }));
+            self.desk_tasks = Some(list.collect());
+        }
+        self.desk_tasks.clone().unwrap_or_default()
+    }
+
+    pub(super) fn forget_desk_tasks(&mut self) {
+        self.desk_tasks = None;
+    }
+
+    /// What every page is told, whether it shows the window or not.
+    pub(super) fn desk_snap(&self) -> DeskSnap {
+        let seen = self.keeper.seen();
+        DeskSnap {
+            working: self.desk_works(),
+            objective: seen.objective,
+            rooms: self.keeper.rooms().into_iter().map(|(chat, _)| chat).collect(),
+            rev: self.keeper.mark(),
+        }
+    }
+}
+
+/// See `State::desk_snap`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DeskSnap {
+    pub working: bool,
+    pub objective: String,
+    /// The chats that have a private workspace open.
+    pub rooms: Vec<String>,
+    pub rev: u64,
+}
+
+/// Stops the answer of the window's chat; called from the button and the corner of the desktop.
+fn stopper(state: &Arc<Mutex<State>>, chat: &str) -> Arc<dyn Fn() + Send + Sync> {
+    let (state, chat) = (state.clone(), chat.to_string());
+    Arc::new(move || {
+        let (state, chat) = (state.clone(), chat.clone());
+        // Whoever calls this may be what the state waits for.
+        std::thread::spawn(move || {
+            if let Ok(mut guard) = state.lock() {
+                guard.cancel_chat_in(&chat);
+                guard.set_status("You stopped the computer use");
+            }
+        });
+    })
+}
+
+/// Opens the desktop of a chat, or takes the one that is open.
+fn open(state: &Arc<Mutex<State>>, chat: &str, known: &Known, cancelled: &dyn Fn() -> bool) -> Result<(crate::computer::keeper::Held, bool), String> {
+    let tell = |words: &str| {
+        if let Ok(mut guard) = state.lock() {
+            guard.set_status(words);
+        }
+    };
+    let ask = Ask {
+        settings: &known.settings,
+        chat,
+        summaries: known.summaries,
+        sandbox: known.sandbox,
+        pixels: known.pixels,
+        tell: &tell,
+        ended: stopper(state, chat),
+        cancelled,
+    };
+    if known.desk { known.keeper.real(&ask) } else { known.keeper.private(&ask) }
+}
+
+/// An answer in the window begins: the companion appears, and what the head needs is found out.
+pub(super) fn begins(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chat: &str) {
+    let Some(known) = state.lock().ok().filter(|guard| guard.is_desk(chat)).and_then(|guard| guard.known(chat)) else { return };
+    // One that cannot be opened is told by the first call, to the model and the user.
+    let Ok((held, _)) = open(state, chat, &known, &|| cancel.load(Ordering::Relaxed)) else { return };
+    let facts = {
+        let session = held.lock();
+        let screens = session.watcher.scene.screens.iter().map(|s| {
+            let main = if s.main { ", main" } else { "" };
+            format!("{} ({:.0}×{:.0}{main})", s.number, s.area.w, s.area.h)
+        });
+        Facts { screens: screens.collect(), own_pointer: session.own_pointer() }
+    };
+    known.keeper.working(true);
+    if let Ok(mut guard) = state.lock() {
+        guard.desk_facts = facts;
+    }
+}
+
+pub(super) fn ends(state: &Arc<Mutex<State>>, chat: &str) {
+    let Some(keeper) = state.lock().ok().filter(|guard| guard.is_desk(chat)).map(|guard| guard.keeper.clone()) else { return };
+    keeper.working(false);
+    if let Ok(mut guard) = state.lock() {
+        guard.forget_desk_tasks();
+        guard.touch();
+    }
+}
+
+/// What a command of the terminal needs so that its windows open in the workspace of the chat. The
+/// workspace is opened when the chat has the switch on and there is none yet.
+pub(super) fn doorway(state: &Arc<Mutex<State>>, chat: &str, sandbox: bool) -> Option<Doorway> {
+    #[cfg(target_os = "linux")]
+    if crate::computer::room::problem().is_some() {
+        return None;
+    }
+    let mut known = state.lock().ok().filter(|guard| guard.workspace_in(chat)).and_then(|guard| guard.known(chat))?;
+    known.sandbox = sandbox;
+    // Reading words from pictures is for the model's own look; a command does not wait for it.
+    known.settings.recognition = false;
+    if known.keeper.for_commands(chat).is_none() {
+        open(state, chat, &known, &|| false).ok()?;
+    }
+    known.keeper.for_commands(chat)
+}
+
+/// Which call of a step is the last that tells what changed. The ones after it only show the user
+/// something.
+pub(super) fn last_telling(calls: &[&ToolCall]) -> Option<usize> {
+    calls.iter().rposition(|call| pc::tells(&call.name))
+}
+
+/// One call of a tool of the desktop. False when it did not work, and the calls behind it in the
+/// same step had better not be made.
+pub(super) fn run_computer_tool(
+    call: &ToolCall,
+    thinking: &str,
+    thought_ms: u64,
+    state: &Arc<Mutex<State>>,
+    cancel: &Arc<AtomicBool>,
+    chat: &str,
+    last: bool,
+    after_a_failure: bool,
+) -> bool {
+    let args: Value = serde_json::from_str(call.arguments.trim()).unwrap_or(Value::Null);
+    let shown = words::doing(&call.name, &args).unwrap_or_else(|| call_shown(call));
+    let watch = crate::util::Watch::new(LONGEST);
+    let (message, known) = {
+        let Ok(mut guard) = state.lock() else { return false };
+        let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
+        guard.begin_running_in(chat, &id, &watch);
+        guard.set_status(&shown);
+        (id, guard.known(chat))
+    };
+    let finish = |ok: bool, words: &str, pictures: Vec<attach::Incoming>| {
+        if let Ok(mut guard) = state.lock() {
+            guard.finish_screenshots_tool_in(chat, &message, tools::Report { ok, output: words.to_string() }, pictures);
+        }
+        ok
+    };
+    let Some(known) = known else { return finish(false, "The chat is gone.", Vec::new()) };
+    if cancel.load(Ordering::Relaxed) {
+        return finish(false, STOPPED, Vec::new());
+    }
+    if after_a_failure && pc::acts(&call.name) {
+        return finish(false, "Not done, because the call before it did not work.", Vec::new());
+    }
+    if !args.is_object() {
+        return finish(false, "The arguments of this call are not a JSON object. Nothing was done.", Vec::new());
+    }
+
+    let (name, chat_id, held_state, flag, own) = (call.name.clone(), chat.to_string(), state.clone(), cancel.clone(), watch.clone());
+    let (keeper, desk) = (known.keeper.clone(), known.desk);
+    let made = crate::util::within(&watch, move || {
+        let mut args = args;
+        let (held, _) = open(&held_state, &chat_id, &known, &|| flag.load(Ordering::Relaxed) || own.stopped())?;
+        let mut session = held.lock();
+        // A stop that came while this waited for its turn still counts.
+        if flag.load(Ordering::Relaxed) || own.stopped() {
+            return Err(String::from(STOPPED));
+        }
+        held.stop.store(false, Ordering::SeqCst);
+        if let Some(size) = session.counted_in() {
+            pc::from_pixels(&mut args, size)?;
+        }
+        let op = pc::read(&name, &args)?;
+        let again = session.tells_anew();
+        let hurry = session.hurry.clone();
+        let over = Arc::new(AtomicBool::new(false));
+        // A message of the user ends a wait early.
+        let (ears, done, heard) = (held_state.clone(), over.clone(), chat_id.clone());
+        if matches!(op, pc::Op::Wait { .. }) {
+            std::thread::spawn(move || {
+                while !done.load(Ordering::Relaxed) {
+                    if ears.lock().is_ok_and(|guard| guard.now_waits(&heard)) {
+                        hurry.store(true, Ordering::Relaxed);
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+            });
+        }
+        let answer = session.run(op, last);
+        over.store(true, Ordering::Relaxed);
+        drop(session);
+        let mut text = answer.text();
+        if again && !answer.seen.is_empty() && spoken_before(&held_state, &chat_id) {
+            text.push_str("\nNumbers from before this list no longer count.");
+        }
+        let mut pictures = Vec::new();
+        for (at, shot) in answer.pictures.iter().enumerate() {
+            pictures.push(shots::incoming(&shot.image, &format!("look-{}.jpg", at + 1))?);
+        }
+        Ok((answer.ok, text, pictures))
+    });
+    match made {
+        Some(Ok((ok, text, pictures))) => finish(ok, &text, pictures),
+        Some(Err(problem)) => finish(false, &problem, Vec::new()),
+        None => {
+            if desk { keeper.stop_real() } else { keeper.stop_private(chat) }
+            let words = if watch.stopped() || cancel.load(Ordering::Relaxed) { STOPPED } else { "This took longer than three minutes and was given up." };
+            finish(false, words, Vec::new())
+        }
+    }
+}
+
+/// Whether the model has been given a list of things before.
+fn spoken_before(state: &Arc<Mutex<State>>, chat: &str) -> bool {
+    state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.messages.iter().any(|m| pc::is_tool(&m.tool_name) && m.tool.contains("<screen>"))))
+}
+
+impl Engine {
+    /// Everything the window "Computer use" asks for.
+    pub fn computer(&self, body: &Value) -> Value {
+        let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
+        let answer = match text("op").as_str() {
+            "state" => return self.computer_state(body["since"].as_u64()),
+            "workspace" => return self.computer_workspace(&text("chat")),
+            "send" => self.computer_send(text("text"), attach::parse_incoming(body["attachments"].clone())),
+            "stop" => {
+                let chat = self.state.lock().ok().and_then(|guard| guard.desk.as_ref().map(|one| one.meta.id.clone()));
+                chat.iter().for_each(|chat| self.cancel_chat(chat));
+                Ok(())
+            }
+            "new" => self.computer_change(|state| {
+                state.leave_desk();
+                Ok(())
+            }),
+            "open" => self.computer_change(|state| {
+                let Some(chat) = state.store.load_task(&text("id")) else { return Err(String::from("That task is not there any more")) };
+                state.leave_desk();
+                state.live_mut(&chat.meta.id).ctx_used = chat.meta.context_used;
+                state.desk = Some(chat);
+                Ok(())
+            }),
+            "remove" => self.computer_change(|state| {
+                let id = text("id");
+                if state.is_desk(&id) {
+                    state.leave_desk();
+                }
+                state.remove_desk_task(&id);
+                Ok(())
+            }),
+            "set" => self.computer_set(&body["settings"]),
+            "clear" => {
+                let keeper = self.state.lock().ok().map(|guard| guard.keeper.clone());
+                // A call may hold the desktop for a while.
+                std::thread::spawn(move || keeper.iter().for_each(|keeper| keeper.clear_marks()));
+                Ok(())
+            }
+            "fetch" => self.computer_fetch(),
+            "close_workspace" => {
+                let keeper = self.state.lock().ok().map(|guard| guard.keeper.clone());
+                keeper.iter().for_each(|keeper| keeper.close_private(&text("chat")));
+                self.computer_touch();
+                Ok(())
+            }
+            "at_login" => crate::computer::login::set(body["on"].as_bool().unwrap_or(false)),
+            _ => Err(String::from("The window asked for something the program does not know")),
+        };
+        match answer {
+            Ok(()) => json!({ "ok": true }),
+            Err(why) => json!({ "ok": false, "status": why }),
+        }
+    }
+
+    fn computer_touch(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.touch();
+        }
+    }
+
+    fn computer_change(&self, change: impl FnOnce(&mut State) -> Result<(), String>) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "The program is busy")?;
+        if state.desk_works() {
+            return Err(String::from("The task is still running. Stop it first"));
+        }
+        let made = change(&mut state);
+        state.touch();
+        made
+    }
+
+    fn computer_send(&self, text: String, files: Vec<attach::Incoming>) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "The program is busy")?;
+        if !state.computer_use_available {
+            return Err(String::from("Computer use works on the desktop Autumn Natter runs on, and this is a page from another computer"));
+        }
+        if text.trim().is_empty() && files.is_empty() {
+            return Err(String::from("Nothing was written"));
+        }
+        let chat = state.desk_chat();
+        if state.live_ref(&chat).generating {
+            // The model reads it at its next step.
+            state.say_now_in(&chat, text, files);
+            return Ok(());
+        }
+        let command = planning::split(&text).0;
+        if command.is_some_and(|one| !matches!(one, planning::Command::Summarise)) {
+            return Err(String::from("Of the commands only /summarise works here"));
+        }
+        // The window has no model of its own: it uses the one of the top bar as it is now.
+        let (model, mode, keep) = (state.current_model_id(), state.thinking_of_open(), state.preserve_of_open());
+        if let Some(desk) = state.desk.as_mut() {
+            (desk.meta.model_id, desk.meta.thinking_mode, desk.meta.preserve_thinking) = (model, mode, keep);
+        }
+        let Some(why) = state.sendable_in(&chat) else {
+            let sent = Self::prepare_message_in(&mut state, &chat, text, files).ok_or_else(|| state.status.clone())?;
+            state.queue_restart();
+            drop(state);
+            return self.jobs.send(Job::Prompt { chat, sent }).map_err(|_| String::from("The program is closing"));
+        };
+        // Said in the words of the window, for the message is not in any chat yet.
+        Err(match why {
+            "no model stands chosen for that chat" => String::from("Choose a model in the top bar first"),
+            other => other.to_string(),
+        })
+    }
+
+    fn computer_set(&self, wanted: &Value) -> Result<(), String> {
+        let (keeper, settings) = {
+            let mut state = self.state.lock().map_err(|_| "The program is busy")?;
+            let mut all = serde_json::to_value(&state.cfg.computer).map_err(|e| e.to_string())?;
+            for (name, value) in wanted.as_object().into_iter().flatten() {
+                if all.get(name).is_none() {
+                    return Err(format!("There is no setting “{name}”"));
+                }
+                all[name] = value.clone();
+            }
+            let settings: Settings = serde_json::from_value(all).map_err(|_| "That is not a value this setting can have")?;
+            state.cfg.computer = settings.tidy();
+            config::save(&state.cfg).map_err(|e| format!("The settings were not saved: {e}"))?;
+            state.touch();
+            (state.keeper.clone(), state.cfg.computer.clone())
+        };
+        std::thread::spawn(move || keeper.taste(&settings));
+        Ok(())
+    }
+
+    fn computer_fetch(&self) -> Result<(), String> {
+        let letters = self.state.lock().map_err(|_| "The program is busy")?.cfg.computer.letters.clone();
+        let state = self.state.clone();
+        files::fetch(&letters, move || {
+            if let Ok(mut guard) = state.lock() {
+                guard.touch();
+            }
+        });
+        self.computer_touch();
+        Ok(())
+    }
+
+    fn computer_workspace(&self, chat: &str) -> Value {
+        let (keeper, design) = match self.state.lock() {
+            Ok(guard) => (guard.keeper.clone(), guard.cfg.computer.pointer.clone()),
+            Err(_) => return json!({ "ok": false }),
+        };
+        match keeper.picture(chat, &design) {
+            None => json!({ "ok": true, "open": false }),
+            Some(Err(why)) => json!({ "ok": true, "open": true, "problem": why }),
+            Some(Ok(picture)) => {
+                let doing = keeper.rooms().into_iter().find(|(one, _)| one == chat).map(|(_, doing)| doing).unwrap_or_default();
+                json!({ "ok": true, "open": true, "objective": doing, "picture": shots::address(&picture, 78).unwrap_or_default() })
+            }
+        }
+    }
+
+    /// The state of the window: its settings and status, its conversation, the earlier tasks.
+    fn computer_state(&self, since: Option<u64>) -> Value {
+        let Ok(mut state) = self.state.lock() else { return json!({ "ok": false }) };
+        let settings = state.cfg.computer.clone();
+        let recognition = match files::state(&settings.letters) {
+            files::State::Missing => json!({ "state": "missing" }),
+            files::State::Coming(done, all) => json!({ "state": "coming", "done": done, "all": all }),
+            files::State::Ready => json!({ "state": "ready" }),
+            files::State::Failed(why) => json!({ "state": "failed", "why": why }),
+        };
+        let desk = state.desk.as_ref().map(|one| one.meta.id.clone()).unwrap_or_default();
+        let model = state.model();
+        let seen = state.keeper.seen();
+        let tasks: Vec<Value> = state.desk_tasks().into_iter().filter(|one| one["id"] != desk).collect();
+        let mut snap = state.snap_of(&desk);
+        snap.chat_display = String::from(config::CORPORATE_DISPLAY);
+        let waiting: Vec<String> = state.queue_of(&desk).map(|list| list.now.iter().map(|one| one.text.clone()).collect()).unwrap_or_default();
+        let sees = if desk.is_empty() { model.as_ref().is_some_and(|m| state.model_settings_of(&m.id()).vision && llama::find_mmproj(&m.path).is_some()) } else { state.pictures_can_go_in(&desk) };
+        let works = state.desk_works();
+        drop(state);
+        json!({
+            "ok": true,
+            "settings": settings,
+            "folder": settings.picture_folder().display().to_string(),
+            "recognition": recognition,
+            "recognition_bytes": files::size(&settings.letters),
+            "system": std::env::consts::OS,
+            "model": model.map(|one| one.name).unwrap_or_default(),
+            "sees": sees,
+            "working": works,
+            "waiting": waiting,
+            "open": seen.open,
+            "objective": seen.objective,
+            "input": seen.input,
+            "own_pointer": seen.own_pointer,
+            "problem": seen.problem,
+            "windows": seen.windows,
+            "at_login": crate::computer::login::is_on(),
+            "tasks": tasks,
+            "id": desk,
+            "chat": (!desk.is_empty()).then(|| crate::web::state(&snap, since)),
+        })
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A model that says what `script.json` has for each of its turns.
+    const SERVER: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ROOM = os.path.dirname(os.path.abspath(__file__))
+if '--port' not in sys.argv:
+    print('version: 1'); sys.exit(0)
+def arg(name):
+    return int(sys.argv[sys.argv.index(name) + 1]) if name in sys.argv else 1
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = 'HTTP/1.0'
+    def log_message(self, *a): pass
+    def give(self, what):
+        body = json.dumps(what).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def do_GET(self):
+        self.give({'default_generation_settings': {'n_ctx': 32768}, 'total_slots': arg('-np')} if self.path == '/props' else [] if self.path == '/slots' else {'status': 'ok'})
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers['Content-Length'] or 0)) or b'{}')
+        if self.path == '/tokenize':
+            return self.give({'tokens': list(range(len(str(asked.get('content', ''))) // 4))})
+        if self.path == '/apply-template':
+            return self.give({'prompt': json.dumps(asked.get('messages', []))})
+        if self.path != '/v1/chat/completions':
+            return self.give({})
+        with open(ROOM + '/asked.jsonl', 'a') as log:
+            log.write(json.dumps(asked) + '\n')
+        turn = sum(1 for _ in open(ROOM + '/asked.jsonl')) - 1
+        script = json.load(open(ROOM + '/script.json'))
+        step = script[min(turn, len(script) - 1)]
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/event-stream')
+        self.end_headers()
+        delta = {'content': step} if isinstance(step, str) else {'tool_calls': [{'index': n, 'id': 'c%d_%d' % (turn, n), 'type': 'function',
+            'function': {'name': one[0], 'arguments': json.dumps(one[1])}} for n, one in enumerate(step)]}
+        for piece in [{'choices': [{'index': 0, 'delta': delta}]}, {'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'stop' if isinstance(step, str) else 'tool_calls'}]},
+                      {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
+            self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
+        self.wfile.write(b'data: [DONE]\n\n')
+ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
+"#;
+
+    fn engine(name: &str, script: Value) -> Option<(Engine, PathBuf)> {
+        std::process::Command::new("python3").arg("--version").output().ok()?;
+        crate::engine::tests::setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-desk").join(name);
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        std::fs::write(room.join("llama-server"), SERVER).unwrap();
+        std::fs::set_permissions(room.join("llama-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        std::fs::write(room.join("script.json"), script.to_string()).unwrap();
+        let mut cfg = Config { chat_end_marker: false, llama_dir: room.display().to_string(), models_dir: room.join("models").display().to_string(), ..Config::default() };
+        // The files of the text recognition are not fetched by a test.
+        cfg.computer.recognition = false;
+        Some((Engine::start(cfg), room))
+    }
+
+    fn ask(engine: &Engine, body: Value) -> Value {
+        engine.computer(&body)
+    }
+
+    fn rest(engine: &Engine) -> Value {
+        let until = Instant::now() + Duration::from_secs(40);
+        loop {
+            let state = ask(engine, json!({ "op": "state" }));
+            let done = state["working"] == false && state["chat"]["messages"].as_array().is_some_and(|all| all.last().is_some_and(|one| one["role"] == "Assistant" && one["body"] != ""));
+            if done || Instant::now() > until {
+                assert!(done, "{state:#}");
+                return state;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    fn asked(room: &Path) -> Vec<Value> {
+        std::fs::read_to_string(room.join("asked.jsonl")).unwrap_or_default().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
+    }
+
+    // From a message to the click and back, in the conversation of the window alone.
+    #[test]
+    fn a_task_of_the_window_works_on_the_desktop() {
+        let _guard = config::test_turn();
+        let script = json!([
+            [["pc_objective", { "text": "Write the note" }], ["pc_click", { "target": "Note" }], ["pc_type", { "text": "Buy apples" }]],
+            [["pc_click", { "target": "Nowhere" }], ["pc_type", { "text": "lost" }]],
+            [["pc_click", { "target": "Save" }]],
+            [["run_terminal", { "command": "echo out" }]],
+            "The note is saved."
+        ]);
+        let Some((engine, room)) = engine("task", script) else { return };
+        let before = engine.snapshot().chat_id.clone();
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Write down: buy apples" }))["ok"], true);
+        let state = rest(&engine);
+        let said: Vec<(String, String, bool)> = state["chat"]["messages"].as_array().unwrap().iter()
+            .map(|one| (one["tool_name"].as_str().unwrap().to_string(), one["tool"].as_str().unwrap().to_string(), one["failed"] == true)).collect();
+        let named = |name: &str, nth: usize| said.iter().filter(|one| one.0 == name).nth(nth).unwrap_or_else(|| panic!("{name} {nth}: {said:#?}"));
+        assert!(!named("pc_click", 0).2 && !named("pc_type", 0).2);
+        // What changed is told once, behind the last call of the step, and without the fence for the user.
+        assert!(named("pc_type", 0).1.contains("Buy apples") && !named("pc_type", 0).1.contains("<screen>"), "{said:#?}");
+        // A click that missed takes the typing behind it along.
+        assert!(named("pc_click", 1).2 && named("pc_type", 1).1.starts_with("Not done"), "{said:#?}");
+        assert!(named("pc_click", 2).1.contains("Saved: Buy apples"), "{said:#?}");
+        assert!(!said.iter().any(|one| one.1.contains("out\n") && !one.2), "no terminal in the window: {said:#?}");
+        assert_eq!((state["objective"].as_str(), state["chat"]["chatting"]["corporate"].as_bool()), (Some("Write the note"), Some(true)));
+        // The heading names the thing, not its number.
+        let heads: Vec<String> = state["chat"]["messages"].as_array().unwrap().iter().filter_map(|one| one["activity"]["head"].as_str().map(str::to_string)).collect();
+        assert!(["Objective: Write the note", "Clicked button Save"].iter().all(|one| heads.iter().any(|head| head == one)), "{heads:?}");
+        // The model has the tools of the desktop and its own head, and nothing of the user's chats.
+        let first = &asked(&room)[0];
+        let names: Vec<&str> = first["tools"].as_array().unwrap().iter().map(|one| one["function"]["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"pc_note") && names.contains(&"pc_screen") && names.iter().all(|one| one.starts_with("pc_")) && !names.contains(&"pc_look"), "{names:?}");
+        let head = first["messages"][0]["content"].as_str().unwrap();
+        assert!(head.contains("You are the computer use of Autumn Natter") && head.contains("There are 2 screens: 1 (1280×800, main); 2 (1920×1080)"), "{head}");
+        // It is no chat of the side bar, and the open chat is the one that was open.
+        assert_eq!(engine.snapshot().chat_id, before);
+        let id = state["id"].as_str().unwrap().to_string();
+        {
+            let guard = engine.state.lock().unwrap();
+            assert!(guard.store.load_chat(&id).is_none() && guard.store.list_chats("").is_empty());
+            let mut found = 0;
+            guard.store.each_chat(|_| found += 1);
+            assert_eq!(found, 0, "the search of the chats does not read it");
+        }
+
+        // A new task leaves it among the earlier ones, from where it opens again.
+        assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], true);
+        let state = ask(&engine, json!({ "op": "state" }));
+        assert!(state["chat"].is_null());
+        assert_eq!(state["tasks"][0]["id"], id.as_str());
+        assert_eq!(ask(&engine, json!({ "op": "open", "id": id }))["ok"], true);
+        assert_eq!(ask(&engine, json!({ "op": "state" }))["chat"]["messages"].as_array().unwrap().len(), said.len());
+        assert_eq!(ask(&engine, json!({ "op": "remove", "id": id }))["ok"], true);
+        let state = ask(&engine, json!({ "op": "state" }));
+        assert!(state["chat"].is_null() && state["tasks"].as_array().unwrap().is_empty(), "{state:#}");
+        assert!(!config::paths().data.join("work").join(&id).exists());
+    }
+
+    // The user stops it, and a message that is written meanwhile ends a wait.
+    #[test]
+    fn a_wait_ends_when_the_user_writes_or_stops() {
+        let _guard = config::test_turn();
+        let script = json!([[["pc_wait", { "ms": 60000 }]], "I read it.", [["pc_wait", { "ms": 60000 }], ["pc_click", { "target": "Save" }]], "Never said."]);
+        let Some((engine, room)) = engine("wait", script) else { return };
+        let waits = |many: usize| {
+            let until = Instant::now() + Duration::from_secs(30);
+            while Instant::now() < until {
+                let state = ask(&engine, json!({ "op": "state" }));
+                let running = state["chat"]["messages"].as_array().into_iter().flatten().filter(|one| one["tool_name"] == "pc_wait").count();
+                if running == many && state["working"] == true && state["open"] == true {
+                    std::thread::sleep(Duration::from_millis(300));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            panic!("it never waited");
+        };
+        ask(&engine, json!({ "op": "send", "text": "Wait for it" }));
+        waits(1);
+        let began = Instant::now();
+        assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], false, "a task that runs is not left");
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Never mind the wait" }))["ok"], true);
+        rest(&engine);
+        assert!(began.elapsed() < Duration::from_secs(15), "{:?}", began.elapsed());
+        assert!(asked(&room)[1].to_string().contains("Never mind the wait"));
+
+        ask(&engine, json!({ "op": "send", "text": "Again" }));
+        waits(2);
+        let began = Instant::now();
+        ask(&engine, json!({ "op": "stop" }));
+        while ask(&engine, json!({ "op": "state" }))["working"] == true {
+            assert!(began.elapsed() < Duration::from_secs(10), "it goes on");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let state = ask(&engine, json!({ "op": "state" }));
+        let clicked = state["chat"]["messages"].as_array().unwrap().iter().any(|one| one["tool_name"] == "pc_click" && one["failed"] != true);
+        assert!(!clicked, "{state:#}");
+        assert_eq!(asked(&room).len(), 3, "the model is not asked again after a stop");
+    }
+
+    // A window that a command in the sandbox opens is read and clicked in the private workspace, and
+    // the workspace is no way out of the sandbox. Needs sway, bubblewrap, zenity and busctl.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_in_the_sandbox_opens_its_window_in_the_workspace() {
+        let here = |name: &str| std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join(name).is_file());
+        if !["sway", "bwrap", "zenity", "busctl"].iter().all(|name| here(name)) || tools::jail_check().is_err() {
+            eprintln!("left out: sway, bubblewrap, zenity or busctl is missing");
+            return;
+        }
+        let _guard = config::test_turn();
+        let escape = "busctl --address=\"$DBUS_SESSION_BUS_ADDRESS\" call org.freedesktop.Flatpak /org/freedesktop/Flatpak/Development org.freedesktop.Flatpak.Development HostCommand 2>&1; ls \"$XDG_RUNTIME_DIR\"; echo swaysock:$SWAYSOCK";
+        let script = json!([
+            [["run_terminal", { "command": "zenity --info --title=Greeting --text='Hello from the terminal' && echo closed", "background": true }]],
+            [["pc_wait", { "until": "Hello from the terminal", "ms": 15000 }]],
+            [["run_terminal", { "command": escape }]],
+            [["pc_click", { "target": "OK" }]],
+            "It works."
+        ]);
+        let Some((engine, room)) = engine("workspace", script) else { return };
+        engine.new_chat();
+        engine.set_code(true);
+        engine.set_sandbox(true);
+        engine.set_tool_switch("commands", true);
+        engine.set_tool_switch("computer_use", true);
+        assert!(engine.prompt(String::from("Greet me"), Vec::new()));
+        let until = Instant::now() + Duration::from_secs(60);
+        let done = |snap: &Snap| !snap.generating && snap.messages.last().is_some_and(|one| one.role == "Assistant" && one.body.contains("It works."));
+        while !done(&engine.snapshot()) {
+            assert!(Instant::now() < until, "{:#?}", engine.snapshot().messages.iter().map(|m| (&m.tool_name, &m.tool)).collect::<Vec<_>>());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let snap = engine.snapshot();
+        let chat = snap.chat_id.clone();
+        let said: Vec<(&str, &str, bool)> = snap.messages.iter().filter(|one| one.role == "Tool").map(|one| (one.tool_name.as_str(), one.tool.as_str(), one.failed)).collect();
+        let tried = said.iter().filter(|one| one.0 == "run_terminal").nth(1).unwrap().1;
+        assert!(tried.contains("not provided by any") || tried.contains("ServiceUnknown") || tried.contains("not activatable"), "{said:#?}");
+        let sockets: Vec<&str> = tried.lines().filter(|line| ["bus", "a11y"].contains(line) || line.starts_with("wayland-")).collect();
+        assert!(sockets.len() == 3 && !tried.contains("sway-ipc") && tried.contains("swaysock:\n") | tried.ends_with("swaysock:"), "{tried}");
+        let clicked = said.iter().find(|one| one.0 == "pc_click").unwrap();
+        assert!(!clicked.2, "{said:#?}");
+        // The user sees the workspace in the side bar.
+        let picture = ask(&engine, json!({ "op": "workspace", "chat": chat }));
+        assert!(picture["picture"].as_str().is_some_and(|one| one.starts_with("data:image/jpeg;base64,")), "{picture}");
+        assert_eq!(snap.desk.rooms, [chat.clone()]);
+        // The model reads how the workspace is used, and has none of the tools of the user's desktop.
+        let first = &asked(&room)[0];
+        assert!(first["messages"][0]["content"].as_str().unwrap().contains("You have a private workspace"));
+        assert!(!first["tools"].as_array().unwrap().iter().any(|one| one["function"]["name"] == "pc_note"));
+        // Switched off, it is gone.
+        engine.set_tool_switch("computer_use", false);
+        assert_eq!(ask(&engine, json!({ "op": "workspace", "chat": chat }))["open"], false);
+    }
+
+    #[test]
+    fn only_calls_that_change_something_ask_for_the_changes() {
+        let call = |name: &str| ToolCall { id: String::new(), name: name.into(), arguments: String::new() };
+        let all = [call("pc_click"), call("pc_type"), call("pc_objective"), call("pc_note")];
+        assert_eq!(last_telling(&all.iter().collect::<Vec<_>>()), Some(1));
+        assert_eq!(last_telling(&[&all[2], &all[3]]), None);
+    }
+}

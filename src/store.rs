@@ -261,14 +261,6 @@ pub struct Repo {
     pub path: PathBuf,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ComputerTarget {
-    #[default]
-    Desktop,
-    Workspace,
-}
-
 // Which of the tools of the program the model may reach in one chat. The badge of the tools is
 // the switch over all of them: with the badge off, none of these matters, for nothing is
 // proposed at all. Each line of the drop-down of the badge holds one of these switches, and the
@@ -281,20 +273,11 @@ pub struct ToolSwitches {
     // The model may browse pages through the program's web reader.
     #[serde(default)]
     pub browser_use: bool,
-    // The model may inspect and control the desktop after the user opts in.
+    // The model may use a private workspace: a desktop of its own. The user's desktop is the matter
+    // of the window "Computer use" and of no switch here. Chats of older versions may have `computer_target`,
+    // `dangerous_shortcuts` and `full_resolution` beside it, which are read by nothing any more.
     #[serde(default)]
     pub computer_use: bool,
-    #[serde(default)]
-    pub computer_target: ComputerTarget,
-    // Computer use may send the shortcuts that close windows, delete data or open a terminal
-    // (alt+f4, ctrl+alt+t, ...). Off at first. The shortcuts that take the screen away or end
-    // the session stay refused whatever this says.
-    #[serde(default)]
-    pub dangerous_shortcuts: bool,
-    // Computer use sends the screenshot as the screen is, with no scaling down (1920x1080 stays
-    // 1920x1080). On at first; off sends the smaller picture that costs the model less context.
-    #[serde(default = "switch_on")]
-    pub full_resolution: bool,
     // The model may hand a task to a subchat: a chat of its own that does the reading and brings
     // back a short result (see `crate::subchat`). Off at first.
     #[serde(default)]
@@ -380,9 +363,6 @@ impl Default for ToolSwitches {
         ToolSwitches {
             browser_use: false,
             computer_use: false,
-            computer_target: ComputerTarget::Desktop,
-            dangerous_shortcuts: false,
-            full_resolution: true,
             subchats: false,
             review: false,
             commands: true,
@@ -415,9 +395,6 @@ impl ToolSwitches {
         ToolSwitches {
             browser_use: false,
             computer_use: false,
-            computer_target: ComputerTarget::Desktop,
-            dangerous_shortcuts: false,
-            full_resolution: true,
             subchats: false,
             review: false,
             commands: false,
@@ -445,8 +422,6 @@ impl ToolSwitches {
         match part {
             "browser_use" => self.browser_use = on,
             "computer_use" => self.computer_use = on,
-            "dangerous_shortcuts" => self.dangerous_shortcuts = on,
-            "full_resolution" => self.full_resolution = on,
             "subchats" => self.subchats = on,
             "review" => self.review = on,
             "commands" => self.commands = on,
@@ -497,8 +472,6 @@ impl ToolSwitches {
         vec![
             ("browser_use", self.browser_use),
             ("computer_use", self.computer_use),
-            ("dangerous_shortcuts", self.dangerous_shortcuts),
-            ("full_resolution", self.full_resolution),
             ("subchats", self.subchats),
             ("review", self.review),
         ]
@@ -533,8 +506,6 @@ impl ToolSwitches {
         match part {
             "browser_use" => self.browser_use,
             "computer_use" => self.computer_use,
-            "dangerous_shortcuts" => self.dangerous_shortcuts,
-            "full_resolution" => self.full_resolution,
             "subchats" => self.subchats,
             "review" => self.review,
             "commands" => self.commands,
@@ -709,6 +680,9 @@ pub struct ChatMeta {
     // Set on a player: whose it is, its part, and where it is. A chat of the user's never has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<crate::orchestra::Player>,
+    // True of a task of the window "Computer use". See `engine::computer_use`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desk: bool,
     // True of a chat that is never saved, and is gone when it is closed. See `crate::temporary`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary: bool,
@@ -777,6 +751,7 @@ impl Default for ChatMeta {
             evaluation: None,
             orchestra: None,
             player: None,
+            desk: false,
             temporary: false,
             safe_copy: false,
             tools_loaded: Default::default(),
@@ -825,6 +800,9 @@ pub struct Part {
 fn players_place(parent: &str) -> String {
     format!("players:{parent}")
 }
+
+// The same for the tasks of the window "Computer use".
+const TASKS_PLACE: &str = "computer";
 
 fn is_zero(count: &u64) -> bool {
     *count == 0
@@ -1418,7 +1396,7 @@ impl Store {
         let Some(database) = self.database_or_silence() else { return };
         let read = database.read(|conn| {
             let mut said = conn
-                .prepare("SELECT data FROM chats WHERE repo_id NOT LIKE 'players:%'")
+                .prepare("SELECT data FROM chats WHERE repo_id NOT LIKE 'players:%' AND repo_id <> 'computer'")
                 .map_err(db::fault)?;
             let mut rows = said.query([]).map_err(db::fault)?;
             while let Some(row) = rows.next().map_err(db::fault)? {
@@ -1470,6 +1448,27 @@ impl Store {
 
     pub fn delete_player(&self, parent: &str, id: &str) {
         self.delete_row(&players_place(parent), id);
+        crate::changes::drop_chat(id);
+    }
+
+    /// The tasks of the window "Computer use", newest first. They are kept as players are: no list of
+    /// chats has them.
+    pub fn save_task(&self, chat: &Chat) -> Result<(), String> {
+        self.save_chat_at(chat, TASKS_PLACE)
+    }
+
+    pub fn list_tasks(&self) -> Vec<Chat> {
+        let mut found = self.list_chats(TASKS_PLACE);
+        found.retain(|one| one.meta.desk);
+        found
+    }
+
+    pub fn load_task(&self, id: &str) -> Option<Chat> {
+        self.list_tasks().into_iter().find(|one| one.meta.id == id)
+    }
+
+    pub fn delete_task(&self, id: &str) {
+        self.delete_row(TASKS_PLACE, id);
         crate::changes::drop_chat(id);
     }
 
@@ -1675,7 +1674,7 @@ impl Store {
         match held {
             Ok(Some(data)) => match serde_json::from_str::<Chat>(&data) {
                 // A player is read with its orchestrator and is never opened as a chat.
-                Ok(chat) if chat.meta.id == id && chat.meta.player.is_some() => None,
+                Ok(chat) if chat.meta.id == id && (chat.meta.player.is_some() || chat.meta.desk) => None,
                 Ok(chat) if chat.meta.id == id => Some(chat),
                 _ => {
                     note_unreadable_id(id);

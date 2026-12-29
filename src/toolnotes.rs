@@ -41,6 +41,9 @@ pub struct Base {
     pub mockup: bool,
     #[serde(default)]
     pub board: bool,
+    // Whether it says how the private workspace is used.
+    #[serde(default)]
+    pub computer: bool,
     // Whether it says how the tools that show an image are used.
     #[serde(default)]
     pub pictures: bool,

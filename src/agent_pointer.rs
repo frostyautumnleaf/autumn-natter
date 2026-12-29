@@ -175,11 +175,6 @@ impl AgentPointer {
         Ok(())
     }
 
-    /// A key of the keyboard that belongs to this pointer, so a click can carry a modifier.
-    pub fn key(&self, keysym: u32, pressed: bool) -> Result<(), Error> {
-        press_key(&self.connection, keysym, pressed)
-    }
-
     pub fn button(&self, button: u8, pressed: bool) -> Result<(), Error> {
         let event = if pressed {
             xproto::BUTTON_PRESS_EVENT

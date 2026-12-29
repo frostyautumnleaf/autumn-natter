@@ -7,10 +7,10 @@
 //!
 //! `real` uses your own desktop and pointer. A call that starts with + is not the last one of its
 //! message, so what changed is told after a later one. `sleep 500` waits. Environment:
-//! AUTUMN_OCR=folder with the recognition files, POINTER=own|shared, OUT=folder for pictures,
+//! NATTER_RECOGNITION=folder with the recognition files, POINTER=own|shared, OUT=folder for pictures,
 //! NOSTAGE=1 for no pictures over the desktop, STAGE=autumn|maple|blue, COMPANION=mistral|drift|none.
 
-use autumn_natter_core::computer::{hands, machine, ocr, session, tools};
+use autumn_natter_core::computer::{files, hands, machine, session, tools};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -35,7 +35,7 @@ fn main() {
             }
         }
         Some(which @ ("real" | "private")) => {
-            let reader = set("AUTUMN_OCR").map(PathBuf::from).map(|f| Arc::new(ocr::Reader::load(&f.join("det.onnx"), &f.join("latin.onnx"), &f.join("latin.yml"), 8).expect("the recognition files")));
+            let reader = files::reader("latin");
             let mut wishes = session::Wishes { pictures: out.clone(), ..session::Wishes::default() };
             wishes.taste.pointer = set("STAGE").unwrap_or_else(|| "autumn".into());
             wishes.taste.companion = Some(set("COMPANION").unwrap_or_else(|| "mistral".into())).filter(|c| c != "none");
@@ -44,6 +44,7 @@ fn main() {
                 wishes,
                 reader,
                 stop: Arc::new(AtomicBool::new(false)),
+                ended: Arc::new(|| println!("the stop button was pressed")),
                 overlay: set("NOSTAGE").is_none(),
             };
             let started = Instant::now();

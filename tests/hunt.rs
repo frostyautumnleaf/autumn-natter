@@ -168,7 +168,7 @@ fn a_machine_of_the_older_shape_reads_back_from_the_databases() {
 
     // The settings, the logs and the files of the work are left as plain files, and the
     // directories of the older format are removed.
-    assert!(places.settings_file.starts_with(&data));
+    assert!(places.settings_file.starts_with(std::path::absolute(&data).unwrap()));
     assert!(places.logs.is_dir(), "the logs stay a directory of files");
     assert!(repos.join("work.md").is_file(), "the working directory of a chat stays in the repository");
     assert!(!places.chats.exists(), "the directory of the chats is removed");

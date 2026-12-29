@@ -62,7 +62,7 @@ pub fn is_main_tool(name: &str) -> bool {
 // nothing. A command may still write, for a build or a test has to.
 pub fn review_may(name: &str) -> bool {
     use crate::{askuser, download, editfile, media, mockup, steps, suggest, tasks};
-    if name == ASK_NAME || name == crate::agentic::COMPUTER_NAME || name == crate::agentic::COMPUTER_ASSIST_NAME {
+    if name == ASK_NAME || crate::computer::tools::is_tool(name) {
         return false;
     }
     if matches!(name, editfile::EDIT_NAME | editfile::CREATE_NAME | "browser_edit_file" | askuser::NAME | suggest::NAME | steps::NAME | download::NAME) {
