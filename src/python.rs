@@ -364,6 +364,10 @@ mod tests {
 
         let fault = ask("def g():\n    return 1 / 0\ng()");
         assert!(!fault.ok && fault.text.contains("ZeroDivisionError") && !fault.text.contains("runner.py"), "{}", fault.text);
+        // Its own line and where it ended inside the library, not the way there.
+        let deep = ask("k = sp.Symbol('k')\nsp.Rational(1, k**2)").text;
+        assert!(deep.contains("sp.Rational(1, k**2)") && deep.contains("TypeError: invalid input"), "{deep}");
+        assert!(deep.matches("File \"").count() == 2 && deep.contains("File \"sympy"), "{deep}");
         assert!(ask("import pandas").text.contains("nothing can be installed"));
 
         // The walls: no file of the user, no network, nothing written outside, no program of the user seen.

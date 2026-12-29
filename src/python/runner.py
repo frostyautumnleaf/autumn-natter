@@ -195,6 +195,23 @@ def bound(tree):
     return found
 
 
+def shorten(said):
+    """Leaves the lines of the chat's own code in a fault, and of what is inside a library where it
+    ends: the rest is long and leads nowhere."""
+    seen = []
+    while said is not None and said not in seen:
+        seen.append(said)
+        own = [at for at, one in enumerate(said.stack) if one.filename.startswith("<call ")]
+        kept = [said.stack[at] for at in own]
+        # What comes before the code of the chat is this program.
+        if (own or len(seen) > 1) and len(said.stack) and said.stack[-1] not in kept:
+            kept.append(said.stack[-1])
+        for one in kept:
+            one.filename = one.filename.rpartition("site-packages" + os.sep)[2]
+        said.stack = traceback.StackSummary.from_list(kept)
+        said = said.__cause__ or said.__context__
+
+
 def run(number, code):
     file, told = f"<call {number}>", {"ok": True}
     linecache.cache[file] = (len(code), None, code.splitlines(True), file)
@@ -223,9 +240,7 @@ def run(number, code):
         pass
     except BaseException as fault:
         said = traceback.TracebackException.from_exception(fault, capture_locals=False)
-        # What comes before the code of the chat is of no use to anyone.
-        first = next((at for at, one in enumerate(said.stack) if one.filename.startswith("<call ")), len(said.stack))
-        said.stack = traceback.StackSummary.from_list(said.stack[first:])
+        shorten(said)
         text = "".join(said.format()).rstrip()
         told = {"ok": False, "fault": text if len(text) < 6000 else text[:2500] + "\n...\n" + text[-3000:]}
         if isinstance(fault, ModuleNotFoundError):

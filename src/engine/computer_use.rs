@@ -117,6 +117,7 @@ impl State {
 
     /// Puts the conversation of the window away; it stays among the earlier tasks when it has any words.
     fn leave_desk(&mut self) {
+        self.keeper.forget_objective();
         let Some(old) = self.desk.take() else { return };
         self.queue_drop(&old.meta.id);
         self.live_drop(&old.meta.id);
@@ -257,8 +258,31 @@ pub(super) fn doorway(state: &Arc<Mutex<State>>, chat: &str, sandbox: bool) -> O
     known.settings.recognition = false;
     if known.keeper.for_commands(chat).is_none() {
         open(state, chat, &known, &|| false).ok()?;
+        #[cfg(target_os = "linux")]
+        shows_with_its_first_window(state, chat, &known.keeper);
     }
     known.keeper.for_commands(chat)
+}
+
+/// Most commands have no window, and an empty workspace is nothing to look at.
+#[cfg(target_os = "linux")]
+fn shows_with_its_first_window(state: &Arc<Mutex<State>>, chat: &str, keeper: &Arc<crate::computer::keeper::Keeper>) {
+    let (state, chat, keeper) = (Arc::downgrade(state), chat.to_string(), Arc::downgrade(keeper));
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(700));
+        let Some(known) = keeper.upgrade() else { return };
+        match known.window_waits(&chat) {
+            None => return,
+            Some(false) => continue,
+            Some(true) => {}
+        }
+        if known.show_private(&chat) {
+            if let Some(Ok(mut guard)) = state.upgrade().as_ref().map(|state| state.lock()) {
+                guard.touch();
+            }
+        }
+        return;
+    });
 }
 
 /// Which call of a step is the last that tells what changed. The ones after it only show the user
@@ -311,6 +335,11 @@ pub(super) fn run_computer_tool(
     let made = crate::util::within(&watch, move || {
         let mut args = args;
         let (held, _) = open(&held_state, &chat_id, &known, &|| flag.load(Ordering::Relaxed) || own.stopped())?;
+        if !known.desk && known.keeper.show_private(&chat_id) {
+            if let Ok(mut guard) = held_state.lock() {
+                guard.touch();
+            }
+        }
         let mut session = held.lock();
         // A stop that came while this waited for its turn still counts.
         if flag.load(Ordering::Relaxed) || own.stopped() {
@@ -760,6 +789,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], true);
         let state = ask(&engine, json!({ "op": "state" }));
         assert!(state["chat"].is_null());
+        assert_eq!(state["objective"], "", "it belongs to the task that was left");
         assert_eq!(state["tasks"][0]["id"], id.as_str());
         assert_eq!(ask(&engine, json!({ "op": "open", "id": id }))["ok"], true);
         assert_eq!(ask(&engine, json!({ "op": "state" }))["chat"]["messages"].as_array().unwrap().len(), said.len());

@@ -49,6 +49,8 @@ struct Den {
     viewer: Arc<Mutex<super::machine::Viewer>>,
     spot: super::session::Spot,
     used: Instant,
+    /// Something is in it, so the user is shown it.
+    shown: bool,
 }
 
 #[derive(Default)]
@@ -299,6 +301,16 @@ impl Keeper {
         };
     }
 
+    /// Another task is shown: what the last one was about is not said beside it.
+    pub fn forget_objective(&self) {
+        let held = self.inner().real.as_ref().map(|r| r.held.clone());
+        let Some(held) = held else { return };
+        held.seen.lock().unwrap_or_else(|e| e.into_inner()).objective.clear();
+        if let Ok(mut session) = held.session.try_lock() {
+            session.objective.clear();
+        };
+    }
+
     pub fn seen(&self) -> Seen {
         let (held, working) = match &self.inner().real {
             Some(real) => (real.held.clone(), real.working),
@@ -334,11 +346,31 @@ impl Keeper {
         let spot = session.spot.clone();
         let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default(), seen: Arc::default() };
         Self::settle(&held, ask);
-        let den = Den { held: held.clone(), room, viewer: Arc::new(Mutex::new(viewer)), spot, used: Instant::now() };
+        let den = Den { held: held.clone(), room, viewer: Arc::new(Mutex::new(viewer)), spot, used: Instant::now(), shown: false };
         self.inner().dens.insert(ask.chat.to_string(), den);
         self.sandboxed(ask);
-        self.count.fetch_add(1, Ordering::Relaxed);
         Ok((held, true))
+    }
+
+    /// The workspace of a chat is worth a look from now on. True: it was not before.
+    pub fn show_private(&self, chat: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.inner().dens.get_mut(chat).is_some_and(|den| !std::mem::replace(&mut den.shown, true)) {
+            self.count.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = chat;
+        false
+    }
+
+    /// Whether a window is in a workspace the user is not shown yet. Nothing when there is no
+    /// such workspace.
+    #[cfg(target_os = "linux")]
+    pub fn window_waits(&self, chat: &str) -> Option<bool> {
+        let room = self.inner().dens.get(chat).filter(|den| !den.shown)?.room.clone();
+        let ipc = room.lock().ok()?.ipc.clone();
+        Some(super::desk::linux::windows(&super::desk::linux::Source::Sway(ipc)).is_some_and(|all| !all.is_empty()))
     }
 
     #[cfg(target_os = "linux")]
@@ -414,18 +446,18 @@ impl Keeper {
         None
     }
 
-    /// The chats that have a workspace open, with what the model does in each.
+    /// The chats that have a workspace with something in it, and what the model does in each.
     pub fn rooms(&self) -> Vec<(String, String)> {
         #[cfg(target_os = "linux")]
         {
-            let held: Vec<(String, Held)> = self.inner().dens.iter().map(|(chat, den)| (chat.clone(), den.held.clone())).collect();
+            let held: Vec<(String, Held)> = self.inner().dens.iter().filter(|(_, den)| den.shown).map(|(chat, den)| (chat.clone(), den.held.clone())).collect();
             return held.into_iter().map(|(chat, held)| (chat, held.seen().objective)).collect();
         }
         #[cfg(not(target_os = "linux"))]
         Vec::new()
     }
 
-    /// Goes up with every workspace that opens or closes.
+    /// Goes up with every workspace that is shown or closes.
     pub fn mark(&self) -> u64 {
         self.count.load(Ordering::Relaxed)
     }
