@@ -398,7 +398,7 @@
       h('section', null, h('h2', null, 'Pointer'),
         pick('pointer', false, [['autumn', 'Autumn'], ['maple', 'Maple'], ['blue', 'Blue']]),
         h('div.cu-opt', null, 'Size', size),
-        s.system === 'linux' ? choose('hand', 'Whose pointer', [['auto', 'Its own where the desktop has a way'], ['own', 'Always its own'], ['shared', 'Yours, moved by it']]) : null),
+        choose('hand', 'Whose pointer', [['auto', 'Its own where the desktop has a way'], ['own', 'Always its own'], ['shared', 'Yours, moved by it']])),
       h('section', null, h('h2', null, 'Companion'),
         pick('companion', true, [['mistral', 'Mistral'], ['drift', 'Drift'], ['', 'None']]),
         s.settings.companion ? choose('corner', 'Its corner', [['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left'], ['top_right', 'Top right'], ['top_left', 'Top left']]) : null),
@@ -508,6 +508,8 @@
       if (shown && !event.target.closest('#sideDesk') && event.target.closest('#sideNew, #sideTemp, #sideArch, #sideLive, .srow')) { show(false); }
     });
   }
+  // A place in the chat that is open already, picked in the search.
+  window.addEventListener('autumn-show-chat', function () { if (shown) { show(false); } });
   // How much room it has depends on the side bars too, not only on the window.
   new ResizeObserver(function () {
     var wide = page.clientWidth;
@@ -521,6 +523,7 @@
   // ---------------------------------------------------------------- the private workspace of a chat
 
   var sidebar = window.autumnSidebar;
+  var openChat = null;
   var room = null;
   // The workspace whose tab the user closed: it is not put back while it is open.
   var dismissed = '';
@@ -568,11 +571,14 @@
     var desk = s.computer || {};
     opener.classList.toggle('hidden', s.computer_use_available === false);
     if (shown && s.computer_use_available === false) { show(false); }
+    // Whatever opens another chat brings the chat back.
+    var id = (s.chat && s.chat.id) || s.chat_id || '';
+    if (shown && openChat !== null && id !== openChat) { show(false); }
+    openChat = id;
     opener.classList.toggle('works', !!(desk.working || desk.hears));
     opener.title = desk.working ? 'Computer use: ' + (desk.objective || 'working') : desk.hears ? 'Computer use is listening' : 'Let the model work on your desktop';
     if (shown) { look(); }
     if (!sidebar) { return; }
-    var id = (s.chat && s.chat.id) || s.chat_id || '';
     var there = !!id && (desk.rooms || []).indexOf(id) >= 0;
     if (!there && dismissed === id) { dismissed = ''; }
     if (room && (room.id !== id || !there)) { closeRoom(); }

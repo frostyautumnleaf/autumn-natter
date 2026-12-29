@@ -120,7 +120,7 @@ Known faults of toolkits that are worked around:
 - Lines are cut at wide gaps, so the words of a drawn menu bar are separate things.
 - Words the model waits for or scrolls to count only when they stand at the same place in two looks, one after the other. A list that still rolls would else be clicked beside the word.
 - Below the model's own pointer nothing can be read on Sway, X11 and GNOME. Old lines there count as they were. When something new ends right beside the pointer, there is one look without it (`Stage::away`).
-- The models (about 37 MB) are fetched once from Hugging Face, checked by their hash.
+- The models (13 MB for Latin letters, 22 MB for Chinese and Japanese) are fetched once from Hugging Face, checked by their hash.
 
 ### The pointer
 
@@ -239,7 +239,6 @@ The core's own tests run on Windows and on an Intel Mac besides. A failed deskto
 - Sway, KWin and GNOME Shell carry a file capability; containers refuse to start them. `linux.sh` starts a copy.
 - Wine has no UI Automation tree worth testing and stops at touch injection.
 - The Windows and macOS overlays are left out of every screen recording, not only of our own pictures.
-
 - Keys with Ctrl or Shift that come from an XTEST device lose them under Xwayland. A test that types Ctrl+A into an X11 program on a Wayland desktop fails for that reason, not because of this code.
 
 ### Limits

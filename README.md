@@ -4,12 +4,12 @@
 
 ### Chat with models that run on your own computer
 
-Give a local model a terminal, your files, the web, a design canvas and a team of helpers.<br />
+Give a local model a terminal, your files, the web, your desktop, a design canvas and a team of helpers.<br />
 Every conversation stays in your own folders.
 
 [![Tests](https://github.com/frostyautumnleaf/autumn-natter/actions/workflows/rust.yml/badge.svg)](https://github.com/frostyautumnleaf/autumn-natter/actions/workflows/rust.yml)
 
-[What it does](#what-it-does) &middot; [Get started](#get-started) &middot; [Tools](#tools) &middot; [Slash commands](#slash-commands) &middot; [Long chats](#long-chats) &middot; [Engines](#engines) &middot; [Live weights](#live-weights) &middot; [Remote mode](#remote-mode) &middot; [Build](#build)
+[What it does](#what-it-does) &middot; [Get started](#get-started) &middot; [Tools](#tools) &middot; [Computer use](#computer-use) &middot; [Slash commands](#slash-commands) &middot; [Long chats](#long-chats) &middot; [Engines](#engines) &middot; [Live weights](#live-weights) &middot; [Remote mode](#remote-mode) &middot; [Build](#build)
 
 <img src="assets/readme/screenshots/window.png" width="100%" alt="The window of Autumn Natter: the chats by repository on the left, an answer with the files it changed in the middle, and one of those files open beside it" />
 
@@ -43,6 +43,11 @@ the model a tool that reaches the web.
 <td valign="top"><img src="assets/readme/plug.svg" width="36" alt="" /><br /><b>Connects to other programs</b><br />MCP servers, with Godot 4 and Blender built in, or a few Python functions of your own.</td>
 <td valign="top"><img src="assets/readme/chip.svg" width="36" alt="" /><br /><b>Sets up every model</b><br />Context, sampling, drafting and graphics cards for each model, and the exact command that will run.</td>
 </tr>
+<tr>
+<td valign="top"><img src="assets/readme/pointer.svg" width="36" alt="" /><br /><b>Works in your programs</b><br />It reads what the windows on your desktop show, clicks and types, with a pointer of its own where the system allows one.</td>
+<td valign="top"><img src="assets/readme/board.svg" width="36" alt="" /><br /><b>Thinks on a board with you</b><br />You both put up cards with ideas, facts and questions, and join them.</td>
+<td valign="top"><img src="assets/readme/undo.svg" width="36" alt="" /><br /><b>Lets you take it back</b><br />Undo one file or everything an answer changed, or let the model work in a copy of the project first.</td>
+</tr>
 </table>
 
 <h3><img src="assets/readme/think.svg" width="26" align="absmiddle" alt="" />&nbsp;Two ways to show the work</h3>
@@ -74,6 +79,25 @@ each. The model gives every player a name, a role and a task. They work side by 
 shows each of them with its speed.
 
 <img src="assets/readme/screenshots/players.png" width="100%" alt="A chat that leads three players, and the players in the side bar with their context and speed" />
+
+<h3><img src="assets/readme/board.svg" width="26" align="absmiddle" alt="" />&nbsp;A board to think on</h3>
+
+Switch on **Thinking board** to brainstorm, to find the cause of a problem or to make a decision. The board opens beside the
+chat, and you and the model both put up cards, move them and join them. Press a card to ask for more like it, for arguments
+against it or for evidence. When you are done, save the board as a file, or start a project from it.
+
+<img src="assets/readme/screenshots/board.png" width="100%" alt="The thinking board beside the chat: what is known about a cold greenhouse, possible causes and next steps, joined by arrows" />
+
+<h3><img src="assets/readme/undo.svg" width="26" align="absmiddle" alt="" />&nbsp;Nothing is final</h3>
+
+Under every answer that changed files stands **Take back all**, and each file can be taken back on its own. This also covers
+what terminal commands changed in the working folder. If you changed a file since, your lines stay, or the program asks first.
+
+For a chat in a repository there is also the **Safe copy**, in the menu of the Sandbox badge. The model then works in a copy
+of the project. You see every file and line that would change, run the program before and after, and take over all of it or
+only the parts you like.
+
+<img src="assets/readme/screenshots/safecopy.png" width="100%" alt="The safe copy beside the chat: the lines that would change, each with a tick, and the output of the program before and after" />
 
 <h3><img src="assets/readme/images.svg" width="26" align="absmiddle" alt="" />&nbsp;Images on one sheet</h3>
 
@@ -131,10 +155,15 @@ model for you.
 
 <h2 id="tools"><img src="assets/readme/tools.svg" width="30" align="absmiddle" alt="" />&nbsp;Tools</h2>
 
-The **Tools** badge under the chat composer has a switch for every tool. What you choose there is what the next new chat
-starts with.
+The **Tools** badge under the chat composer has a line for every tool, with three positions:
 
-<img src="assets/readme/screenshots/tools.png" width="640" alt="The Tools menu with a switch for each tool" />
+- **On**: the model has the tool from the start.
+- **On demand**: the model knows what the tool is for and loads it when it needs it. That keeps the context small.
+- **Off**: the model does not have it.
+
+What you choose there is what the next new chat starts with.
+
+<img src="assets/readme/screenshots/tools.png" width="640" alt="The Tools menu, where each tool is off, on demand or on" />
 
 A fresh install starts with Track tasks, Show progress, Name the chat, Offer files and Offer step-by-step list on.
 Everything that touches your computer or the web is off until you switch it on.
@@ -153,13 +182,15 @@ Markdown, HTML, images, video, sound and PDF.
 
 | Tool | What the model can do |
 | :-- | :-- |
-| **Terminal commands** | Run a command or a whole script in the working folder. A stopped command keeps the output it had produced, and a failed one ends with its exit code. |
+| **Terminal commands** | Run a command or a whole script in the working folder. A long one can go on in the background while the model does something else, and its result comes back by itself. A badge counts the running ones, and the **Terminal tasks** tab shows and stops them. |
+| **Live Python** | Run Python that keeps its variables from one call to the next, with exact maths, and plots shown in the chat. It always runs in a sandbox of its own, with no network. Python is downloaded once (80 MB). |
 | **File management** | Create and change files. The changes of one call are written together or not at all. |
 | **View images** | Look at images in the working folder or on the web, many of them on one labelled sheet. Look at a video or GIF as a sheet of its frames, each with its time (a video needs `ffmpeg`). Enlarge parts of an image. See an HTML file as a browser draws it (needs Firefox and Python 3). |
 | **Ask questions** | Stop and ask you a question, with up to five answers to choose from. |
 | **Suggest next steps** | End an answer with up to three buttons, each one a next step. |
 | **Media management** | Inspect, cut, join and caption video. Make infographics and animations from text, tables, charts and shapes. Render MP4, WebM, MOV, GIF or PNG. Video and sound need `ffmpeg`. |
 | **Mock-up designing** | Draw working designs on a canvas beside the chat. They are ordinary HTML files in the `designs` folder of the working folder, and each can be saved as a page or a picture. On the canvas they reach nothing on the web except Google Fonts. The model checks its designs with Firefox and Python 3. |
+| **Thinking board** | Put cards with ideas, facts and questions on a board beside the chat, and join them. A fact needs a source you can open. |
 | **Manually summarise** | Put the conversation into a handoff summary when it chooses to. |
 | **Track tasks** | Keep a task list for the working folder that outlives the chat, and check it before ending an answer. |
 | **Show progress** | Show what it is doing as a list at the end of the chat, and tick each item off. |
@@ -168,26 +199,10 @@ Markdown, HTML, images, video, sound and PDF.
 | **Offer step-by-step list** | Show the steps of some work in a block, one at a time. |
 | **Search** | Search the web and read a page as plain text. |
 | **Subchats** | Hand a long reading job to a helper chat, so that what it reads stays out of this chat's context. |
+| **Second opinion** | Have the finished work checked by a fresh chat, which sees your messages, the result and the changed files, but not how the work was made. |
 | **Agentic: Browser use** | Open public pages, read, click, type, scroll and manage tabs, in a browser panel in the side bar. |
-| **Agentic: Computer use** | See screenshots and control the mouse and keyboard. It needs a vision model. |
+| **Agentic: Private workspace** | Open and use programs on an invisible desktop of its own, which you can watch in the side bar (Linux). See [Computer use](#computer-use). |
 | **MCP servers** | Use the [MCP servers](#mcp-servers) you added, each with its own switch. |
-
-</details>
-
-<details>
-<summary><b>Computer use: your desktop, or a private one</b></summary>
-<br />
-
-Switch it on in the Agentic section with a model that can see. On Linux you also choose where the model works:
-
-- **Real desktop** controls your open apps. On X11 the model has a pointer of its own. On Wayland, approve the request of
-  the desktop and share the monitors you want to use; there the model moves your own pointer.
-- **Private workspace** starts a separate Wayland display with an orange pointer for the model. Ask it to start an app by
-  the name of its program. Some apps allow only one copy of themselves and may need a separate profile. Switch back to
-  your desktop, or turn Computer use off, to close the private workspace.
-
-The private workspace needs `sway` and `grim`. `build.sh` installs them on Debian/Ubuntu, Fedora and Arch when it runs in a
-Wayland session (it may use `sudo`). Otherwise install them yourself.
 
 </details>
 
@@ -216,6 +231,69 @@ lists, under **Browser** in the Program settings.
 
 </details>
 
+<h2 id="computer-use"><img src="assets/readme/pointer.svg" width="30" align="absmiddle" alt="" />&nbsp;Computer use</h2>
+
+Open **Computer use** in the side bar and say what should be done. The model works in the programs on your desktop: it opens
+them, reads what their windows show, clicks and types.
+
+<img src="assets/readme/screenshots/computer.png" width="100%" alt="Computer use: the task and its steps on the left, and on the right the text editor the model writes in, with its orange pointer and the companion that names the task" />
+
+- **It reads a list, not pictures.** The list comes from the accessibility service of the system. Text that a program only
+  draws is recognised on your processor. After each step the model hears only what changed, usually 20 to 80 tokens, where a
+  picture of the screen costs 1,000 or more. A model that cannot see pictures can use it too.
+- **You keep your pointer** wherever the system allows it. The model's own pointer shows where it is working.
+- **You can stop it at any time**: in the window, at the companion on your screen, or by pushing your pointer into a corner
+  of the desktop.
+- **It has limits.** It never touches password and permission windows, and it is told to ask before it sends, buys, deletes or
+  signs in.
+
+It runs on Linux (KDE, Sway, GNOME and X11), Windows and macOS, on one screen or several. macOS asks you to allow
+Accessibility and Screen Recording, and GNOME on Wayland asks once before the pointer moves. The text recognition is fetched
+from Hugging Face when you press **Download** (13 MB, or 22 MB for Chinese and Japanese). A small model manages everyday
+tasks of up to about ten steps and gets lost in longer ones.
+
+<details>
+<summary><b>Whose pointer moves on which system</b></summary>
+<br />
+
+| System | What happens |
+| :-- | :-- |
+| KDE, Windows | Plain clicks go by touch, and your pointer stays where it is. For a right click, the wheel or dragging it is borrowed for a moment and put back. |
+| X11 | The model has a second pointer with its own keyboard, so you can go on working. In programs built on Chromium 137 to 159, such as Chrome and Electron, that pointer is there only for the moment of each action. |
+| Sway, Hyprland | The model has a virtual pointer, and yours is put back after each action |
+| macOS | Your pointer is borrowed for each click and put back |
+| GNOME on Wayland | The model moves your pointer |
+
+**Whose pointer** in the settings of the window changes this: always a pointer of its own, as far as the system allows it, or
+always yours.
+
+</details>
+
+<details>
+<summary><b>A private workspace instead of your desktop (Linux)</b></summary>
+<br />
+
+Switch on **Private workspace** in the Tools menu, and the model of a chat gets an invisible desktop of its own. It opens
+programs there and works with them, and you watch in the side bar. Nothing on your own desktop moves. Programs opened there
+run as you, outside the sandbox.
+
+It needs `sway` and `grim`. `build.sh` installs them on Debian/Ubuntu, Fedora and Arch when it runs in a Wayland session (it
+may use `sudo`). Otherwise install them yourself.
+
+</details>
+
+<details>
+<summary><b>Speaking instead of typing</b></summary>
+<br />
+
+Switch on **Microphone in the message box** in the settings of the window. What you say in English is written down on this
+computer and sent as a message. It is off by default, the speech model is 60 MB, and the microphone is open only after you
+press it.
+
+</details>
+
+How all of this is built is in [docs/computer-use.md](docs/computer-use.md).
+
 <h2 id="slash-commands"><img src="assets/readme/slash.svg" width="30" align="absmiddle" alt="" />&nbsp;Slash commands</h2>
 
 Type `/` at the start of a message, or press the slash button. Commands are found by name or by what they do. What is on in
@@ -228,24 +306,33 @@ a chat stands as a tag over the chat composer, and the cross of a tag stops it.
 | **Orchestrate** | `/orchestrate <players> <context> <text>` | Let the chat lead several others that work at the same time, each with its own context. |
 | **Evaluation** | `/evaluation <seed>` | Make answers repeatable: temperature 0, a fixed seed, one answer at a time. |
 | **Send when** | `/program` | Hold a message until an answer has the words you name, then send it. |
+| **Second opinion** | `/review` | Have a fresh chat check the finished work. It reports back, and the model corrects what is right. |
 | **Summarise** | `/summarise` | Write a handoff summary now, and go on from it. |
 
 <h2 id="writing-messages"><img src="assets/readme/write.svg" width="30" align="absmiddle" alt="" />&nbsp;Writing messages</h2>
 
 Markdown is drawn as you write it: lists, tasks, headings, quotes, code, tables, links and **bold** words. The message looks
 the same after it is sent, and the model gets the text as you wrote it. Drop, paste or choose pictures, videos, PDF and RTF
-documents, and text files of any kind. A message written while the model is working waits its turn.
+documents, and text files of any kind.
+
+You can write while the model is working. **Enter** sends the message into the running answer, and the model reads it at its
+next step. A command it is waiting for goes on in the background. **Shift+Enter** keeps the message until the answer has
+ended.
 
 | Key | What it does |
 | :-- | :-- |
-| **Shift+Enter** | A new line, which goes on with the list. On an empty item it ends the list. On a phone, Enter does this. |
+| **Shift+Enter** | A new line, which goes on with the list. On an empty item it ends the list. On a phone, Enter does this. While an answer runs, it sends the message for afterwards. |
 | **Tab**, **Shift+Tab** | Move an item in or out |
 | **Ctrl+Shift+8**, **7**, **9** | Turn the lines you chose into a list of dots, numbers or tasks, and back |
 | **Ctrl+B**, **Ctrl+I**, **Ctrl+E** | Bold, italic, code |
 | **Ctrl+Shift+V** | Paste the bare words |
+| **Ctrl+Shift+F** | Search all chats |
 
 A list you copy out of the chat is a real list in the program you paste it into, and a list you copy from a web page comes
 into the chat composer as Markdown.
+
+**Search all chats** at the top of the side bar looks through every message of every repository, and a hit opens the chat at
+that place. A **Temporary chat** is never saved: it is gone when you close it, with its files.
 
 <h2 id="long-chats"><img src="assets/readme/fold.svg" width="30" align="absmiddle" alt="" />&nbsp;Long chats</h2>
 
@@ -450,8 +537,8 @@ cargo test -p autumn-natter-core       # the tests, with no display or model nee
 <summary><b>Where things are kept</b></summary>
 <br />
 
-- **The data folder** holds chats, settings, the saved context of each chat, logs, repositories, tasks, installed engines and
-  the edits of Live weights. It is `autumn_natter` in your config folder, or the one you choose in the settings or with
+- **The data folder** holds chats, settings, the saved context of each chat, logs, repositories, tasks, thinking boards, safe
+  copies, what is needed to take changes back, installed engines and the edits of Live weights. It is `autumn_natter` in your config folder, or the one you choose in the settings or with
   `--data-dir`.
 - **The models folder** is the one you choose. Models are only read from it.
 - **A chat's working folder** holds its attachments in `.attachments`, its sources in `.sources` and its designs in `designs`.
@@ -467,6 +554,8 @@ cargo test -p autumn-natter-core       # the tests, with no display or model nee
 - `src-tauri` is the desktop window, and `frontend` the page it shows.
 - `web/page.html` is the page served to a browser. It shares its scripts with the window (`frontend/*.js`), and the two pages
   are kept in step.
+- `src/computer` is Computer use, explained in [docs/computer-use.md](docs/computer-use.md). `tests/desktop` runs it on
+  invisible desktops.
 - `tools` has the checks of the pages, and `readme_icons.py`, which draws the banner and the icons above.
 
 </details>
@@ -481,4 +570,9 @@ them the source under the same licence. See [LICENSE](LICENSE).
 
 Browser use and computer use contain code from [Unsloth Studio](https://github.com/unslothai/unsloth), AGPL-3.0-only,
 Copyright 2026-present the Unsloth AI Inc. team: `frontend/page-agent.js`, a part of `frontend/agentic-browser.js`,
-`src/page_proxy.rs`, `src/pipewire_capture.rs` and most of `src/agentic`. It was ported and changed for this program.
+`src/page_proxy.rs`, `src/pipewire_capture.rs`, most of `src/agentic`, and parts of `budget.rs`, `keys.rs` and `rules.rs` in
+`src/computer`. It was ported and changed for this program.
+
+Computer use follows [Autumn Air](https://github.com/frostyautumnleaf/autumn-air) (Apache-2.0, by the same author). The notes
+it puts on the screen are set in DM Sans, under the
+[SIL Open Font License](src/computer/stage/art/OFL-DMSans.txt).

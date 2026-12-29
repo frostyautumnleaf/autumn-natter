@@ -195,6 +195,7 @@
 
   function open(chat, place, words) {
     sideChosen();
+    window.dispatchEvent(new Event('autumn-show-chat'));
     going = { chat: chat.id, place: place, words: words || [], until: Date.now() + 8000 };
     if (!cur || !cur.chat || cur.chat.id !== chat.id) { post('/api/open_chat', { id: chat.id }); }
     arrive();

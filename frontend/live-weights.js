@@ -1366,6 +1366,7 @@
     });
   }
   var chatId = null;
+  window.addEventListener('autumn-show-chat', function () { if (shown) { show(false); } });
   window.addEventListener('autumn-agentic-state', function (event) {
     var state = event.detail || {};
     if (state.unchanged) { return; }
