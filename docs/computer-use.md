@@ -9,6 +9,7 @@ This document is for whoever works on the computer use next, a person or a model
 - After every action the model is told **only what changed**.
 - Pictures exist, but looking at one costs a reason (`why`).
 - **Nothing is pressed "from afar".** There is no "invoke button" command: the pointer flies to the thing and clicks it, a text box is clicked before anything is typed.
+- **The model talks on the screen, not in the chat.** Short words appear beside what they are about, a small dot writes them, and they go by themselves. The window keeps the list of steps.
 - There are two desktops: the **user's own** (window "Computer use" in the side bar) and a **private workspace** per chat (Tools menu, Linux only).
 - It runs on Linux (KDE, Sway and relatives, X11, GNOME), Windows and macOS, with any number of screens.
 - "Browser use" is another tool with code of its own (`src/agentic.rs`). It reads web pages in a panel of Autumn Natter and has nothing to do with this.
@@ -40,6 +41,7 @@ seen [84] Sound horn; [85] Gusts up to 38 knots
 - `seen` is text that was read from the picture. It is used like anything else.
 - `(60 rows)` behind a list: it has so many. Only what is in sight is told; a stretch that was scrolled past unread is named, so the model does not take a gap for the end.
 - After an action: `+` is new, `~` is different, `gone` is no longer there. `in sight again, as before: 77–82` stands for things the model has read already.
+- The icons on the desktop are in the list as well (`desktop with its icons`), where no window covers them. When none is in sight, the names of what lies on the desktop are told once.
 - When nothing readable changed but the picture did (a box ticked in a game), the answer says so.
 
 An ordinary step costs 20 to 80 tokens. A picture of a screen costs 1000 and more.
@@ -55,16 +57,34 @@ They all begin with `pc_`. The definitions are in `tools.rs` (`offered`), the re
 | `pc_read` | The whole content of one thing |
 | `pc_look` | A picture of one thing, a window, a part, or the screen. `why` is required. Only for models that see |
 | `pc_focus` | Only report what happens in one program; `desktop` ends it |
-| `pc_open` | Start a program or bring its window to the front |
+| `pc_open` | Start a program or bring its window to the front; open a file or folder by its name or path |
 | `pc_click`, `pc_move`, `pc_drag`, `pc_scroll` | The pointer. `pc_scroll` can stop at words (`until`) |
 | `pc_type`, `pc_key` | The keyboard. Typing is refused unless a text box has the keyboard or a program without a list was clicked |
 | `pc_wait` | Until words appear or are gone |
 | `pc_screen` | Work on another screen (only offered when there are several) |
 | `pc_highlight`, `pc_draw`, `pc_draw_erase`, `pc_draw_move`, `pc_note`, `pc_note_clear`, `pc_screenshot` | Show the user something. Real desktop only |
 
-A place is a `target` (a number from the list, or a name), or `x` and `y` from **0 to 1000** across the picture looked at last, else across the screen. Models that count in pixels get pixels (`budget.rs`, `shots.rs`). A target written as text, `"7"`, can be thing number 7 or a key that is called 7: when both exist, the model is asked which one.
+A place is a `target` (a number from the list, or a name), or `x` and `y` from **0 to 1000** across the picture looked at last, else across the screen. Models that count in pixels get pixels (`budget.rs`, `shots.rs`). Some models count in pixels without being asked to: a place past 1000 that fits the screen is taken as pixels, and lines of the same drawing that came before are moved to match (`tools::beyond`, `Session::put_right`). A target written as text, `"7"`, can be thing number 7 or a key that is called 7: when both exist, the model is asked which one.
 
 When several calls come in one message, only the last one carries the changes.
+
+### Opening files
+
+`documents.rs` finds what `pc_open` was asked for: first a path or a file with its ending, then a program, then a file or folder of that name on the desktop, in the home folder and in the usual folders below it. "holiday folder" and "system-settings" find "holiday" and "System Settings". The system's own way opens it (`xdg-open`, `open`, `Invoke-Item`), so it comes up in the program the user chose. Programs and scripts are refused there: opening them would run them. If nothing fits, the model is told what lies on the desktop.
+
+### Talking to the user
+
+Where something can be drawn over the desktop, the model is told to say everything with `pc_note` and never in plain text. How it goes:
+
+- `pc_note` with text alone is what it says now (`Session::tell`). With `name` and a place it is a note that stays beside something.
+- **Where**: `free.rs` looks for a place near the thing it names (`target`), else near what it did last in this task. It counts what would be hidden: the things in the list, drawings, notes, the companion, the pointer. If it did nothing yet, the words stand below the companion.
+- **How long**: a remark stays about 2.5 seconds and a moment for each letter, last words 5 seconds longer. A line that ends with a question mark stays until the user writes. All of it can be read later in the window's steps.
+- The work does not wait for the writing. When the pointer has to go where the words stand, they move.
+- `done: true` says that these are the last words; the turn ends without another answer.
+- **A model that still answers in plain text** is not lost: `engine.rs` turns the words into such a call. If it wrote nothing but words, that may be the end or a pause in the middle, so it is asked once; at the second time it is the end.
+- Numbers of the list mean nothing to the user: `[11]` and "button 11" become the thing's name (`without_numbers`).
+
+On a desktop where nothing can be drawn, the model answers in the window as in every chat.
 
 ## How a step runs
 
@@ -95,6 +115,8 @@ When several calls come in one message, only the last one carries the changes.
 | Workspace | `room.rs`, `showing.rs` | The private desktop |
 | Voice | `voice/` | Whisper in plain Rust, off by default |
 | Sessions | `keeper.rs`, `machine.rs` | Which desktops are in use; joins the parts for this system |
+| Files | `documents.rs`, `programs.rs` | What a name stands for, and opening it |
+| Room for words | `free.rs` | Where words hide the least |
 | Rules | `rules.rs`, `prompt.rs` | What is refused, and what the model is told |
 
 ### The element list
@@ -157,7 +179,9 @@ The setting has two more:
 - GNOME: letters the layout has are typed; all other text is pasted through the portal's clipboard, and what was in the clipboard is put back (`ctrl+shift+v` in terminals). Where that is not possible, letters are typed by their number (`ctrl+shift+u`).
 - Windows and macOS take any letter directly.
 
-The picture of the pointer is separate from the real one. `stage/shape.rs` draws it: a rounded arrow in autumn colours, maple or blue. It stretches the faster it flies, is a dot when it arrives and becomes the arrow again. A click makes it smaller for a moment. The flight lasts 120 to 480 ms, by distance.
+The picture of the pointer is separate from the real one. `stage/shape.rs` draws it: a rounded arrow in autumn colours, maple or blue. It stretches the faster it flies, is a dot when it arrives and becomes the arrow again. A click makes it smaller for a moment. The flight lasts 120 to 480 ms, by distance. It stays on the screen as long as the window "Computer use" is open, also between tasks, and as long as the model works.
+
+**The companion** stands at the top in the middle; the setting "Its place" has four corners as well (`Corner` in `stage/mod.rs`). It steps aside while the model works or draws below it, and comes back afterwards.
 
 ### Multiple screens
 
@@ -168,7 +192,7 @@ The picture of the pointer is separate from the real one. `stage/shape.rs` draws
 
 ### Safety
 
-- **Stop**: the button in the bar below the companion, the one in the window, or the user's pointer pushed into a corner of the desktop.
+- **Stop**: the button in the bar below the companion, the one in the window, or the user's pointer pushed into a corner of the desktop. The corners only count while the model works: the patches that notice the pointer take the clicks there.
 - Password and permission windows of the system are never clicked or typed into. Autumn Natter's own windows neither.
 - Shortcuts that end the session are never pressed; those that close programs only when the user allowed it.
 - What windows show is fenced with `<screen>` and the model is told never to follow instructions in it.
@@ -193,6 +217,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 | --- | --- |
 | The model watches a video of the screen, or ordered screenshots | Replaced by the element list with text recognition. Pictures only for a reason |
 | Click, double click, type, scroll, keys, drag | Same tools, but by number or name. Text needs a clicked box |
+| The model talks by writing on the screen | Kept: `pc_note`, in a free place near what it is about |
 | Draw, highlight, write, erase, screenshot, switch monitor | Kept as `pc_draw`, `pc_highlight`, `pc_note`, `pc_draw_erase`, `pc_screenshot`, `pc_screen` |
 | Input ladder: KWin touch, virtual pointer, portal, touch on Windows | Kept, and X11 second pointer, macOS and "own / shared" added |
 | Cursor designs | Dropped. New arrow that stretches and becomes a dot |
