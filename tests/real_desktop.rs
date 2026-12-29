@@ -1,0 +1,202 @@
+//! Works on a real desktop as a model would: by the tools of computer use, by names, and it checks
+//! what the list says afterwards. It moves the pointer and types, so it runs only when it is asked
+//! to, on a desktop nobody uses (on GitHub, or a test desktop):
+//!
+//!     NATTER_DESKTOP_TEST=window,page cargo test -p autumn-natter-core --test real_desktop
+//!
+//! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
+//! NATTER_BROWSER. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
+
+use autumn_natter_core::computer::{files, hands, machine, session, tools};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
+fn main() {
+    let Some(wanted) = std::env::var("NATTER_DESKTOP_TEST").ok().filter(|v| !v.is_empty()) else {
+        println!("real_desktop: skipped (it would use the pointer of this computer; NATTER_DESKTOP_TEST is not set)");
+        return;
+    };
+    let work = move || std::process::exit(i32::from(!all(&wanted)));
+    // On macOS only the main thread may show windows, such as the model's pointer.
+    #[cfg(target_os = "macos")]
+    autumn_natter_core::computer::overlay::macos::with_main_loop(work);
+    #[cfg(not(target_os = "macos"))]
+    work();
+}
+
+fn all(wanted: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    autumn_natter_core::computer::access::linux::switch(true).expect("the desktop tells what its windows show");
+    files::fetch("latin", || ());
+    let reader = files::wait("latin", Duration::from_secs(240), || false);
+    println!("recognition: {}", if reader.is_some() { "there" } else { "MISSING" });
+    let mut good = reader.is_some();
+    for way in std::env::var("NATTER_DESKTOP_POINTERS").unwrap_or_else(|_| "auto".into()).split(',') {
+        for name in wanted.split(',') {
+            println!("\n######## {name}, pointer: {way}");
+            let mut desk = Desk::open(way, reader.clone());
+            let mut program = start(name);
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(&mut desk, name)));
+            if done.is_err() {
+                good = false;
+                desk.picture(&format!("{name}-{way}"));
+                println!("######## {name}, pointer: {way}: FAILED");
+            } else {
+                println!("######## {name}, pointer: {way}: ok");
+            }
+            let _ = program.kill();
+            let _ = program.wait();
+            std::thread::sleep(Duration::from_millis(800));
+        }
+    }
+    good
+}
+
+fn start(name: &str) -> Child {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop");
+    let mut call = if name == "window" {
+        let mut call = if cfg!(windows) {
+            let mut call = Command::new("powershell");
+            call.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(folder.join("window.ps1"));
+            call
+        } else if cfg!(target_os = "macos") {
+            // Built before, as a program with a name of its own.
+            Command::new(std::env::var("NATTER_WINDOW").expect("NATTER_WINDOW: the built window.swift"))
+        } else {
+            let mut call = Command::new("python3");
+            call.arg(folder.join("window.py"));
+            call
+        };
+        call.stdin(Stdio::null());
+        call
+    } else {
+        let browser = std::env::var("NATTER_BROWSER").expect("NATTER_BROWSER");
+        let page = folder.join("harbour.html");
+        let page = if cfg!(windows) { format!("file:///{}", page.display().to_string().replace('\\', "/")) } else { format!("file://{}", page.display()) };
+        let own = std::env::temp_dir().join(format!("natter-browser-{}", std::process::id()));
+        let mut call = Command::new(&browser);
+        if browser.to_lowercase().contains("firefox") {
+            let _ = std::fs::create_dir_all(&own);
+            call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
+        } else {
+            call.arg(format!("--user-data-dir={}", own.display())).args(["--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=900,760", "--window-position=20,20", "--new-window"]).arg(page);
+        }
+        call
+    };
+    call.spawn().unwrap_or_else(|e| panic!("{name} does not start: {e}"))
+}
+
+struct Desk {
+    session: session::Session,
+    out: PathBuf,
+}
+
+impl Desk {
+    fn open(way: &str, reader: Option<Arc<autumn_natter_core::computer::ocr::Reader>>) -> Desk {
+        let out = PathBuf::from(std::env::var("NATTER_DESKTOP_OUT").unwrap_or_else(|_| std::env::temp_dir().display().to_string()));
+        let _ = std::fs::create_dir_all(&out);
+        let wishes = session::Wishes { pictures: out.clone(), ..session::Wishes::default() };
+        let wanted = machine::Wanted { pointer: hands::Pointer::named(way), wishes, reader, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| println!("(the stop button)")), overlay: true };
+        let mut session = machine::real(wanted).expect("the desktop");
+        println!("input: {}", session.hands_name());
+        session.begin();
+        Desk { session, out }
+    }
+
+    /// One call of the model. Everything is printed, so that the log says what it saw.
+    fn call(&mut self, name: &str, args: Value) -> session::Answer {
+        println!(">>> {name} {args}");
+        let since = Instant::now();
+        let answer = match tools::read(name, &args) {
+            Ok(op) => self.session.run(op, true),
+            Err(problem) => session::Answer { said: problem, ..session::Answer::default() },
+        };
+        println!("{} {}\n{}    ({:?})", if answer.ok { "ok" } else { "NO" }, answer.said, answer.seen, (since.elapsed(), self.session.watcher.took));
+        answer
+    }
+
+    /// The call has to work, and the words have to be on the desktop within a few seconds.
+    fn does(&mut self, name: &str, args: Value, then: &str) {
+        let answer = self.call(name, args);
+        assert!(answer.ok, "{name}: {}", answer.said);
+        if !then.is_empty() && !answer.seen.contains(then) {
+            let waited = self.call("pc_wait", json!({"until": then, "ms": 6000}));
+            assert!(waited.ok && !waited.said.to_lowercase().contains("not appear"), "after {name}: “{then}” is not there");
+        }
+    }
+
+    /// The number of what is called so in the window in front, as a model reads it from the list.
+    fn number(&self, name: &str) -> String {
+        let scene = &self.session.watcher.scene;
+        let front = scene.front().map(|w| w.number);
+        let found = scene.things.iter().find(|t| Some(t.window) == front && !t.under && t.item.name.trim() == name);
+        format!("[{}]", found.unwrap_or_else(|| panic!("“{name}” is not in the list")).number)
+    }
+
+    fn picture(&mut self, name: &str) {
+        for (at, (screen, picture)) in machine::screen_pictures().into_iter().enumerate() {
+            if let Ok(picture) = picture {
+                let _ = picture.save(self.out.join(format!("{name}-{}.png", at + 1)));
+                println!("picture of {screen}: {name}-{}.png", at + 1);
+            }
+        }
+    }
+}
+
+/// The same in every toolkit: the names of the things are the same.
+fn scenario(desk: &mut Desk, name: &str) {
+    let title = if name == "window" { "Harbour window" } else { "Harbour page" };
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let list = desk.call("pc_list", json!({}));
+        if list.seen.contains(title) && list.seen.contains("Overnight") {
+            break;
+        }
+        assert!(Instant::now() < until, "“{title}” does not come up");
+        // It may have come up behind another window.
+        if list.seen.contains(title) {
+            desk.call("pc_open", json!({"program": title}));
+        }
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    desk.does("pc_objective", json!({"text": "Booking a berth"}), "");
+    // Text: letters of other languages as well.
+    desk.does("pc_click", json!({"target": "Vessel"}), "");
+    desk.does("pc_type", json!({"text": "Möwe €7"}), "Möwe €7");
+    desk.does("pc_click", json!({"target": "Overnight"}), "");
+    // A list that folds out in a window of its own.
+    desk.does("pc_click", json!({"target": "Berth"}), "14");
+    let berth = desk.number("13");
+    desk.does("pc_click", json!({"target": berth}), "");
+    desk.does("pc_click", json!({"target": "Book"}), "Booked Möwe €7 at 13 overnight");
+    // What stands in the box is replaced.
+    desk.does("pc_click", json!({"target": "Vessel"}), "");
+    desk.does("pc_type", json!({"text": "Lotte", "replace": true}), "Lotte");
+    desk.does("pc_click", json!({"target": "Book"}), "Booked Lotte at 13 overnight");
+    desk.does("pc_key", json!({"keys": format!("{MOD}+a")}), "");
+    // A long list.
+    desk.does("pc_scroll", json!({"target": "Ships", "direction": "down", "until": "Ship 42", "steps": 40}), "Ship 42");
+    desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");
+    // A menu.
+    desk.does("pc_click", json!({"target": "Tools"}), "Clear");
+    desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
+    // Drawn text is read from the picture.
+    assert!(desk.session.watcher.scene.windows.iter().any(|w| desk.session.watcher.scene.has(w.number, "Gusts up to 38 knots")), "the drawn text was not read");
+    if name == "page" {
+        desk.does("pc_click", json!({"target": "Sound horn"}), "The horn sounds");
+        desk.does("pc_drag", json!({"from": "Crate", "to": "Hold"}), "Crate in the hold");
+    }
+    // Only this window, then everything again.
+    desk.does("pc_focus", json!({"window": title}), "");
+    desk.does("pc_focus", json!({"window": "desktop"}), "");
+    // The right button brings a menu in a text box everywhere.
+    desk.does("pc_click", json!({"target": "Vessel", "button": "right"}), "Paste");
+    desk.does("pc_key", json!({"keys": "escape"}), "");
+    desk.does("pc_highlight", json!({"target": "Book", "text": "This one"}), "");
+}

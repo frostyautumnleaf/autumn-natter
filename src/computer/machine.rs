@@ -24,6 +24,7 @@ pub struct Wanted {
     pub overlay: bool,
 }
 
+#[cfg(target_os = "linux")]
 fn never(_: &Window) -> bool {
     false
 }

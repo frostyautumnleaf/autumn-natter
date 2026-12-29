@@ -3,6 +3,7 @@
 //!
 //! Every question goes to another program, so all that is wanted of a thing is asked for at once
 //! (a cache request), one level of the tree after the other, and every window by its own thread.
+#![allow(non_upper_case_globals)] // the names Windows gives its numbers
 
 use super::super::desk::windows::{handle, layout, Aware};
 use super::super::element::{Element, Kind, Role, Silent, States, Tick, Told, Window};
@@ -367,7 +368,7 @@ impl Asked<'_> {
             _ => false,
         };
         let cuts = card.is(UIA_IsScrollPatternAvailablePropertyId) || matches!(role, Role::List | Role::Tree | Role::Table | Role::Document);
-        Some((role, Said { element, shown, cuts, leaf }))
+        Some((role, Said { element, shown, cuts, leaf, more: 0 }))
     }
 }
 

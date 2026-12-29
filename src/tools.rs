@@ -2195,12 +2195,10 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     static TURN_OF_TEST: AtomicUsize = AtomicUsize::new(0);
 
     // The directory of a test, made under the temp folder of the computer and removed again.
     // The tests take turns from a counter, so two of them never work in one directory.
-    #[cfg(unix)]
     fn room_of(name: &str) -> PathBuf {
         let place = std::env::temp_dir().join(format!(
             "autumn-natter-ca-{}-{}-{}",

@@ -1,0 +1,19 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Harbour page</title><style>
+body{font:15px sans-serif;margin:14px;background:#fff;color:#222;width:640px}#ships{height:120px;width:300px;overflow:auto;border:1px solid #999}canvas{border:1px solid #888}
+#menu{position:absolute;background:#fff;border:1px solid #999;padding:4px 0}#menu div{padding:6px 16px}[role=option][aria-selected=true]{background:#cde}
+</style></head><body>
+<h1>Harbour desk</h1><button id="tools" aria-haspopup="menu">Tools</button> <span id="said" role="status">Nothing yet</span>
+<p><label>Vessel <input id="vessel"></label> <label>Berth <select id="berth"><option>12</option><option>13</option><option>14</option></select></label></p>
+<p><label><input type="checkbox" id="night"> Overnight</label> <button id="book">Book</button> <button disabled>Refund</button></p>
+<div id="ships" role="listbox" aria-label="Ships" tabindex="0"></div>
+<p><canvas id="c" width="460" height="90"></canvas></p>
+<div id="crate" draggable="true" style="display:inline-block;padding:8px;background:#fd8">Crate</div> <div id="hold" style="display:inline-block;padding:16px;border:2px dashed #888">Hold</div>
+<script>
+const say=t=>said.textContent=t;
+book.onclick=()=>say('Booked '+vessel.value+' at '+berth.value+(night.checked?' overnight':''));
+for(let i=1;i<=60;i++){const d=document.createElement('div');d.setAttribute('role','option');d.textContent='Ship '+i;d.onclick=()=>{for(const o of ships.children)o.setAttribute('aria-selected',o===d);say('Chose Ship '+i)};ships.append(d)}
+tools.onclick=()=>{const m=document.createElement('div');m.id='menu';m.setAttribute('role','menu');for(const n of['Clear','Print']){const i=document.createElement('div');i.setAttribute('role','menuitem');i.tabIndex=-1;i.textContent=n;i.onclick=()=>say(n==='Clear'?'Cleared':'Printed');m.append(i)}const r=tools.getBoundingClientRect();m.style.left=r.left+'px';m.style.top=r.bottom+'px';document.body.append(m);setTimeout(()=>document.addEventListener('click',()=>m.remove(),{once:true}))};
+const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,460,90);g.fillStyle='#264653';g.fillRect(270,30,150,44);g.fillStyle='#222';g.font='18px sans-serif';g.fillText('Gusts up to 38 knots',30,58);g.fillStyle='#fff';g.fillText('Sound horn',300,58);
+c.onclick=e=>{if(e.offsetX>270&&e.offsetY>30)say('The horn sounds')};
+crate.ondragstart=e=>e.dataTransfer.setData('text','x');hold.ondragover=e=>e.preventDefault();hold.ondrop=e=>{e.preventDefault();say('Crate in the hold')};
+</script></body></html>

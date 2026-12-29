@@ -29,6 +29,8 @@ pub struct Said {
     pub cuts: bool,
     /// Nothing worth reading lies in it.
     pub leaf: bool,
+    /// Rows further up or down that were not even asked for.
+    pub more: usize,
 }
 
 pub trait Tree {
@@ -77,6 +79,8 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
                     continue;
                 }
                 element.parent = step.index;
+                element.partly |= said.more > 0;
+                told.beyond += said.more;
                 let index = told.elements.len();
                 let clip = if element.popup {
                     if at.is_empty() { ANYWHERE } else { at }
@@ -114,7 +118,7 @@ mod tests {
         type Node = *const Thing;
         fn below(&self, node: &Self::Node) -> Vec<(Self::Node, Said)> {
             let thing = unsafe { &**node };
-            thing.4.iter().map(|t| (std::ptr::from_ref(t), Said { element: Element { name: t.0.into(), role: t.1, at: t.2, ..Element::default() }, shown: t.3, cuts: t.1 == Role::List, leaf: t.4.is_empty() })).collect()
+            thing.4.iter().map(|t| (std::ptr::from_ref(t), Said { element: Element { name: t.0.into(), role: t.1, at: t.2, ..Element::default() }, shown: t.3, cuts: t.1 == Role::List, leaf: t.4.is_empty(), more: 0 })).collect()
         }
     }
 

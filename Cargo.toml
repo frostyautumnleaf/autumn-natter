@@ -40,6 +40,11 @@ required-features = ["live-driver"]
 # without it.
 live-driver = []
 
+# It works on a real desktop, so it decides itself whether it may, and macOS wants the main thread.
+[[test]]
+name = "real_desktop"
+harness = false
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 # The order of the keys is kept as written: the parameters of a tool are sent to the model in
@@ -92,7 +97,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 png = "0.18"
 # X11 handles Linux desktop capture directly; Wayland uses the desktop portals, without requiring
 # PipeWire development headers at build time.
-enigo = "0.6.1"
 url = "2.5"
 # Computer use reads text out of pictures (drawn areas, games, programs that tell nothing). A pure
 # Rust runtime for the small PP-OCRv5 models, so no C++ library has to be shipped or found.
@@ -104,6 +108,7 @@ rten-simd = "0.28"
 rten-vecmath = "0.28"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+enigo = "0.6.1"
 x11rb = { version = "0.13", features = ["randr", "render", "shape", "shm", "xinput", "xtest"] }
 wayland-client = "0.31"
 # The next three make the code for one protocol of KDE that the ready-made crates only have in an
@@ -120,18 +125,26 @@ futures = { version = "0.3", default-features = false, features = ["executor"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Isolation", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_JobObjects", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 # The parts of Windows that computer use needs: what the windows show (UI Automation), pictures of
 # the screen, touches and keys, and the pointer that lies over everything.
-windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Wdk_System_SystemServices", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-core-foundation = "0.10"
-core-graphics = "0.25"
+# The parts of macOS that computer use needs: what the windows show (AXUIElement), pictures of the
+# screen (ScreenCaptureKit), keys and pointer (CGEvent), and the pointer over everything (NSWindow).
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-application-services = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-foundation = "0.3"
+objc2-quartz-core = "0.3"
 
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-xcap = "0.9.10"
 # The microphone. On Linux it would need the headers of ALSA to build, so a program of the sound
 # system is used there instead.
 cpal = "0.18.2"

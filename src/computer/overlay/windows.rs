@@ -131,7 +131,7 @@ impl Overlay for Desktop {
             self.layout = layout();
         }
         let scale = sheet.screen.scale;
-        let (x, y) = self.layout.0.iter().find(|p| p.screen.name == sheet.screen.name).map_or((sheet.place.x, sheet.place.y), |p| p.pixel(sheet.place.x, sheet.place.y));
+        let (x, y) = self.layout.0.iter().find(|p| p.screen.name == sheet.screen.name).map_or((sheet.place.x, sheet.place.y), |p| (p.real.x + sheet.place.x * scale, p.real.y + sheet.place.y * scale));
         let (x, y) = (x.round() as i32, y.round() as i32);
         let new = !self.leaves.contains_key(&sheet.key);
         if new {

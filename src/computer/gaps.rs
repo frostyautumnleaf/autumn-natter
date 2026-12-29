@@ -71,13 +71,6 @@ impl Gaps {
             lines = together(lines, new.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect());
         }
         lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
-        if std::env::var("LAB_GAPS").is_ok() {
-            use std::sync::atomic::{AtomicUsize, Ordering};
-            static N: AtomicUsize = AtomicUsize::new(0);
-            let n = N.fetch_add(1, Ordering::Relaxed);
-            let _ = image.save(format!("gaps{n}.png"));
-            println!("GAPS {n} {key} area {:?} skip {skip:?}\n   areas {areas:?}\n   lines {:?}", picture.area, lines.iter().map(|l| (&l.text, l.at.x as i32, l.at.y as i32, l.at.w as i32)).collect::<Vec<_>>());
-        }
         self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, lines: lines.clone() });
         Ok(lines)
     }

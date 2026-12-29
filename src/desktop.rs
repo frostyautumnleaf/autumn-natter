@@ -2,6 +2,7 @@
 //!
 //! Linux capture and input use X11 or the desktop portals, depending on the active session.
 
+#[cfg(not(target_os = "linux"))]
 use image::RgbaImage;
 
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,7 @@ pub fn default_display(displays: &[DisplayInfo]) -> Option<&DisplayInfo> {
         .or_else(|| displays.first())
 }
 
+#[cfg(not(target_os = "linux"))]
 pub struct CapturedArea {
     pub image: RgbaImage,
     pub x: i32,
@@ -34,7 +36,7 @@ pub struct CapturedArea {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{CapturedArea, DisplayInfo};
+    use super::DisplayInfo;
     use ashpd::desktop::{
         remote_desktop::{Axis, DeviceType, KeyState, RemoteDesktop},
         screencast::{CursorMode, SourceType},
@@ -48,15 +50,8 @@ mod platform {
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
     use x11rb::connection::Connection;
-    use x11rb::protocol::randr;
     use x11rb::protocol::xproto::{ConnectionExt as XprotoConnectionExt, ImageFormat, ImageOrder};
     use x11rb::rust_connection::RustConnection;
-
-    pub fn is_wayland() -> bool {
-        std::env::var_os("WAYLAND_DISPLAY").is_some()
-            || std::env::var("XDG_SESSION_TYPE")
-                .is_ok_and(|session| session.eq_ignore_ascii_case("wayland"))
-    }
 
     fn ensure_x11() -> Result<(), String> {
         if std::env::var_os("DISPLAY").is_none() {
@@ -71,83 +66,6 @@ mod platform {
         ensure_x11()?;
         x11rb::connect(None)
             .map_err(|problem| format!("Could not connect to the X11 display: {problem}"))
-    }
-
-    fn displays_x11() -> Result<Vec<DisplayInfo>, String> {
-        let (connection, screen_number) = connect()?;
-        let screen = connection
-            .setup()
-            .roots
-            .get(screen_number)
-            .ok_or_else(|| String::from("The X11 display has no screen."))?;
-        let monitors = randr::get_monitors(&connection, screen.root, true)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-            .map(|reply| reply.monitors)
-            .unwrap_or_default();
-        let displays = monitors
-            .into_iter()
-            .filter(|monitor| monitor.width > 0 && monitor.height > 0)
-            .enumerate()
-            .map(|(index, monitor)| DisplayInfo {
-                id: index as u32 + 1,
-                x: i32::from(monitor.x),
-                y: i32::from(monitor.y),
-                width: u32::from(monitor.width),
-                height: u32::from(monitor.height),
-                primary: monitor.primary,
-            })
-            .collect::<Vec<_>>();
-        if !displays.is_empty() {
-            return Ok(displays);
-        }
-        Ok(vec![DisplayInfo {
-            id: 1,
-            x: 0,
-            y: 0,
-            width: u32::from(screen.width_in_pixels),
-            height: u32::from(screen.height_in_pixels),
-            primary: true,
-        }])
-    }
-
-    fn display_by_id_x11(id: u32) -> Result<DisplayInfo, String> {
-        displays_x11()?
-            .into_iter()
-            .find(|display| display.id == id)
-            .ok_or_else(|| String::from("The selected display is no longer available."))
-    }
-
-    fn capture_display_x11(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
-        let (connection, screen_number) = connect()?;
-        let display = display_by_id_x11(id)?;
-        let image = capture_region(
-            &connection,
-            screen_number,
-            display.x,
-            display.y,
-            display.width,
-            display.height,
-        )?;
-        Ok((display, image))
-    }
-
-    fn capture_application_window_x11(_pid: u32, _title: &str) -> Result<CapturedArea, String> {
-        let (connection, screen_number) = connect()?;
-        let screen = connection
-            .setup()
-            .roots
-            .get(screen_number)
-            .ok_or_else(|| String::from("The X11 display has no screen."))?;
-        let image = capture_region(
-            &connection,
-            screen_number,
-            0,
-            0,
-            u32::from(screen.width_in_pixels),
-            u32::from(screen.height_in_pixels),
-        )?;
-        Ok(CapturedArea { image, x: 0, y: 0 })
     }
 
     fn capture_region(
@@ -741,32 +659,6 @@ mod platform {
         }
     }
 
-    pub fn displays() -> Result<Vec<DisplayInfo>, String> {
-        if is_wayland() {
-            wayland_displays(true)
-        } else {
-            displays_x11()
-        }
-    }
-
-    pub fn capture_display(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
-        if is_wayland() {
-            wayland_capture_display(id)
-        } else {
-            capture_display_x11(id)
-        }
-    }
-
-    pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea, String> {
-        if is_wayland() {
-            // The browser panel needs only a read-only screenshot, without Remote Desktop input.
-            let image = portal_screenshot()?;
-            Ok(CapturedArea { image, x: 0, y: 0 })
-        } else {
-            capture_application_window_x11(pid, title)
-        }
-    }
-
     pub fn wayland_key(display: u32, keysym: u32, pressed: bool) -> Result<(), String> {
         wayland_input(display, DeviceType::Keyboard, |portal, _| {
             futures::executor::block_on(portal.remote.notify_keyboard_keysym(
@@ -823,87 +715,38 @@ mod platform {
 
 #[cfg(not(target_os = "linux"))]
 mod platform {
-    use super::{CapturedArea, DisplayInfo};
-    use image::RgbaImage;
+    use super::CapturedArea;
 
-    pub fn displays() -> Result<Vec<DisplayInfo>, String> {
-        xcap::Monitor::all()
-            .map_err(|problem| format!("Could not read displays: {problem}"))?
-            .into_iter()
-            .map(|monitor| {
-                Ok(DisplayInfo {
-                    id: monitor.id().map_err(|problem| problem.to_string())?,
-                    x: monitor.x().map_err(|problem| problem.to_string())?,
-                    y: monitor.y().map_err(|problem| problem.to_string())?,
-                    width: monitor.width().map_err(|problem| problem.to_string())?,
-                    height: monitor.height().map_err(|problem| problem.to_string())?,
-                    primary: monitor.is_primary().unwrap_or(false),
-                })
-            })
-            .collect()
-    }
-
-    pub fn capture_display(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
-        let monitor = xcap::Monitor::all()
-            .map_err(|problem| format!("Screen capture is unavailable: {problem}"))?
-            .into_iter()
-            .find(|monitor| monitor.id().ok() == Some(id))
-            .ok_or_else(|| String::from("The selected display is no longer available."))?;
-        let info = DisplayInfo {
-            id,
-            x: monitor.x().map_err(|problem| problem.to_string())?,
-            y: monitor.y().map_err(|problem| problem.to_string())?,
-            width: monitor.width().map_err(|problem| problem.to_string())?,
-            height: monitor.height().map_err(|problem| problem.to_string())?,
-            primary: monitor.is_primary().unwrap_or(false),
-        };
-        let image = monitor
-            .capture_image()
-            .map_err(|problem| format!("The screen could not be captured: {problem}"))?;
-        Ok((info, image))
-    }
-
+    /// `x` and `y` are real pixels, as the window itself counts them.
+    #[cfg(windows)]
     pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea, String> {
-        let window = xcap::Window::all()
-            .map_err(|problem| format!("Could not list open windows: {problem}"))?
-            .into_iter()
-            .find(|window| {
-                window.pid().ok() == Some(pid) && window.title().ok().as_deref() == Some(title)
-            })
-            .ok_or_else(|| {
-                String::from("The application window is not visible to the screenshot service.")
-            })?;
-        let x = window.x().map_err(|problem| problem.to_string())?;
-        let y = window.y().map_err(|problem| problem.to_string())?;
-        let image = window
-            .capture_image()
-            .map_err(|problem| format!("Could not capture the application window: {problem}"))?;
+        use crate::computer::{desk::windows as desk, picture::windows as picture};
+        let window = desk::windows().into_iter().find(|w| w.pid == pid && w.title == title && !w.minimized);
+        let at = window.as_ref().and_then(desk::handle).ok_or("The application window is not on the screen.")?;
+        let (image, x, y) = picture::window(at)?;
         Ok(CapturedArea { image, x, y })
     }
+
+    /// `x` and `y` are real pixels, as the window itself counts them.
+    #[cfg(target_os = "macos")]
+    pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea, String> {
+        use crate::computer::{desk::macos as desk, geometry::screen_of, picture::macos as picture};
+        let window = desk::windows().into_iter().find(|w| w.pid == pid && w.title == title && !w.minimized).ok_or("The application window is not on the screen.")?;
+        let scale = screen_of(&desk::screens()?, &window.frame).map_or(1.0, |s| s.scale);
+        let real = window.frame.scale(scale);
+        let id = window.key.parse().map_err(|_| "The application window has no number.")?;
+        let image = picture::window(id, real.w.round() as usize, real.h.round() as usize)?;
+        Ok(CapturedArea { image, x: real.x.round() as i32, y: real.y.round() as i32 })
+    }
 }
 
-pub fn displays() -> Result<Vec<DisplayInfo>, String> {
-    platform::displays()
-}
-
-pub fn capture_display(id: u32) -> Result<(DisplayInfo, RgbaImage), String> {
-    platform::capture_display(id)
-}
-
+#[cfg(not(target_os = "linux"))]
 pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea, String> {
     platform::capture_application_window(pid, title)
 }
 
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 pub use platform::{capture_area, capture_shared, shared_screen_at};
-
-pub fn is_wayland() -> bool {
-    #[cfg(target_os = "linux")]
-    return platform::is_wayland();
-    #[cfg(not(target_os = "linux"))]
-    false
-}
 
 #[cfg(target_os = "linux")]
 pub use platform::{

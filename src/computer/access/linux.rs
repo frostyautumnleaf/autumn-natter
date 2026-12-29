@@ -388,11 +388,23 @@ impl Reader {
         // How the program's own counting of places lies on the desktop.
         let place = Place::of(window, frame, self.on_screen);
         let mut told = Told::default();
+        // GTK 3 counts what an open menu shows from the corner of the menu, and only its "screen"
+        // places from the window.
+        let menus = if !self.kit(&frame.thing.0).await.0.starts_with("gtk 3") {
+            None
+        } else if self.on_screen {
+            Some(place)
+        } else {
+            let origin = self.extents(&frame.thing, true).await;
+            Some(Place { from: (origin.x, origin.y), ..place })
+        };
+        // The menus that are open now: the word they hang on, and their own place in the list.
+        let mut unfolded: HashMap<usize, usize> = HashMap::new();
         let mut level: Vec<Step> = self
             .children(&frame.thing)
             .await
             .into_iter()
-            .map(|thing| Step { thing, parent: None, over: None, popup: false, in_bar: false, clip: window.inside, screen: self.on_screen, place })
+            .map(|thing| Step { thing, parent: None, over: None, popup: false, hangs: false, in_bar: false, clip: window.inside, screen: self.on_screen, place })
             .collect();
         for popup in popups {
             // Popups count from the window they belong to, but only in "screen" places.
@@ -403,6 +415,7 @@ impl Reader {
                 parent: None,
                 over: None,
                 popup: true,
+                hangs: false,
                 in_bar: false,
                 clip: ANYWHERE,
                 screen: true,
@@ -431,18 +444,32 @@ impl Reader {
                     }
                     continue;
                 }
-                let index = told.elements.len();
                 let mut element = found.element;
                 element.parent = step.parent;
+                if let Some(word) = step.parent.filter(|_| step.hangs) {
+                    // GTK 3 has nothing for the menu itself, only for what is in it.
+                    let menu = *unfolded.entry(word).or_insert_with(|| {
+                        told.elements.push(Element { key: format!("{} open", told.elements[word].key), parent: Some(word), role: Role::Menu, popup: true, ..Element::default() });
+                        told.elements.len() - 1
+                    });
+                    told.elements[menu].at = told.elements[menu].at.join(&element.at);
+                    element.parent = Some(menu);
+                }
+                let index = told.elements.len();
                 // Only parts that scroll cut off what lies in them; everything else may stick out.
                 let clip = if element.popup {
                     if element.at.is_empty() { ANYWHERE } else { element.at }
                 } else if found.cuts && !element.at.is_empty() { element.at.cut(&step.clip).unwrap_or(step.clip) } else { step.clip };
                 let over = matches!(element.role, Role::Choice | Role::Toggle | Role::Button | Role::MenuItem | Role::Menu | Role::TextBox).then_some(element.at).filter(|r| !r.is_empty());
                 let in_bar = element.role == Role::MenuBar;
+                let menu = menus.filter(|_| element.role == Role::Menu && !element.popup && !element.at.is_empty());
                 told.elements.push(element);
                 for child in found.children {
-                    below.push(Step { thing: child, parent: Some(index), over, popup: false, in_bar, clip, screen: step.screen, place: step.place });
+                    let step = Step { thing: child, parent: Some(index), over, popup: false, hangs: false, in_bar, clip, screen: step.screen, place: step.place };
+                    below.push(match menu {
+                        Some(place) => Step { hangs: true, clip: ANYWHERE, screen: true, place, ..step },
+                        None => step,
+                    });
                 }
             }
             level = below;
@@ -664,6 +691,8 @@ struct Step {
     /// The button it hangs below.
     over: Option<Rect>,
     popup: bool,
+    /// It is part of an open menu that the program has no thing for.
+    hangs: bool,
     /// It lies in a menu bar, where a menu is only its word.
     in_bar: bool,
     /// What is in sight of the thing around it.
@@ -701,9 +730,11 @@ impl Place {
         // Qt under a desktop that draws title bars fills only the inside.
         let near = |a: &Rect, b: &Rect| (a.w - b.w).abs() + (a.h - b.h).abs();
         let target = if near(&frame.at, &window.frame) < near(&frame.at, &window.inside) { window.frame } else { window.inside };
-        // A program drawn larger by the desktop (old X11 programs on a sharp screen) counts smaller.
-        let by = if frame.at.w > 50.0 && target.w > 50.0 { target.w / frame.at.w } else { 1.0 };
-        let by = if (by - 1.0).abs() < 0.04 { 1.0 } else { by };
+        // A program drawn larger by the desktop (old X11 programs on a sharp screen) counts smaller,
+        // across as much as down. One that does not fit into its place is only cut off: Firefox in a
+        // narrow tile.
+        let (by, down) = if frame.at.w > 50.0 && frame.at.h > 50.0 { (target.w / frame.at.w, target.h / frame.at.h) } else { (1.0, 1.0) };
+        let by = if (by - 1.0).abs() < 0.04 || (by / down - 1.0).abs() > 0.05 { 1.0 } else { by };
         Place { from: (frame.at.x, frame.at.y), to: (target.x, target.y), by }
     }
 
@@ -962,6 +993,9 @@ mod tests {
         let large = Window { frame: Rect::new(0.0, 0.0, 800.0, 600.0), inside: Rect::new(0.0, 0.0, 800.0, 600.0), ..Window::default() };
         let place = Place::of(&large, &frame(0.0, 0.0, 1600.0, 1200.0), true);
         assert_eq!(place.on_desktop(&Rect::new(100.0, 100.0, 20.0, 20.0)), Rect::new(50.0, 50.0, 10.0, 10.0));
+        // One that is too wide for its place.
+        let narrow = Window { frame: Rect::new(100.0, 0.0, 426.0, 960.0), inside: Rect::new(100.0, 0.0, 426.0, 960.0), ..Window::default() };
+        assert_eq!(Place::of(&narrow, &frame(0.0, 0.0, 500.0, 960.0), false).on_desktop(&Rect::new(100.0, 100.0, 20.0, 20.0)), Rect::new(200.0, 100.0, 20.0, 20.0));
         let (raw, at) = (Rect::new(100.0, 100.0, 200.0, 200.0), Rect::new(50.0, 50.0, 100.0, 100.0));
         assert_eq!(place.in_program(&Rect::new(60.0, 60.0, 10.0, 10.0), &raw, &at), Rect::new(120.0, 120.0, 20.0, 20.0));
     }

@@ -3,7 +3,7 @@
 
 use super::files;
 use super::hands::Pointer;
-use super::machine::{self, Wanted};
+use super::machine::Wanted;
 use super::session::Session;
 use super::settings::Settings;
 use std::path::PathBuf;
@@ -46,7 +46,7 @@ struct Real {
 struct Den {
     held: Held,
     room: Arc<Mutex<Room>>,
-    viewer: Arc<Mutex<machine::Viewer>>,
+    viewer: Arc<Mutex<super::machine::Viewer>>,
     spot: super::session::Spot,
     used: Instant,
 }
@@ -205,7 +205,7 @@ impl Keeper {
         let stop = Arc::new(AtomicBool::new(false));
         lists_on();
         #[cfg(not(test))]
-        let made = machine::real(self.wanted(ask, &stop, true));
+        let made = super::machine::real(self.wanted(ask, &stop, true));
         #[cfg(test)]
         let made = super::pretend::session(self.wanted(ask, &stop, false)).map(|(session, _)| session);
         let session = match made {
@@ -329,8 +329,8 @@ impl Keeper {
         let room = Room::open((1440, 900), || (ask.cancelled)())?;
         let room = Arc::new(Mutex::new(room));
         let stop = Arc::new(AtomicBool::new(false));
-        let session = machine::private(&room, self.wanted(ask, &stop, false))?;
-        let viewer = machine::Viewer::open(&room)?;
+        let session = super::machine::private(&room, self.wanted(ask, &stop, false))?;
+        let viewer = super::machine::Viewer::open(&room)?;
         let spot = session.spot.clone();
         let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default(), seen: Arc::default() };
         Self::settle(&held, ask);

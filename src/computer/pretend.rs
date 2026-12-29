@@ -61,7 +61,11 @@ impl Eyes for Sight {
                 vec![text, element("save", Role::Button, "Save", SAVE), element("label", Role::Text, &label, Rect::new(120.0, 300.0, 300.0, 20.0))]
             }
             "maps" => vec![element("map", Role::Canvas, "Map", Rect::new(1420.0, 150.0, 760.0, 500.0))],
-            _ => vec![element("time", Role::Text, "Half past nine", Rect::new(220.0, 560.0, 120.0, 20.0))],
+            _ => vec![
+                element("time", Role::Text, "Half past nine", Rect::new(220.0, 560.0, 120.0, 20.0)),
+                element("one", Role::Button, "1", Rect::new(220.0, 600.0, 30.0, 30.0)),
+                element("many", Role::Button, "900", Rect::new(260.0, 600.0, 30.0, 30.0)),
+            ],
         };
         windows.iter().map(|w| Told { elements: of(w), ..Told::default() }).collect()
     }
@@ -177,6 +181,20 @@ mod tests {
         assert_eq!(world.lock().unwrap().saved, "Buy apples");
         // The pointer went to the thing itself; nothing was pressed from afar.
         assert_eq!(world.lock().unwrap().presses, 2);
+    }
+
+    #[test]
+    fn a_key_called_1_is_not_mixed_up_with_the_thing_number_1() {
+        let (mut session, world) = new(false);
+        call(&mut session, "pc_list", json!({}));
+        assert!(call(&mut session, "pc_open", json!({"program": "clock"})).0);
+        let (ok, asked) = call(&mut session, "pc_click", json!({"target": "1"}));
+        assert!(!ok && asked.contains("[1] text box Note") && asked.contains("button 1") && world.lock().unwrap().presses == 0, "{asked}");
+        // There is no thing with that number, and a number is a number.
+        let (ok, clicked) = call(&mut session, "pc_click", json!({"target": "900"}));
+        assert!(ok && clicked.contains("button 900"), "{clicked}");
+        assert!(call(&mut session, "pc_click", json!({"target": "[1]"})).1.contains("text box Note"));
+        assert!(call(&mut session, "pc_click", json!({"target": 1})).1.contains("text box Note"));
     }
 
     #[test]

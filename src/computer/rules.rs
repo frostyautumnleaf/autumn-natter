@@ -90,6 +90,7 @@ pub fn keys_allowed(chords: &[Chord], dangerous: bool) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use super::super::keys::parse_keys;
     use super::*;
 

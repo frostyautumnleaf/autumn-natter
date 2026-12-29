@@ -438,6 +438,20 @@ impl Session {
                 let thing = self.named(name)?;
                 Ok((thing.spot, Some(thing)))
             }
+            Place::Either(number, name) => {
+                let scene = &self.watcher.scene;
+                let front = scene.front().map(|w| w.number);
+                let asked = plain(name);
+                let called: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.number != *number && t.item.role.works() && plain(&t.item.name) == asked).collect();
+                match (scene.thing(*number), &called[..]) {
+                    (_, []) => self.find(&Place::Thing(*number)),
+                    (Err(_), [one]) => Ok((one.spot, Some((*one).clone()))),
+                    (counted, [one, ..]) => {
+                        let counted = counted.map(|t| format!("[{number}] {} {}", t.item.role.word(), one_line(&t.item.name, 40))).unwrap_or_else(|_| format!("[{number}]"));
+                        Err(format!("“{name}” can mean {counted}, or [{}] {} {name}. Say it with brackets: “[{number}]” or “[{}]”. Nothing was done.", one.number, one.item.role.word(), one.number))
+                    }
+                }
+            }
         }
     }
 
@@ -914,9 +928,26 @@ impl Session {
         Ok(Answer::done(format!("Dragged {} to {}.", names[0], names.last().map_or("", String::as_str))))
     }
 
+    /// The middle of what the list shows under a heading ("# Ships"): a place for the wheel.
+    fn under_heading(&self, name: &str) -> Option<(f64, f64)> {
+        let scene = &self.watcher.scene;
+        let front = scene.front().map(|w| w.number);
+        let asked = plain(name);
+        let of = |exact: bool| {
+            let mut all = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.item.group.last().is_some_and(|g| if exact { plain(g) == asked } else { holds(g, name) }));
+            let area = all.next().map(|first| all.fold(first.item.at, |area, t| area.join(&t.item.at)))?;
+            // Between two rows is as good as on one, but not outside the window.
+            scene.front().and_then(|w| area.cut(&w.window.frame)).map(|area| area.middle())
+        };
+        of(true).or_else(|| of(false)).map(|(x, y)| onto_a_screen(self.screens(), x, y))
+    }
+
     fn scroll(&mut self, at: Option<&Place>, right: i32, down: i32, until: Option<&str>) -> Result<Answer, String> {
         let (to, thing) = match at {
-            Some(place) => self.find(place)?,
+            Some(place) => match (self.find(place), place) {
+                (Err(problem), Place::Named(name)) => (self.under_heading(name).ok_or(problem)?, None),
+                (found, _) => found?,
+            },
             None => {
                 self.fresh()?;
                 // Where it scrolled last, else the middle of the front window.

@@ -15,6 +15,8 @@ pub enum Place {
     At(f64, f64),
     /// The words on a thing, when the model has no number.
     Named(String),
+    /// "7" can be the number of a thing or what a key of a calculator is called.
+    Either(u32, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -141,6 +143,16 @@ fn thing(v: &Value) -> Option<u32> {
     v.as_str()?.trim().trim_start_matches(['[', '#']).trim_end_matches(']').trim().parse().ok()
 }
 
+/// A thing by its number, or by its name when the text is no number.
+fn meant(v: &Value) -> Option<Place> {
+    match (thing(v), v) {
+        (Some(n), Value::String(text)) if text.trim().chars().all(|c| c.is_ascii_digit()) => Some(Place::Either(n, text.trim().to_string())),
+        (Some(n), _) => Some(Place::Thing(n)),
+        (None, Value::String(name)) if !name.trim().is_empty() => Some(Place::Named(name.trim().to_string())),
+        _ => None,
+    }
+}
+
 /// How far outside a picture a place may be and still mean its edge.
 const EDGE: f64 = 15.0;
 
@@ -159,9 +171,8 @@ fn place(v: &Value) -> Result<Option<Place>, String> {
     match v {
         Value::Object(o) => {
             if let Some(target) = ["target", "number", "id", "thing"].iter().find_map(|k| o.get(*k)).filter(|t| !t.is_null()) {
-                return match (thing(target), target) {
-                    (Some(n), _) => Ok(Some(Place::Thing(n))),
-                    (None, Value::String(name)) if !name.trim().is_empty() => Ok(Some(Place::Named(name.trim().to_string()))),
+                return match (meant(target), target) {
+                    (Some(place), _) => Ok(Some(place)),
                     (None, Value::Object(_) | Value::Array(_)) => place(target),
                     _ => Err(String::from("target is the number of a thing in the list, like 12.")),
                 };
@@ -174,8 +185,7 @@ fn place(v: &Value) -> Result<Option<Place>, String> {
         }
         Value::Array(two) if two.len() == 2 => at(&two[0], &two[1]).map(Some),
         Value::Null => Ok(None),
-        Value::String(name) if thing(v).is_none() && !name.trim().is_empty() => Ok(Some(Place::Named(name.trim().to_string()))),
-        other => thing(other).map(|n| Some(Place::Thing(n))).ok_or_else(|| String::from("A place is the number of a thing in the list, or x and y.")),
+        other => meant(other).map(Some).ok_or_else(|| String::from("A place is the number of a thing in the list, or x and y.")),
     }
 }
 
@@ -250,7 +260,7 @@ fn view(a: &Value) -> Result<View, String> {
         };
     }
     match a.get("what") {
-        Some(v) if thing(v).is_some() => Ok(View::Place(Place::Thing(thing(v).expect("asked above")))),
+        Some(v) if thing(v).is_some() => Ok(View::Place(meant(v).expect("asked above"))),
         Some(Value::String(t)) if !t.trim().is_empty() => Ok(View::Window(t.trim().to_string())),
         _ => Err(String::from("Say what to look at: target (a number), window, an area with x, y, w, h, or what: \"screen\".")),
     }
@@ -482,9 +492,10 @@ mod tests {
     #[test]
     fn places_are_read_in_every_way_models_write_them() {
         let at = |v: Value| match read("pc_click", &v) { Ok(Op::Click { at, .. }) => Ok(at), Ok(_) => panic!(), Err(e) => Err(e) };
-        for v in [json!({"target": 12}), json!({"target": "12"}), json!({"target": "[12]"}), json!({"target": 12.0}), json!({"target": {"target": 12}})] {
+        for v in [json!({"target": 12}), json!({"target": "[12]"}), json!({"target": 12.0}), json!({"target": {"target": 12}})] {
             assert_eq!(at(v), Ok(Place::Thing(12)));
         }
+        assert_eq!(at(json!({"target": " 12"})), Ok(Place::Either(12, "12".into())));
         assert_eq!(at(json!({"x": "500", "y": 250})), Ok(Place::At(500.0, 250.0)));
         assert_eq!(at(json!({"target": "Save as"})), Ok(Place::Named("Save as".into())));
         assert!(at(json!({"x": 1600, "y": 300})).unwrap_err().contains("0 to 1000"));
