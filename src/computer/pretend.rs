@@ -234,7 +234,11 @@ mod tests {
     fn a_focus_leaves_out_what_other_programs_do() {
         let (mut session, world) = new(false);
         call(&mut session, "pc_list", json!({}));
-        assert!(call(&mut session, "pc_focus", json!({"window": "Maps"})).0);
+        // What was told a moment ago is not told again.
+        let (ok, said) = call(&mut session, "pc_focus", json!({"window": "Notes"}));
+        assert!(ok && !said.contains("<screen>"), "{said}");
+        let (ok, said) = call(&mut session, "pc_focus", json!({"window": "Maps"}));
+        assert!(ok && said.contains("drawn area"), "{said}");
         world.lock().unwrap().saved = "in secret".into();
         let (_, said) = call(&mut session, "pc_wait", json!({"ms": 50}));
         assert!(!said.contains("in secret"), "{said}");

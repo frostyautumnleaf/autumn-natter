@@ -197,6 +197,8 @@
     plus: 'M8 3v10M3 8h10',
     // Two terminal windows, one at work behind the other.
     tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',
+    // A screen with a pointer in it.
+    desk: 'M2.2 3h11.6v8H2.2zM6 13.4h4M6.4 5.2l3.8 1.5-1.6.6-.6 1.6z',
     // Two cards on a board, joined by a thread.
     board: 'M2.4 3h4.6v3.6H2.4zM9 9.4h4.6V13H9zM4.7 6.8v2.6c0 1 .6 1.8 1.8 1.8h2.2',
     // A sheet, and the copy in front of it.

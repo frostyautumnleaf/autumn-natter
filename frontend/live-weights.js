@@ -1362,7 +1362,7 @@
   var side = document.getElementById('side');
   if (side) {
     side.addEventListener('click', function (e) {
-      if (shown && !e.target.closest('#sideLive') && e.target.closest('#sideNew, #sideArch, .srow')) { show(false); }
+      if (shown && !e.target.closest('#sideLive') && e.target.closest('#sideNew, #sideTemp, #sideArch, #sideDesk, .srow')) { show(false); }
     });
   }
   var chatId = null;

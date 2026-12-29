@@ -1,4 +1,4 @@
-//! The two models of the text recognition: fetched once, at the first use, into the folder of the
+//! The two models of the text recognition and the one of the voice: fetched once, at the first use, into the folder of the
 //! engines, and checked against the sums written here.
 
 use super::ocr::Reader;
@@ -40,7 +40,29 @@ fn read_files(letters: &str) -> [File; 2] {
     }
 }
 
+/// What the user says is written down with this one: Whisper for English, as Autumn Air has it.
+pub const VOICE: &str = "voice";
+const SPEECH: File = File {
+    name: "ggml-base.en-q5_1.bin",
+    at: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en-q5_1.bin",
+    size: 59_721_011,
+    sum: "4baf70dd0d7c4247ba2b81fafd9c01005ac77c2f9ef064e00dcf195d0e2fdd2f",
+};
+
+/// Where the model of the voice is, or will be.
+pub fn voice() -> PathBuf {
+    folder().join(SPEECH.name)
+}
+
+/// The files of one kind of letters, or of the voice.
+fn files_of(kind: &str) -> Vec<File> {
+    if kind == VOICE { vec![SPEECH] } else { std::iter::once(FIND).chain(read_files(kind)).collect() }
+}
+
 fn known(letters: &str) -> &'static str {
+    if letters == VOICE {
+        return VOICE;
+    }
     LETTERS.iter().find(|(name, _)| *name == letters).map_or(LETTERS[0].0, |(name, _)| name)
 }
 
@@ -78,7 +100,7 @@ fn held() -> MutexGuard<'static, Held> {
 fn there(letters: &str) -> bool {
     let folder = folder();
     let whole = |file: &File| fs::metadata(folder.join(file.name)).is_ok_and(|m| m.len() == file.size);
-    whole(&FIND) && read_files(letters).iter().all(whole)
+    files_of(letters).iter().all(whole)
 }
 
 pub fn state(letters: &str) -> State {
@@ -95,7 +117,7 @@ pub fn state(letters: &str) -> State {
 
 /// Bytes to fetch for these letters.
 pub fn size(letters: &str) -> u64 {
-    FIND.size + read_files(known(letters)).iter().map(|f| f.size).sum::<u64>()
+    files_of(known(letters)).iter().map(|f| f.size).sum::<u64>()
 }
 
 /// Begins to fetch what is missing. `done` is called at every step.
@@ -111,7 +133,7 @@ pub fn fetch(letters: &str, done: impl Fn() + Send + 'static) {
     }
     std::thread::spawn(move || {
         let folder = folder();
-        let files: Vec<File> = std::iter::once(FIND).chain(read_files(letters)).collect();
+        let files = files_of(letters);
         let mut before = 0;
         let mut told = Instant::now();
         let mut made = Ok(());
@@ -148,7 +170,7 @@ fn one(folder: &Path, file: &File, tell: &mut dyn FnMut(u64)) -> Result<(), Stri
     }
     fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout_read(Duration::from_secs(60)).build();
-    let answer = agent.get(&format!("https://huggingface.co/PaddlePaddle/{}", file.at)).call().map_err(|e| format!("the download failed ({e}). It needs the internet once"))?;
+    let answer = agent.get(&if file.at.contains("://") { file.at.to_string() } else { format!("https://huggingface.co/PaddlePaddle/{}", file.at) }).call().map_err(|e| format!("the download failed ({e}). It needs the internet once"))?;
     let part = folder.join(format!(".{}-{}", file.name, crate::store::new_id()));
     let made = (|| {
         let mut out = fs::File::create(&part).map_err(|e| e.to_string())?;
@@ -180,6 +202,9 @@ fn one(folder: &Path, file: &File, tell: &mut dyn FnMut(u64)) -> Result<(), Stri
 /// The reader, when its files are there. Loading takes a moment the first time.
 pub fn reader(letters: &str) -> Option<Arc<Reader>> {
     let letters = known(letters);
+    if letters == VOICE {
+        return None;
+    }
     if let Some(reader) = held().readers.get(letters) {
         return Some(reader.clone());
     }

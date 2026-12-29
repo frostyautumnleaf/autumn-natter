@@ -8,7 +8,8 @@ pub mod text;
 
 use super::geometry::{screen_at, screen_of, Rect, Screen};
 use super::overlay::{Overlay, Sheet};
-use companion::{Companion, Mood};
+use companion::Companion;
+pub use companion::Mood;
 use marks::Marks;
 use resvg::tiny_skia::{Path, PathBuilder, Pixmap, Transform};
 use shape::{design, outline, room, Morph, Pose};
@@ -19,6 +20,22 @@ use std::time::{Duration, Instant};
 use text::Fonts;
 
 pub type P = (f32, f32);
+
+/// The pointers and the companions as pictures, for the settings to choose from.
+pub fn looks() -> HashMap<String, String> {
+    use base64::Engine as _;
+    let address = |picture: Pixmap| picture.encode_png().map(|png| format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))).unwrap_or_default();
+    let fonts = Fonts::default();
+    let pointers = ["autumn", "maple", "blue"].map(|name| (name.to_string(), address(shape::picture(&design(name), 3.0).0)));
+    let companions = companion::NAMES.iter().filter_map(|name| {
+        let mut one = Companion::new(name);
+        one.words = String::from("Listening");
+        one.mood = Mood::Listening;
+        (0..60).for_each(|_| one.step(0.05, &fonts));
+        Some((name.to_string(), address(one.picture(1.5, &fonts)?)))
+    });
+    pointers.into_iter().chain(companions).collect()
+}
 
 /// Slow at both ends, never over the aim.
 pub fn ease(u: f32) -> f32 {

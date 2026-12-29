@@ -196,6 +196,12 @@ impl Session {
         self.hands.let_go();
         if let Some(stage) = &self.stage {
             stage.pointer(false);
+        }
+        self.idle();
+    }
+
+    pub fn idle(&self) {
+        if let Some(stage) = &self.stage {
             stage.status(Mood::Idle, "Ready", false);
         }
     }
@@ -242,6 +248,13 @@ impl Session {
     /// Why nothing is drawn over the desktop, if that is so.
     pub fn stage_problem(&self) -> Option<String> {
         self.stage.as_ref().and_then(Stage::problem)
+    }
+
+    /// The microphone is open and the user may speak, or does.
+    pub fn listen(&self, working: bool) {
+        if let Some(stage) = &self.stage {
+            stage.status(Mood::Listening, "Listening", working);
+        }
     }
 
     pub fn mood(&self, mood: Mood) {
@@ -722,7 +735,12 @@ impl Session {
         if own {
             return Err(String::from("That is Autumn Natter itself."));
         }
+        // What is in it was told already, and what changed since comes with the answer.
+        let known = self.watcher.scene.told_of(number);
         self.watcher.scene.set_focus(Some(number));
+        if known {
+            return Ok(Answer { ok: true, said: format!("Only w{number} {name} is reported from now on. Its list is as you know it."), ..Answer::default() });
+        }
         self.told = true;
         let seen = self.watcher.scene.window_text(number, None, 1);
         Ok(Answer { ok: true, said: format!("Only w{number} {name} is reported from now on."), seen, ..Answer::default() })

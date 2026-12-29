@@ -257,6 +257,13 @@ function corporateAnswer(run, state) {
   }
   for (const m of run) {
     if (m.role === 'Tool') {
+      // Computer use: an objective heads the actions that follow it.
+      if (m.tool_name === 'pc_objective' && m.activity && !m.failed && !seen.has(m.id)) {
+        seen.add(m.id);
+        if (card?.tools.length || card?.objective) { card = null; }
+        activity().objective = m.activity.head.replace(/^Objective: /, '');
+        continue;
+      }
       if (m.activity && !seen.has(m.id)) {
         seen.add(m.id);
         const one = activity();
@@ -367,12 +374,15 @@ function updateCorporateCard(card, part) {
   (part.drafts || []).forEach((work, index) =>
     insert(work, part.tools.length + (work.slot ?? index), part.tools.length + index));
   for (const stale of old.values()) { stale.remove(); }
-  const solo = corporateSolo(card, body);
+  // An objective is another thing than the one action under it.
+  const solo = part.objective ? null : corporateSolo(card, body);
   // Use the last rendered row, so an active card with visible actions always names one.
   const latest = body.lastElementChild?.firstElementChild.querySelector('.wbtitle')?.textContent;
   const summary = [part.summary, part.legacyTitle].find(head => head && head !== 'Done' && head !== 'Thinking');
   // One action is named by its own title: "Ran a command" over it would leave out which.
-  const title = part.thinking ? 'Thinking' : (!solo && !part.active && summary) || latest || 'Working';
+  const does = part.thinking ? 'Thinking' : latest;
+  const title = part.objective ? part.objective + (part.active && does ? ' · ' + does : '')
+    : part.thinking ? 'Thinking' : (!solo && !part.active && summary) || latest || 'Working';
   const label = header.querySelector('.wtitle');
   textAppears(label, title);
   corporateSoloHead(header, label, part.thinking ? null : solo);

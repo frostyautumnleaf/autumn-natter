@@ -187,7 +187,9 @@ fn places(v: Option<&Value>, what: &str) -> Result<Vec<Value>, String> {
     let list = match v {
         Some(Value::Array(list)) => list.clone(),
         Some(one @ (Value::Object(_) | Value::Number(_))) => vec![one.clone()],
-        Some(Value::String(text)) => serde_json::from_str::<Vec<Value>>(text).or_else(|_| text.split([',', ' ']).filter(|t| !t.is_empty()).map(|t| thing(&json!(t)).map(Value::from).ok_or(())).collect::<Result<_, _>>()).map_err(|()| format!("{what} is a list."))?,
+        Some(Value::String(text)) => serde_json::from_str::<Vec<Value>>(text).or_else(|_| text.split([',', ' ']).filter(|t| !t.is_empty()).map(|t| thing(&json!(t)).map(Value::from).ok_or(())).collect::<Result<_, _>>())
+            // Not numbers: the words on one thing.
+            .unwrap_or_else(|()| vec![json!(text)]),
         _ => return Err(format!("{what} is missing: a list.")),
     };
     if list.is_empty() || list.len() > MOST_POINTS {
@@ -354,7 +356,10 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
         "pc_key" => Op::Key { chords: parse_keys(a.get("keys").or_else(|| a.get("key")).unwrap_or(&Value::Null))?, times: within(a, "times", 1.0, 1.0, 50.0) as u32 },
         "pc_wait" => {
             let until = words(a, &["until"]).map(str::to_string);
-            Op::Wait { ms: ms("ms", if until.is_some() { 15_000.0 } else { 1000.0 }, 120_000.0), until, gone: yes(a, "gone").unwrap_or(false) }
+            // Some models count in seconds whatever the description says.
+            let seconds = ["seconds", "secs", "s"].iter().find_map(|key| a.get(*key).and_then(number)).map(|n| (n * 1000.0).clamp(0.0, 120_000.0) as u64);
+            let ms = seconds.unwrap_or_else(|| ms("ms", if until.is_some() { 15_000.0 } else { 1000.0 }, 120_000.0));
+            Op::Wait { ms, until, gone: yes(a, "gone").unwrap_or(false) }
         }
         "pc_highlight" => {
             let (mut what, mut areas) = (Vec::new(), Vec::new());
@@ -496,6 +501,8 @@ mod tests {
         assert!(matches!(read("pc_scroll", &json!({"direction": "up", "steps": 3})).unwrap(), Op::Scroll { at: None, right: 0, down: -3, .. }));
         assert!(matches!(read("pc_focus", &json!({"window": "Desktop"})).unwrap(), Op::Focus(None)));
         assert!(matches!(read("pc_wait", &json!({"until": "Saved"})).unwrap(), Op::Wait { ms: 15_000, .. }));
+        assert!(matches!(read("pc_wait", &json!({"seconds": 6})).unwrap(), Op::Wait { ms: 6_000, .. }));
+        assert!(matches!(read("pc_highlight", &json!({"target": "input display"})).unwrap(), Op::Highlight { what, .. } if what.len() == 1));
         assert!(read("pc_type", &json!({"text": "a\u{1b}"})).unwrap_err().contains("pc_key"));
     }
 

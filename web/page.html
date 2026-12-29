@@ -2058,8 +2058,6 @@ img.pic { animation: plate-in 180ms ease-out; }
   #codemenu .menu-col + .menu-col { border-left: 0; border-top: 1px solid var(--line-strong);
     margin: 4px 0 0; padding: 2px 2px 0; }
 }
-.menu .computer-target-label { padding: 4px 8px 2px; color: var(--text-2); font-size: 11px; }
-.menu .computer-target-note { padding: 2px 8px 5px; color: var(--text-2); font-size: 11px; }
 .menu .badge { display: flex; width: 100%; justify-content: flex-start; }
 .menu button.toggle { color: var(--text-2); }
 .menu button.toggle:hover { color: var(--ink); }
@@ -3273,6 +3271,12 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v4H3zM5 10v9h14v-9M10 14h4"/></svg>
       <span>Archived chats</span>
     </button>
+    <!-- The model at work on the user's own desktop: `computer-use.js`. -->
+    <button class="side-new hidden" id="sideDesk" title="Let the model work on your desktop" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 4.5h17v11.5h-17zM9 20h6M12 16v4M9.2 7.6l5.6 2.2-2.4.9-.9 2.4z"/></svg>
+      <span>Computer use</span>
+      <i class="cu-live" aria-hidden="true"></i>
+    </button>
     <!-- Looks into the loaded model and changes it: `live-weights.js`. -->
     <button class="side-new" id="sideLive" title="Look into the loaded model and change its weights while it runs" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v7M5 15v5M12 4v3M12 11v9M19 4v10M19 18v2M2.8 13h4.4M9.8 9h4.4M16.8 16h4.4"/></svg>
@@ -4364,9 +4368,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="../frontend/markdown.js?v=6"></script>
 <script src="markdown-copy.js?v=2"></script>
 <script src="draft-markdown.js?v=3"></script>
-<script src="../frontend/corporate.js?v=32"></script>
+<script src="../frontend/corporate.js?v=33"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=18"></script>
+<script src="agentic-browser.js?v=19"></script>
 <script src="files-panel.js?v=6"></script>
 <script src="mockup-canvas.js?v=1"></script>
 <script src="tasks-panel.js?v=3"></script>
@@ -4376,13 +4380,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
 <script src="send-message.js?v=2"></script>
-<script src="subchat-panel.js?v=9"></script>
+<script src="subchat-panel.js?v=10"></script>
 <script src="players-panel.js?v=2"></script>
-<script src="welcome.js?v=5"></script>
+<script src="welcome.js?v=6"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="viewed-images.js?v=2"></script>
 <script src="link-panel.js?v=1"></script>
-<script src="live-weights.js?v=1"></script>
+<script src="live-weights.js?v=2"></script>
+<script src="computer-use.js?v=1"></script>
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
 <script src="chat-search.js?v=1"></script>
@@ -5886,7 +5891,7 @@ function toolsOnCount(s) {
   if (held.subchats) { n += 1; }
   if (held.review) { n += 1; }
   if (held.browser_use) { n += 1; }
-  if (held.computer_use) { n += 1; }
+  if (held.computer_use && s.computer_workspace_available === true) { n += 1; }
   n += mcpOnCount(s);
   return n;
 }
@@ -6062,10 +6067,6 @@ function switchLine(word, tip, on, act, icon) {
   return line;
 }
 
-function toolLine(part, word, tip, on) {
-  return switchLine(word, tip, on, function () { post('/api/tool_switch', { part: part, on: !on }); });
-}
-
 // The menu of the badge of the tools: one line for every type of tool the model may reach. The
 // badge of the tools is not a line in its own menu, for it is the entry point to all of them
 // and answers from where it is in the row rather than from within the list of what it lets
@@ -6075,7 +6076,7 @@ function toolLine(part, word, tip, on) {
 // a click began on away before the click ends, and the click is not one.
 function toolMenuKey(s) {
   return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.tools_later, s.tools_loaded, s.computer_use_available, s.computer_workspace_available,
-    s.computer_target, s.computer_cursor_shared, compactionOn(s), mcpMenuServers(s).map(function (one) {
+    compactionOn(s), mcpMenuServers(s).map(function (one) {
       return [one.id, one.name, !!one.on, one.fault || '', (one.tools || []).length];
     })]);
 }
@@ -6164,8 +6165,8 @@ function appendAgenticLines(menu, s) {
   var held = s.tool_switches || {};
   menu.appendChild(wayLine(s, 'browser_use', 'Browser use',
     'Search public pages, read their text and links, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
-  if (s.computer_use_available !== false) menu.appendChild(wayLine(s, 'computer_use', 'Computer use',
-    'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.', held.computer_use === true));
+  if (s.computer_workspace_available === true) menu.appendChild(wayLine(s, 'computer_use', 'Private workspace',
+    'A desktop of the model’s own, which you watch in the sidebar and never see on your screen. It opens programs there, reads what they show, clicks and types. Programs it opens there run as you, outside the sandbox. For your own desktop there is the Computer use window in the side bar.', held.computer_use === true));
   if (held.browser_use === true) {
     var openBrowser = make('button', 'toggle browser-open-row');
     openBrowser.type = 'button';
@@ -6175,43 +6176,6 @@ function appendAgenticLines(menu, s) {
     browserWord.textContent = 'Open browser panel';
     openBrowser.appendChild(browserWord);
     menu.appendChild(openBrowser);
-  }
-  if (held.computer_use === true && s.computer_use_available !== false) {
-    menu.appendChild(toolLine('full_resolution', 'Full-resolution screenshots',
-      'On by default. Sends each screenshot as captured (for example 1920x1080) instead of scaled down to about 1008x560. The model sees more detail but the image costs more context; switch off for the smaller picture.', held.full_resolution !== false));
-    menu.appendChild(toolLine('dangerous_shortcuts', 'Allow dangerous shortcuts',
-      'Off by default. Lets Computer use send shortcuts that close windows, delete data or open a terminal, such as Alt+F4 and Ctrl+Alt+T. Shortcuts that lock the screen, switch consoles or end the session stay blocked.', held.dangerous_shortcuts === true));
-  }
-  if (s.computer_workspace_available === true) {
-    var target = s.computer_target || 'desktop';
-    menu.appendChild(make('div', 'sep'));
-    var group = make('div');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'Computer use target');
-    var label = make('div', 'computer-target-label');
-    label.textContent = 'Computer use target';
-    group.appendChild(label);
-    [['desktop', 'Real desktop'], ['workspace', 'Private workspace']].forEach(function (option) {
-      var selected = option[0] === target;
-      var button = make('button', selected ? 'now' : '');
-      button.type = 'button';
-      button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      button.appendChild(mark('M3.4 8.4 6.4 11.4 12.6 4.8', 'tick'));
-      var word = make('span', 'word');
-      word.textContent = option[1];
-      button.appendChild(word);
-      button.addEventListener('click', function (event) {
-        event.stopPropagation();
-        if (!selected) { post('/api/computer_target', { target: option[0] }); }
-      });
-      group.appendChild(button);
-    });
-    if (s.computer_cursor_shared === true) {
-      var note = make('div', 'computer-target-note');
-      note.textContent = 'Real desktop shares your cursor on Wayland.';
-      group.appendChild(note);
-    }
-    menu.appendChild(group);
   }
 }
 
@@ -7619,6 +7583,11 @@ var TOOL_SHAPES = {
     mark: 'M8 2a6 6 0 1 0 0 12 6 6 0 1 0 0-12zM5.5 8h5M8 5.5v5M2 4l2 1M14 4l-2 1M2 12l2-1M14 12l-2-1',
     head: 'Using computer: ', word: 'action', end: 'result', empty: 'computer action', begun: 'computer action'
   },
+  // The tools of the computer use: every call is worded by the program.
+  pc: {
+    mark: 'M3.4 2.6l8.8 3.9-3.8 1.4-1.5 3.8zM9.6 9.8l3 3',
+    head: '', word: 'action', end: 'result', empty: 'an action', begun: 'an action'
+  },
   // The helper view of the screen: the screenshot with rulers and nine crops of it.
   computer_assist: {
     mark: 'M2.6 2.6h10.8v10.8H2.6zM6.2 2.6v10.8M9.8 2.6v10.8M2.6 6.2h10.8M2.6 9.8h10.8',
@@ -7982,6 +7951,7 @@ function toolShape(name) {
       named: mcpToolWords(key)
     };
   }
+  if (key.indexOf('pc_') === 0) { return TOOL_SHAPES.pc; }
   return TOOL_SHAPES[name] || TOOL_SHAPES.run_terminal;
 }
 

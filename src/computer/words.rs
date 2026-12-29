@@ -68,6 +68,8 @@ pub fn done(name: &str, output: &str) -> Option<String> {
         rest = rest[open + number.len() + 2..].trim_start();
     }
     out.push_str(rest);
+    // Nor do the numbers of the windows mean anything to the user.
+    let out = out.split(' ').filter(|w| !w.strip_prefix('w').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))).collect::<Vec<_>>().join(" ");
     let end = [". ", "。"].iter().filter_map(|e| out.find(e)).min().unwrap_or(out.len());
     let said = out[..end].trim().trim_end_matches('.').to_string();
     (!said.is_empty()).then(|| one_line(&said, 110))

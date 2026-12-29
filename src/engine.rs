@@ -2199,6 +2199,8 @@ pub struct State {
     desk_tasks: Option<Vec<Value>>,
     // The desktops that are open: the user's own, and the private workspaces of the chats.
     keeper: Arc<crate::computer::keeper::Keeper>,
+    // The microphone of the window "Computer use", while the user has it on.
+    voice: Option<crate::computer::voice::Voice>,
     // The waiting lists, one to a chat. A message written while the model is writing is here
     // until the answer it waited for is over, and the worker sends it then - which it does as
     // well when no page is left to look at the chat, for the list belongs to the program and
@@ -7235,6 +7237,7 @@ impl Engine {
             desk_facts: Default::default(),
             desk_tasks: None,
             keeper: Default::default(),
+            voice: None,
             player_shown: std::collections::BTreeMap::new(),
             jobs: None,
             new_thinking: String::from("off"),

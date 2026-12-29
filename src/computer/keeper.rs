@@ -30,6 +30,8 @@ pub struct Held {
     pub stop: Arc<AtomicBool>,
     /// Which conversation was told what is on it, and how often that was summarised since.
     told: Arc<Mutex<(String, usize)>>,
+    /// What the page was last told of it, for the times a call has the session to itself.
+    seen: Arc<Mutex<Seen>>,
 }
 
 struct Real {
@@ -63,6 +65,8 @@ pub struct Keeper {
     /// Only one desktop is opened at a time, and `inner` stays free meanwhile.
     opening: Mutex<()>,
     count: AtomicU64,
+    /// The microphone of the window is open.
+    hears: AtomicBool,
 }
 
 /// What the page shows of the user's desktop.
@@ -97,6 +101,28 @@ pub struct Ask<'a> {
 impl Held {
     pub fn lock(&self) -> MutexGuard<'_, Session> {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Notes down what the page shows of the session, which the caller has.
+    pub fn note(&self, session: &Session) -> Seen {
+        let seen = Seen {
+            open: true,
+            working: false,
+            objective: session.objective.clone(),
+            input: session.hands_name().to_string(),
+            own_pointer: session.own_pointer(),
+            problem: session.stage_problem(),
+            windows: session.watcher.scene.count(),
+        };
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone_from(&seen);
+        seen
+    }
+
+    fn seen(&self) -> Seen {
+        match self.session.try_lock() {
+            Ok(session) => self.note(&session),
+            Err(_) => self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+        }
     }
 }
 
@@ -189,7 +215,7 @@ impl Keeper {
                 return Err(why);
             }
         };
-        let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default() };
+        let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default(), seen: Arc::default() };
         Self::settle(&held, ask);
         self.inner().real = Some(Real { held: held.clone(), hand: ask.settings.hand.clone(), used: Instant::now(), working: false, resting: false });
         self.mind();
@@ -208,7 +234,33 @@ impl Keeper {
             held.stop.store(false, Ordering::SeqCst);
         }
         let mut session = held.lock();
-        if on { session.begin() } else { session.end() }
+        if on {
+            session.begin();
+            held.note(&session);
+            return;
+        }
+        session.end();
+        if self.hears.load(Ordering::Relaxed) {
+            session.listen(false);
+        }
+    }
+
+    /// The microphone was opened or closed, or the user begins or stops speaking. The companion says so.
+    pub fn hears(&self, on: bool, speaking: bool) {
+        self.hears.store(on, Ordering::Relaxed);
+        let (held, working) = match self.inner().real.as_mut() {
+            Some(real) if !real.resting => {
+                real.used = Instant::now();
+                (real.held.clone(), real.working)
+            }
+            _ => return,
+        };
+        let Ok(session) = held.session.try_lock() else { return };
+        match (working, on) {
+            (true, _) if !speaking => session.mood(super::stage::Mood::Working),
+            (false, false) => session.idle(),
+            _ => session.listen(working),
+        }
     }
 
     pub fn stop_real(&self) {
@@ -252,15 +304,7 @@ impl Keeper {
             Some(real) => (real.held.clone(), real.working),
             None => return Seen::default(),
         };
-        let mut seen = Seen { open: true, working, ..Seen::default() };
-        if let Ok(session) = held.session.try_lock() {
-            seen.objective = session.objective.clone();
-            seen.input = session.hands_name().to_string();
-            seen.own_pointer = session.own_pointer();
-            seen.problem = session.stage_problem();
-            seen.windows = session.watcher.scene.count();
-        }
-        seen
+        Seen { open: true, working, ..held.seen() }
     }
 
     // ---- private workspaces -----------------------------------------------------------------
@@ -288,7 +332,7 @@ impl Keeper {
         let session = machine::private(&room, self.wanted(ask, &stop, false))?;
         let viewer = machine::Viewer::open(&room)?;
         let spot = session.spot.clone();
-        let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default() };
+        let held = Held { session: Arc::new(Mutex::new(session)), stop, told: Arc::default(), seen: Arc::default() };
         Self::settle(&held, ask);
         let den = Den { held: held.clone(), room, viewer: Arc::new(Mutex::new(viewer)), spot, used: Instant::now() };
         self.inner().dens.insert(ask.chat.to_string(), den);
@@ -339,7 +383,7 @@ impl Keeper {
         self.den(chat)?;
         let room = self.inner().dens.get(chat)?.room.clone();
         let room = room.lock().ok()?;
-        Some(super::Doorway { set: room.env_for_commands(), without: room.without().map(str::to_string).collect(), doors: room.doors() })
+        Some(room.door())
     }
 
     /// A picture of the workspace of a chat with the model's pointer in it, for the user.
@@ -375,7 +419,7 @@ impl Keeper {
         #[cfg(target_os = "linux")]
         {
             let held: Vec<(String, Held)> = self.inner().dens.iter().map(|(chat, den)| (chat.clone(), den.held.clone())).collect();
-            return held.into_iter().map(|(chat, held)| (chat, held.session.try_lock().map(|s| s.objective.clone()).unwrap_or_default())).collect();
+            return held.into_iter().map(|(chat, held)| (chat, held.seen().objective)).collect();
         }
         #[cfg(not(target_os = "linux"))]
         Vec::new()
@@ -434,7 +478,7 @@ impl Keeper {
             let Some(keeper) = me.upgrade() else { return };
             let (rest, leave) = {
                 let mut inner = keeper.inner();
-                let Some(real) = inner.real.as_mut().filter(|r| !r.working) else { continue };
+                let Some(real) = inner.real.as_mut().filter(|r| !r.working && !keeper.hears.load(Ordering::Relaxed)) else { continue };
                 let quiet = real.used.elapsed();
                 let rest = quiet >= REST && !real.resting;
                 real.resting |= rest;

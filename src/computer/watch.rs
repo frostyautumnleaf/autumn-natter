@@ -350,7 +350,9 @@ fn place_seen(items: &mut Vec<Item>, lines: Vec<Line>) {
         // A button called "All clear" on which "AC" is written: people call it by what they see.
         let named = items.iter_mut().find(|i| matches!(i.role, Role::Button | Role::Toggle | Role::Tab | Role::Link) && line.at.share_in(&i.at) > 0.8 && i.at.h < 200.0 && item.name.len() < 40);
         if let Some(named) = named {
+            let before = named.name.len();
             named.name = format!("{} ({})", named.name, item.name);
+            named.written += named.name.len() - before;
             continue;
         }
         let area = items.iter().rposition(|i| i.role.drawn() && line.at.share_in(&i.at) > 0.6);

@@ -1,10 +1,10 @@
 //! The program of the project as it was and as it is in the copy, side by side: a picture of each when it
-//! serves a page, or what each printed.
+//! serves a page or opens a window, or what each printed.
 //!
 //! Neither is started in the project itself: a program writes files as it runs. The older one is started
 //! in a second copy, which is brought up to date before each run. Both see themselves in the place of the
 //! project. In a sandbox without the network each has ports of its own, so they run at the same time;
-//! otherwise one runs after the other.
+//! otherwise one runs after the other. On Linux their windows open on an invisible desktop, one for each.
 
 use super::*;
 use crate::tools::{self, Access};
@@ -130,11 +130,18 @@ impl Both {
         if self.watch.stopped() {
             return finished(json!({ "kind": "text", "error": "It was stopped" }), Vec::new());
         }
+        // Its windows are none on the user's desktop, where they would be in the way.
+        #[cfg(target_os = "linux")]
+        let mut showing = crate::computer::showing::Showing::open((WIDTH as u32, HEIGHT as u32), || self.watch.stopped());
+        #[cfg(target_os = "linux")]
+        let door = showing.as_ref().and_then(|one| one.door());
+        #[cfg(not(target_os = "linux"))]
+        let door: Option<crate::computer::Doorway> = None;
         let Some(python) = viewpage::program(&["python3"]).filter(|_| cfg!(unix)) else {
             // Without the driver there are no pictures, but what it prints can still be shown.
             self.set(n, |side| side.state = "running");
             let watch = util::Watch::new(Duration::from_secs(60));
-            let ran = tools::run_watched(&self.command, workdir, sandbox, access, &watch);
+            let ran = tools::run_beside(&self.command, workdir, sandbox, access, door.as_ref(), &watch);
             let output = words_out(workdir, &ran.output).into_owned();
             return finished(json!({ "kind": "text", "output": output, "exit": if ran.ok { json!(0) } else { Value::Null } }), Vec::new());
         };
@@ -162,7 +169,29 @@ impl Both {
             side.room.clone_from(&room.0);
         });
         let line = format!("{} -I {} {}", viewpage::quoted(&python), viewpage::quoted(&room.0.join("program.py")), viewpage::quoted(&room.0));
-        let ran = tools::run_watched(&line, workdir, sandbox, access, &self.watch);
+        let run = || tools::run_beside(&line, workdir, sandbox, access, door.as_ref(), &self.watch);
+        #[cfg(target_os = "linux")]
+        let (ran, window) = {
+            let over = AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let (over, room) = (&over, &room.0);
+                let eyes = showing.as_mut().map(|showing| {
+                    scope.spawn(move || {
+                        let seen = showing.wait(over);
+                        if seen.is_some() {
+                            // There is nothing more to wait for.
+                            let _ = fs::write(room.join("stop"), "");
+                        }
+                        seen
+                    })
+                });
+                let ran = run();
+                over.store(true, Ordering::Relaxed);
+                (ran, eyes.and_then(|eyes| eyes.join().ok().flatten()))
+            })
+        };
+        #[cfg(not(target_os = "linux"))]
+        let ran = run();
         let made: Option<Value> = fs::read(room.0.join("result.json")).ok().and_then(|words| serde_json::from_slice(&words).ok());
         let Some(mut made) = made else {
             let why = if self.watch.stopped() { String::from("It was stopped") } else { words_out(workdir, ran.output.trim()).into_owned() };
@@ -175,7 +204,7 @@ impl Both {
         let kept = room_of(chat).join("pictures");
         let _ = fs::create_dir_all(&kept);
         let names: Vec<String> = made["shots"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
-        let shots = names
+        let shots: Vec<PathBuf> = names
             .iter()
             .enumerate()
             .filter_map(|(at, name)| {
@@ -183,6 +212,15 @@ impl Both {
                 fs::copy(room.0.join(name), &to).ok().map(|_| to)
             })
             .collect();
+        #[cfg(target_os = "linux")]
+        let shots: Vec<PathBuf> = match window.filter(|_| shots.is_empty()) {
+            None => shots,
+            Some(seen) => {
+                let to = kept.join(format!("{}-{}-window.png", self.id, SIDES[n]));
+                (made["kind"], made["title"], made["exit"], made["notes"]) = (json!("window"), json!(seen.title), Value::Null, json!([]));
+                seen.picture.save(&to).map(|()| vec![to]).unwrap_or_default()
+            }
+        };
         finished(made, shots);
     }
 }

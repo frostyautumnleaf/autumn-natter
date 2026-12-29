@@ -358,7 +358,7 @@
       body.appendChild(l);
       body.appendChild(el('div', 'wz-h', 'Inside the chat'));
       body.appendChild(picks(HELPERS));
-      body.appendChild(note('<b>Computer use</b>, control of your mouse and keyboard, is left out here on purpose. It is in the Tools menu when you want it.'));
+      body.appendChild(note('<b>Computer use</b>, where the model works on your own desktop, is a window of its own in the side bar. Nothing of it runs until you write a task there.'));
     },
     function display(body) {
       body.appendChild(title('How should the work be shown?', 'What the model does between its messages.'));

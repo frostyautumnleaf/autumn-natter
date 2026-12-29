@@ -50,11 +50,21 @@ pub struct Placed {
 #[derive(Clone, Debug, PartialEq)]
 struct Said {
     window: u32,
+    /// Without the letters that were only read on it.
     words: String,
+    written: String,
     value: String,
     at: Rect,
     /// How often it changed in a row without a rest: clocks and meters.
     restless: u8,
+}
+
+impl Said {
+    /// Whether it reads differently now. That the letters on a button were read this time and not the
+    /// last is no change of the program.
+    fn changed(&self, now: &Said) -> bool {
+        self.words != now.words || self.value != now.value || (!self.written.is_empty() && !now.written.is_empty() && self.written != now.written)
+    }
 }
 
 #[derive(Default)]
@@ -88,6 +98,11 @@ const REMEMBERED: u32 = 30;
 impl Scene {
     pub fn focus(&self) -> Option<u32> {
         self.focus
+    }
+
+    /// Whether what is in a window has been told and its changes since are.
+    pub fn told_of(&self, window: u32) -> bool {
+        self.known.contains(&window)
     }
 
     pub fn set_focus(&mut self, window: Option<u32>) {
@@ -476,7 +491,7 @@ impl Scene {
                     if self.half_hidden(thing, before) {
                         continue;
                     }
-                    if (now.words != before.words || now.value != before.value) && before.restless < 4 {
+                    if before.changed(&now) && before.restless < 4 {
                         let part = (now.value != before.value).then(|| changed_part(&before.value, &now.value));
                         changed.push((thing, part));
                     }
@@ -492,7 +507,7 @@ impl Scene {
         let same = |t: &&Thing| {
             self.left.get(&t.number).is_some_and(|(before, step)| {
                 let now = said(t, 0);
-                self.step - step <= REMEMBERED && before.words == now.words && before.value == now.value
+                self.step - step <= REMEMBERED && !before.changed(&now)
             })
         };
         let back: Vec<u32> = new.iter().filter(|t| same(t)).map(|t| t.number).collect();
@@ -556,7 +571,7 @@ impl Scene {
             }
             let now = said(thing, 0);
             let restless = match self.said.get(&thing.number) {
-                Some(before) if before.words != now.words || before.value != now.value => {
+                Some(before) if before.changed(&now) => {
                     if thing.item.role.takes_text() {
                         0
                     } else {
@@ -751,7 +766,10 @@ fn words(thing: &Thing, value: Option<&str>) -> String {
 }
 
 fn said(thing: &Thing, restless: u8) -> Said {
-    Said { window: thing.window, words: format!("{} {}", thing.item.role.word(), words(thing, Some(""))), value: if thing.item.role == Role::Password { String::new() } else { thing.item.value.clone().unwrap_or_default() }, at: thing.item.at, restless }
+    let (name, written) = thing.item.name.split_at(thing.item.name.len() - thing.item.written);
+    let own = Thing { item: Item { name: name.into(), ..thing.item.clone() }, ..thing.clone() };
+    let value = if thing.item.role == Role::Password { String::new() } else { thing.item.value.clone().unwrap_or_default() };
+    Said { window: thing.window, words: format!("{} {}", thing.item.role.word(), words(&own, Some(""))), written: written.into(), value, at: thing.item.at, restless }
 }
 
 /// Things under their headings; things of one kind that follow each other share a line.
@@ -875,6 +893,22 @@ mod tests {
         page.value = (!text.is_empty()).then(|| text.to_string());
         page.states = States { focused: true, ..States::default() };
         shown(window("w-a", "KWrite", "notes — KWrite", [0.0, 0.0, 800.0, 600.0], true), vec![menu, edit, undo, page])
+    }
+
+    #[test]
+    fn letters_read_on_a_button_are_told_once_and_are_no_change() {
+        let mut scene = Scene::default();
+        let nine = |written: &str| {
+            let mut one = item("b9", Role::Button, &format!("Nine{written}"), [0.0, 0.0, 40.0, 30.0]);
+            one.written = written.len();
+            shown(window("w-c", "KCalc", "KCalc", [0.0, 0.0, 400.0, 300.0], true), vec![one])
+        };
+        scene.update(screen(), vec![nine("")]);
+        assert!(scene.overview().contains("button [1] Nine\n"));
+        for (written, told) in [(" (9)", ""), ("", ""), (" (9)", ""), (" (3)", "~ button [1] Nine (3)\n")] {
+            scene.update(screen(), vec![nine(written)]);
+            assert_eq!(scene.changes(), told, "{written}");
+        }
     }
 
     #[test]

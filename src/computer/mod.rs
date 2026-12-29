@@ -28,10 +28,13 @@ pub mod scene;
 pub mod session;
 pub mod settings;
 pub mod shots;
+#[cfg(target_os = "linux")]
+pub mod showing;
 pub mod stage;
 pub mod tidy;
 pub mod titlebar;
 pub mod tools;
+pub mod voice;
 pub mod watch;
 pub mod words;
 

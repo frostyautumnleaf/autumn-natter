@@ -267,6 +267,11 @@ impl Room {
         ["DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK", "XAUTHORITY"].into_iter().filter(|name| !self.env.iter().any(|(k, _)| k == name))
     }
 
+    /// Everything a command needs so that the windows it opens are in here.
+    pub fn door(&self) -> super::Doorway {
+        super::Doorway { set: self.env_for_commands(), without: self.without().map(str::to_string).collect(), doors: self.doors() }
+    }
+
     /// Whether the desktop still runs.
     pub fn alive(&mut self) -> bool {
         self.parts.last_mut().is_some_and(|sway| !sway.ended())

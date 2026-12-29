@@ -21,6 +21,8 @@ pub struct Item {
     pub group: Vec<String>,
     /// 0: in the window itself; n: in the n-th thing that folds out over it.
     pub layer: usize,
+    /// How much of the end of the name was only read from the picture: ` (AC)`.
+    pub written: usize,
 }
 
 const LONGEST_NAME: usize = 400;
@@ -181,6 +183,7 @@ impl Work<'_> {
             at: element.at,
             group: group.clone(),
             layer: self.layer,
+            written: 0,
         };
         let mut next_owner = owner;
         let mut named_group = false;

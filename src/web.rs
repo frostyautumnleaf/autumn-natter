@@ -45,6 +45,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/welcome.js"),
             include_str!("../frontend/link-panel.js"),
         include_str!("../frontend/live-weights.js"),
+        include_str!("../frontend/computer-use.js"),
             include_str!("../frontend/image-tools.js"),
             include_str!("../frontend/viewed-images.js"),
             include_str!("../frontend/engines-panel.js"),
@@ -133,9 +134,18 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
     block
 }
 
-// The `reason_summary` of a terminal run, worded after what became of the run. Empty for any
-// other message, and for a run that gave none.
+// The `reason_summary` of a terminal run, worded after what became of the run, and the words of a call
+// of the computer use. Empty for any other message, and for a run that gave none.
 fn summary_of(m: &store::Message) -> String {
+    if crate::computer::tools::is_tool(&m.tool_name) && !m.cancelled {
+        let args = serde_json::from_str(&m.tool_args).unwrap_or(Value::Null);
+        let mut block = corporate::block_for(&m.tool_name, &m.id, &args);
+        if m.tool != "Running ..." {
+            corporate::settle(&mut block);
+            return crate::computer::words::done(&m.tool_name, &m.tool).unwrap_or(block.head);
+        }
+        return block.head;
+    }
     if m.tool_name != crate::tools::TOOL_NAME {
         return String::new();
     }
@@ -739,6 +749,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "computer": {
             "working": snap.desk.working,
             "objective": snap.desk.objective,
+            "hears": snap.desk.hears,
             "rooms": snap.desk.rooms,
         },
         // The lines of the drop-down of the badge of the tools. The badge itself is the switch

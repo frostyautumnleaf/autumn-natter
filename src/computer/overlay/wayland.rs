@@ -223,11 +223,13 @@ impl Wayland {
     /// Takes in what the desktop has sent, without waiting for it.
     fn hear(&mut self) -> Result<(), String> {
         let lost = |e: String| format!("the desktop closed the connection for the pointer: {e}");
-        self.connection.flush().map_err(|e| lost(e.to_string()))?;
+        // A desktop that is busy takes the rest a moment later.
+        let later = |e: &wayland_client::backend::WaylandError| matches!(e, wayland_client::backend::WaylandError::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        self.connection.flush().or_else(|e| if later(&e) { Ok(()) } else { Err(lost(e.to_string())) })?;
         if let Some(reader) = self.queue.prepare_read() {
             let mut poll = libc::pollfd { fd: std::os::fd::AsRawFd::as_raw_fd(&reader.connection_fd()), events: libc::POLLIN, revents: 0 };
             if unsafe { libc::poll(&mut poll, 1, 0) } > 0 {
-                reader.read().map_err(|e| lost(e.to_string()))?;
+                reader.read().map(|_| ()).or_else(|e| if later(&e) { Ok(()) } else { Err(lost(e.to_string())) })?;
             }
         }
         self.queue.dispatch_pending(&mut self.state).map_err(|e| lost(e.to_string()))?;

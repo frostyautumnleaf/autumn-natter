@@ -273,4 +273,14 @@ fn both_programs_run_side_by_side() {
         }
         assert!(made["compared"]["share"].as_f64().is_some_and(|share| share > 0.0 && share < 0.2), "{made}");
     }
+    // A program with a window: each on an invisible desktop of its own.
+    if crate::viewpage::program(&["zenity"]).is_some() && crate::viewpage::program(&["sway"]).is_some() {
+        room.write("ask.sh", "zenity --info --title Shop --text Closed\n");
+        room.change("ask.sh", "zenity --info --title Shop --text 'Open until six'\n");
+        let made = run("sh ask.sh");
+        for side in ["before", "after"] {
+            assert_eq!((made[side]["kind"].as_str(), made[side]["shots"].as_u64()), (Some("window"), Some(1)), "{made}");
+        }
+        assert!(made["compared"]["share"].as_f64().is_some_and(|share| share > 0.0 && share < 0.2), "{made}");
+    }
 }

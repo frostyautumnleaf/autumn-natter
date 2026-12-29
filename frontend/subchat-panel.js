@@ -140,13 +140,15 @@
       if (previews[w]) { block.activity = Object.assign({}, previews[w]); }
       items.push(block);
     }
-    var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw, ink: ink };
+    var saved = { col: el.col, thread: el.thread, cur: cur, stick: stick, marks: newMarks.draw, ink: ink, corporate: chatting.corporate };
     var shown = inner.generating;
     try {
       el.col = into.col;
       el.thread = into.thread;
       cur = inner;
       stick = into.stick;
+      // The Computer use window has the corporate look whatever the chat has.
+      if (into.corporate !== undefined) { chatting.corporate = into.corporate; }
       newMarks.draw = function () {};
       // The writer of the live answer is one for the whole page, and the drawing resets it when no
       // live answer is in the items. It is given a blank of its own here so that the chat that is
@@ -161,6 +163,7 @@
       stick = saved.stick;
       newMarks.draw = saved.marks;
       ink = saved.ink;
+      chatting.corporate = saved.corporate;
     }
     return shown;
   }

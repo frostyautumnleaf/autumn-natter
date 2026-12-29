@@ -8,6 +8,7 @@
 use super::*;
 use crate::computer::keeper::{Ask, Keeper};
 use crate::computer::settings::Settings;
+use crate::computer::voice::{Now, Voice};
 use crate::computer::{files, prompt, shots, tools as pc, words, Doorway};
 
 /// How many tasks of the window are kept.
@@ -161,6 +162,7 @@ impl State {
         DeskSnap {
             working: self.desk_works(),
             objective: seen.objective,
+            hears: self.voice.as_ref().is_some_and(|voice| !matches!(voice.now(), Now::Off | Now::Failed(_))),
             rooms: self.keeper.rooms().into_iter().map(|(chat, _)| chat).collect(),
             rev: self.keeper.mark(),
         }
@@ -172,6 +174,8 @@ impl State {
 pub struct DeskSnap {
     pub working: bool,
     pub objective: String,
+    /// The microphone is open.
+    pub hears: bool,
     /// The chats that have a private workspace open.
     pub rooms: Vec<String>,
     pub rev: u64,
@@ -334,6 +338,7 @@ pub(super) fn run_computer_tool(
         }
         let answer = session.run(op, last);
         over.store(true, Ordering::Relaxed);
+        held.note(&session);
         drop(session);
         let mut text = answer.text();
         if again && !answer.seen.is_empty() && spoken_before(&held_state, &chat_id) {
@@ -361,6 +366,43 @@ fn spoken_before(state: &Arc<Mutex<State>>, chat: &str) -> bool {
     state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.messages.iter().any(|m| pc::is_tool(&m.tool_name) && m.tool.contains("<screen>"))))
 }
 
+/// A message for the chat of the window, written or spoken.
+fn computer_send(state: &Arc<Mutex<State>>, jobs: &Sender<Job>, text: String, files: Vec<attach::Incoming>) -> Result<(), String> {
+    let mut state = state.lock().map_err(|_| "The program is busy")?;
+    if !state.computer_use_available {
+        return Err(String::from("Computer use works on the desktop Autumn Natter runs on, and this is a page from another computer"));
+    }
+    if text.trim().is_empty() && files.is_empty() {
+        return Err(String::from("Nothing was written"));
+    }
+    let chat = state.desk_chat();
+    if state.live_ref(&chat).generating {
+        // The model reads it at its next step.
+        state.say_now_in(&chat, text, files);
+        return Ok(());
+    }
+    let command = planning::split(&text).0;
+    if command.is_some_and(|one| !matches!(one, planning::Command::Summarise)) {
+        return Err(String::from("Of the commands only /summarise works here"));
+    }
+    // The window has no model of its own: it uses the one of the top bar as it is now.
+    let (model, mode, keep) = (state.current_model_id(), state.thinking_of_open(), state.preserve_of_open());
+    if let Some(desk) = state.desk.as_mut() {
+        (desk.meta.model_id, desk.meta.thinking_mode, desk.meta.preserve_thinking) = (model, mode, keep);
+    }
+    let Some(why) = state.sendable_in(&chat) else {
+        let sent = Engine::prepare_message_in(&mut state, &chat, text, files).ok_or_else(|| state.status.clone())?;
+        state.queue_restart();
+        drop(state);
+        return jobs.send(Job::Prompt { chat, sent }).map_err(|_| String::from("The program is closing"));
+    };
+    // Said in the words of the window, for the message is not in any chat yet.
+    Err(match why {
+        "no model stands chosen for that chat" => String::from("Choose a model in the top bar first"),
+        other => other.to_string(),
+    })
+}
+
 impl Engine {
     /// Everything the window "Computer use" asks for.
     pub fn computer(&self, body: &Value) -> Value {
@@ -368,7 +410,9 @@ impl Engine {
         let answer = match text("op").as_str() {
             "state" => return self.computer_state(body["since"].as_u64()),
             "workspace" => return self.computer_workspace(&text("chat")),
-            "send" => self.computer_send(text("text"), attach::parse_incoming(body["attachments"].clone())),
+            // The pointers and the companions to choose from.
+            "looks" => return json!({ "ok": true, "looks": crate::computer::stage::looks() }),
+            "send" => computer_send(&self.state, &self.jobs, text("text"), attach::parse_incoming(body["attachments"].clone())),
             "stop" => {
                 let chat = self.state.lock().ok().and_then(|guard| guard.desk.as_ref().map(|one| one.meta.id.clone()));
                 chat.iter().for_each(|chat| self.cancel_chat(chat));
@@ -400,7 +444,8 @@ impl Engine {
                 std::thread::spawn(move || keeper.iter().for_each(|keeper| keeper.clear_marks()));
                 Ok(())
             }
-            "fetch" => self.computer_fetch(),
+            "fetch" => self.computer_fetch(body["what"] == files::VOICE),
+            "voice" => self.computer_voice(body["on"].as_bool().unwrap_or(false)),
             "close_workspace" => {
                 let keeper = self.state.lock().ok().map(|guard| guard.keeper.clone());
                 keeper.iter().for_each(|keeper| keeper.close_private(&text("chat")));
@@ -432,42 +477,6 @@ impl Engine {
         made
     }
 
-    fn computer_send(&self, text: String, files: Vec<attach::Incoming>) -> Result<(), String> {
-        let mut state = self.state.lock().map_err(|_| "The program is busy")?;
-        if !state.computer_use_available {
-            return Err(String::from("Computer use works on the desktop Autumn Natter runs on, and this is a page from another computer"));
-        }
-        if text.trim().is_empty() && files.is_empty() {
-            return Err(String::from("Nothing was written"));
-        }
-        let chat = state.desk_chat();
-        if state.live_ref(&chat).generating {
-            // The model reads it at its next step.
-            state.say_now_in(&chat, text, files);
-            return Ok(());
-        }
-        let command = planning::split(&text).0;
-        if command.is_some_and(|one| !matches!(one, planning::Command::Summarise)) {
-            return Err(String::from("Of the commands only /summarise works here"));
-        }
-        // The window has no model of its own: it uses the one of the top bar as it is now.
-        let (model, mode, keep) = (state.current_model_id(), state.thinking_of_open(), state.preserve_of_open());
-        if let Some(desk) = state.desk.as_mut() {
-            (desk.meta.model_id, desk.meta.thinking_mode, desk.meta.preserve_thinking) = (model, mode, keep);
-        }
-        let Some(why) = state.sendable_in(&chat) else {
-            let sent = Self::prepare_message_in(&mut state, &chat, text, files).ok_or_else(|| state.status.clone())?;
-            state.queue_restart();
-            drop(state);
-            return self.jobs.send(Job::Prompt { chat, sent }).map_err(|_| String::from("The program is closing"));
-        };
-        // Said in the words of the window, for the message is not in any chat yet.
-        Err(match why {
-            "no model stands chosen for that chat" => String::from("Choose a model in the top bar first"),
-            other => other.to_string(),
-        })
-    }
-
     fn computer_set(&self, wanted: &Value) -> Result<(), String> {
         let (keeper, settings) = {
             let mut state = self.state.lock().map_err(|_| "The program is busy")?;
@@ -480,6 +489,9 @@ impl Engine {
             }
             let settings: Settings = serde_json::from_value(all).map_err(|_| "That is not a value this setting can have")?;
             state.cfg.computer = settings.tidy();
+            if !state.cfg.computer.voice {
+                state.voice = None;
+            }
             config::save(&state.cfg).map_err(|e| format!("The settings were not saved: {e}"))?;
             state.touch();
             (state.keeper.clone(), state.cfg.computer.clone())
@@ -488,8 +500,49 @@ impl Engine {
         Ok(())
     }
 
-    fn computer_fetch(&self) -> Result<(), String> {
-        let letters = self.state.lock().map_err(|_| "The program is busy")?.cfg.computer.letters.clone();
+    /// Opens the microphone, or closes it. What is said goes to the chat of the window like a written message.
+    fn computer_voice(&self, on: bool) -> Result<(), String> {
+        let mut state = self.state.lock().map_err(|_| "The program is busy")?;
+        let keeper = state.keeper.clone();
+        // One that failed is opened anew.
+        state.voice = None;
+        state.touch();
+        if !on {
+            drop(state);
+            keeper.hears(false, false);
+            return Ok(());
+        }
+        if !state.computer_use_available || !state.cfg.computer.voice {
+            return Err(String::from("The voice is switched off in the settings of this window"));
+        }
+        if files::state(files::VOICE) != files::State::Ready {
+            return Err(String::from("The speech recognition is not downloaded yet. The button for it is in the settings of this window, under Voice"));
+        }
+        let (weak, jobs) = (Arc::downgrade(&self.state), self.jobs.clone());
+        let said = {
+            let weak = weak.clone();
+            move |text: String| {
+                let Some(state) = weak.upgrade() else { return };
+                if let Err(why) = computer_send(&state, &jobs, text, Vec::new()) {
+                    if let Ok(mut guard) = state.lock() {
+                        guard.set_status(&why);
+                    }
+                }
+            }
+        };
+        let changed = move |now: &Now| {
+            let Some(state) = weak.upgrade() else { return };
+            if let Ok(mut guard) = state.lock() {
+                guard.touch();
+            }
+            keeper.hears(!matches!(now, Now::Off | Now::Failed(_)), *now == Now::Hearing);
+        };
+        state.voice = Some(Voice::open(said, changed));
+        Ok(())
+    }
+
+    fn computer_fetch(&self, voice: bool) -> Result<(), String> {
+        let letters = if voice { files::VOICE.to_string() } else { self.state.lock().map_err(|_| "The program is busy")?.cfg.computer.letters.clone() };
         let state = self.state.clone();
         files::fetch(&letters, move || {
             if let Ok(mut guard) = state.lock() {
@@ -519,12 +572,13 @@ impl Engine {
     fn computer_state(&self, since: Option<u64>) -> Value {
         let Ok(mut state) = self.state.lock() else { return json!({ "ok": false }) };
         let settings = state.cfg.computer.clone();
-        let recognition = match files::state(&settings.letters) {
+        let fetched = |kind: &str| match files::state(kind) {
             files::State::Missing => json!({ "state": "missing" }),
             files::State::Coming(done, all) => json!({ "state": "coming", "done": done, "all": all }),
             files::State::Ready => json!({ "state": "ready" }),
             files::State::Failed(why) => json!({ "state": "failed", "why": why }),
         };
+        let voice = state.voice.as_ref().map(Voice::now).unwrap_or_default().told();
         let desk = state.desk.as_ref().map(|one| one.meta.id.clone()).unwrap_or_default();
         let model = state.model();
         let seen = state.keeper.seen();
@@ -539,8 +593,11 @@ impl Engine {
             "ok": true,
             "settings": settings,
             "folder": settings.picture_folder().display().to_string(),
-            "recognition": recognition,
+            "recognition": fetched(&settings.letters),
             "recognition_bytes": files::size(&settings.letters),
+            "voice": voice,
+            "speech": fetched(files::VOICE),
+            "speech_bytes": files::size(files::VOICE),
             "system": std::env::consts::OS,
             "model": model.map(|one| one.name).unwrap_or_default(),
             "sees": sees,
@@ -653,7 +710,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     fn a_task_of_the_window_works_on_the_desktop() {
         let _guard = config::test_turn();
         let script = json!([
-            [["pc_objective", { "text": "Write the note" }], ["pc_click", { "target": "Note" }], ["pc_type", { "text": "Buy apples" }]],
+            [["pc_objective", { "text": "Write the note" }], ["pc_list", {}], ["pc_click", { "target": "Note" }], ["pc_type", { "text": "Buy apples" }]],
             [["pc_click", { "target": "Nowhere" }], ["pc_type", { "text": "lost" }]],
             [["pc_click", { "target": "Save" }]],
             [["run_terminal", { "command": "echo out" }]],
@@ -676,7 +733,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!((state["objective"].as_str(), state["chat"]["chatting"]["corporate"].as_bool()), (Some("Write the note"), Some(true)));
         // The heading names the thing, not its number.
         let heads: Vec<String> = state["chat"]["messages"].as_array().unwrap().iter().filter_map(|one| one["activity"]["head"].as_str().map(str::to_string)).collect();
-        assert!(["Objective: Write the note", "Clicked button Save"].iter().all(|one| heads.iter().any(|head| head == one)), "{heads:?}");
+        assert!(["Objective: Write the note", "Clicked button Save", "Read the desktop"].iter().all(|one| heads.iter().any(|head| head == one)), "{heads:?}");
         // The model has the tools of the desktop and its own head, and nothing of the user's chats.
         let first = &asked(&room)[0];
         let names: Vec<&str> = first["tools"].as_array().unwrap().iter().map(|one| one["function"]["name"].as_str().unwrap()).collect();
