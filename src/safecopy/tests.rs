@@ -101,6 +101,28 @@ fn the_project_stays_as_it_is_until_a_file_is_taken_over() {
 }
 
 #[test]
+fn more_files_than_the_list_can_show_are_all_taken_over() {
+    let _guard = config::test_turn();
+    let room = Room::new("many");
+    ensure(&room.chat, &room.real).unwrap();
+    for n in 0..MOST_LISTED + 7 {
+        room.change(&format!("made/{n}.txt"), "new\n");
+    }
+    let shown = pending(&room.chat);
+    assert_eq!((shown.files.len(), shown.more, shown.add), (MOST_LISTED, 7, MOST_LISTED + 7), "the sum is that of all files");
+    assert_eq!(changed(&room.chat).len(), MOST_LISTED + 7);
+    let made = take_over(&room.chat, None, false).unwrap();
+    assert_eq!(made.done.len(), MOST_LISTED + 7);
+    assert_eq!(fs::read_dir(room.real.join("made")).unwrap().count(), MOST_LISTED + 7);
+    assert!(room.listed().is_empty());
+    let back = step_back(&room.chat, &made.step, false).unwrap();
+    assert_eq!((back.done.len(), back.failed.len()), (MOST_LISTED + 7, 0));
+    assert_eq!(fs::read_dir(room.real.join("made")).map_or(0, |left| left.count()), 0);
+    assert!(!room.real.join("made").exists(), "the folder went with its last file");
+    assert_eq!(pending(&room.chat).more, 7);
+}
+
+#[test]
 fn what_the_user_changed_meanwhile_is_never_written_over() {
     let _guard = config::test_turn();
     let room = Room::new("meet");

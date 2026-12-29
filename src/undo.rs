@@ -453,6 +453,15 @@ pub fn take(chat: &str, set: &str, path: Option<&str>, again: bool, over: bool) 
             Err(problem) => out.failed.push((name, problem)),
         }
     }
+    if !again {
+        // A folder is written down with the first file that was put into it, and that one may go before
+        // the others do. So the folders are looked at once more when all files are gone.
+        let mut made: Vec<&PathBuf> = list.values().filter(|entry| entry.back.is_some()).flat_map(|entry| &entry.made).collect();
+        made.sort_by_key(|one| std::cmp::Reverse(one.components().count()));
+        for one in made {
+            let _ = fs::remove_dir(one);
+        }
+    }
     out.merged.retain(|name| out.done.contains(name));
     write_list(chat, set, &list)?;
     drop_unnamed(chat);
@@ -593,6 +602,34 @@ mod tests {
 
     fn read(path: PathBuf) -> String {
         fs::read_to_string(path).unwrap_or_else(|_| String::from("(none)"))
+    }
+
+    #[test]
+    fn a_new_folder_goes_with_its_last_file_unless_the_user_uses_it() {
+        let _turn = config::test_turn();
+        let room = setup("folder");
+        let chat = "undofffff1";
+        // One file after the other, so only the first of them is written down with the folders.
+        let files = ["new/a.txt", "new/deep/b.txt", "new/z.txt"];
+        let firsts: Vec<(String, PathBuf, First)> = files
+            .iter()
+            .map(|name| {
+                let place = room.join(name);
+                let first = changes::first_now(&place);
+                fs::create_dir_all(place.parent().unwrap()).unwrap();
+                fs::write(&place, "x\n").unwrap();
+                (String::from(*name), place, first)
+            })
+            .collect();
+        let named: Vec<(String, &Path, &First)> = firsts.iter().map(|(name, place, first)| (name.clone(), place.as_path(), first)).collect();
+        keep(chat, "one", &named).unwrap();
+        assert_eq!(take(chat, "one", None, false, false).unwrap().done.len(), 3);
+        assert!(!room.join("new").exists());
+        assert_eq!(take(chat, "one", None, true, false).unwrap().done.len(), 3);
+        assert_eq!(read(room.join("new/deep/b.txt")), "x\n");
+        fs::write(room.join("new/mine.txt"), "mine\n").unwrap();
+        take(chat, "one", None, false, false).unwrap();
+        assert!(!room.join("new/deep").exists() && read(room.join("new/mine.txt")) == "mine\n");
     }
 
     #[test]

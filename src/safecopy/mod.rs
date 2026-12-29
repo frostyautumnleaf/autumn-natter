@@ -413,13 +413,30 @@ fn ignored(place: &Path, names: &[String]) -> HashSet<String> {
     changes::ignored(place, &paths).iter().map(|path| slashed(path)).collect()
 }
 
-/// Everything that is different in the copy.
+/// What is different in the copy, with as many files as a list can show.
 pub fn pending(chat: &str) -> Pending {
     let turn = turn_of(chat);
     let Ok(mut kept) = turn.lock() else { return Pending::default() };
-    pending_in(chat, &mut kept)
+    let mut out = pending_in(chat, &mut kept);
+    let own = out.files.iter().filter(|one| !one.ignored).count();
+    let (mut mine, mut theirs) = (0usize, 0usize);
+    out.files.retain(|one| {
+        let count = if one.ignored { &mut theirs } else { &mut mine };
+        *count += 1;
+        *count <= if one.ignored { MOST_IGNORED } else { MOST_LISTED }
+    });
+    out.more = own.saturating_sub(MOST_LISTED);
+    out
 }
 
+/// The names of all changed files, also of those a list has no room for.
+pub fn changed(chat: &str) -> Vec<String> {
+    let turn = turn_of(chat);
+    let Ok(mut kept) = turn.lock() else { return Vec::new() };
+    pending_in(chat, &mut kept).files.into_iter().filter(|one| !one.ignored).map(|one| one.path).collect()
+}
+
+// Everything that is different in the copy.
 fn pending_in(chat: &str, kept: &mut Kept) -> Pending {
     let failed = |problem: &str| Pending { problem: problem.to_string(), ..Pending::default() };
     let Some(info) = read_info(chat).filter(|info| !info.closed) else { return failed("The copy is not there") };
@@ -479,14 +496,6 @@ fn pending_in(chat: &str, kept: &mut Kept) -> Pending {
     out.files.sort_by(|a, b| a.ignored.cmp(&b.ignored).then_with(|| a.path.cmp(&b.path)));
     out.add = out.files.iter().filter(|one| !one.ignored).map(|one| one.add).sum();
     out.cut = out.files.iter().filter(|one| !one.ignored).map(|one| one.cut).sum();
-    let own = out.files.iter().filter(|one| !one.ignored).count();
-    let (mut mine, mut theirs) = (0usize, 0usize);
-    out.files.retain(|one| {
-        let count = if one.ignored { &mut theirs } else { &mut mine };
-        *count += 1;
-        *count <= if one.ignored { MOST_IGNORED } else { MOST_LISTED }
-    });
-    out.more = own.saturating_sub(MOST_LISTED);
     out
 }
 
@@ -601,9 +610,6 @@ pub fn take_over(chat: &str, wanted: Option<Vec<Wanted>>, over: bool) -> Result<
             let held = pending_in(chat, &mut kept);
             if !held.problem.is_empty() {
                 return Err(held.problem);
-            }
-            if held.more > 0 {
-                return Err(format!("{} files changed, which is too many for one step", held.files.len() + held.more));
             }
             held.files.into_iter().filter(|one| !one.ignored).map(|one| Wanted { path: one.path, ..Wanted::default() }).collect()
         }

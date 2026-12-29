@@ -350,7 +350,7 @@ impl Engine {
                     words.push_str(&format!(" The user took over: {}.", named(&made.done)));
                 }
             } else {
-                let left: Vec<String> = safecopy::pending(chat).files.into_iter().filter(|one| !one.ignored).map(|one| one.path).collect();
+                let left = safecopy::changed(chat);
                 if !left.is_empty() {
                     words.push_str(&format!(" Not taken over, and gone with the copy: your changes to {}.", named(&left)));
                 }
