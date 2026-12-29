@@ -1090,10 +1090,21 @@ impl Session {
             self.hands.press(button, false)?;
             // With a finger things are only picked up after a moment; before that it moves the page.
             self.pause(Duration::from_millis(if carried && self.hands.finger() { 750 } else { 110 }))?;
-            let path = Way::through(points[0].0, &points[1..]);
-            self.follow(&path, true)?;
-            // What is dragged over something is often taken only after a moment.
-            self.pause(Duration::from_millis(140))
+            let mut from = points[0].0;
+            if carried && !self.hands.finger() {
+                // A program notices only after a few pixels that something is carried, and a busy one
+                // needs a moment more to pick it up.
+                let to = points[1].0;
+                let part = (9.0 / (to.0 - from.0).hypot(to.1 - from.1).max(1.0)).min(0.4);
+                let near = (from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part);
+                self.follow(&Way::glide(from, near, Duration::from_millis(60)), true)?;
+                self.linger(200)?;
+                from = near;
+            }
+            self.follow(&Way::through(from, &points[1..]), true)?;
+            // What is dragged over something is often taken only after a moment. Under half a second:
+            // after that some file managers open the folder below.
+            if carried { self.linger(440) } else { self.pause(Duration::from_millis(140)) }
         })();
         let up = self.hands.release(button);
         self.hands.carries(false);
@@ -1102,6 +1113,17 @@ impl Session {
         self.clicked = self.watcher.scene.window_at(points[0].0 .0, points[0].0 .1).map(|w| w.number);
         moved.and(up).and(keys)?;
         Ok(Answer::done(format!("Dragged {} to {}.", names[0], names.last().map_or("", String::as_str))))
+    }
+
+    /// Wait with something in the hand. A program may ask itself only at a movement whether it takes
+    /// what is held over it, so the pointer trembles by a pixel and ends where it was.
+    fn linger(&mut self, ms: u64) -> Result<(), String> {
+        let (x, y) = self.at;
+        for n in 0..ms / 40 {
+            self.hands.go(x + (n % 2) as f64, y)?;
+            self.pause(Duration::from_millis(40))?;
+        }
+        self.hands.go(x, y)
     }
 
     /// The middle of what the list shows under a heading ("# Ships"): a place for the wheel.

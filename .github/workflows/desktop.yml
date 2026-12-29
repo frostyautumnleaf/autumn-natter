@@ -148,6 +148,7 @@ jobs:
         swiftc -o harbour tests/desktop/window.swift
         export NATTER_WINDOW=$PWD/harbour
         NATTER_DESKTOP_TEST=behind NATTER_DESKTOP_POINTERS=own cargo test -p autumn-natter-core --test real_desktop || behind=failed
+        NATTER_DESKTOP_TEST=carry NATTER_DESKTOP_POINTERS=auto cargo test -p autumn-natter-core --test real_desktop || behind=failed
         cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
     - name: Test the core
       if: matrix.part == 'core'

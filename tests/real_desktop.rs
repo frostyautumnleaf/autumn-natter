@@ -51,6 +51,7 @@ fn all(wanted: &str) -> bool {
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match name {
                 "mute" => mute(&mut desk),
                 "behind" => behind(&mut desk),
+                "carry" => carry(&mut desk),
                 _ => scenario(&mut desk, name),
             }));
             desk.picture(&format!("{name}-{way}"));
@@ -70,7 +71,7 @@ fn all(wanted: &str) -> bool {
 
 fn start(name: &str) -> Child {
     let folder = std::env::var("NATTER_DESKTOP_FILES").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop"), PathBuf::from);
-    let mut call = if name != "page" {
+    let mut call = if !["page", "carry"].contains(&name) {
         let mut call = if cfg!(windows) {
             let mut call = Command::new("powershell");
             call.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(folder.join("window.ps1"));
@@ -89,6 +90,7 @@ fn start(name: &str) -> Child {
         let browser = std::env::var("NATTER_BROWSER").expect("NATTER_BROWSER");
         let page = folder.join("harbour.html");
         let page = if cfg!(windows) { format!("file:///{}", page.display().to_string().replace('\\', "/")) } else { format!("file://{}", page.display()) };
+        let page = if name == "carry" { format!("{page}?busy={}", std::env::var("NATTER_BUSY").unwrap_or_else(|_| "150".into())) } else { page };
         // A new one every time: after a browser was ended by force it asks whether to bring its pages back.
         static STARTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let own = std::env::temp_dir().join(format!("natter-browser-{}-{}", std::process::id(), STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
@@ -244,6 +246,26 @@ fn mute(desk: &mut Desk) {
     desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");
     desk.does("pc_click", json!({"target": "Tools"}), "Clear");
     desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
+}
+
+/// Something is carried in a web page that is busy with other things: it has to arrive.
+fn carry(desk: &mut Desk) {
+    let until = Instant::now() + Duration::from_secs(40);
+    while !desk.call("pc_list", json!({})).seen.contains("Hold") {
+        assert!(Instant::now() < until, "the page does not come up");
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    // Not more often: the guard against going in circles stops who repeats the same steps.
+    let mut arrived = 0;
+    for _ in 0..6 {
+        desk.call("pc_click", json!({"target": "Book"}));
+        let answer = desk.call("pc_drag", json!({"from": "Crate", "to": "Hold"}));
+        assert!(answer.ok, "{}", answer.said);
+        arrived += i32::from(answer.seen.contains("Crate in the hold") || desk.call("pc_wait", json!({"until": "Crate in the hold", "ms": 1500})).ok);
+    }
+    println!("carried: {arrived} of 6 arrived");
+    // One may be lost on a computer that is itself out of breath.
+    assert!(arrived >= 5);
 }
 
 /// The user is in another program: that one stays in front, gets no letter, and the pointer rests.

@@ -16,4 +16,7 @@ tools.onclick=()=>{const m=document.createElement('div');m.id='menu';m.setAttrib
 const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,460,90);g.fillStyle='#264653';g.fillRect(270,30,150,44);g.fillStyle='#222';g.font='18px sans-serif';g.fillText('Gusts up to 38 knots',30,58);g.fillStyle='#fff';g.fillText('Sound horn',300,58);
 c.onclick=e=>{if(e.offsetX>270&&e.offsetY>30)say('The horn sounds')};
 crate.ondragstart=e=>e.dataTransfer.setData('text','x');hold.ondragover=e=>e.preventDefault();hold.ondrop=e=>{e.preventDefault();say('Crate in the hold')};
+// ?busy=300: the page is busy that many milliseconds again and again, and answers only in between.
+const busy=+new URLSearchParams(location.search).get('busy');
+if(busy)setInterval(()=>{for(const end=performance.now()+busy;performance.now()<end;);},busy+40);
 </script></body></html>
