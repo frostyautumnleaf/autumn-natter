@@ -36,10 +36,10 @@ for turn in range(40):
     except Exception as e:
         print('tree.py:', e, flush=True)
     try:
-        if turn in (1, 4, 9, 15, 20):
+        if turn in (1, 3, 5, 9, 15, 20):
             for i in range(desk.get_child_count()):
                 app = desk.get_child_at_index(i)
                 if app is not None and app.get_name() == 'gnome-shell': print('the whole stage:', flush=True); stage(app)
     except Exception as e:
         print('tree.py:', e, flush=True)
-    time.sleep(6)
+    time.sleep(3)

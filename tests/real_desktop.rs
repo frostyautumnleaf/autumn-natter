@@ -199,6 +199,7 @@ fn scenario(desk: &mut Desk, name: &str) {
     // A list that folds out in a window of its own.
     desk.does("pc_click", json!({"target": "Berth"}), "14");
     let berth = desk.number("13");
+    desk.picture(&format!("{name}-choice"));
     desk.does("pc_click", json!({"target": berth}), "");
     desk.does("pc_click", json!({"target": "Book"}), "Booked Möwe €7 at 13 overnight");
     // What stands in the box is replaced.
@@ -235,9 +236,9 @@ fn mute(desk: &mut Desk) {
         std::thread::sleep(Duration::from_millis(700));
     }
     let ticked = desk.call("pc_click", json!({"target": "Overnight"}));
-    // The empty box can have been read as a "0", which is gone then.
+    // The empty box can have been read as a "0", which is gone then, and the mark as a letter.
     let seen = format!("{} {}", ticked.said, ticked.seen);
-    assert!(ticked.ok && (seen.contains("the picture did") || seen.contains("gone:")), "{seen}");
+    assert!(ticked.ok && (seen.contains("the picture did") || seen.contains("gone:") || seen.contains("+ seen")), "{seen}");
     desk.does("pc_click", json!({"target": "Book"}), "at 12 overnight");
     desk.does("pc_scroll", json!({"target": "Ship 3", "direction": "down", "until": "Ship 42", "steps": 40}), "Ship 42");
     desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");

@@ -30,6 +30,8 @@ pub mod chat_search;
 pub mod chat_title;
 pub mod attach;
 pub mod autumn;
+#[cfg(target_os = "linux")]
+mod clipboard_portal;
 pub mod command_words;
 pub mod computer;
 pub mod config;

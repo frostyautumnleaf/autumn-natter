@@ -257,6 +257,16 @@ pub fn drift(rows: &[(&str, Rect)], lines: &[Line]) -> Option<f64> {
     (best.len() >= 2 && best.len() * 3 >= found.len() * 2 && way.abs() > 4.0).then_some(way)
 }
 
+/// Whether the picture shows these words at this place. None: nothing readable is there.
+pub fn stands(name: &str, at: &Rect, lines: &[Line]) -> Option<bool> {
+    let name = plain(name);
+    let here: Vec<String> = lines.iter().filter(|l| at.has(l.at.middle().0.clamp(at.x, at.right()), l.at.middle().1) && l.at.cut(at).is_some()).map(|l| plain(&l.text)).filter(|text| text.chars().count() >= 2).collect();
+    if here.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some(here.iter().any(|text| *text == name || text.contains(&name) || name.contains(text.as_str())))
+}
+
 /// Most of a group go the same way, and not back: edges only add.
 fn agreed(finds: &[Find], least: (f64, f64)) -> Option<(f64, f64)> {
     let (dx, dy, agree) = majority(finds)?;
@@ -294,6 +304,15 @@ mod tests {
     }
     fn line(text: &str, at: [f64; 4]) -> Line {
         Line { text: text.into(), sure: 1.0, at: Rect::new(at[0], at[1], at[2], at[3]) }
+    }
+
+    #[test]
+    fn a_row_stands_where_its_own_words_are_read() {
+        let at = Rect::new(381.0, 507.0, 285.0, 18.0);
+        // The list says 42 is here, and the picture has gone on by more than a whole list.
+        assert_eq!(stands("Ship 42", &at, &[line("Ship 38", [381.0, 508.0, 52.0, 16.0])]), Some(false));
+        assert_eq!(stands("Ship 42", &at, &[line("Ship 42", [381.0, 508.0, 52.0, 16.0]), line("Ship 41", [381.0, 491.0, 52.0, 16.0])]), Some(true));
+        assert_eq!(stands("Ship 42", &at, &[line("Ship 41", [381.0, 480.0, 52.0, 16.0])]), None);
     }
 
     #[test]

@@ -1230,14 +1230,17 @@ impl Session {
     }
 
     /// A browser can tell its list a good while later than it draws it: wait until the words are where
-    /// the list says they are. False: they went out of sight again.
+    /// the list says they are, in two looks one after the other. False: they went out of sight again.
     fn drawn_there(&mut self, words: &str, window: Option<u32>) -> Result<bool, String> {
-        for _ in 0..12 {
+        let mut agreed = false;
+        for _ in 0..14 {
             let there = |t: &&Thing| window.is_none_or(|w| t.window == w) && !t.under && t.item.role != Role::Seen && holds(&t.item.name, words);
             let Some(thing) = self.watcher.scene.things.iter().find(there).cloned() else { return Ok(self.in_sight(words)) };
-            if self.watcher.drift(&thing).is_none() {
+            let now = self.watcher.stands(&thing) != Some(false);
+            if now && agreed {
                 return Ok(true);
             }
+            agreed = now;
             self.pause(Duration::from_millis(150))?;
             self.look()?;
         }
@@ -1307,8 +1310,8 @@ impl Session {
                 }
             }
         }
-        let pid = self.watcher.scene.front().map_or(0, |w| w.window.pid);
-        self.hands.can_type(text, pid).map_err(|problem| format!("{problem} Nothing was typed."))?;
+        let into = self.watcher.scene.front().map(|w| w.window.clone()).unwrap_or_default();
+        let whole = self.hands.can_type(text, &into).map_err(|problem| format!("{problem} Nothing was typed."))?;
         if replace {
             let one_line = keyboard.as_ref().is_some_and(|t| t.item.role.takes_text() && !t.item.states.many_lines);
             if cfg!(target_os = "macos") && one_line {
@@ -1326,13 +1329,13 @@ impl Session {
         // As quick as a good typist, and quicker the longer it is: nobody watches a page being typed.
         let letters: Vec<char> = text.replace("\r\n", "\n").chars().collect();
         let each = Duration::from_secs_f64((1.0 / 30.0f64).min(3.5 / letters.len().max(1) as f64));
-        let at_once = ((0.012 / each.as_secs_f64()).ceil() as usize).max(1);
+        let at_once = if whole { letters.len().max(1) } else { ((0.012 / each.as_secs_f64()).ceil() as usize).max(1) };
         for part in letters.chunks(at_once) {
             if self.stop.load(Ordering::Relaxed) {
                 return Err(STOPPED.into());
             }
             self.hands.text(&part.iter().collect::<String>())?;
-            std::thread::sleep(each * part.len() as u32);
+            std::thread::sleep(if whole { Duration::from_millis(60) } else { each * part.len() as u32 });
         }
         if submit {
             self.pause(Duration::from_millis(60))?;

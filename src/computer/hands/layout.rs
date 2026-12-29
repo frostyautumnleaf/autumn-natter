@@ -18,9 +18,9 @@ impl Layout {
         let mut layout = Layout::default();
         for line in text.lines() {
             let line = line.trim();
-            // <AD01> = 24;
-            if let Some((name, code)) = line.strip_prefix('<').and_then(|l| l.split_once("> =").or_else(|| l.split_once(">="))) {
-                if let Ok(code) = code.trim().trim_end_matches(';').trim().parse() {
+            // <AD01> = 24; with any number of spaces between, newer versions line them up.
+            if let Some((name, code)) = line.strip_prefix('<').and_then(|l| l.split_once('>')) {
+                if let Ok(code) = code.trim().trim_start_matches('=').trim_end_matches(';').trim().parse() {
                     codes.insert(name, code);
                 }
             }
@@ -123,6 +123,13 @@ xkb_symbols "pc+de" {
 	key <AD03>               {	[               e,               E,        EuroSign ] };
 };
 };"#;
+
+    #[test]
+    fn newer_keymaps_are_lined_up() {
+        let text = GERMAN.replace("> = ", ">               = ");
+        assert_eq!(Layout::read(&text).find('Q'), Some((16, true)));
+        assert!(Layout::read(&text).has('€') && Layout::read(&text).find('€').is_none());
+    }
 
     #[test]
     fn a_german_keyboard_is_read() {

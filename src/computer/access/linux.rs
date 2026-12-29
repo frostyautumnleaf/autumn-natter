@@ -306,6 +306,8 @@ impl Reader {
                 let kind = match frame.role {
                     _ if shell => Kind::Panel,
                     16 | 9 | 19 | 22 | 36 | 2 => Kind::Dialog,
+                    // A list or a menu that folded out.
+                    69 if frame.name.is_empty() => Kind::Popup,
                     _ => Kind::Normal,
                 };
                 let size = Rect::new(0.0, 0.0, frame.at.w, frame.at.h);
@@ -336,7 +338,7 @@ impl Reader {
             out.sort_by_key(|w| (w.kind == Kind::Panel, !w.front, w.kind != Kind::Dialog));
             let mut drawn = Vec::new();
             for window in out.iter().filter(|w| w.app == "gnome-shell") {
-                if let Some(frame) = frames.iter().find(|f| format!("{}{}", f.thing.0, f.thing.1.as_str()) == window.key) {
+                if let Some(frame) = frames.iter().find(|f| f.key() == window.key) {
                     drawn.extend(self.drawn(&frame.thing).await);
                 }
             }
@@ -408,7 +410,9 @@ impl Reader {
             }
         }
         let (kit, _) = self.kit(&frame.thing.0).await;
-        told.skewed = kit.to_lowercase().starts_with("gtk 4");
+        // A menu whose place is known only with its shadow: the picture tells the rest.
+        let rough = window.kind == Kind::Popup && window.shadowed.w > window.frame.w + 1.0 && window.key == frame.key();
+        told.skewed = kit.to_lowercase().starts_with("gtk 4") || rough;
         if told.elements.is_empty() {
             told.silent = Some(if chromium(window.pid) { Silent::NeedsRestart } else { Silent::Mute });
         }
@@ -863,6 +867,17 @@ fn laid_out(mut windows: Vec<Window>, drawn: &[Drawn], popups: &[Rect]) -> Vec<W
         (window.frame, window.inside, window.lost, window.minimized) = (place, place, false, !one.shown);
         ranks[first] = Some(rank);
     }
+    left.retain(|rank| {
+        // A menu is told without the shadow it is drawn with.
+        let Some(whole) = above[*rank].parts.iter().copied().reduce(|a, b| if b.area() > a.area() { b } else { a }) else { return true };
+        let own = |w: &Window| w.lost && w.kind == Kind::Popup && (0.0..90.0).contains(&(whole.w - w.frame.w)) && (0.0..90.0).contains(&(whole.h - w.frame.h));
+        let Some(found) = (0..windows.len()).find(|n| ranks[*n].is_none() && own(&windows[*n])) else { return true };
+        let window = &mut windows[found];
+        let place = Rect::new(whole.x + (whole.w - window.frame.w) / 2.0, whole.y + (whole.h - window.frame.h) / 2.0, window.frame.w, window.frame.h);
+        (window.frame, window.inside, window.shadowed, window.lost, window.minimized) = (place, place, whole, false, !above[*rank].shown);
+        ranks[found] = Some(*rank);
+        false
+    });
     for rank in left {
         let Some(whole) = above[rank].parts.iter().copied().reduce(|a, b| if b.area() > a.area() { b } else { a }) else { continue };
         if !above[rank].shown || whole.w < 60.0 || whole.h < 24.0 || popups.iter().any(|popup| same(popup, &whole)) {
@@ -877,7 +892,16 @@ fn laid_out(mut windows: Vec<Window>, drawn: &[Drawn], popups: &[Rect]) -> Vec<W
     }
     let mut all: Vec<(Option<usize>, Window)> = ranks.into_iter().zip(windows).collect();
     all.sort_by_key(|(rank, w)| (w.kind == Kind::Panel, rank.is_none(), *rank));
-    all.into_iter().map(|(_, window)| window).collect()
+    let mut all: Vec<Window> = all.into_iter().map(|(_, window)| window).collect();
+    // An open menu has the keyboard for its window.
+    if let Some(menu) = all.iter().position(|w| w.front && w.kind == Kind::Popup) {
+        let pid = all[menu].pid;
+        if let Some(owner) = all.iter_mut().find(|w| w.pid == pid && matches!(w.kind, Kind::Normal | Kind::Dialog)) {
+            owner.front = true;
+            all[menu].front = false;
+        }
+    }
+    all
 }
 
 /// A top window as its program reports it.
@@ -892,6 +916,10 @@ struct Frame {
 }
 
 impl Frame {
+    fn key(&self) -> String {
+        format!("{}{}", self.thing.0, self.thing.1.as_str())
+    }
+
     fn is_popup(&self) -> bool {
         // popup-menu, tool-tip, window, menu, list, alert
         matches!(self.role, 41 | 64 | 69 | 33 | 31 | 98 | 2)
@@ -899,6 +927,10 @@ impl Frame {
 
     /// How well it fits a window of the desktop; 0: not at all.
     fn fits(&self, window: &Window) -> u32 {
+        // Where the list of windows came from here.
+        if window.key == self.key() {
+            return 1000;
+        }
         let same_program = self.pid != 0 && self.pid == window.pid;
         let same_title = !self.name.is_empty() && !window.title.is_empty() && self.name == window.title;
         if self.deaf {
@@ -1111,6 +1143,11 @@ mod tests {
         let told: Vec<(&str, Kind, f64, f64, bool)> = out.iter().map(|w| (w.key.as_str(), w.kind, w.frame.x, w.frame.y, w.lost)).collect();
         assert_eq!(told, [("d", Kind::Popup, 200.0, 300.0, false), ("c", Kind::Normal, 1700.0, 100.0, false), ("dialog", Kind::Normal, 514.0, 182.0, false), ("browser", Kind::Normal, 160.0, 61.0, false), ("stage", Kind::Panel, 0.0, 0.0, false)]);
         assert_eq!(out[0].pid, 7);
+        // A menu, told without its shadow, has the keyboard for its window.
+        let menu = Window { title: String::new(), kind: Kind::Popup, ..window("menu", 60.0, 90.0, true) };
+        let out = laid_out(vec![menu, window("browser", 1280.0, 810.0, false)], &[drawn("a", &[[160.0, 61.0, 1280.0, 810.0]]), drawn("m", &[[500.0, 300.0, 80.0, 110.0]])], &[]);
+        assert_eq!((out.len(), out[0].key.as_str(), out[0].front, out[0].frame, out[0].shadowed.w), (2, "menu", false, Rect::new(510.0, 310.0, 60.0, 90.0), 80.0));
+        assert!(out[1].front);
         // Two of the same size at two places: the one in use lies on top, the other is what remains.
         let twins = [drawn("a", &[[0.0, 0.0, 500.0, 400.0]]), drawn("b", &[[600.0, 0.0, 500.0, 400.0]])];
         let out = laid_out(vec![window("used", 500.0, 400.0, true), window("other", 500.0, 400.0, false)], &twins, &[]);

@@ -10,7 +10,8 @@
 //! A master device outlives the program that made it, so a helper takes it away should this
 //! program end without doing so.
 
-use super::{keysym, Button, Hands, Pointer};
+use super::{keysym, letter, Button, Hands, Pointer};
+use crate::computer::element::Window;
 use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -29,6 +30,9 @@ pub const HELPER_FLAG: &str = "--x11-pointer-helper";
 const NAME: &str = "Autumn Natter Agent";
 /// So long Chromium may need until it hears the usual keyboard again.
 const HEARD: Duration = Duration::from_millis(300);
+
+/// After so long every program has looked up what a key means.
+const LOOKED_UP: Duration = Duration::from_millis(700);
 
 type Problem = Box<dyn std::error::Error>;
 
@@ -262,7 +266,66 @@ fn writes(link: &RustConnection, code: u8) -> Result<bool, Problem> {
     Ok(moves || holds || (0x20..0xfd00).contains(&sym) || sym >= 0x0100_0000 && sym < 0x0111_0000)
 }
 
+/// The user's keyboard as the X server has it now.
+struct Keyboard {
+    first: u8,
+    /// So many letters belong to one key: with and without Shift, for the first layout and the second.
+    width: usize,
+    syms: Vec<u32>,
+}
+
+impl Keyboard {
+    fn read(link: &RustConnection) -> Result<Keyboard, Problem> {
+        let (first, last) = (link.setup().min_keycode, link.setup().max_keycode);
+        let told = link.get_keyboard_mapping(first, last - first + 1)?.reply()?;
+        Ok(Keyboard { first, width: usize::from(told.keysyms_per_keycode).max(1), syms: told.keysyms })
+    }
+
+    fn keys(&self) -> impl Iterator<Item = (u8, &[u32])> {
+        self.syms.chunks(self.width).enumerate().map(|(n, syms)| (self.first + n as u8, syms))
+    }
+
+    /// The key for this letter, and whether Shift belongs to it. `group`: the layout in use.
+    fn way(&self, sym: u32, group: usize, caps: bool) -> Option<(u8, bool)> {
+        let mut shifted = None;
+        for (code, syms) in self.keys() {
+            let two = syms.get(2..4).is_some_and(|other| other.iter().any(|s| *s != 0));
+            let from = if group == 1 && two { 2 } else { 0 };
+            let low = syms.get(from).copied().unwrap_or(0);
+            let high = syms.get(from + 1).copied().filter(|s| *s != 0).unwrap_or(low);
+            // Caps Lock turns small and capital letters round, and leaves everything else.
+            let turned = caps && low != high && spoken(low).zip(spoken(high)).is_some_and(|(a, b)| a.to_uppercase().eq([b]));
+            if low == sym && !turned || high == sym && turned {
+                return Some((code, false));
+            }
+            if shifted.is_none() && (high == sym && !turned || low == sym && turned) {
+                shifted = Some((code, true));
+            }
+        }
+        shifted
+    }
+
+    /// Keys that mean nothing. The lowest one is none for programs that count as the kernel does.
+    fn spare(&self) -> Vec<u8> {
+        self.keys().filter(|(code, syms)| *code > 8 && syms.iter().all(|s| *s == 0)).map(|(code, _)| code).collect()
+    }
+}
+
+fn spoken(sym: u32) -> Option<char> {
+    match sym {
+        0x20..=0x7e | 0xa0..=0xff => char::from_u32(sym),
+        0x0100_0000..=0x0110_ffff => char::from_u32(sym & 0x00ff_ffff),
+        _ => None,
+    }
+}
+
 pub struct Mouse {
+    /// Letters that are not on the user's keyboard, each on a key that meant nothing. They stay there
+    /// to the end: a busy program looks up a key a good while after it was pressed.
+    lent: Vec<(u32, u8)>,
+    typed: Option<Instant>,
+    /// Here the keys of a program carry no Shift.
+    no_shift: bool,
     /// The normal pointer and keyboard.
     link: RustConnection,
     root: xproto::Window,
@@ -283,7 +346,11 @@ impl Mouse {
         let words = |e: Problem| format!("The X11 display does not answer: {e}");
         let (link, root) = connect().map_err(words)?;
         link.xtest_get_version(2, 2).map_err(|e| e.to_string())?.reply().map_err(|_| "This X11 display takes no input from programs (XTEST is missing).")?;
+        let no_shift = link.query_extension(b"XWAYLAND").ok().and_then(|asked| asked.reply().ok()).is_some_and(|told| told.present);
         let mut mouse = Mouse {
+            lent: Vec::new(),
+            typed: None,
+            no_shift,
             link,
             root,
             pointer,
@@ -376,14 +443,88 @@ impl Mouse {
     }
 
     fn press_key(&self, sym: u32, down: bool) -> Result<(), Problem> {
-        let setup = self.link.setup();
-        let first = setup.min_keycode;
-        let mapping = self.link.get_keyboard_mapping(first, setup.max_keycode - first + 1)?.reply()?;
-        let width = usize::from(mapping.keysyms_per_keycode).max(1);
-        let at = mapping.keysyms.iter().position(|one| *one == sym).ok_or("that key is not on this keyboard layout")?;
+        let keyboard = Keyboard::read(&self.link)?;
+        let (code, _) = keyboard.keys().find(|(_, syms)| syms.contains(&sym)).ok_or("that key is not on this keyboard layout")?;
+        self.press_code(code, down)
+    }
+
+    fn press_code(&self, code: u8, down: bool) -> Result<(), Problem> {
         let kind = if down { xproto::KEY_PRESS_EVENT } else { xproto::KEY_RELEASE_EVENT };
-        self.link.xtest_fake_input(kind, first + (at / width) as u8, 0, x11rb::NONE, 0, 0, 0)?.check()?;
+        self.link.xtest_fake_input(kind, code, 0, x11rb::NONE, 0, 0, 0)?.check()?;
         Ok(())
+    }
+
+    /// The keyboard with a key for each of these letters, as far as there are free ones.
+    fn with_keys_for(&mut self, text: &str) -> Result<(Keyboard, usize, bool), Problem> {
+        let mut keyboard = Keyboard::read(&self.link)?;
+        let state = self.link.query_pointer(self.root)?.reply()?.mask;
+        let (group, caps) = (usize::from(u16::from(state) >> 13 & 3), state.contains(xproto::KeyButMask::LOCK));
+        let missing = |keyboard: &Keyboard, sym: u32| keyboard.way(sym, group, caps).is_none_or(|(_, shift)| shift && self.no_shift);
+        let mut foreign: Vec<u32> = Vec::new();
+        for sym in text.chars().map(letter) {
+            if missing(&keyboard, sym) && !foreign.contains(&sym) {
+                foreign.push(sym);
+            }
+        }
+        if foreign.is_empty() {
+            return Ok((keyboard, group, caps));
+        }
+        let mut free = keyboard.spare();
+        self.lent.retain(|(sym, code)| !free.contains(code) && keyboard.keys().any(|(at, syms)| at == *code && syms.first() == Some(sym)));
+        for sym in foreign {
+            let code = match free.pop() {
+                Some(code) => code,
+                // All are in use: the one that was lent first, once its letter has surely arrived.
+                None if !self.lent.is_empty() && self.typed.is_none_or(|typed| typed.elapsed() > LOOKED_UP) => self.lent.remove(0).1,
+                None => break,
+            };
+            self.link.change_keyboard_mapping(1, code, keyboard.width as u8, &vec![sym; keyboard.width])?.check()?;
+            self.lent.push((sym, code));
+        }
+        // Every program is told of it and asks for the new keyboard.
+        std::thread::sleep(Duration::from_millis(120));
+        keyboard = Keyboard::read(&self.link)?;
+        Ok((keyboard, group, caps))
+    }
+
+    fn write(&mut self, text: &str) -> Result<(), Problem> {
+        let (mut keyboard, mut group, mut caps) = self.with_keys_for(text)?;
+        for (at, c) in text.char_indices() {
+            let mut way = keyboard.way(letter(c), group, caps).filter(|(_, shift)| !shift || !self.no_shift);
+            if way.is_none() {
+                std::thread::sleep(LOOKED_UP);
+                (keyboard, group, caps) = self.with_keys_for(&text[at..])?;
+                way = keyboard.way(letter(c), group, caps);
+            }
+            let (code, shift) = way.ok_or_else(|| format!("“{c}” is not on this keyboard, and no key is free for it"))?;
+            let held = if shift { keyboard.way(0xffe1, 0, false).map(|(code, _)| code) } else { None };
+            if let Some(held) = held {
+                self.press_code(held, true)?;
+            }
+            let pressed = self.press_code(code, true).and_then(|()| self.press_code(code, false));
+            if let Some(held) = held {
+                self.press_code(held, false)?;
+            }
+            pressed?;
+            self.typed = Some(Instant::now());
+        }
+        Ok(())
+    }
+
+    /// The keys that meant nothing mean nothing again.
+    fn take_back_keys(&mut self) {
+        if self.lent.is_empty() {
+            return;
+        }
+        if let Some(left) = self.typed.and_then(|typed| LOOKED_UP.checked_sub(typed.elapsed())) {
+            std::thread::sleep(left);
+        }
+        let Ok(keyboard) = Keyboard::read(&self.link) else { return };
+        for (sym, code) in std::mem::take(&mut self.lent) {
+            if keyboard.keys().any(|(at, syms)| at == code && syms.first() == Some(&sym)) {
+                let _ = self.link.change_keyboard_mapping(1, code, keyboard.width as u8, &vec![0; keyboard.width]).map(|sent| sent.check());
+            }
+        }
     }
 }
 
@@ -454,11 +595,13 @@ impl Hands for Mouse {
         Ok(())
     }
     fn text(&mut self, text: &str) -> Result<(), String> {
-        use enigo::Keyboard;
         self.clear_the_keyboard();
         self.wait_until_heard();
-        let mut keyboard = enigo::Enigo::new(&enigo::Settings::default()).map_err(|e| format!("Typing is unavailable: {e}"))?;
-        keyboard.text(text).map_err(|e| format!("Typing failed: {e}"))
+        self.write(text).map_err(|e| format!("Typing failed: {e}."))
+    }
+    fn can_type(&mut self, text: &str, _into: &Window) -> Result<bool, String> {
+        // All at once and not one by one: every program hears of each change.
+        self.with_keys_for(text).map(|_| false).map_err(|e| format!("Typing is unavailable: {e}."))
     }
     fn give_back(&mut self) {
         if !self.rests {
@@ -489,9 +632,37 @@ impl Hands for Mouse {
 impl Drop for Mouse {
     fn drop(&mut self) {
         self.let_go();
+        self.take_back_keys();
         if let Some(mut helper) = self.helper.take() {
             drop(helper.stdin.take());
             let _ = helper.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_have_their_keys_on_the_users_keyboard() {
+        let [q, w, one, bang, o] = ['q', 'w', '1', '!', 'ö'].map(letter);
+        let up = |c: char| letter(c.to_ascii_uppercase());
+        // From key 8: nothing, q, w, 1, two free ones; the second layout has other letters on q.
+        let syms = [[0, 0, 0, 0], [q, up('q'), letter('й'), letter('Й')], [w, up('w'), 0, 0], [one, bang, 0, 0], [0; 4], [0; 4]].concat();
+        let keyboard = Keyboard { first: 8, width: 4, syms };
+        assert_eq!(keyboard.way(q, 0, false), Some((9, false)));
+        assert_eq!(keyboard.way(up('w'), 0, false), Some((10, true)));
+        assert_eq!(keyboard.way(bang, 0, false), Some((11, true)));
+        // Caps Lock turns letters round, but no digits.
+        assert_eq!(keyboard.way(up('w'), 0, true), Some((10, false)));
+        assert_eq!(keyboard.way(w, 0, true), Some((10, true)));
+        assert_eq!(keyboard.way(one, 0, true), Some((11, false)));
+        // With the second layout in use there is no q, and what has one layout only stays.
+        assert_eq!(keyboard.way(q, 1, false), None);
+        assert_eq!(keyboard.way(letter('Й'), 1, false), Some((9, true)));
+        assert_eq!(keyboard.way(w, 1, false), Some((10, false)));
+        assert_eq!(keyboard.way(o, 0, false), None);
+        assert_eq!(keyboard.spare(), [12, 13]);
     }
 }

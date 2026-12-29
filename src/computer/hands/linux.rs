@@ -8,6 +8,7 @@
 //! * Every other Wayland desktop: the RemoteDesktop portal, which asks the user first.
 
 use super::super::desk::linux::{connect, kwin, Source};
+use super::super::element::Window;
 use super::super::geometry::{desktop, Rect, Screen};
 use super::super::picture::linux::Memory;
 use super::layout::Layout;
@@ -64,7 +65,7 @@ pub fn open(source: &Source, display: Option<&Path>, screens: &[Screen], pointer
     if link.has("zwlr_virtual_pointer_manager_v1") && link.has("zwp_virtual_keyboard_manager_v1") {
         return Ok(Box::new(Virtual::open(link, desktop(screens))?));
     }
-    Ok(Box::new(Portal { at: (0.0, 0.0), screen: 0, layout: None, awake: false }))
+    Ok(Box::new(Portal { at: (0.0, 0.0), screen: 0, layout: None, awake: false, paste: None, no_numbers: false }))
 }
 
 #[derive(Default)]
@@ -546,15 +547,24 @@ impl Hands for Virtual {
 
 // ---- the portal --------------------------------------------------------------------------------
 
-/// GNOME types only what lies on the user's own keyboard, and leaves out everything else without a
-/// word. Other letters go in by their number, as people do it there: ctrl+shift+u, the number, space.
+/// GNOME types only what lies on the user's own keyboard in the layout that is in use, and leaves
+/// out everything else without a word. Such a text is pasted. Where the desktop lends no clipboard,
+/// single letters go in by their number, as people do it there: ctrl+shift+u, the number, space.
 struct Portal {
     at: (f64, f64),
     screen: u32,
     layout: Option<Layout>,
     /// It has typed before.
     awake: bool,
+    /// What comes next is pasted, with these keys.
+    paste: Option<&'static [u32]>,
+    /// The program in front takes no letters by their number: Chrome and its relatives.
+    no_numbers: bool,
 }
+
+const CTRL: u32 = 29;
+const SHIFT: u32 = 42;
+const V: u32 = 47;
 
 impl Portal {
     fn tap(&mut self, sym: u32) -> Result<(), String> {
@@ -577,11 +587,58 @@ impl Portal {
         Ok(())
     }
 
+    fn layout(&mut self) -> &Layout {
+        self.layout.get_or_insert_with(|| Link::open(None).map(|mut link| link.layout()).unwrap_or_default())
+    }
+
     /// Whether a key gives this letter. Where the layout is not known, all of ASCII does.
     fn has(&mut self, c: char) -> bool {
-        let layout = self.layout.get_or_insert_with(|| Link::open(None).map(|mut link| link.layout()).unwrap_or_default());
+        let layout = self.layout();
         matches!(c, '\n' | '\t' | '\r' | ' ') || if layout.is_empty() { c.is_ascii() } else { layout.has(c) }
     }
+
+    fn all_there(&mut self, text: &str) -> Result<(), String> {
+        let foreign: std::collections::BTreeSet<char> = text.chars().filter(|c| self.no_numbers && !self.has(*c)).collect();
+        if foreign.is_empty() {
+            return Ok(());
+        }
+        Err(format!("“{}” is not on the user's keyboard, and this desktop lets nothing else be typed into this program.", foreign.into_iter().take(12).collect::<String>()))
+    }
+
+    fn by_number(&mut self, c: char) -> Result<(), String> {
+        const HELD: [u32; 2] = [0xffe3, 0xffe1];
+        let screen = self.which()?;
+        HELD.iter().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, true))?;
+        let begun = self.tap(letter('u'));
+        HELD.iter().rev().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, false))?;
+        begun?;
+        format!("{:x} ", u32::from(c)).chars().try_for_each(|digit| self.tap(letter(digit)))
+    }
+
+    /// Whether the user types with another layout than the first one, or by a program that makes
+    /// other letters of the keys, as for Japanese.
+    fn other_layout() -> bool {
+        let ask = |what: &str| crate::util::capture("gsettings", &["get", "org.gnome.desktop.input-sources", what], Duration::from_secs(1));
+        let (used, all) = (ask("mru-sources"), ask("sources"));
+        used.ok && all.ok && other_source(&used.out, &all.out)
+    }
+}
+
+/// From lists like [('xkb', 'us'), ('ibus', 'mozc-jp')]: the first one was used last.
+fn other_source(used: &str, all: &str) -> bool {
+    let first = |list: &str| list.split_once("('").and_then(|(_, rest)| rest.split_once(')')).map(|(one, _)| one.to_string());
+    match (first(used), first(all)) {
+        (Some(used), all) => !used.starts_with("xkb'") || all.is_some_and(|all| all != used),
+        (None, Some(all)) => !all.starts_with("xkb'"),
+        (None, None) => false,
+    }
+}
+
+/// Where ctrl+v means something else.
+fn is_terminal(window: &Window) -> bool {
+    const NAMES: [&str; 11] = ["term", "konsole", "kitty", "alacritty", "ptyxis", "kgx", "console", "foot", "tilix", "guake", "ghostty"];
+    let app = window.app.to_lowercase();
+    NAMES.iter().any(|name| app.contains(name))
 }
 
 impl Hands for Portal {
@@ -612,37 +669,65 @@ impl Hands for Portal {
         Ok(())
     }
     fn key(&mut self, name: &str, down: bool) -> Result<(), String> {
-        let sym = keysym(name).ok_or_else(|| format!("there is no key “{name}”"))?;
         self.wake()?;
+        let mut chars = name.chars();
+        if let (Some(c), None) = (chars.next(), chars.next()) {
+            // The key itself: a shortcut works in every layout.
+            if let Some((code, _)) = self.layout().find(c).filter(|(code, _)| *code < 128) {
+                return crate::desktop::wayland_code(self.which()?, code, down);
+            }
+        }
+        let sym = keysym(name).ok_or_else(|| format!("there is no key “{name}”"))?;
         crate::desktop::wayland_key(self.which()?, sym, down)
     }
     fn text(&mut self, text: &str) -> Result<(), String> {
         self.wake()?;
+        if let Some(keys) = self.paste.take() {
+            let screen = self.which()?;
+            let press = || {
+                let down = keys.iter().try_for_each(|code| crate::desktop::wayland_code(screen, *code, true));
+                std::thread::sleep(Duration::from_millis(20));
+                let up = keys.iter().rev().try_for_each(|code| crate::desktop::wayland_code(screen, *code, false));
+                down.and(up)
+            };
+            if crate::desktop::wayland_paste(text, press)? {
+                return Ok(());
+            }
+            self.all_there(text)?;
+        }
         for c in text.chars().filter(|c| *c != '\r') {
             if self.has(c) {
                 self.tap(letter(c))?;
-                continue;
-            }
-            const HELD: [u32; 2] = [0xffe3, 0xffe1];
-            let screen = self.which()?;
-            HELD.iter().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, true))?;
-            let begun = self.tap(letter('u'));
-            HELD.iter().rev().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, false))?;
-            begun?;
-            for digit in format!("{:x} ", u32::from(c)).chars() {
-                self.tap(letter(digit))?;
+            } else {
+                self.by_number(c)?;
             }
         }
         Ok(())
     }
-    fn can_type(&mut self, text: &str, pid: u32) -> Result<(), String> {
+    fn can_type(&mut self, text: &str, into: &Window) -> Result<bool, String> {
+        self.paste = None;
         self.wake()?;
-        let foreign: Vec<char> = text.chars().filter(|c| !self.has(*c)).collect();
-        if foreign.is_empty() || !super::super::access::linux::chromium(pid) {
-            return Ok(());
+        self.no_numbers = super::super::access::linux::chromium(into.pid);
+        if text.chars().all(|c| self.has(c)) && !Portal::other_layout() {
+            return Ok(false);
         }
-        // Chrome and its relatives take ctrl+shift+u for something else.
-        let all: std::collections::BTreeSet<char> = foreign.into_iter().collect();
-        Err(format!("“{}” is not on the user's keyboard, and this desktop lets nothing else be typed into this program.", all.into_iter().take(12).collect::<String>()))
+        if crate::desktop::wayland_lends_clipboard() {
+            self.paste = Some(if is_terminal(into) { &[CTRL, SHIFT, V] } else { &[CTRL, V] });
+            return Ok(true);
+        }
+        self.all_there(text).map(|()| false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gnome_says_which_layout_is_in_use() {
+        assert!(!other_source("[('xkb', 'us'), ('xkb', 'ru')]", "[('xkb', 'us'), ('xkb', 'ru')]"));
+        assert!(other_source("[('xkb', 'ru'), ('xkb', 'us')]", "[('xkb', 'us'), ('xkb', 'ru')]"));
+        assert!(other_source("[('ibus', 'mozc-jp')]", "[('ibus', 'mozc-jp')]"));
+        assert!(!other_source("@a(ss) []", "[('xkb', 'de')]") && !other_source("@a(ss) []", "@a(ss) []"));
     }
 }

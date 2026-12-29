@@ -245,6 +245,7 @@ mod platform {
         // Reads the frames of the shared screens from PipeWire; started when one is first wanted.
         grabber: Option<crate::pipewire_capture::Grabber>,
         remote: RemoteDesktop<'static>,
+        clip: Option<crate::clipboard_portal::Clip>,
         session: Session<'static, RemoteDesktop<'static>>,
         streams: Vec<PortalStream>,
         pointer_granted: bool,
@@ -299,6 +300,7 @@ mod platform {
                     .map_err(portal_error)?
                     .response()
                     .map_err(portal_error)?;
+                let clip = crate::clipboard_portal::Clip::ask(&session).await;
                 // ScreenCast rejects persistence when selecting sources for a RemoteDesktop session.
                 screencast
                     .select_sources(
@@ -357,6 +359,7 @@ mod platform {
                     screencast,
                     grabber: None,
                     remote,
+                    clip,
                     session,
                     streams,
                     pointer_granted: devices.contains(DeviceType::Pointer),
@@ -723,6 +726,31 @@ mod platform {
         })
     }
 
+    /// A key by its number in the kernel's list: the same key whatever layout is in use.
+    pub fn wayland_code(display: u32, code: u32, pressed: bool) -> Result<(), String> {
+        wayland_input(display, DeviceType::Keyboard, |portal, _| {
+            let state = if pressed { KeyState::Pressed } else { KeyState::Released };
+            futures::executor::block_on(portal.remote.notify_keyboard_keycode(&portal.session, code as i32, state))
+        })
+    }
+
+    pub fn wayland_lends_clipboard() -> bool {
+        with_portal(false, |portal| Ok(portal.clip.as_ref().is_some_and(crate::clipboard_portal::Clip::lent))).unwrap_or(false)
+    }
+
+    /// Put a text into the clipboard, `press` the keys that paste it, and put back what was there.
+    /// False: this desktop does not lend its clipboard, and nothing was done.
+    pub fn wayland_paste(text: &str, press: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+        let put = with_portal(false, |portal| Ok(portal.clip.as_ref().and_then(|clip| clip.put(&portal.session, text).ok())))?;
+        let Some(before) = put else { return Ok(false) };
+        // The program in front is told that there is something new.
+        std::thread::sleep(Duration::from_millis(80));
+        let pressed = press();
+        let taken = with_portal(false, |portal| portal.clip.as_ref().map_or(Ok(false), |clip| clip.taken(&portal.session, before).map_err(portal_error)))?;
+        pressed?;
+        if taken { Ok(true) } else { Err(String::from("The program took nothing from the clipboard.")) }
+    }
+
     pub fn wayland_pointer(display: u32, x: i32, y: i32) -> Result<(), String> {
         wayland_input(display, DeviceType::Pointer, |portal, stream| {
             futures::executor::block_on(portal.remote.notify_pointer_motion_absolute(
@@ -800,7 +828,7 @@ pub use platform::{capture_area, capture_shared, shared_screen_at};
 
 #[cfg(target_os = "linux")]
 pub use platform::{
-    may_ask_again, wayland_button, wayland_displays, wayland_key, wayland_pointer, wayland_scroll,
+    may_ask_again, wayland_button, wayland_code, wayland_displays, wayland_key, wayland_lends_clipboard, wayland_paste, wayland_pointer, wayland_scroll,
 };
 
 #[cfg(all(target_os = "linux", test))]

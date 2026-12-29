@@ -1,7 +1,7 @@
 //! Looking at the desktop: windows, their element lists and what is only drawn, put together into
 //! the scene the model is told about.
 
-use super::align::{drift, plain, straighten, whereabouts};
+use super::align::{drift, plain, stands, straighten, whereabouts};
 use super::element::{Element, Kind, Role, Told, Window};
 use super::gaps::{marks, rest, Gaps};
 use super::geometry::{desktop, uncovered, Rect, Screen};
@@ -101,6 +101,21 @@ impl Watcher {
 
     /// How far the things around this one are drawn from where they are said to be, read from the picture.
     pub fn drift(&mut self, thing: &Thing) -> Option<f64> {
+        let (rows, lines) = self.rows_and_lines(thing)?;
+        drift(&rows, &lines)
+    }
+
+    /// Whether the picture shows this thing where it is said to be. None: that cannot be read there.
+    pub fn stands(&mut self, thing: &Thing) -> Option<bool> {
+        let (rows, lines) = self.rows_and_lines(thing)?;
+        if drift(&rows, &lines).is_some() {
+            return Some(false);
+        }
+        stands(&thing.item.name, &thing.item.at, &lines)
+    }
+
+    /// The things around this one as they are said to be, and what is read there.
+    fn rows_and_lines(&mut self, thing: &Thing) -> Option<(Vec<(&str, Rect)>, Vec<Line>)> {
         let reader = self.reader.clone()?;
         let screens = self.eyes.screens().ok()?;
         let near = |t: &&Thing| t.window == thing.window && t.item.group == thing.item.group && !t.item.at.is_empty() && !t.item.name.is_empty() && (t.item.at.middle().1 - thing.item.at.middle().1).abs() < 90.0;
@@ -111,7 +126,7 @@ impl Watcher {
         let whole = Rect::new(0.0, 0.0, f64::from(picture.image.width()), f64::from(picture.image.height()));
         let lines = reader.read(&picture.image, &[whole], picture.scale()).ok()?;
         let lines: Vec<Line> = lines.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect();
-        drift(&rows, &lines)
+        Some((rows, lines))
     }
 
     /// Look at the desktop as it is now. `films`: also read places that keep moving.

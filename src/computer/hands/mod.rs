@@ -67,9 +67,10 @@ pub trait Hands: Send {
     /// A key by its name in `keys`, or a letter.
     fn key(&mut self, name: &str, down: bool) -> Result<(), String>;
     fn text(&mut self, text: &str) -> Result<(), String>;
-    /// Whether every letter of it can be typed into this program: asked before anything is typed.
-    fn can_type(&mut self, _text: &str, _pid: u32) -> Result<(), String> {
-        Ok(())
+    /// Whether every letter of it can be typed into this window: asked before anything is typed.
+    /// True: it has to come in one piece.
+    fn can_type(&mut self, _text: &str, _into: &super::element::Window) -> Result<bool, String> {
+        Ok(false)
     }
     /// How long a right click has to be held; None: there is a right button.
     fn right_hold(&self) -> Option<std::time::Duration> {
