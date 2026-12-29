@@ -17532,7 +17532,9 @@ fn run_command(
         .flatten();
     // The clock of the call, from the Chatting settings. A command that is to go on in the background
     // is given none, and one that can be typed into.
-    let asked = crate::background::asked_for(&call.arguments);
+    let left = crate::background::left_behind(&command);
+    let asked = left.is_some() || crate::background::asked_for(&call.arguments);
+    let command = left.unwrap_or(command);
     let watch = if asked { crate::util::Watch::unbounded().with_input() } else { tool_watch(state) };
     let message_id = {
         let Ok(mut guard) = state.lock() else { return };
@@ -26126,7 +26128,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(late.task == "t2" && late.tool.contains("late"), "{}", late.tool);
 
         // The user stops a command: that is told with the next message as well.
-        ask("sleep 60", true);
+        // It was started the way a shell is told to go on, which is a task as well.
+        ask("sleep 60 &", false);
         wait("the third runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
         assert!(engine.stop_task("t3").is_ok() && engine.stop_task("t9").is_err());
         let before = wait("it is gone", &|snap| snap.tasks.is_empty()).messages.len();

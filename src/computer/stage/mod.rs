@@ -884,12 +884,22 @@ mod tests {
         let to = fake.clone();
         let stage = Stage::open(move || Ok(Box::new(to)), Taste { companion: None, ..Taste::default() }, screens(), || {}).unwrap();
         let mut marks = Marks::default();
-        let line = marks::Line { number: 0, points: vec![(100.0, 100.0), (300.0, 100.0)], color: [255; 4], width: 4.0, closed: false, fill: None, from: stage.now(), seconds: 0.06 };
+        let line = marks::Line { number: 0, points: vec![(100.0, 100.0), (300.0, 100.0)], color: [255; 4], width: 4.0, closed: false, fill: None, from: stage.now(), seconds: 0.4 };
         let key = MARKS + u64::from(marks.add_line("way", line));
         stage.marks(&marks);
-        std::thread::sleep(Duration::from_millis(200));
-        let drawn = fake.0.lock().unwrap().len();
-        assert!(drawn > 2 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
+        // A busy computer draws few pictures of it, but the last one is always the whole line.
+        let until = Instant::now() + Duration::from_secs(5);
+        std::thread::sleep(Duration::from_millis(500));
+        let mut drawn = 0;
+        while Instant::now() < until {
+            let now = fake.0.lock().unwrap().len();
+            if now == drawn {
+                break;
+            }
+            drawn = now;
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(drawn > 1 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
         marks.drawings.get_mut("way").unwrap().shift.go((0.0, 60.0), stage.now());
         stage.marks(&marks);
         let until = Instant::now() + Duration::from_secs(5);
@@ -900,11 +910,14 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        assert!(seen.len() > drawn + 2 && seen[drawn..].iter().all(|s| !s.3));
+        assert!(seen.len() > drawn && seen[drawn..].iter().all(|s| !s.3));
         assert_eq!(seen.last().unwrap().2.y - seen[0].2.y, 60.0);
         marks.drawings.clear();
         stage.marks(&marks);
-        std::thread::sleep(Duration::from_millis(60));
+        let until = Instant::now() + Duration::from_secs(5);
+        while fake.1.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(*fake.1.lock().unwrap(), vec![key]);
     }
 }

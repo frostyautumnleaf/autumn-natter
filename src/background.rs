@@ -207,6 +207,20 @@ pub fn asked_for(raw: &str) -> bool {
     }
 }
 
+/// A command that ends in `&`, the way a shell is told to go on: the same command as a task, so that
+/// what it prints is not lost. Nothing for every other command.
+pub fn left_behind(command: &str) -> Option<String> {
+    let body = command.trim_end().strip_suffix('&')?;
+    let last = body.lines().next_back()?;
+    // Two of them join commands, a backslash makes a letter of it, and a comment says nothing.
+    if last.trim().is_empty() || body.ends_with(['&', '\\', '>', '<', '|']) || last.starts_with('#') || last.contains(" #") {
+        return None;
+    }
+    // With others in the background before it, the task lasts until all are done.
+    let signs = body.replace("&&", "").replace(">&", "").replace("&>", "");
+    Some(if signs.contains('&') { format!("{}\nwait", command.trim_end()) } else { body.trim_end().to_string() })
+}
+
 /// The few words of a call for the header of its block.
 pub fn partial_words(raw: &str) -> String {
     let asked = parse(raw);
@@ -325,6 +339,15 @@ mod tests {
         assert_eq!(parse("{").action, "");
         assert!(asked_for(r#"{"command":"x","background":true}"#) && asked_for(r#"{"background":"true"}"#) && !asked_for(r#"{"command":"x"}"#));
         assert_eq!(partial_words(r#"{"action":"stop","id":"t4"}"#), "stop t4");
+        for (written, task) in [
+            ("sleep 12 &", Some("sleep 12")),
+            ("cd web && python3 -m http.server > log 2>&1 & \n", Some("cd web && python3 -m http.server > log 2>&1")),
+            ("a & b &", Some("a & b &\nwait")),
+            ("make\nnode server.js &", Some("make\nnode server.js")),
+            ("a &&", None), ("echo \\&", None), ("ls # this &", None), ("server & sleep 1; curl x", None), ("&", None), ("echo '&'", None),
+        ] {
+            assert_eq!(left_behind(written).as_deref(), task, "{written}");
+        }
         assert_eq!(own_words(&json!({"action":"wait","id":"t1"})).unwrap().1, "Waited for background task t1");
         assert_eq!(span(Duration::from_millis(61_500)), "1 min 1 s");
     }
