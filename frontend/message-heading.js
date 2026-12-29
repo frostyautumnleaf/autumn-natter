@@ -36,7 +36,9 @@
     return String(text || '')
       .replace(/```[\s\S]*?(```|$)/g, ' ')
       .replace(/\n\s*[-+]\s+/g, ' ')
-      .replace(/[#*_`>~]/g, '')
+      .replace(/[#*`>~]/g, '')
+      // Around a word they are marks, inside of one (run_terminal) they are a part of its name.
+      .replace(/(^|[^A-Za-z0-9_])_+|_+(?![A-Za-z0-9_])/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
   }

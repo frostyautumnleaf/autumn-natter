@@ -352,7 +352,15 @@ pub(super) fn run_or_leave(
 ) -> Result<background::End, String> {
     let jobs = state.lock().ok().and_then(|guard| guard.jobs.clone());
     let door = computer_use::doorway(state, chat, sandbox);
+    let (page, of) = (Arc::downgrade(state), message.to_string());
     let run = Run::start(command.to_string(), workdir.to_path_buf(), sandbox, access, door, watch.clone(), move || {
+        // Not every end begins an answer (see `chats_to_wake`), and the pages have to hear of each: else a command the
+        // user stopped would stand there as running.
+        if let Some(mut guard) = page.upgrade().as_ref().and_then(|state| state.lock().ok()) {
+            if guard.tasks.iter().any(|one| one.message == of) {
+                guard.touch();
+            }
+        }
         if let Some(jobs) = jobs {
             let _ = jobs.send(Job::Tick);
         }

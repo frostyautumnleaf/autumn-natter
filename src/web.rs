@@ -135,8 +135,9 @@ fn tool_activity(m: &store::Message, saved: Option<&WorkBlock>, active: bool) ->
 }
 
 // The `reason_summary` of a terminal run, worded after what became of the run, and the words of a call
-// of the computer use. Empty for any other message, and for a run that gave none.
-fn summary_of(m: &store::Message) -> String {
+// of the computer use. Empty for any other message, and for a run that gave none. The command of a task
+// that is `still` running in the background is not over, although its call is.
+fn summary_of(m: &store::Message, still: bool) -> String {
     if crate::computer::tools::is_tool(&m.tool_name) && !m.cancelled {
         let args = serde_json::from_str(&m.tool_args).unwrap_or(Value::Null);
         let mut block = corporate::block_for(&m.tool_name, &m.id, &args);
@@ -151,7 +152,7 @@ fn summary_of(m: &store::Message) -> String {
     }
     let tense = if m.cancelled {
         Tense::Plain
-    } else if m.tool == "Running ..." {
+    } else if m.tool == "Running ..." || still {
         Tense::Doing
     } else if m.failed {
         Tense::Plain
@@ -273,7 +274,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         .enumerate()
         .map(|(i, m)| {
             let summary_line = if snap.chat_reason_summary {
-                summary_of(m)
+                summary_of(m, snap.tasks.iter().any(|one| one.message == m.id))
             } else {
                 String::new()
             };

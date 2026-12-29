@@ -26091,7 +26091,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         };
         let last = |snap: &Snap| snap.messages.last().map(|one| one.body.clone()).unwrap_or_default();
         let ask = |command: &str, background: bool| {
-            engine.prompt(format!("DO {}", json!([tools::TOOL_NAME, { "command": command, "background": background }])), Vec::new())
+            engine.prompt(format!("DO {}", json!([tools::TOOL_NAME, { "reason_summary": "|run| the test", "command": command, "background": background }])), Vec::new())
         };
 
         assert!(ask("echo a > made.txt; echo begun; sleep 3; echo b >> made.txt; echo over", false));
@@ -26130,9 +26130,28 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // The user stops a command: that is told with the next message as well.
         // It was started the way a shell is told to go on, which is a task as well.
         ask("sleep 60 &", false);
-        wait("the third runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        let snap = wait("the third runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        // Its call is over, and the command is not: the heading says so.
+        let heading = |snap: &Snap| {
+            let rows = crate::web::state(snap, None)["messages"].as_array().cloned().unwrap_or_default();
+            rows.iter().rfind(|one| one["task"] == "t3" && one["tool_name"] == tools::TOOL_NAME).map(|one| one["summary"].clone())
+        };
+        assert_eq!(heading(&snap), Some(json!("Running the test")));
+        let mut page = crate::web::state(&snap, None);
         assert!(engine.stop_task("t3").is_ok() && engine.stop_task("t9").is_err());
-        let before = wait("it is gone", &|snap| snap.tasks.is_empty()).messages.len();
+        // A page only gets what is new to it, and has to be told of this end too.
+        let until = Instant::now() + Duration::from_secs(10);
+        while page["tasks"] != json!([]) {
+            assert!(Instant::now() < until, "the page still shows a command that was stopped");
+            let next = crate::web::state(&engine.snapshot(), page["rev"].as_u64());
+            if next["unchanged"] != json!(true) {
+                page = next;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let snap = wait("it is gone", &|snap| snap.tasks.is_empty());
+        assert_eq!(heading(&snap), Some(json!("Ran the test")));
+        let before = snap.messages.len();
         std::thread::sleep(Duration::from_millis(400));
         assert_eq!(engine.snapshot().messages.len(), before);
 

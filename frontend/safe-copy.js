@@ -218,8 +218,8 @@
           press('sc-b', 'Write over my version', 'It is kept, and can be taken back here', function () { take(list, true); }), never()]);
         return;
       }
-      // What is left of a file that was taken over in part has other numbers now.
-      made.done.forEach(function (path) { if (off[path] && off[path] !== true) { off[path].taken = true; } });
+      // What is left of a file that was taken over in part is what had no tick, so it has none now.
+      made.done.forEach(function (path) { if (off[path] && off[path] !== true) { off[path] = true; delete on[path]; } });
       var words = made.done.length ? many(made.done.length, 'file') + ' taken over into the project.' : 'Nothing was left to take over.';
       if (made.merged.length) { words += ' Your own changes in ' + names(made.merged) + ' were kept as well.'; }
       if (made.failed.length) { words += ' Not written: ' + made.failed.map(function (one) { return one[0] + ' (' + one[1] + ')'; }).join(', ') + '.'; }
@@ -228,16 +228,17 @@
     });
   }
 
-  function back(step, over) {
+  // Undoes one step: what was taken over leaves the project again, and with `again` a change that was dropped is in the copy again.
+  function back(step, over, again) {
     clear();
     send('back', { step: step, over: !!over }).then(function (answer) {
       if (answer.ok === false) { note(answer.status, true); return; }
       if (answer.changed.length) {
         note('Changed again since then: ' + names(answer.changed.map(String)) + '. Nothing was done.', true,
-          [press('sc-b', 'Take back anyway', 'The later change is lost', function () { back(step, true); }), never()]);
+          [press('sc-b', 'Take back anyway', 'The later change is lost', function () { back(step, true, again); }), never()]);
         return;
       }
-      note((answer.failed || []).length ? 'Some files could not be put back: ' + names(answer.failed.map(function (one) { return Array.isArray(one) ? one[0] : String(one); })) : 'Taken back.', (answer.failed || []).length > 0);
+      note((answer.failed || []).length ? 'Some files could not be put back: ' + names(answer.failed.map(function (one) { return Array.isArray(one) ? one[0] : String(one); })) : again ? 'The change is in the copy again.' : 'Taken back.', (answer.failed || []).length > 0);
       look();
     });
   }
@@ -246,7 +247,7 @@
     clear();
     send('drop', { paths: paths }).then(function (answer) {
       if (answer.ok === false) { note(answer.status, true); return; }
-      note('The change of ' + names(paths) + ' is gone from the copy.', false, answer.made && answer.made.step ? [press('sc-b', 'Bring it back', '', function () { back(answer.made.step); })] : []);
+      note('The change of ' + names(paths) + ' is gone from the copy.', false, answer.made && answer.made.step ? [press('sc-b', 'Bring it back', '', function () { back(answer.made.step, false, true); })] : []);
       look();
     });
   }
@@ -381,7 +382,7 @@
         var part = partOf(file);
         if (part && part.mark !== answer.mark) {
           delete off[file.path];
-          if (!part.taken) { note(file.path + ' changed again, so all of it has its tick back.'); }
+          note(file.path + ' changed again, so all of it has its tick back.');
         }
         mine.answer = answer;
         draw();
@@ -516,7 +517,7 @@
       words.title = one.files.join('\n');
       var when = new Date(one.when * 1000);
       row.append(el('time', 'sc-num', when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })), words,
-        press('sc-b sc-quiet', one.dropped ? 'Bring back' : 'Take back', '', function () { back(one.id); }));
+        press('sc-b sc-quiet', one.dropped ? 'Bring back' : 'Take back', '', function () { back(one.id, false, one.dropped); }));
       return row;
     }));
   }
