@@ -290,6 +290,7 @@ impl Reader {
                     front: frame.states.has(state::ACTIVE) && !shell,
                     minimized: !frame.states.has(state::SHOWING) || frame.states.has(state::ICONIFIED),
                     lost: !shell,
+                    shadowed: Rect::default(),
                 }
             }))
             .await;
@@ -729,13 +730,17 @@ impl Place {
         // GTK draws its shadow and title bar itself: then the frame is as large as the whole window.
         // Qt under a desktop that draws title bars fills only the inside.
         let near = |a: &Rect, b: &Rect| (a.w - b.w).abs() + (a.h - b.h).abs();
-        let target = if near(&frame.at, &window.frame) < near(&frame.at, &window.inside) { window.frame } else { window.inside };
+        let target = [window.inside, window.frame, window.shadowed].into_iter().filter(|r| !r.is_empty()).min_by(|a, b| near(&frame.at, a).total_cmp(&near(&frame.at, b))).unwrap_or(window.inside);
+        // Its own shadow makes this one larger, and so nearer to the frame than it is.
+        let shaded = near(&frame.at, &target) > 4.0 && !window.lost && chromium(frame.pid);
+        let target = if shaded { window.inside } else { target };
         // A program drawn larger by the desktop (old X11 programs on a sharp screen) counts smaller,
         // across as much as down. One that does not fit into its place is only cut off: Firefox in a
         // narrow tile.
         let (by, down) = if frame.at.w > 50.0 && frame.at.h > 50.0 { (target.w / frame.at.w, target.h / frame.at.h) } else { (1.0, 1.0) };
         let by = if (by - 1.0).abs() < 0.04 || (by / down - 1.0).abs() > 0.05 { 1.0 } else { by };
-        Place { from: (frame.at.x, frame.at.y), to: (target.x, target.y), by }
+        let (left, top) = if by == 1.0 && shaded { shadow((frame.at.w - target.w, frame.at.h - target.h)) } else { (0.0, 0.0) };
+        Place { from: (frame.at.x + left, frame.at.y + top), to: (target.x, target.y), by }
     }
 
     fn on_desktop(&self, raw: &Rect) -> Rect {
@@ -749,6 +754,18 @@ impl Place {
     fn in_program(&self, part: &Rect, raw: &Rect, at: &Rect) -> Rect {
         let by = if self.by == 0.0 { 1.0 } else { self.by };
         Rect::new(raw.x + (part.x - at.x) / by, raw.y + (part.y - at.y) / by, part.w / by, part.h / by)
+    }
+}
+
+/// Chromium counts from the corner of the shadow it draws around its window, and not every desktop
+/// says how large that is. By how much its window is larger tells: ten all around when it is
+/// tiled, else more at the sides and below, and never more than ten above.
+fn shadow(larger: (f64, f64)) -> (f64, f64) {
+    let some = |by: f64| (4.0..=70.0).contains(&by);
+    match (some(larger.0), some(larger.1)) {
+        (false, false) => (0.0, 0.0),
+        // Too narrow or too low for it: cut off there.
+        (across, down) => (if across { larger.0 / 2.0 } else { 10.0 }, if down { (larger.1 / 2.0).min(10.0) } else { 10.0 }),
     }
 }
 
@@ -780,7 +797,7 @@ impl Frame {
             return 0;
         }
         let size = |r: &Rect| (self.at.w - r.w).abs() < 3.0 && (self.at.h - r.h).abs() < 3.0;
-        let same_size = !self.at.is_empty() && (size(&window.frame) || size(&window.inside));
+        let same_size = !self.at.is_empty() && (size(&window.frame) || size(&window.inside) || size(&window.shadowed));
         let popup = matches!(window.kind, Kind::Popup | Kind::Notice);
         if popup && !same_size {
             return 0;
@@ -906,14 +923,16 @@ fn states_of(number: u32, s: Bits) -> States {
 }
 
 /// A program with a Chromium inside: those list their elements only when the switch was on at their start.
-fn chromium(pid: u32) -> bool {
+pub fn chromium(pid: u32) -> bool {
     let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { return false };
     let name = exe.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
     if ["chrome", "chromium", "electron", "brave", "vivaldi", "opera", "msedge", "spotify", "discord", "slack", "code"].iter().any(|n| name.contains(n)) {
         return true;
     }
     let Some(folder) = exe.parent() else { return false };
-    folder.join("libcef.so").exists() || folder.join("chrome_100_percent.pak").exists()
+    // One in a container has its files somewhere else.
+    let inside = std::path::PathBuf::from(format!("/proc/{pid}/root{}", folder.display()));
+    [folder, &inside].iter().any(|folder| folder.join("libcef.so").exists() || folder.join("chrome_100_percent.pak").exists())
 }
 
 async fn pause(time: Duration) {
@@ -969,6 +988,14 @@ fn listen(bus: &Connection, changes: &Arc<Changes>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shadow_of_chromium_is_told_by_its_size() {
+        assert_eq!(shadow((20.0, 20.0)), (10.0, 10.0));
+        assert_eq!(shadow((32.0, 42.0)), (16.0, 10.0));
+        assert_eq!(shadow((93.0, 20.0)), (10.0, 10.0));
+        assert_eq!(shadow((0.0, 1.0)), (0.0, 0.0));
+    }
 
     #[test]
     fn places_in_a_program_become_places_on_the_desktop() {

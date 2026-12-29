@@ -6,6 +6,7 @@ use super::element::{one_line, Kind, Role, Window};
 use super::geometry::{corners, onto_a_screen, screen_at, screen_of, Rect, Screen};
 use super::hands::{Button, Hands};
 use super::keys::{chord_text, Chord};
+use super::rounds::Rounds;
 use super::rules;
 use super::scene::{called, Thing};
 use super::shots;
@@ -138,9 +139,11 @@ pub struct Session {
     told: bool,
     /// Calls since the whole screen was looked at.
     since_screen: u32,
+    rounds: Rounds,
 }
 
 const STOPPED: &str = "Stopped by the user.";
+const WAY_OUT: &str = "Do something else. What you look for may be out of sight: pc_scroll with until, or pc_list with find. If everything the user asked for is done, say so; if you cannot do it, say what is in the way.";
 /// How far the user's pointer has to travel before a corner counts as taking back control.
 const MOVED: f64 = 12.0;
 
@@ -168,6 +171,7 @@ impl Session {
             looked: None,
             told: false,
             since_screen: 99,
+            rounds: Rounds::default(),
         }
     }
 
@@ -186,6 +190,7 @@ impl Session {
     pub fn begin(&mut self) {
         self.user = self.host.pointer();
         self.looked = None;
+        self.rounds.clear();
         self.objective.clear();
         self.show_taste();
         self.mood(Mood::Thinking);
@@ -284,20 +289,37 @@ impl Session {
         let acts = op.acts();
         let quiet = op.shows() || matches!(op, Op::Objective(_));
         let expects = acts && !matches!(op, Op::Scroll { .. });
+        let step = (!quiet && !matches!(op, Op::Screenshot { .. })).then(|| (self.step(&op), matches!(op, Op::Wait { .. })));
+        if step.as_ref().is_some_and(|(step, _)| self.rounds.refuses(step)) {
+            self.mood(Mood::Thinking);
+            return Answer { said: format!("Not done: you have made the same steps again and again, and each time everything was as before. {WAY_OUT}"), ..Answer::default() };
+        }
         self.watcher.gaps.news();
         let mut answer = match self.work(op) {
             Ok(answer) => answer,
             Err(problem) => Answer { said: problem, ..Answer::default() },
         };
+        let shown = self.answered(&mut answer, acts, quiet, expects, last);
+        if let Some((step, waits)) = step {
+            let state = self.state(shown);
+            if let Some(times) = self.rounds.made(step, state, waits) {
+                answer.said.push_str(&format!(" (These same steps have now been made {times} times and led back to the same place. {WAY_OUT})"));
+            }
+        }
+        answer
+    }
+
+    /// Whether the picture alone shows that something was done, in a program that tells no words.
+    fn answered(&mut self, answer: &mut Answer, acts: bool, quiet: bool, expects: bool, last: bool) -> bool {
         self.hands.give_back();
         self.mood(Mood::Thinking);
         if quiet || !answer.seen.is_empty() || !answer.pictures.is_empty() {
-            return answer;
+            return false;
         }
         if !last && answer.ok {
             // The next call looks again by itself.
             std::thread::sleep(Duration::from_millis(60));
-            return answer;
+            return false;
         }
         if acts || !self.told {
             let _ = self.settle(if acts { 1500 } else { 600 });
@@ -305,9 +327,51 @@ impl Session {
         answer.seen = if self.told { self.watcher.scene.changes() } else { self.first() };
         if answer.seen.is_empty() && answer.ok && expects {
             let news = self.watcher.gaps.news();
-            answer.said.push_str(&self.unread(&news));
+            let words = self.unread(&news);
+            answer.said.push_str(&words);
+            return words.contains("the picture did");
         }
-        answer
+        false
+    }
+
+    /// A step by what it is done to: numbers change when a menu opens again, names do not.
+    fn step(&self, op: &Op) -> String {
+        let mut left = format!("{op:?}");
+        let mut out = String::new();
+        while let Some(at) = left.find("Thing(") {
+            let rest = left.split_off(at + 6);
+            out.push_str(&left);
+            let digits = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+            if let Some(thing) = rest[..digits].parse().ok().and_then(|n| self.watcher.scene.thing(n).ok()) {
+                out.push_str(&format!("{:?} {}", thing.item.role, thing.item.name));
+            }
+            left = rest[digits..].to_string();
+        }
+        out + &left
+    }
+
+    /// What the window in front and the menus over it show, in one number. `drawn`: it changed in a
+    /// way that no words tell, so it is like nothing before.
+    fn state(&self, drawn: bool) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut sum = DefaultHasher::new();
+        if drawn {
+            Instant::now().hash(&mut sum);
+        }
+        let scene = &self.watcher.scene;
+        for window in scene.windows.iter().filter(|w| w.window.front || w.window.kind == Kind::Popup) {
+            window.window.title.hash(&mut sum);
+            for thing in scene.things.iter().filter(|t| t.window == window.number) {
+                let item = &thing.item;
+                (item.role, &item.name, &item.value, format!("{:?}", item.states)).hash(&mut sum);
+            }
+        }
+        sum.finish()
+    }
+
+    /// The model goes round in circles and does not listen.
+    pub fn hopeless(&self) -> bool {
+        self.rounds.hopeless()
     }
 
     /// No words changed. A box that was ticked in a program without a list still looks different.
@@ -461,6 +525,17 @@ impl Session {
 
     /// Where a place is on the desktop, and the thing there when it was named.
     fn find(&mut self, place: &Place) -> Result<((f64, f64), Option<Thing>), String> {
+        let (mut at, thing) = self.said(place)?;
+        // After a scroll what a program says of its places is checked against the picture.
+        let scrolled = self.scrolled.and_then(|(x, y)| self.watcher.scene.window_at(x, y)).map(|w| w.number);
+        if let Some(thing) = thing.as_ref().filter(|t| Some(t.window) == scrolled && t.item.role != Role::Seen) {
+            at.1 += self.watcher.drift(thing).unwrap_or(0.0);
+        }
+        Ok((at, thing))
+    }
+
+    /// The same, by what the programs say.
+    fn said(&mut self, place: &Place) -> Result<((f64, f64), Option<Thing>), String> {
         self.fresh()?;
         match place {
             Place::At(x, y) => {
@@ -493,7 +568,7 @@ impl Session {
                 let asked = plain(name);
                 let called: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.number != *number && t.item.role.works() && plain(&t.item.name) == asked).collect();
                 match (scene.thing(*number), &called[..]) {
-                    (_, []) => self.find(&Place::Thing(*number)),
+                    (_, []) => self.said(&Place::Thing(*number)),
                     (Err(_), [one]) => Ok((one.spot, Some((*one).clone()))),
                     (counted, [one, ..]) => {
                         let counted = counted.map(|t| format!("[{number}] {} {}", t.item.role.word(), one_line(&t.item.name, 40))).unwrap_or_else(|_| format!("[{number}]"));
@@ -1049,7 +1124,7 @@ impl Session {
         let most = if until.is_some() { steps.max(60) } else { steps };
         let start = self.sight(window);
         let mut mark = start.clone();
-        let (mut turned, mut looked, mut stride, mut still) = (0, 0, 1, false);
+        let (mut turned, mut looked, mut stride, mut still, mut careful) = (0, 0, 1, false, false);
         while turned < most {
             self.guard()?;
             self.hands.wheel(right.signum(), down.signum())?;
@@ -1057,7 +1132,10 @@ impl Session {
             self.pause(Duration::from_millis(32))?;
             if let Some(words) = until.filter(|_| turned - looked >= stride || turned == most) {
                 self.settle(500)?;
-                if self.in_sight(words) {
+                if careful {
+                    self.stand_still(window)?;
+                }
+                if self.in_sight(words) && self.stays(words, window, (right.signum(), down.signum()))? {
                     return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
                 }
                 let now = self.sight(window);
@@ -1073,7 +1151,24 @@ impl Session {
                 }
                 // Where only the picture tells, rows are not known well enough to skip any.
                 let silent = self.watcher.scene.window_at(to.0, to.1).is_some_and(|w| w.silent.is_some());
-                stride = if silent { 1 } else { steps_a_look(&mark, &now, turned - looked, down == 0) };
+                let mut now = now;
+                if !careful && !silent && passed_unread(&mark, &now) {
+                    // It glides on after the wheel, and so past rows that nobody read: back to where
+                    // these begin, and from there one step at a time.
+                    careful = true;
+                    for _ in 0..12 {
+                        self.hands.wheel(-right.signum(), -down.signum())?;
+                        self.stand_still(window)?;
+                        if self.in_sight(words) {
+                            return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
+                        }
+                        now = self.sight(window);
+                        if !passed_unread(&mark, &now) {
+                            break;
+                        }
+                    }
+                }
+                stride = if silent || careful { 1 } else { steps_a_look(&mark, &now, turned - looked, down == 0) };
                 (mark, looked, still) = (now, turned, false);
             }
         }
@@ -1088,6 +1183,36 @@ impl Session {
         let way = if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" };
         let unread = if passed_unread(&start, &now) { " What lies between went by unread: to find something, scroll with until and its words." } else { "" };
         Ok((Answer::done(format!("Scrolled {way}.{unread}")), true))
+    }
+
+    /// Programs that glide are still moving when the words are first seen, and may carry them out
+    /// again: wait until all stands still, and go back a little if need be.
+    fn stays(&mut self, words: &str, window: Option<u32>, way: (i32, i32)) -> Result<bool, String> {
+        for back in 0..9 {
+            if back > 0 {
+                self.hands.wheel(-way.0, -way.1)?;
+            }
+            self.stand_still(window)?;
+            if self.in_sight(words) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Wait until nothing in the window moves. A turn of the wheel may show only after a while, so
+    /// standing still means for a while.
+    fn stand_still(&mut self, window: Option<u32>) -> Result<(), String> {
+        let (mut mark, mut since, until) = (self.sight(window), Instant::now(), Instant::now() + Duration::from_millis(2500));
+        while since.elapsed() < Duration::from_millis(400) && Instant::now() < until {
+            self.pause(Duration::from_millis(60))?;
+            self.look()?;
+            let now = self.sight(window);
+            if now != mark {
+                (mark, since) = (now, Instant::now());
+            }
+        }
+        Ok(())
     }
 
     /// Which thing of a window is where: the same as long as nothing moved.

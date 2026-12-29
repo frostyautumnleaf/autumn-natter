@@ -23,6 +23,7 @@ pub mod programs;
 pub mod prompt;
 #[cfg(target_os = "linux")]
 pub mod room;
+pub mod rounds;
 pub mod rules;
 pub mod scene;
 pub mod session;

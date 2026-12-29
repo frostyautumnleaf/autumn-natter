@@ -338,6 +338,10 @@ pub(super) fn run_computer_tool(
         }
         let answer = session.run(op, last);
         over.store(true, Ordering::Relaxed);
+        if session.hopeless() {
+            flag.store(true, Ordering::Relaxed);
+            return Err(String::from("Ended, because the model made the same steps again and again. Tell it what to do differently, or choose a larger model."));
+        }
         held.note(&session);
         drop(session);
         let mut text = answer.text();

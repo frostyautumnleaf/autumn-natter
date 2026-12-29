@@ -30,15 +30,8 @@ struct Args {
 }
 
 fn main() -> ExitCode {
-    // The reader of screen frames runs as this program, started by itself: a fault in the
-    // library it uses cannot take the window down.
     #[cfg(target_os = "linux")]
-    {
-        let arguments: Vec<String> = std::env::args().collect();
-        if arguments.get(1).map(String::as_str) == Some(autumn_natter_core::pipewire_capture::HELPER_FLAG) {
-            autumn_natter_core::pipewire_capture::helper_main(&arguments[2..]);
-        }
-    }
+    autumn_natter_core::desktop::help_if_asked();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {

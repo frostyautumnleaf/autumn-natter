@@ -221,6 +221,24 @@ pub fn straighten(elements: &mut [Element], lines: &[Line]) -> Vec<(f64, f64)> {
     moved
 }
 
+/// How far down the rows of a list are drawn from where the program says they are: Chromium can leave
+/// them where they were just before a scroll came to its end. None: they are in place, or too few of
+/// them agree.
+pub fn drift(rows: &[(&str, Rect)], lines: &[Line]) -> Option<f64> {
+    let read: Vec<(String, &Line)> = lines.iter().map(|l| (plain(&l.text), l)).collect();
+    let ways = |(name, at): &(&str, Rect)| -> Vec<f64> {
+        let name = plain(name);
+        let there = |l: &Line| (at.x - 6.0..=at.right()).contains(&l.at.x);
+        read.iter().filter(|(text, l)| text.chars().count() >= 2 && *text == name && there(l)).map(|(_, l)| l.at.middle().1 - at.middle().1).collect()
+    };
+    let found: Vec<Vec<f64>> = rows.iter().map(ways).filter(|ways| !ways.is_empty()).collect();
+    let agree = |way: f64| -> Vec<f64> { found.iter().filter_map(|ways| ways.iter().copied().find(|other| (other - way).abs() <= 4.0)).collect() };
+    let mut best = found.iter().flatten().map(|way| agree(*way)).max_by_key(Vec::len)?;
+    best.sort_by(f64::total_cmp);
+    let way = best[best.len() / 2];
+    (best.len() >= 2 && best.len() * 3 >= found.len() * 2 && way.abs() > 4.0).then_some(way)
+}
+
 /// Most of a group go the same way, and not back: edges only add.
 fn agreed(finds: &[Find], least: (f64, f64)) -> Option<(f64, f64)> {
     let (dx, dy, agree) = majority(finds)?;
@@ -264,6 +282,19 @@ mod tests {
     fn a_letter_read_wrong_is_forgiven_and_a_digit_is_not() {
         assert!(misread("Snip 42", "Ship 42") && misread("Overniqht", "overnight"));
         assert!(!misread("Ship 43", "Ship 42") && !misread("Sent", "Send") && !misread("Open file", "Save file"));
+    }
+
+    #[test]
+    fn a_list_that_was_scrolled_is_found_where_it_is_drawn() {
+        let names: Vec<String> = (38..46).map(|n| format!("Ship {n}")).collect();
+        let row = |n: usize, off: f64| Rect::new(397.0, 414.0 + n as f64 * 17.0 + off, 285.0, 18.0);
+        let rows: Vec<(&str, Rect)> = names.iter().enumerate().map(|(n, name)| (name.as_str(), row(n, 0.0))).collect();
+        let drawn = |off: f64| -> Vec<Line> { names.iter().enumerate().map(|(n, name)| Line { text: name.clone(), sure: 1.0, at: Rect::new(398.0, row(n, off).y + 2.0, 52.0, 14.0) }).collect() };
+        assert_eq!(drift(&rows, &drawn(-15.0)), Some(-15.0));
+        assert_eq!(drift(&rows, &drawn(1.0)), None);
+        // One word that is somewhere else too proves nothing.
+        assert_eq!(drift(&rows[..1], &drawn(-15.0)), None);
+        assert_eq!(drift(&rows, &[]), None);
     }
 
     #[test]

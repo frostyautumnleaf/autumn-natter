@@ -198,6 +198,28 @@ mod tests {
     }
 
     #[test]
+    fn going_round_in_circles_is_told_then_refused_and_ends() {
+        let (mut session, world) = new(false);
+        call(&mut session, "pc_list", json!({}));
+        let save = |session: &mut Session| call(session, "pc_click", json!({"target": "Save"}));
+        assert!((0..2).all(|_| !save(&mut session).1.contains("same steps")));
+        assert!((0..3).all(|_| save(&mut session).1.contains("same steps have now been made")));
+        assert_eq!(world.lock().unwrap().presses, 5);
+        let (ok, refused) = save(&mut session);
+        assert!(!ok && refused.contains("Not done"), "{refused}");
+        assert_eq!(world.lock().unwrap().presses, 5);
+        // Something else is free, and after it this is as well.
+        assert!(call(&mut session, "pc_click", json!({"target": "Note"})).0);
+        assert!(save(&mut session).0);
+        for _ in 0..12 {
+            save(&mut session);
+        }
+        assert!(session.hopeless());
+        session.begin();
+        assert!(!session.hopeless() && save(&mut session).0);
+    }
+
+    #[test]
     fn nothing_is_typed_without_a_text_box_that_was_clicked() {
         let (mut session, world) = new(false);
         let (ok, said) = call(&mut session, "pc_type", json!({"text": "hello"}));

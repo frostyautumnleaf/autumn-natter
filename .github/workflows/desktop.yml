@@ -100,7 +100,11 @@ jobs:
         NATTER_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
         NATTER_DESKTOP_OUT: desktop-out
         NATTER_DESKTOP_POINTERS: auto,own,shared
-      run: cargo test -p autumn-natter-core --test real_desktop
+      # A helper of the linker stays behind and would keep the step open.
+      run: |
+        ended=0; cargo test -p autumn-natter-core --test real_desktop || ended=$?
+        taskkill //F //IM vctip.exe > /dev/null 2>&1 || true
+        exit $ended
     - name: Test the core
       if: matrix.part == 'core'
       timeout-minutes: 12

@@ -252,7 +252,7 @@ fn describe(window: HWND, front: HWND, layout: &Layout) -> Option<Window> {
             return None;
         }
         let frame = if minimized { Rect::default() } else { layout.units(&real) };
-        Some(Window { key: (window.0 as usize).to_string(), app, app_id, title, pid, frame, inside: frame, kind, front: window == front, minimized, lost: false })
+        Some(Window { key: (window.0 as usize).to_string(), app, app_id, title, pid, frame, inside: frame, kind, front: window == front, minimized, ..Window::default() })
     }
 }
 

@@ -149,7 +149,7 @@ pub fn windows() -> Vec<Window> {
         }
         let (name, id) = program(w.pid);
         let app = if name.is_empty() { w.owner.clone() } else { name };
-        let make = |key: String, kind: Kind, frame: Rect| Window { key, app: app.clone(), app_id: id.clone(), title: w.title.clone(), pid: w.pid as u32, frame, inside: frame, kind, front: false, minimized: false, lost: false };
+        let make = |key: String, kind: Kind, frame: Rect| Window { key, app: app.clone(), app_id: id.clone(), title: w.title.clone(), pid: w.pid as u32, frame, inside: frame, kind, front: false, minimized: false, ..Window::default() };
         match (id.as_str(), w.layer) {
             // It lies over the whole screen, but only its bar is there for the user.
             ("com.apple.dock", _) => dock = Some(w.pid),
@@ -178,7 +178,7 @@ pub fn windows() -> Vec<Window> {
     }
     let strip = |key: &str, pid: i32, frame: Rect| {
         let (app, app_id) = program(pid);
-        Window { key: key.into(), app, app_id, title: key.into(), pid: pid as u32, frame, inside: frame, kind: Kind::Panel, front: false, minimized: false, lost: false }
+        Window { key: key.into(), app, app_id, title: key.into(), pid: pid as u32, frame, inside: frame, kind: Kind::Panel, front: false, minimized: false, ..Window::default() }
     };
     if let Some((pid, bar)) = dock.and_then(|pid| Some((pid, ax::dock(pid)?))).filter(|(_, bar)| all_seen(bar)) {
         above.push(strip(DOCK, pid, bar));
@@ -216,7 +216,7 @@ fn minimized() -> Vec<Window> {
     for pid in pids.into_iter().filter(|p| *p > 0) {
         for (id, title) in ax::minimized(pid) {
             let (app, app_id) = program(pid);
-            found.push(Window { key: id, app, app_id, title, pid: pid as u32, frame: Rect::default(), inside: Rect::default(), kind: Kind::Normal, front: false, minimized: true, lost: false });
+            found.push(Window { key: id, app, app_id, title, pid: pid as u32, frame: Rect::default(), inside: Rect::default(), kind: Kind::Normal, front: false, minimized: true, ..Window::default() });
         }
     }
     *last = Some((Instant::now(), found.clone()));

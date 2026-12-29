@@ -4,7 +4,7 @@
 //!   it is. What a finger cannot do (a right click, the wheel, a drag over a text) is done with the
 //!   user's pointer, which is put back at once.
 //! * sway, Hyprland and relatives, and the private workspace: a virtual pointer and keyboard.
-//! * X11: a second pointer of the model's own.
+//! * X11: a second pointer of the model's own; see `x11.rs`.
 //! * Every other Wayland desktop: the RemoteDesktop portal, which asks the user first.
 
 use super::super::desk::linux::{connect, kwin, Source};
@@ -55,7 +55,7 @@ fn code_of(button: Button) -> u32 {
 /// The best way this desktop has. `display`: the socket of a private workspace.
 pub fn open(source: &Source, display: Option<&Path>, screens: &[Screen], pointer: Pointer) -> Result<Box<dyn Hands>, String> {
     if *source == Source::X11 {
-        return Ok(Box::new(SecondPointer { at: (0.0, 0.0), shared: pointer == Pointer::Shared }));
+        return Ok(Box::new(super::x11::Mouse::open(pointer)?));
     }
     let link = Link::open(display)?;
     if link.has("org_kde_kwin_fake_input") {
@@ -543,59 +543,6 @@ impl Hands for Virtual {
             self.keyboard.modifiers(0, 0, 0, 0);
         }
         let _ = self.link.sync();
-    }
-}
-
-// ---- X11 -----------------------------------------------------------------------------------------
-
-/// The second pointer of `agent_pointer`; keys go through the normal keyboard, to the program in front.
-struct SecondPointer {
-    at: (f64, f64),
-    shared: bool,
-}
-
-impl SecondPointer {
-    fn button_code(&mut self, code: u8, down: bool) -> Result<(), String> {
-        crate::agent_pointer::with_pointer(|p| p.button(code, down))
-    }
-}
-
-impl Hands for SecondPointer {
-    fn name(&self) -> &'static str {
-        "second pointer"
-    }
-    fn own_pointer(&self) -> bool {
-        !self.shared
-    }
-    fn travels(&self) -> bool {
-        true
-    }
-    fn go(&mut self, x: f64, y: f64) -> Result<(), String> {
-        self.at = (x, y);
-        crate::agent_pointer::with_pointer(|p| p.move_to(x.round() as i32, y.round() as i32))
-    }
-    fn press(&mut self, button: Button, _plain: bool) -> Result<(), String> {
-        self.button_code(match button { Button::Left => 1, Button::Middle => 2, Button::Right => 3 }, true)
-    }
-    fn release(&mut self, button: Button) -> Result<(), String> {
-        self.button_code(match button { Button::Left => 1, Button::Middle => 2, Button::Right => 3 }, false)
-    }
-    fn wheel(&mut self, right: i32, down: i32) -> Result<(), String> {
-        for (notches, back, forward) in [(down, 4u8, 5u8), (right, 6, 7)] {
-            for _ in 0..notches.unsigned_abs() {
-                let code = if notches < 0 { back } else { forward };
-                self.button_code(code, true)?;
-                self.button_code(code, false)?;
-            }
-        }
-        Ok(())
-    }
-    fn key(&mut self, name: &str, down: bool) -> Result<(), String> {
-        let sym = keysym(name).ok_or_else(|| format!("there is no key “{name}”"))?;
-        crate::agent_pointer::keyboard_key(sym, down)
-    }
-    fn text(&mut self, text: &str) -> Result<(), String> {
-        crate::agent_pointer::type_text(text)
     }
 }
 

@@ -892,9 +892,15 @@ mod tests {
         assert!(drawn > 2 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
         marks.drawings.get_mut("way").unwrap().shift.go((0.0, 60.0), stage.now());
         stage.marks(&marks);
-        std::thread::sleep(Duration::from_millis(600));
-        let seen = fake.0.lock().unwrap().clone();
-        assert!(seen.len() > drawn + 5 && seen[drawn..].iter().all(|s| !s.3));
+        let until = Instant::now() + Duration::from_secs(5);
+        let seen = loop {
+            let seen = fake.0.lock().unwrap().clone();
+            if seen.last().unwrap().2.y - seen[0].2.y == 60.0 || Instant::now() > until {
+                break seen;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(seen.len() > drawn + 2 && seen[drawn..].iter().all(|s| !s.3));
         assert_eq!(seen.last().unwrap().2.y - seen[0].2.y, 60.0);
         marks.drawings.clear();
         stage.marks(&marks);

@@ -2320,11 +2320,12 @@ mod tests {
                 .is_file(),
             "the chat that came across is kept where it may be checked"
         );
-        let left: Vec<String> = fs::read_dir(&repo)
+        let mut left: Vec<String> = fs::read_dir(&repo)
             .unwrap()
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
             .collect();
+        left.sort();
         assert_eq!(left, vec![String::from("notes.md"), String::from("repo.json")], "{:?}", left);
         // A chat written now goes into the database, and nothing is in the directories of the
         // older format.

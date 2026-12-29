@@ -191,6 +191,8 @@ fn sway_collect(node: &Value, floating: bool, tabbed: bool, found: &mut Vec<(boo
             pid: node["pid"].as_u64().unwrap_or(0) as u32,
             frame: if title.is_empty() { frame } else { Rect::new(frame.x, frame.y - title.h, frame.w, frame.h + title.h) },
             inside,
+            // Where in what the program draws the window begins.
+            shadowed: Some(rect_of(&node["geometry"])).filter(|own| own.x > 0.0 || own.y > 0.0).map_or(Rect::default(), |own| Rect::new(inside.x - own.x, inside.y - own.y, inside.w + own.x * 2.0, inside.h + own.y * 2.0)),
             kind: Kind::Normal,
             front: node["focused"] == true,
             minimized: hidden,
@@ -373,7 +375,7 @@ pub mod kwin {
     if (!(w.frameGeometry.width > 0 && w.frameGeometry.height > 0)) continue;
     out.push({ key: String(w.internalId !== undefined ? w.internalId : w.windowId), caption: String(w.caption || ''),
       resourceClass: String(w.resourceClass || ''), resourceName: String(w.resourceName || ''), desktopFileName: String(w.desktopFileName || ''),
-      pid: Number(w.pid) || 0, frame: box(w.frameGeometry), inside: box(w.clientGeometry), kind: kind(w), minimized: !!w.minimized, front: w === active });
+      pid: Number(w.pid) || 0, frame: box(w.frameGeometry), inside: box(w.clientGeometry), shadowed: box(w.bufferGeometry), kind: kind(w), minimized: !!w.minimized, front: w === active });
   }
   answer({ windows: out });
 "#;
@@ -458,6 +460,7 @@ pub mod kwin {
             pid: one["pid"].as_u64().unwrap_or(0) as u32,
             frame,
             inside: if inside.is_empty() { frame } else { inside },
+            shadowed: rect_of(&one["shadowed"]),
             kind,
             front: one["front"] == true,
             minimized: one["minimized"] == true,
@@ -692,6 +695,7 @@ pub mod x11 {
                 pid: self.numbers(window, "_NET_WM_PID").first().copied().unwrap_or(0),
                 frame: trim(frame),
                 inside: trim(inside),
+                shadowed: if shadow.is_empty() { Rect::default() } else { inside },
                 kind,
                 front: window == active,
                 minimized: states.contains(&self.atom("_NET_WM_STATE_HIDDEN")),

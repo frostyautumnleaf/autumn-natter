@@ -15,6 +15,19 @@ pub struct DisplayInfo {
     pub primary: bool,
 }
 
+/// Two helpers run as this program, started by itself: the reader of screen frames, so that a fault
+/// in the library it uses cannot take the window down, and the one that takes the model's X11
+/// pointer away should this program end without doing so. Does not return in a helper.
+#[cfg(target_os = "linux")]
+pub fn help_if_asked() {
+    let arguments: Vec<String> = std::env::args().collect();
+    match arguments.get(1).map(String::as_str) {
+        Some(crate::pipewire_capture::HELPER_FLAG) => crate::pipewire_capture::helper_main(&arguments[2..]),
+        Some(crate::computer::hands::x11::HELPER_FLAG) => crate::computer::hands::x11::helper_main(&arguments[2..]),
+        _ => {}
+    }
+}
+
 pub fn default_display(displays: &[DisplayInfo]) -> Option<&DisplayInfo> {
     displays
         .iter()

@@ -109,7 +109,7 @@ rten-vecmath = "0.28"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 enigo = "0.6.1"
-x11rb = { version = "0.13", features = ["randr", "render", "shape", "shm", "xinput", "xtest"] }
+x11rb = { version = "0.13", features = ["randr", "render", "res", "shape", "shm", "xinput", "xtest"] }
 wayland-client = "0.31"
 # The next three make the code for one protocol of KDE that the ready-made crates only have in an
 # older version, see `src/computer/hands/fake-input.xml`.

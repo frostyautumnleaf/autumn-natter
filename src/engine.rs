@@ -10571,8 +10571,6 @@ impl Engine {
         // The desktop is as it was before, and no private workspace is left behind.
         let keeper = self.state.lock().ok().map(|state| state.keeper.clone());
         keeper.iter().for_each(|keeper| keeper.close());
-        #[cfg(target_os = "linux")]
-        crate::agent_pointer::close();
         // The server of the embeddings is a child of this process, as the server of the answers
         // is, so it is stopped here as well: a model left running after the program went would
         // hold memory of the computer for nothing.

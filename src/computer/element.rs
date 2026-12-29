@@ -242,6 +242,9 @@ pub struct Window {
     pub frame: Rect,
     /// Without it: where the program draws.
     pub inside: Rect,
+    /// With the shadow the program draws around it itself, where the desktop tells: Chromium counts
+    /// its places from that corner.
+    pub shadowed: Rect,
     pub kind: Kind,
     pub front: bool,
     pub minimized: bool,

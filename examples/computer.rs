@@ -17,6 +17,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    autumn_natter_core::desktop::help_if_asked();
     // On macOS only the main thread may show windows, such as the model's pointer.
     #[cfg(target_os = "macos")]
     autumn_natter_core::computer::overlay::macos::with_main_loop(work);

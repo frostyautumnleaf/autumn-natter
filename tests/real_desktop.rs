@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 const MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    autumn_natter_core::desktop::help_if_asked();
     let Some(wanted) = std::env::var("NATTER_DESKTOP_TEST").ok().filter(|v| !v.is_empty()) else {
         println!("real_desktop: skipped (it would use the pointer of this computer; NATTER_DESKTOP_TEST is not set)");
         return;

@@ -2726,7 +2726,8 @@ mod tests {
         for (kind, made) in tried("echo one\necho two\nif true; then\n  echo three\ndone\necho four", &workdir, time, true) {
             assert!(!made.ok, "{kind}");
             assert!(made.output.starts_with("one\ntwo\n"), "{kind}: {}", made.output);
-            assert!(made.output.contains('5') && made.output.to_lowercase().contains("syntax error"), "{kind}: {}", made.output);
+            // An old bash, as on macOS, counts one less.
+            assert!((made.output.contains('5') || made.output.contains("line 4")) && made.output.to_lowercase().contains("syntax error"), "{kind}: {}", made.output);
             assert!(made.output.ends_with("\n(exit code 2)"), "{kind}: {}", made.output);
         }
         for (kind, made) in tried("set -e\nfor i in 1 2 3; do\n  echo $i\n  [ $i -lt 2 ]\ndone", &workdir, time, true) {
@@ -2801,7 +2802,8 @@ mod tests {
             assert_eq!(made.output, "17997000\n180001", "{kind}");
         }
         for (kind, made) in tried(&format!("{lines}\nfi"), &workdir, Duration::from_secs(60), true) {
-            assert!(made.output.contains("6002") && made.output.ends_with("(exit code 2)"), "{kind}: {}", made.output);
+            // An old bash, as on macOS, counts one less.
+            assert!((made.output.contains("6002") || made.output.contains("6001")) && made.output.ends_with("(exit code 2)"), "{kind}: {}", made.output);
         }
         // Only files count: the sandbox leaves an empty folder there when the working folder is in /tmp.
         let left = std::fs::read_dir(workdir.join("tmp"))

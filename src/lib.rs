@@ -39,8 +39,6 @@ pub mod corporate;
 pub mod db;
 pub mod destructive;
 #[cfg(target_os = "linux")]
-mod agent_pointer;
-#[cfg(target_os = "linux")]
 pub mod pipewire_capture;
 pub mod desktop;
 pub mod documents;

@@ -171,9 +171,7 @@ fn a_tool_call_bigger_than_the_room_is_cut_off_and_told_of() {
 
     // The client was removed in the middle of the call, which is the whole point: no answer
     // that ran to the end of it could have been cut.
-    let log = room.text("server.log");
-    println!("server log:\n{}", log);
-    let pieces = pieces_before_hanging_up(&log).expect("the server was hung up on");
+    let pieces = wait_for("the server to notice that it was hung up on", || pieces_before_hanging_up(&room.text("server.log")));
     assert!(pieces >= 2, "the call was hung up on after {} parts", pieces);
     assert!(pieces < 400, "all of the call came: {} parts", pieces);
 

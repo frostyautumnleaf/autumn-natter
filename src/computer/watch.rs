@@ -1,13 +1,13 @@
 //! Looking at the desktop: windows, their element lists and what is only drawn, put together into
 //! the scene the model is told about.
 
-use super::align::{plain, straighten, whereabouts};
+use super::align::{drift, plain, straighten, whereabouts};
 use super::element::{Element, Kind, Role, Told, Window};
 use super::gaps::{marks, rest, Gaps};
 use super::geometry::{desktop, uncovered, Rect, Screen};
 use super::ocr::{Line, Reader};
 use super::picture::{join, Picture};
-use super::scene::{Scene, Shown};
+use super::scene::{Scene, Shown, Thing};
 use super::tidy::{known_places, tidy, Item};
 use super::titlebar::{self, Order};
 use image::RgbaImage;
@@ -99,6 +99,21 @@ impl Watcher {
         Watcher { eyes, reader, gaps: Gaps::default(), films: false, scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
     }
 
+    /// How far the things around this one are drawn from where they are said to be, read from the picture.
+    pub fn drift(&mut self, thing: &Thing) -> Option<f64> {
+        let reader = self.reader.clone()?;
+        let screens = self.eyes.screens().ok()?;
+        let near = |t: &&Thing| t.window == thing.window && t.item.group == thing.item.group && !t.item.at.is_empty() && !t.item.name.is_empty() && (t.item.at.middle().1 - thing.item.at.middle().1).abs() < 90.0;
+        let rows: Vec<(&str, Rect)> = self.scene.things.iter().filter(near).map(|t| (t.item.name.as_str(), t.item.at)).collect();
+        let area = rows.iter().map(|(_, at)| *at).reduce(|a, b| a.join(&b))?.grow(30.0);
+        let area = area.cut(&self.scene.window(thing.window)?.window.frame)?;
+        let picture = Shots { screens: &screens, taken: HashMap::new(), problem: None }.of(self.eyes.as_mut(), &area)?;
+        let whole = Rect::new(0.0, 0.0, f64::from(picture.image.width()), f64::from(picture.image.height()));
+        let lines = reader.read(&picture.image, &[whole], picture.scale()).ok()?;
+        let lines: Vec<Line> = lines.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect();
+        drift(&rows, &lines)
+    }
+
     /// Look at the desktop as it is now. `films`: also read places that keep moving.
     pub fn look(&mut self, films: bool) -> Result<(), String> {
         let started = Instant::now();
@@ -172,7 +187,17 @@ impl Watcher {
             reading += since.elapsed();
         }
         // A menu can be a window of the desktop and a part of its program's window at the same time.
-        let folded = |t: &Option<Told>| -> Vec<Rect> { t.iter().flat_map(|t| &t.elements).filter(|e| e.popup && !e.at.is_empty()).map(|e| e.at).collect() };
+        let folded = |t: &Option<Told>| -> Vec<Rect> {
+            let Some(told) = t else { return Vec::new() };
+            let mut places = Vec::new();
+            for (at, top) in told.elements.iter().enumerate().filter(|(_, e)| e.popup) {
+                places.push(top.at);
+                // Chromium gives the list of a choice the place of the choice; its entries are right.
+                places.extend(told.elements.iter().filter(|e| e.parent == Some(at) && !e.at.is_empty()).map(|e| e.at).reduce(|a, b| a.join(&b)));
+            }
+            places.retain(|place| !place.is_empty());
+            places
+        };
         let popups: Vec<Vec<Rect>> = told.iter().map(folded).collect();
         let twice: Vec<bool> = windows
             .iter()
