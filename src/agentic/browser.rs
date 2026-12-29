@@ -6,6 +6,7 @@
 //! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
 //! Rust and changed for this program since November 2026.
 
+use crate::util::Real;
 use super::browser_tools::{self, Seen};
 use super::*;
 
@@ -828,8 +829,8 @@ fn file_path(chat: &str) -> Result<String, String> {
 }
 
 fn on_disk(workdir: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
-    let root = workdir.canonicalize().map_err(|_| String::from("the workspace could not be read."))?;
-    let full = root.join(relative).canonicalize().map_err(|_| String::from("the file is gone from the workspace."))?;
+    let root = workdir.real().map_err(|_| String::from("the workspace could not be read."))?;
+    let full = root.join(relative).real().map_err(|_| String::from("the file is gone from the workspace."))?;
     if !full.starts_with(&root) || !full.is_file() {
         return Err(String::from("the file is gone from the workspace."));
     }

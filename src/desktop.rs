@@ -243,6 +243,30 @@ mod platform {
     static WAYLAND_PORTAL: OnceLock<Mutex<Option<PortalDesktop>>> = OnceLock::new();
     // Display IDs belong to one permission session. A new session can share different monitors.
     static NEXT_PORTAL_DISPLAY: AtomicU32 = AtomicU32::new(1);
+    // What the user answered, when that was no: every further picture would ask them again.
+    static REFUSED: Mutex<Option<String>> = Mutex::new(None);
+    // How long the question of the desktop may stay unanswered.
+    const ANSWER: Duration = Duration::from_secs(120);
+
+    /// A new task may ask for the screens again after the user has said no.
+    pub fn may_ask_again() {
+        if let Ok(mut refused) = REFUSED.lock() {
+            *refused = None;
+        }
+    }
+
+    // Waits for the user, but not forever.
+    async fn answered<T>(question: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+        let (late, until) = futures::channel::oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(ANSWER);
+            let _ = late.send(());
+        });
+        match futures::future::select(Box::pin(question), until).await {
+            futures::future::Either::Left((answer, _)) => answer,
+            futures::future::Either::Right(_) => Err(format!("The desktop asked whether the screens may be shared, and nobody answered within {} seconds.", ANSWER.as_secs())),
+        }
+    }
     impl PortalDesktop {
         fn start() -> Result<Self, String> {
             let mut portal = futures::executor::block_on(async {
@@ -276,12 +300,15 @@ mod platform {
                     .map_err(portal_error)?
                     .response()
                     .map_err(portal_error)?;
-                let selected = remote
-                    .start(&session, None)
-                    .await
-                    .map_err(portal_error)?
-                    .response()
-                    .map_err(portal_error)?;
+                let question = async { remote.start(&session, None).await.map_err(portal_error)?.response().map_err(portal_error) };
+                let selected = match answered(question).await {
+                    Ok(selected) => selected,
+                    Err(problem) => {
+                        // This takes the question off the screen, too.
+                        let _ = session.close().await;
+                        return Err(problem);
+                    }
+                };
                 let devices = selected.devices();
                 let streams = selected
                     .streams()
@@ -443,7 +470,7 @@ mod platform {
             .map_err(|_| String::from("The Wayland desktop portal is busy."))?;
         if start_session
             && held.as_ref().is_some_and(|portal| {
-                portal.disconnected || portal.last_used.elapsed() > Duration::from_secs(300)
+                portal.disconnected || portal.last_used.elapsed() > Duration::from_secs(1800)
             })
         {
             if let Some(old) = held.take() {
@@ -451,7 +478,17 @@ mod platform {
             }
         }
         if start_session && held.is_none() {
-            *held = Some(PortalDesktop::start()?);
+            let mut refused = REFUSED.lock().map_err(|_| String::from("The Wayland desktop portal is busy."))?;
+            if let Some(problem) = refused.as_ref() {
+                return Err(problem.clone());
+            }
+            match PortalDesktop::start() {
+                Ok(portal) => *held = Some(portal),
+                Err(problem) => {
+                    *refused = Some(problem.clone());
+                    return Err(problem);
+                }
+            }
         }
         let portal = held.as_mut().ok_or(
             "The Wayland desktop is no longer shared. Take a new screenshot before acting.",
@@ -750,7 +787,7 @@ pub use platform::{capture_area, capture_shared, shared_screen_at};
 
 #[cfg(target_os = "linux")]
 pub use platform::{
-    wayland_button, wayland_displays, wayland_key, wayland_pointer, wayland_scroll,
+    may_ask_again, wayland_button, wayland_displays, wayland_key, wayland_pointer, wayland_scroll,
 };
 
 #[cfg(all(target_os = "linux", test))]

@@ -40,6 +40,7 @@
 // `migrate` in `src/migrate.rs` moves the text of the old plain files into these databases the
 // first time the program starts after this change.
 
+use crate::util::Real;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -296,7 +297,9 @@ pub fn open(path: &Path, kind: Kind) -> Result<Arc<Db>, String> {
 // The key a handle is kept under: the place the file really remains, when it remains, so the
 // same file named two ways is one handle.
 fn key_of(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    // A file that is made only now has a folder already.
+    let made_now = || Some(path.parent()?.real().ok()?.join(path.file_name()?));
+    path.real().ok().or_else(made_now).unwrap_or_else(|| path.to_path_buf())
 }
 
 fn open_and_prepare(path: &Path, kind: Kind) -> Result<Arc<Db>, String> {

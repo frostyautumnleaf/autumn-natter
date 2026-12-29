@@ -2550,6 +2550,7 @@ mod tests {
         std::fs::create_dir_all(&place).unwrap();
         let binary = place.join("autumn-engine");
         let script = "#!/usr/bin/env python3\nimport json, sys\nfrom http.server import BaseHTTPRequestHandler, HTTPServer\n\
+            __import__('socket').getfqdn = lambda *name: 'localhost'\n\
             class H(BaseHTTPRequestHandler):\n    def log_message(self, *a): pass\n    def do_GET(self):\n        \
             body = json.dumps({'status': 'ok', 'n_ctx': 4096}).encode()\n        self.send_response(200)\n        \
             self.send_header('Content-Length', str(len(body)))\n        self.end_headers()\n        self.wfile.write(body)\n\

@@ -1170,9 +1170,54 @@ pub fn lan_address() -> Option<std::net::IpAddr> {
     Some(addr.ip())
 }
 
+/// The place a path really leads to, in full and without links.
+pub trait Real {
+    fn real(&self) -> std::io::Result<std::path::PathBuf>;
+}
+
+impl Real for std::path::Path {
+    fn real(&self) -> std::io::Result<std::path::PathBuf> {
+        self.canonicalize().map(plain_place)
+    }
+}
+
+/// Windows writes such a place as `\\?\C:\folder`. Git, most programs and a path with a `/` in it do not
+/// work with that, so it is written as people do where that means the same.
+fn plain_place(place: std::path::PathBuf) -> std::path::PathBuf {
+    if !cfg!(windows) {
+        return place;
+    }
+    place.to_str().and_then(without_mark).map_or(place.clone(), std::path::PathBuf::from)
+}
+
+fn without_mark(place: &str) -> Option<String> {
+    let rest = place.strip_prefix(r"\\?\")?;
+    if let Some(share) = rest.strip_prefix(r"UNC\") {
+        return Some(format!(r"\\{share}"));
+    }
+    // Longer ones, and names Windows would read as something else, only work with the mark.
+    let odd = |part: &str| part.ends_with(['.', ' ']) || ["con", "prn", "aux", "nul"].contains(&part.split('.').next().unwrap_or("").to_lowercase().as_str());
+    let drive = rest.len() >= 3 && rest.as_bytes()[0].is_ascii_alphabetic() && &rest[1..3] == r":\";
+    (drive && rest.len() < 250 && !rest.split('\\').any(odd)).then(|| rest.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_place_of_windows_is_written_as_people_do() {
+        for (from, to) in [
+            (r"\\?\D:\a\shop", Some(r"D:\a\shop")),
+            (r"\\?\UNC\nas\films", Some(r"\\nas\films")),
+            (r"\\?\C:\work\aux.txt", None),
+            (r"\\?\C:\work\name. ", None),
+            (r"\\?\Volume{4c1b}\x", None),
+            (r"D:\a", None),
+        ] {
+            assert_eq!(without_mark(from).as_deref(), to, "{from}");
+        }
+    }
 
     // What a terminal sends goes to every program of the group in front. The program is asked to end by
     // it, and what it started out of the reach of the terminal still runs then, for the program to end.

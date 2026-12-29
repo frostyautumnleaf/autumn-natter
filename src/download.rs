@@ -20,6 +20,7 @@
 // its end: a file the model was offering is not finished work until the answer that made it is
 // over.
 
+use crate::util::Real;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -279,7 +280,7 @@ fn clean_of(workdir: &Path, inside: &Path) -> String {
     // by another path would otherwise leave all of the path remaining in the name the block
     // shows.
     let room = workdir
-        .canonicalize()
+        .real()
         .unwrap_or_else(|_| workdir.to_path_buf());
     let tail = inside
         .strip_prefix(&room)

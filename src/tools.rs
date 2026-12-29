@@ -17,6 +17,7 @@
 // A run that requests the sandbox and cannot get it does not run at all. The program never
 // falls back to a plain run behind the back of the chat.
 
+use crate::util::Real;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -298,7 +299,7 @@ fn shell(sandbox: bool) -> &'static Shell {
 fn find_shell(places: impl Iterator<Item = PathBuf>, sandbox: bool) -> Shell {
     let inside = |place: &Path| PROGRAM_PATHS.iter().chain(&EXTRA_PROGRAM_PATHS).any(|root| place.starts_with(root));
     for place in places.filter(|place| place.is_absolute()) {
-        let Ok(real) = place.canonicalize() else { continue };
+        let Ok(real) = place.real() else { continue };
         if sandbox && !inside(&real) {
             continue;
         }
@@ -360,7 +361,7 @@ fn jail_tmp(workdir: &Path) -> String {
 // that is mounted and the place the command starts in are one place.
 fn jail_workdir(workdir: &Path) -> String {
     workdir
-        .canonicalize()
+        .real()
         .unwrap_or_else(|_| workdir.to_path_buf())
         .display()
         .to_string()
@@ -412,7 +413,7 @@ fn push_read_only(args: &mut Vec<String>, path: &str) {
     }
     // The marker leads nowhere that can be named from here, so it is passed over: a marker that
     // hangs in the environment inside the sandbox is better than a sandbox that never starts.
-    let Ok(whole) = std::fs::canonicalize(path) else {
+    let Ok(whole) = Path::new(path).real() else {
         return;
     };
     let stood = whole.display().to_string();
@@ -1036,7 +1037,7 @@ fn shield(workdir: &Path) -> Option<Command> {
         let keeper = Path::new("/usr/bin/sandbox-exec");
         let mut command = Command::new(keeper.is_file().then_some(keeper)?);
         command
-            .arg("-D").arg(format!("REAL={}", real.canonicalize().unwrap_or(real).display()))
+            .arg("-D").arg(format!("REAL={}", real.real().unwrap_or(real).display()))
             .args(["-p", "(version 1)(allow default)(deny file-write* (subpath (param \"REAL\")))", SHELL]);
         Some(command)
     }
@@ -1651,6 +1652,7 @@ mod tests {
 
     // The arguments are checked without running anything, so the form of the sandbox is watched
     // even on a computer without bubblewrap.
+    #[cfg(target_os = "linux")]
     #[test]
     fn the_jail_starts_from_an_empty_root() {
         let args = jail_args(Path::new("/work/somewhere"), Access::default());
@@ -1709,7 +1711,7 @@ mod tests {
                 );
                 continue;
             }
-            let Ok(whole) = std::fs::canonicalize(place) else { continue };
+            let Ok(whole) = place.real() else { continue };
             let stood = whole.display().to_string();
             assert!(
                 text.contains(&format!("--ro-bind-try\n{}\n{}\n", stood, stood)),
@@ -1785,7 +1787,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_jail_never_mounts_on_a_mark() {
-        let room = std::fs::canonicalize(room_of("mark")).expect("the room of the test");
+        let room = room_of("mark").real().expect("the room of the test");
         let certs = room.join("certs");
         let kept = room.join("kept");
         std::fs::create_dir_all(&certs).unwrap();
@@ -1852,7 +1854,7 @@ mod tests {
             eprintln!("the sandbox of this box is not usable: {}", problem);
             return;
         }
-        let room = std::fs::canonicalize(room_of("bundle")).expect("the room of the test");
+        let room = room_of("bundle").real().expect("the room of the test");
         let certs = room.join("etc/ssl/certs");
         let kept = room.join("etc/ca-certificates/extracted");
         std::fs::create_dir_all(&certs).unwrap();
@@ -2068,6 +2070,7 @@ mod tests {
     // An install goes into the Python environment of the chat, so the path of the programs
     // starts in that environment and pip is informed where it is. The program makes the
     // environment itself, so this test plants one and asks that the sandbox is informed of it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_install_goes_into_the_environment_of_the_chat() {
         let room = std::env::temp_dir().join(format!(
@@ -2515,7 +2518,7 @@ mod tests {
         // Four thousand lines is near 19 kB of text: twice what the cut kept, and more than the
         // start of it and the end of it put together.
         let made = run_watched(
-            "seq 1 4000",
+            if cfg!(windows) { "for /L %i in (1,1,4000) do @echo %i" } else { "seq 1 4000" },
             &workdir,
             false,
             Access::default(),

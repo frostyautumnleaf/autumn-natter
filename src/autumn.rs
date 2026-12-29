@@ -10,6 +10,7 @@
 //! A start is `autumn-engine serve MODEL --host 127.0.0.1 --port P` with the settings of the Model
 //! tab in its own words. Like Strata it is told the sampling with every request, not at its start.
 
+use crate::util::Real;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -106,7 +107,7 @@ fn sources_changed(dir: &Path) -> Option<SystemTime> {
 }
 
 fn same_folder(a: &str, b: &str) -> bool {
-    let real = |p: &str| fs::canonicalize(p.trim()).unwrap_or_else(|_| PathBuf::from(p.trim()));
+    let real = |p: &str| Path::new(p.trim()).real().unwrap_or_else(|_| PathBuf::from(p.trim()));
     real(a) == real(b)
 }
 

@@ -69,6 +69,10 @@ pub trait Hands: Send {
     fn right_hold(&self) -> Option<std::time::Duration> {
         None
     }
+    /// What is pressed now is pressed by a finger, not by a button of a mouse.
+    fn finger(&self) -> bool {
+        false
+    }
     /// Put the user's pointer back where it was borrowed.
     fn give_back(&mut self) {}
     /// Let go of everything, whatever happened.

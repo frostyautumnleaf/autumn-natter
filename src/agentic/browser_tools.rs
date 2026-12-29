@@ -6,6 +6,7 @@
 //! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
 //! Rust and changed for this program since November 2026.
 
+use crate::util::Real;
 use serde_json::{json, Value};
 
 pub const NAMES: [&str; 16] = [
@@ -388,8 +389,8 @@ fn workspace_file_named(target: &str, workdir: &std::path::Path) -> Option<Strin
 
 fn read_inside(full: &std::path::Path, workdir: &std::path::Path) -> Result<Option<Vec<u8>>, String> {
     use std::io::Read;
-    let real = full.canonicalize().map_err(|e| e.to_string())?;
-    let root = workdir.canonicalize().map_err(|e| e.to_string())?;
+    let real = full.real().map_err(|e| e.to_string())?;
+    let root = workdir.real().map_err(|e| e.to_string())?;
     if !real.starts_with(&root) || !real.is_file() {
         return Err(String::from("not a regular file inside the workspace"));
     }
@@ -400,7 +401,7 @@ fn read_inside(full: &std::path::Path, workdir: &std::path::Path) -> Result<Opti
 }
 
 fn workspace_file_request(path: &str, workdir: &std::path::Path) -> Result<Value, String> {
-    let root = workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
+    let root = workdir.real().unwrap_or_else(|_| workdir.to_path_buf());
     let expanded = if let Some(rest) = path.strip_prefix("~/") {
         dirs::home_dir().map(|home| home.join(rest)).unwrap_or_else(|| path.into())
     } else {
@@ -408,7 +409,7 @@ fn workspace_file_request(path: &str, workdir: &std::path::Path) -> Result<Value
     };
     let joined = if expanded.is_absolute() { crate::safecopy::inward(workdir, &expanded) } else { root.join(&expanded) };
     // Resolve `..` and links without needing the file to exist yet.
-    let full = joined.canonicalize().unwrap_or_else(|_| {
+    let full = joined.real().unwrap_or_else(|_| {
         let mut clean = std::path::PathBuf::new();
         for part in joined.components() {
             match part {

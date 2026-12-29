@@ -2,6 +2,7 @@
 // driver beside this file (viewpage.py), which runs as a command of the chat does: under the sandbox when the sandbox is on,
 // with the network only when the chat has opened it, and under the clock of the call. The pictures go to the model as those of
 // view_images do.
+use crate::util::Real;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -140,7 +141,7 @@ pub(crate) fn draw(
     // The one place a command of the sandbox may write is the working directory, so the folder of the look is there while the
     // sandbox is on.
     let _ = std::fs::create_dir_all(workdir);
-    let workdir = &workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf());
+    let workdir = &workdir.real().unwrap_or_else(|_| workdir.to_path_buf());
     let base = if in_room { workdir.join("tmp") } else { std::env::temp_dir() };
     let room = Room(base.join(format!("view_html-{}", crate::store::new_id())));
     let written = std::fs::create_dir_all(&room.0).and_then(|()| make(&room.0)).and_then(|pages| {

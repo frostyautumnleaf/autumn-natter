@@ -5,6 +5,7 @@
 // terminal tool. A window only reads a snapshot of the state, so a slow answer never stops the
 // window from drawing.
 
+use crate::util::Real;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
@@ -9079,7 +9080,7 @@ impl Engine {
         };
         let (path, line) = crate::workspace::follow(root.as_deref(), asked, jailed)
             .ok_or_else(|| format!("There is no file or folder at {asked}"))?;
-        let over = |folder: &Path| folder.canonicalize().ok().filter(|folder| path.starts_with(folder));
+        let over = |folder: &Path| folder.real().ok().filter(|folder| path.starts_with(folder));
         let (place, folder) = if let Some(folder) = root.as_deref().and_then(over) {
             (chat.to_string(), folder)
         } else if !window && self.open_sandbox() {
@@ -20627,8 +20628,8 @@ mod tests {
             run_command(&call, "", 0, &engine.state, &workdir, false, tools::Access::default(), &chat);
         };
         run("bare", r#"{"command":"echo bare"}"#);
-        run("good", r#"{"reason_summary":"|list| the files","command":"true"}"#);
-        run("bad", r#"{"reason_summary":"|Compare| two files","command":"false"}"#);
+        run("good", r#"{"reason_summary":"|list| the files","command":"exit 0"}"#);
+        run("bad", r#"{"reason_summary":"|Compare| two files","command":"exit 1"}"#);
 
         let made = crate::web::state(&engine.snapshot(), None);
         let rows: Vec<&Value> = made["messages"]
@@ -20681,7 +20682,11 @@ mod tests {
             let call = ToolCall {
                 id: String::from("slow"),
                 name: String::from(tools::TOOL_NAME),
-                arguments: String::from(r#"{"command":"echo first; sleep 2; echo second"}"#),
+                arguments: String::from(if cfg!(windows) {
+                    r#"{"command":"echo first&& ping -n 3 127.0.0.1 >nul&& echo second"}"#
+                } else {
+                    r#"{"command":"echo first; sleep 2; echo second"}"#
+                }),
             };
             run_command(&call, "", 0, &state, &workdir, false, tools::Access::default(), &chat);
         });
@@ -21379,9 +21384,10 @@ mod tests {
 
     #[test]
     fn a_path_with_a_space_is_shown_to_the_model_between_brackets() {
+        let file = |folder: &str| Path::new(folder).join("notes.md").display().to_string();
         let said = file_link_words(Some(Path::new("/home/me/my app")));
-        assert!(said.contains("[notes.md](</home/me/my app/notes.md>)"), "{said}");
-        assert!(file_link_words(Some(Path::new("/home/me/app"))).contains("[notes.md](/home/me/app/notes.md)"));
+        assert!(said.contains(&format!("[notes.md](<{}>)", file("/home/me/my app"))), "{said}");
+        assert!(file_link_words(Some(Path::new("/home/me/app"))).contains(&format!("[notes.md]({})", file("/home/me/app"))));
     }
 
     // A link is seen in the folder of the chat, in the repository or in the folder of the file. A
@@ -21393,16 +21399,16 @@ mod tests {
         let engine = Engine::start(Config::default());
         let other = std::env::temp_dir().join(format!("autumn-natter-links-{}", std::process::id()));
         std::fs::create_dir_all(&other).unwrap();
-        let other = other.canonicalize().unwrap();
+        let other = other.real().unwrap();
         std::fs::write(other.join("far.txt"), "far\n").unwrap();
         let (chat, room, repo, repo_room) = {
             let mut state = engine.state.lock().unwrap();
             let repo = state.store.create_repo(&format!("Links {}", std::process::id())).unwrap();
-            let repo_room = state.store.repo_path(&repo.id).unwrap().canonicalize().unwrap();
+            let repo_room = state.store.repo_path(&repo.id).unwrap().real().unwrap();
             state.start_chat();
             state.chat_mut().unwrap().meta.sandbox_enabled = true;
             let chat = state.chat().unwrap();
-            (chat.meta.id.clone(), state.workdir_for(chat).canonicalize().unwrap(), repo.id, repo_room)
+            (chat.meta.id.clone(), state.workdir_for(chat).real().unwrap(), repo.id, repo_room)
         };
         std::fs::create_dir_all(room.join("deep")).unwrap();
         std::fs::write(room.join("deep/near.rs"), "fn near() {}\n").unwrap();
@@ -23491,7 +23497,7 @@ mod tests {
         setup();
         let room = config::paths().data.join("sees");
         std::fs::create_dir_all(room.join("models")).unwrap();
-        let model = room.join("models/tiny.gguf");
+        let model = room.join("models").join("tiny.gguf");
         std::fs::write(&model, b"GGUF").unwrap();
         std::fs::write(room.join("models/mmproj-tiny.gguf"), b"GGUF").unwrap();
         let name = model.display().to_string();
@@ -25904,6 +25910,7 @@ class Handler(BaseHTTPRequestHandler):
                                                 'completion_tokens': 5}}]:
             self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 
@@ -28602,6 +28609,7 @@ class Handler(BaseHTTPRequestHandler):
                       {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
             self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 
@@ -30560,6 +30568,7 @@ class Handler(BaseHTTPRequestHandler):
                       {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
             self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 
@@ -30943,6 +30952,7 @@ class Handler(BaseHTTPRequestHandler):
             log.write(json.dumps({'who': who, 'slot': asked.get('id_slot'), 'begun': begun, 'ended': time.time(), 'said': words,
                 'call': call and call[0], 'last': text[:400], 'system': system,
                 'tools': [one['function']['name'] for one in asked.get('tools', [])]}) + '\n')
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 
@@ -32151,6 +32161,7 @@ class Handler(BaseHTTPRequestHandler):
             pass
         finally:
             working.discard(slot)
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 

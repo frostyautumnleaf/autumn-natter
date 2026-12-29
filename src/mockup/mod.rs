@@ -20,6 +20,7 @@ pub mod page;
 pub mod plane;
 pub mod prompts;
 
+use crate::util::Real;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -238,8 +239,8 @@ impl Design {
         if slug.is_empty() || slug.starts_with('.') || slug.contains(['/', '\\']) {
             return None;
         }
-        let dir = root.join(&slug).canonicalize().ok()?;
-        if !dir.is_dir() || !dir.starts_with(root.canonicalize().ok()?) {
+        let dir = root.join(&slug).real().ok()?;
+        if !dir.is_dir() || !dir.starts_with(root.real().ok()?) {
             return None;
         }
         let mut canvas: Canvas = get(&dir, LIST).and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
@@ -384,8 +385,8 @@ fn before(file: &str) -> String {
 // A file of a design, followed through its links. A command of the sandbox can make a link to anywhere, and this program is not
 // held by the sandbox, so what leads out of the folder of the design is not there.
 fn held(dir: &Path, name: &str) -> Option<PathBuf> {
-    let path = dir.join(name).canonicalize().ok()?;
-    (path.is_file() && path.starts_with(dir.canonicalize().ok()?)).then_some(path)
+    let path = dir.join(name).real().ok()?;
+    (path.is_file() && path.starts_with(dir.real().ok()?)).then_some(path)
 }
 
 fn get(dir: &Path, name: &str) -> Option<Vec<u8>> {
@@ -399,7 +400,7 @@ fn put(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
     let place = dir.join(name);
     let room = place.parent().unwrap_or(dir);
     std::fs::create_dir_all(room).map_err(problem)?;
-    if !room.canonicalize().map_err(problem)?.starts_with(dir.canonicalize().map_err(problem)?) {
+    if !room.real().map_err(problem)?.starts_with(dir.real().map_err(problem)?) {
         return Err(format!("{name} leads out of the folder of the design"));
     }
     let side = room.join(format!(".{}.part", store::new_id()));
@@ -411,7 +412,7 @@ fn put(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 
 // The folder of a new design, or of one that is there.
 fn make_room(root: &Path, design: &mut Design) -> Result<(), String> {
-    let made = std::fs::create_dir_all(&design.dir).and_then(|()| Ok((design.dir.canonicalize()?, root.canonicalize()?)));
+    let made = std::fs::create_dir_all(&design.dir).and_then(|()| Ok((design.dir.real()?, root.real()?)));
     let (dir, root) = made.map_err(|why| format!("The folder of the design could not be made: {why}"))?;
     if !dir.starts_with(&root) {
         return Err(format!("{ROOT}/{} leads out of the working directory. Give the design another name.", design.slug));

@@ -114,6 +114,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data.encode())
 
+__import__('socket').getfqdn = lambda *name: 'localhost'
 http.server.HTTPServer(('127.0.0.1', port), Handler).serve_forever()
 "#;
 

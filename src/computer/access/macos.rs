@@ -488,6 +488,8 @@ impl Asked {
                 Role::MenuItem if kind == "AXMenuBarItem" => card.is("AXSelected").then_some(true),
                 Role::TreeItem => card.get("AXDisclosing").map(|_| card.is("AXDisclosing")).filter(|open| *open || ask(thing, "AXDisclosedRows").is_some_and(|r| !as_things(r).is_empty())),
                 _ if kind == "AXDisclosureTriangle" => Some(number == Some(1.0)),
+                // Chrome says of every choice of a list that it is folded.
+                Role::Item => card.is("AXExpanded").then_some(true),
                 _ => card.get("AXExpanded").map(|_| card.is("AXExpanded")),
             },
             // Many plain things say they cannot be used, which means nothing.

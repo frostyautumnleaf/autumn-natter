@@ -7,6 +7,7 @@
 //! `rev-parse` and `cat-file`, and `ls-files` and `check-ignore` for `crate::changes`, which run no
 //! filter, hook or helper. The comparison is made here.
 
+use crate::util::Real;
 use std::fs;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -37,8 +38,8 @@ pub fn inside(root: &Path, asked: &str) -> Result<PathBuf, String> {
     if asked.components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
         return Err("That path is not inside the folder of the chat".into());
     }
-    let root = root.canonicalize().map_err(|_| "The folder of the chat is not there")?;
-    let path = root.join(asked).canonicalize().map_err(|_| "That file is not there")?;
+    let root = root.real().map_err(|_| "The folder of the chat is not there")?;
+    let path = root.join(asked).real().map_err(|_| "That file is not there")?;
     if !path.starts_with(&root) {
         return Err("That path leads out of the folder of the chat".into());
     }
@@ -65,7 +66,7 @@ pub fn follow(root: Option<&Path>, asked: &str, jailed: bool) -> Option<(PathBuf
             return None;
         }
         if let (true, Some(root), Some(rest)) = (jailed, root, name.strip_prefix("/tmp/")) {
-            if let Ok(path) = root.join("tmp").join(rest).canonicalize() {
+            if let Ok(path) = root.join("tmp").join(rest).real() {
                 return Some(path);
             }
         }
@@ -78,7 +79,7 @@ pub fn follow(root: Option<&Path>, asked: &str, jailed: bool) -> Option<(PathBuf
             (true, None) => path,
             (false, root) => root?.join(path),
         }
-        .canonicalize()
+        .real()
         .ok()
     };
     let plain = urlencoding::decode(bare).map(|one| one.into_owned()).unwrap_or_else(|_| bare.to_string());
@@ -531,7 +532,7 @@ mod tests {
     // A link names a file by its full path in every way a model writes one, and nothing that is not there.
     #[test]
     fn a_link_is_followed_to_the_file_and_the_line_it_names() {
-        let room = room("follow").canonicalize().unwrap();
+        let room = room("follow").real().unwrap();
         for file in ["src/main.rs", "src/two words.md", "src/100%.txt", "src/a:7"] {
             fs::write(room.join(file), "x").unwrap();
         }

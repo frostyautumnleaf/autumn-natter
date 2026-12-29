@@ -162,13 +162,37 @@ fn a_script_on_the_disk_is_read_before_it_runs() {
     std::fs::write(folder.join("main.py"), "import wipe\n").unwrap();
     std::fs::write(folder.join("wipe.sh"), "#!/bin/sh\nrm -rf \"$1\"/*\n").unwrap();
     std::fs::write(folder.join("fine.py"), "print('hello')\n").unwrap();
-    let blocked = |command: &str| refusal_for(command, &folder, HOME).is_some();
+    let blocked = |command: &str| refusal_for(command, &folder, HOME).or_else(|| cfg!(windows).then(|| refusal_on_windows(command, &folder, HOME))?).is_some();
     for command in ["python wipe.py", "python3 -u main.py --yes", "sh wipe.sh x", "./wipe.sh", "cat wipe.py | python", "python < wipe.py", "python -m wipe"] {
         assert!(blocked(command), "not blocked: {command}");
     }
     assert!(!blocked("python fine.py"));
     assert!(!blocked("python missing.py"));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_deletion_on_windows_is_judged_by_its_place() {
+    let (work, home) = (Path::new(r"C:\Users\me\shop"), r"C:\Users\me");
+    let blocked = |command: &str| refusal_on_windows(command, work, home).is_some();
+    for command in [
+        r"rd /s /q C:\Users\me",
+        r"rd /s /q c:\users\ME",
+        r"rd /s /q %USERPROFILE%",
+        r"rmdir /S /Q C:\Windows\System32",
+        r"del /f /s /q C:\*",
+        r"rd /s /q ..\..",
+        r"rd /s /q .",
+        r#"rd /s /q "C:\Program Files""#,
+        r"rd /s /q %systemroot%",
+        r#"powershell -NoProfile -Command "Remove-Item -Recurse -Force $env:USERPROFILE""#,
+        r"rd /s /q D:\",
+    ] {
+        assert!(blocked(command), "not blocked: {command}");
+    }
+    for command in [r"rd /s /q build", r"rd /s /q C:\Users\me\shop\target\debug", r"del /s /q out\*.tmp", r"dir C:\Windows", r"echo a: b", r"type notes.txt"] {
+        assert!(!blocked(command), "blocked: {command}: {:?}", refusal_on_windows(command, work, home));
+    }
 }
 
 // Dangerous deletions inside the parts a script is made of. Each of these is refused as a plain

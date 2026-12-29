@@ -570,6 +570,7 @@ pub(crate) fn merge(base: &str, one: &str, two: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::Real;
     use crate::changes::{self, Touch};
     use crate::editfile;
 
@@ -580,7 +581,7 @@ mod tests {
         let room = std::env::temp_dir().join(format!("natter-undo-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&room);
         fs::create_dir_all(&room).unwrap();
-        room.canonicalize().unwrap()
+        room.real().unwrap()
     }
 
     fn command(chat: &str, room: &Path, text: &str, work: impl FnOnce()) -> Option<changes::Set> {

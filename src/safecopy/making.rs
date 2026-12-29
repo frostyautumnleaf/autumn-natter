@@ -1,5 +1,6 @@
 //! Making the copy of a project: which files, how, and how far it has come.
 
+use crate::util::Real;
 use super::*;
 
 // What is left of the disk when a copy is made.
@@ -97,7 +98,7 @@ pub fn ensure(chat: &str, real: &Path) -> Result<(), String> {
     if is_made(chat) {
         return Ok(());
     }
-    let real = real.canonicalize().map_err(|problem| format!("The folder {} cannot be opened: {problem}", real.display()))?;
+    let real = real.real().map_err(|problem| format!("The folder {} cannot be opened: {problem}", real.display()))?;
     if changes::too_wide(&real) || root().starts_with(&real) {
         return Err(format!("{} is not the folder of one project, so it cannot be copied", real.display()));
     }

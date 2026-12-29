@@ -25,6 +25,7 @@
 // in. A call may name a task by the whole index or by the start of it, as long as the start
 // names one task and not two.
 
+use crate::util::Real;
 use rusqlite::params;
 use serde_json::{json, Value};
 
@@ -101,7 +102,7 @@ pub fn key_of(workdir: &std::path::Path) -> String {
     // The copy of a project has the tasks and the sources of the project.
     let workdir = &crate::safecopy::shown(workdir);
     let made = workdir
-        .canonicalize()
+        .real()
         .unwrap_or_else(|_| workdir.to_path_buf());
     let words = made.display().to_string();
     let both = words.trim_end_matches(std::path::MAIN_SEPARATOR);

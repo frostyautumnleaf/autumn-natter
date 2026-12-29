@@ -1,9 +1,10 @@
+use crate::util::Real;
 use super::*;
 
 fn room(name: &str) -> PathBuf {
     let at = std::env::temp_dir().join(format!("natter-mockup-{name}-{}", store::new_id()));
     std::fs::create_dir_all(&at).unwrap();
-    at.canonicalize().unwrap()
+    at.real().unwrap()
 }
 
 fn call_as(at: &Path, name: &str, args: Value, jailed: bool, sees: bool) -> Opening {

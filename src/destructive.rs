@@ -38,12 +38,54 @@ const SYSTEM: &[&str] = &[
     "/Library", "/System", "/Users",
 ];
 
+const SYSTEM_OF_WINDOWS: &[&str] = &[
+    "/boot", "/program files", "/program files (x86)", "/programdata", "/recovery", "/system volume information", "/users",
+    "/windows", "/windows/system32", "/windows/syswow64", "/windows/winsxs",
+];
+
 // Why a command may not run, in words for the model. Nothing when it may.
 pub fn refusal(command: &str, workdir: &Path) -> Option<String> {
     let home = dirs::home_dir()
         .map(|one| one.display().to_string())
         .unwrap_or_default();
-    refusal_for(command, workdir, &home)
+    refusal_for(command, workdir, &home).or_else(|| cfg!(windows).then(|| refusal_on_windows(command, workdir, &home))?)
+}
+
+// The check knows paths with a `/`. For Windows the command is read a second time with its paths
+// written that way: `C:\Users\me` is `/c:/Users/me`.
+fn refusal_on_windows(command: &str, workdir: &Path, home: &str) -> Option<String> {
+    let mut command = command.to_string();
+    let drive = home.get(..2).filter(|drive| drive.ends_with(':')).unwrap_or("C:");
+    for (name, value) in [("HOMEDRIVE%%HOMEPATH", home), ("USERPROFILE", home), ("SYSTEMROOT", "C:/Windows"), ("WINDIR", "C:/Windows"), ("SYSTEMDRIVE", drive), ("HOMEDRIVE", drive)] {
+        for named in [format!("%{name}%"), format!("$env:{name}")] {
+            while let Some(at) = command.to_ascii_uppercase().find(&named.to_ascii_uppercase()) {
+                command.replace_range(at..at + named.len(), value);
+            }
+        }
+    }
+    refusal_for(&with_slashes(&command), Path::new(&with_slashes(&workdir.display().to_string())), &with_slashes(home))
+}
+
+fn with_slashes(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut letters = text.chars().peekable();
+    let mut before = ' ';
+    while let Some(one) = letters.next() {
+        if one.is_ascii_alphabetic() && !before.is_alphanumeric() && letters.peek() == Some(&':') {
+            out.push('/');
+            out.push(one.to_ascii_lowercase());
+        } else {
+            out.push(if one == '\\' { '/' } else { one });
+        }
+        before = one;
+    }
+    out
+}
+
+// The place of the disk behind a path of the check.
+fn on_disk(place: &str) -> PathBuf {
+    let drive = place.as_bytes().get(2) == Some(&b':') && place.starts_with('/');
+    PathBuf::from(if drive { &place[1..] } else { place })
 }
 
 fn refusal_for(command: &str, workdir: &Path, home: &str) -> Option<String> {
@@ -340,6 +382,15 @@ impl<'a> Check<'a> {
 
     // The same without the working directory, which a change of mode may well cover.
     fn guarded_outside(&self, path: &str) -> bool {
+        if path.as_bytes().get(2) == Some(&b':') {
+            // Windows does not tell large letters from small ones.
+            let (path, home) = (path.to_lowercase(), self.home.to_lowercase());
+            return path.len() <= 4
+                || SYSTEM_OF_WINDOWS.contains(&&path[3..])
+                || path == home
+                || holds(&path, &home)
+                || path[3..].strip_prefix("/users/").is_some_and(|rest| !rest.contains('/'));
+        }
         path == "/"
             || SYSTEM.contains(&path)
             || (self.home != "/" && (path == self.home || holds(path, &self.home)))
@@ -1605,8 +1656,8 @@ impl<'a> Check<'a> {
             None => {
                 // In the sandbox `/tmp` is the `tmp` of the working directory.
                 let held = [
-                    Some(PathBuf::from(&place)),
-                    place.strip_prefix("/tmp/").map(|rest| self.workdir.join("tmp").join(rest)),
+                    Some(on_disk(&place)),
+                    place.strip_prefix("/tmp/").map(|rest| on_disk(&self.workdir.display().to_string()).join("tmp").join(rest)),
                 ];
                 let path = held.into_iter().flatten().find(|path| {
                     std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MOST_SCRIPT)
@@ -1717,9 +1768,9 @@ impl<'a> Check<'a> {
             // Imports of scripts that are beside this one.
             if language == Language::Python && matches!(name.as_str(), "import" | "from") {
                 if let (Some(folder), Some(Token::Name(module))) = (folder, tokens.get(n + 1)) {
-                    let file = folder.join(format!("{}.py", module.replace('.', "/")));
-                    if file.is_file() {
-                        let found = self.file(&file.display().to_string(), Some(Language::Python));
+                    let file = format!("{}/{}.py", folder.display().to_string().trim_end_matches('/'), module.replace('.', "/"));
+                    if on_disk(&file).is_file() {
+                        let found = self.file(&file, Some(Language::Python));
                         if found.is_some() {
                             return found;
                         }

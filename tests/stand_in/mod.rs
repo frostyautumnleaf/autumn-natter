@@ -167,6 +167,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except OSError:
             note(f'hung up after {talk.pieces} parts')
 
+__import__('socket').getfqdn = lambda *name: 'localhost'
 server = http.server.ThreadingHTTPServer(('127.0.0.1', port), Handler)
 server.daemon_threads = True
 write('starts.jsonl', json.dumps({'port': port, 'pid': os.getpid()}))

@@ -94,10 +94,11 @@ fn start(name: &str) -> Child {
             let draws = "user_pref(\"gfx.webrender.software\", true);\nuser_pref(\"widget.dmabuf.enabled\", false);\n";
             let _ = std::fs::write(own.join("user.js"), quiet.map(|name| format!("user_pref(\"{name}\", false);\n")).concat() + draws);
             call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
-        } else if browser.to_lowercase().contains("falkon") {
-            // Chromium's engine in a Qt window. As root, in a container, it has no sandbox.
-            call.env("QTWEBENGINE_DISABLE_SANDBOX", "1").env("QT_LOGGING_RULES", "qt.accessibility*=true").args(["--no-remote", "--private-browsing"]).arg(page);
         } else {
+            if std::env::var("NATTER_BROWSER_ROOT").is_ok() {
+                // As root in a container Chrome only starts without a sandbox. It opens one page of our own.
+                call.args(["--no-sandbox", "--password-store=basic"]);
+            }
             call.arg(format!("--user-data-dir={}", own.display())).args(["--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=900,760", "--window-position=20,20", "--new-window"]).arg(page);
         }
         call
@@ -154,6 +155,10 @@ impl Desk {
     }
 
     fn picture(&mut self, name: &str) {
+        // Where everything is said to be, to compare with the picture.
+        let scene = &self.session.watcher.scene;
+        let list: String = scene.things.iter().map(|t| format!("w{} [{}] {} {:?} {:.0},{:.0} {:.0}x{:.0}\n", t.window, t.number, t.item.role.word(), t.item.name, t.item.at.x, t.item.at.y, t.item.at.w, t.item.at.h)).collect();
+        let _ = std::fs::write(self.out.join(format!("{name}.txt")), list);
         for (at, (screen, picture)) in machine::screen_pictures().into_iter().enumerate() {
             if let Ok(picture) = picture {
                 let _ = picture.save(self.out.join(format!("{name}-{}.png", at + 1)));

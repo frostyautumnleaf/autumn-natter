@@ -2111,8 +2111,9 @@ mod checks {
         std::fs::write(room.join("plate.png"), b"not a png").expect("a file is written");
         let seen = found(&work, &room, "plate.png", true);
         assert_eq!(seen.expect("the file is found"), room.join("plate.png"));
-        assert!(found(&work, &room, "/etc/hosts", true).is_err(), "outside is refused");
-        assert!(found(&work, &room, "/etc/hosts", false).is_ok(), "and allowed with it off");
+        let own = std::env::current_exe().unwrap().display().to_string();
+        assert!(found(&work, &room, &own, true).is_err(), "outside is refused");
+        assert!(found(&work, &room, &own, false).is_ok(), "and allowed with it off");
         let _ = std::fs::remove_dir_all(&work);
     }
 

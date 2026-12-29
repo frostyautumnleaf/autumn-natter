@@ -1,3 +1,4 @@
+use crate::util::Real;
 use super::*;
 
 struct Room {
@@ -17,7 +18,7 @@ impl Room {
         let real = std::env::current_dir().unwrap().join("uidata/safe-copy").join(name).join("shop");
         let _ = fs::remove_dir_all(real.parent().unwrap());
         fs::create_dir_all(real.join("src")).unwrap();
-        let real = real.canonicalize().unwrap();
+        let real = real.real().unwrap();
         let room = Room { chat: format!("copytest{name}"), real };
         forget(&room.chat);
         room.write("src/main.py", &(1..=20).map(|n| format!("line {n}\n")).collect::<String>());
@@ -168,7 +169,7 @@ fn a_path_in_the_project_is_one_in_the_copy_and_back() {
     assert_eq!(words_in(&copy, &format!("cat {real}/a")), format!("cat {copy_words}/a"));
     // The file tools and the commands meet the copy at the path of the project, sandbox or not.
     let place = crate::editfile::place_kept(&copy, &format!("{real}/notes.txt"), true).unwrap();
-    assert_eq!(place, copy.canonicalize().unwrap().join("notes.txt"));
+    assert_eq!(place, copy.real().unwrap().join("notes.txt"));
     if cfg!(target_os = "linux") && crate::tools::jail_check().is_ok() {
         for sandbox in [true, false] {
             let made = crate::tools::run(&format!("pwd; echo {sandbox} > {real}/notes.txt; cat {real}/notes.txt"), &copy, sandbox, crate::tools::Access::default(), Duration::from_secs(20));
@@ -193,7 +194,7 @@ fn a_repository_with_worktrees_and_built_folders_is_copied_right() {
     git(&room.real, &["commit", "-qm", "one"]);
     let tree = room.real.parent().unwrap().join("tree");
     git(&room.real, &["worktree", "add", "-q", "-b", "side", tree.to_str().unwrap()]);
-    let tree = tree.canonicalize().unwrap();
+    let tree = tree.real().unwrap();
     fs::write(tree.join(".env"), "SECRET=1\n").unwrap();
     fs::create_dir_all(tree.join("target/debug")).unwrap();
     fs::write(tree.join("target/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55").unwrap();

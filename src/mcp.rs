@@ -32,6 +32,7 @@
 // files do. It is never put inside the sandbox of a command, for the sandbox has no network and
 // no program of its own to run.
 
+use crate::util::Real;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -1300,7 +1301,7 @@ fn write_internal(server: &Server) -> Result<(String, Vec<String>, PathBuf), Str
     })?;
     // The two files are named to the server by all of their path, for the server is started
     // inside the folder they are in and a way of its own would be searched for from there.
-    let place = place.canonicalize().unwrap_or(place);
+    let place = place.real().unwrap_or(place);
     let program = interpreter(&server.command);
     if brings_its_own_server(&server.code) {
         let file = place.join("server.py");

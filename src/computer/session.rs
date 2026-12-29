@@ -953,8 +953,11 @@ impl Session {
     fn drag(&mut self, way: &[(Place, u64)], press: Press, with: &[&'static str]) -> Result<Answer, String> {
         let mut points = Vec::new();
         let mut names = Vec::new();
+        let mut carried = false;
         for (n, (place, ms)) in way.iter().enumerate() {
             let (at, thing) = self.find(place)?;
+            // A thing that is carried elsewhere, not a handle that is pulled or an area that is drawn on.
+            carried |= n == 0 && thing.as_ref().is_some_and(|t| !matches!(t.item.role, Role::Slider | Role::Canvas | Role::TextBox | Role::Number | Role::Document | Role::Plain));
             if n == 0 || n + 1 == way.len() {
                 self.allowed(at, thing.as_ref())?;
                 names.push(match (&thing, place) {
@@ -971,7 +974,8 @@ impl Session {
         self.show_down(true);
         let moved = (|| {
             self.hands.press(button, false)?;
-            self.pause(Duration::from_millis(110))?;
+            // With a finger things are only picked up after a moment; before that it moves the page.
+            self.pause(Duration::from_millis(if carried && self.hands.finger() { 750 } else { 110 }))?;
             let path = Way::through(points[0].0, &points[1..]);
             self.follow(&path, true)?;
             // What is dragged over something is often taken only after a moment.
@@ -1135,7 +1139,14 @@ impl Session {
             }
         }
         if replace {
-            self.chord(&Chord { mods: vec![if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }], key: Some("a".into()) })?;
+            let one_line = keyboard.as_ref().is_some_and(|t| t.item.role.takes_text() && !t.item.states.many_lines);
+            if cfg!(target_os = "macos") && one_line {
+                // On macOS cmd+a is an entry of a program's Edit menu, and a small program may have none.
+                self.chord(&Chord { mods: vec!["cmd"], key: Some("left".into()) })?;
+                self.chord(&Chord { mods: vec!["shift", "cmd"], key: Some("right".into()) })?;
+            } else {
+                self.chord(&Chord { mods: vec![if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }], key: Some("a".into()) })?;
+            }
             self.pause(Duration::from_millis(60))?;
             if text.is_empty() {
                 self.chord(&Chord { mods: Vec::new(), key: Some("backspace".into()) })?;

@@ -12,6 +12,7 @@
 //!
 //! `crate::undo` holds what a file was before it was taken over, so that can be taken back.
 
+use crate::util::Real;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -80,7 +81,7 @@ static REALS: LazyLock<Mutex<HashMap<String, PathBuf>>> = LazyLock::new(Default:
 // The copy a path is in: the folder of the copy, and the project it stands for.
 fn copy_of(path: &Path) -> Option<(PathBuf, PathBuf)> {
     let plain = root();
-    let top = if path.starts_with(&plain) { plain } else { plain.canonicalize().ok().filter(|top| path.starts_with(top))? };
+    let top = if path.starts_with(&plain) { plain } else { plain.real().ok().filter(|top| path.starts_with(top))? };
     let mut parts = path.strip_prefix(&top).ok()?.components();
     let (Some(Component::Normal(chat)), Some(Component::Normal(kind)), Some(Component::Normal(name))) = (parts.next(), parts.next(), parts.next()) else {
         return None;
@@ -121,7 +122,7 @@ pub fn inward(workdir: &Path, path: &Path) -> PathBuf {
         return path.to_path_buf();
     }
     let inner = path.strip_prefix(&real).ok().map(Path::to_path_buf).or_else(|| {
-        let followed = real.canonicalize().ok()?;
+        let followed = real.real().ok()?;
         path.strip_prefix(followed).ok().map(Path::to_path_buf)
     });
     match inner {
@@ -142,7 +143,7 @@ pub fn words_out<'a>(workdir: &Path, text: &'a str) -> Cow<'a, str> {
     let Some((copy, real)) = copy_of(workdir) else { return Cow::Borrowed(text) };
     let real = real.display().to_string();
     let mut out = Cow::Borrowed(text);
-    for place in [Some(copy.clone()), copy.canonicalize().ok()].into_iter().flatten() {
+    for place in [Some(copy.clone()), copy.real().ok()].into_iter().flatten() {
         let place = place.display().to_string();
         if out.contains(&place) {
             out = Cow::Owned(replace_path(&out, &place, &real));

@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(cfg["args"][2], "--native");
         assert_eq!(cfg["args"][3], model.display().to_string());
         assert_eq!(cfg["arch"], "qwen4exp_q4_lite");
-        assert_eq!(cfg["tokenizer"], "/w/pack/tokenizer");
+        assert_eq!(cfg["tokenizer"], Path::new("/w/pack").join("tokenizer").display().to_string());
         assert_eq!((cfg["parallel"].as_u64(), cfg["qwen4_mtp_spec"].as_u64()), (Some(2), Some(4)));
         assert!(cfg.get("vision").is_none() && cfg.get("gpu").is_none());
     }

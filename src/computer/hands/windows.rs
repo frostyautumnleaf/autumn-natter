@@ -243,6 +243,9 @@ impl Hands for Mouse {
         }
         Ok(())
     }
+    fn finger(&self) -> bool {
+        self.finger
+    }
     fn hover(&mut self, x: f64, y: f64) -> Result<(), String> {
         let _aware = Aware::on();
         self.at = (x, y);

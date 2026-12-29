@@ -15,6 +15,7 @@
 //! wanted when the user opens a file, so they are in a table of their own. What the files held
 //! before goes to `crate::undo`, from where the user can take a change back.
 
+use crate::util::Real;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -663,6 +664,10 @@ fn named_in(text: &str, root: &Path) -> Vec<PathBuf> {
             (entering, program) = (true, false);
             continue;
         }
+        // The switches of cmd.exe, as in `cd /d D:\\work`.
+        if cfg!(windows) && word.len() == 2 && word.starts_with('/') {
+            continue;
+        }
         if program && !word.contains('=') {
             program = matches!(word.as_str(), "sudo" | "env" | "exec" | "time" | "nohup" | "then" | "do" | "else" | "!" | "{");
             continue;
@@ -712,7 +717,8 @@ fn words_of(text: &str) -> Vec<String> {
             (Some(mark), one) if one == mark => quote = None,
             (Some(_), one) => word.push(one),
             (None, '\'' | '"') => quote = Some(one),
-            (None, '\\') => word.extend(letters.next()),
+            // For cmd.exe it only parts the names of a path.
+            (None, '\\') if !cfg!(windows) => word.extend(letters.next()),
             (None, one) if one.is_whitespace() || matches!(one, ';' | '|' | '&' | '<' | '>' | '(' | ')') => {
                 if !word.is_empty() {
                     out.push(std::mem::take(&mut word));
@@ -766,7 +772,7 @@ struct Watch {
 static WATCHES: LazyLock<Mutex<HashMap<String, Arc<Mutex<Watch>>>>> = LazyLock::new(Default::default);
 
 fn watch_of(chat: &str, workdir: &Path) -> Option<Arc<Mutex<Watch>>> {
-    let root = workdir.canonicalize().ok()?;
+    let root = workdir.real().ok()?;
     let mut all = WATCHES.lock().ok()?;
     let fresh = |root: PathBuf| {
         Arc::new(Mutex::new(Watch {
@@ -834,7 +840,7 @@ pub fn before(chat: &str, workdir: &Path, touch: &Touch, whole: bool) {
         }
         if place.is_dir() {
             if watch.others.len() < MOST_PLACES {
-                watch.others.extend(place.canonicalize().ok().and_then(|place| Folder::new(&place, MOST_WALKED_OUTSIDE)));
+                watch.others.extend(place.real().ok().and_then(|place| Folder::new(&place, MOST_WALKED_OUTSIDE)));
             }
         } else if watch.files.len() < MOST_NAMED_FILES && place.parent().is_some_and(|over| over.is_dir() || inside) {
             let first = first_now(&place);
@@ -1081,7 +1087,7 @@ mod tests {
         let room = std::env::temp_dir().join(format!("natter-changes-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&room);
         fs::create_dir_all(room.join("src")).unwrap();
-        room.canonicalize().unwrap()
+        room.real().unwrap()
     }
 
     // One command of the chat: what stands around `work` in the engine.

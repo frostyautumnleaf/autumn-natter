@@ -15,6 +15,7 @@
 // Nothing of this is a place holder. No part of a call requests a marker that means other text,
 // and no text is put behind the answer to tell the window what was created.
 
+use crate::util::Real;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -426,7 +427,7 @@ fn first_of(call: &Value, keys: &[&str]) -> Option<String> {
 
 // The working directory of the chat, followed through its links.
 fn room(workdir: &Path) -> PathBuf {
-    workdir.canonicalize().unwrap_or_else(|_| workdir.to_path_buf())
+    workdir.real().unwrap_or_else(|_| workdir.to_path_buf())
 }
 
 // True when a place is inside a directory. Both places have already been followed through
@@ -463,7 +464,7 @@ fn as_far_as_stands(path: &Path) -> PathBuf {
     let mut behind: Vec<std::ffi::OsString> = Vec::new();
     let mut walked = path.to_path_buf();
     while !walked.as_os_str().is_empty() {
-        if let Ok(real) = walked.canonicalize() {
+        if let Ok(real) = walked.real() {
             let mut out = real;
             for part in behind.iter().rev() {
                 out.push(part);
@@ -563,7 +564,8 @@ fn room_for(workdir: &Path, in_room: bool) -> PathBuf {
     if in_room {
         return room(workdir);
     }
-    PathBuf::from(std::path::MAIN_SEPARATOR_STR)
+    // Windows has a root for every drive, so nothing but the empty path is over them all.
+    PathBuf::from(if cfg!(windows) { "" } else { "/" })
 }
 
 // The name of a file, for a word to the model.
@@ -1860,7 +1862,7 @@ mod tests {
         let far = elsewhere.join("plan.txt");
         let said = format!(
             "{{\"path\":\"{}\",\"text\":\"written outside the room\\n\"}}",
-            far.display()
+            far.display().to_string().replace('\\', "/")
         );
         // The wall up: the same name is refused, and nothing is there.
         let kept = create_room(&root, &said, true);
@@ -1874,7 +1876,7 @@ mod tests {
         // anything, when there is no sandbox boundary about the space.
         let back = format!(
             "{}/sub/../up.txt",
-            elsewhere.display()
+            elsewhere.display().to_string().replace('\\', "/")
         );
         let stepped = create_room(
             &root,

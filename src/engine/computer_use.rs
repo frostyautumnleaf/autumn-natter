@@ -665,6 +665,7 @@ class Handler(BaseHTTPRequestHandler):
                       {'choices': [], 'usage': {'prompt_tokens': 200, 'completion_tokens': 5}}]:
             self.wfile.write(('data: ' + json.dumps(piece) + '\n\n').encode())
         self.wfile.write(b'data: [DONE]\n\n')
+__import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 

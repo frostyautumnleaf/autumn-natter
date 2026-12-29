@@ -231,6 +231,9 @@ impl Hands for Kwin {
     fn own_pointer(&self) -> bool {
         self.pointer != Pointer::Shared
     }
+    fn finger(&self) -> bool {
+        self.finger
+    }
     fn go(&mut self, x: f64, y: f64) -> Result<(), String> {
         self.at = (x, y);
         if self.finger {

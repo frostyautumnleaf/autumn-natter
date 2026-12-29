@@ -142,6 +142,7 @@ mod system {
 
     /// The user's own desktop.
     pub fn real(wanted: Wanted) -> Result<Session, String> {
+        crate::desktop::may_ask_again();
         let source = desk::source();
         let screens = desk::screens(&source, None)?;
         let sight = sight(&source);

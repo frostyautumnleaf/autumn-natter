@@ -40,9 +40,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { name: Ubuntu X11, kind: x11, browser: falkon, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-atspi-2.0 librsvg2-common adwaita-icon-theme fonts-dejavu-core falkon" }
+        - { name: Ubuntu X11, kind: x11, browser: /opt/google/chrome/chrome, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-atspi-2.0 librsvg2-common adwaita-icon-theme fonts-dejavu-core libglib2.0-bin libnss3 libgbm1 libasound2t64 libxkbcommon0 libcups2t64 libxcomposite1 libxdamage1 libxrandr2 libxfixes3 libdrm2 libatk-bridge2.0-0t64 libpango-1.0-0 libcairo2 libexpat1 libcurl4t64 ca-certificates" }
         - { name: Fedora Sway, kind: sway, browser: firefox, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
-        - { name: Arch KDE, kind: kwin, browser: firefox, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject python-cairo gtk3 librsvg firefox ttf-dejavu mesa" }
+        - { name: Arch KDE, kind: kwin, browser: chromium, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject python-cairo gtk3 librsvg chromium ttf-dejavu mesa" }
         - { name: Fedora GNOME, kind: gnome, browser: firefox, image: "fedora:latest", install: "dnf install -y gnome-shell xorg-x11-server-Xwayland xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject python3-dbusmock gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
@@ -67,8 +67,8 @@ jobs:
         INSTALL: ${{ matrix.install }}
       run: |
         chmod +x real_desktop; mkdir -p desktop-out
-        docker run --rm --init --shm-size=2g $([ -e /dev/dri ] && echo --device /dev/dri) -v "$PWD:/work" -w /work \
-          -e INSTALL -e NATTER_DESKTOP_TREE=1 -e NATTER_BROWSER=${{ matrix.browser }} -e NATTER_DESKTOP_TEST=window,page,mute ${{ matrix.image }} \
+        docker run --rm --init --shm-size=2g $([ -e /dev/dri ] && echo --device /dev/dri) -v "$PWD:/work" -v /opt/google:/opt/google:ro -w /work \
+          -e INSTALL -e NATTER_DESKTOP_TREE=1 -e NATTER_BROWSER_ROOT=1 -e NATTER_BROWSER=${{ matrix.browser }} -e NATTER_DESKTOP_TEST=window,page,mute ${{ matrix.image }} \
           bash -c '(eval "$INSTALL") > desktop-out/install.txt 2>&1 || { tail -30 desktop-out/install.txt; exit 1; }; timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop'
     - uses: actions/upload-artifact@v4
       if: always()

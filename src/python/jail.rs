@@ -3,6 +3,8 @@
 //! bubblewrap, macOS its own sandbox, and Windows an app container with a job around it. Where the
 //! walls cannot be had, nothing runs.
 
+#[cfg(unix)]
+use crate::util::Real;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -113,7 +115,7 @@ mod unix {
 
     pub fn start(python: &Path, runner: &Path, fonts: &Path, place: &Path) -> Result<Pipes, String> {
         let _ = std::fs::create_dir_all(place);
-        let place = place.canonicalize().map_err(|fault| format!("The working directory cannot be opened: {fault}"))?;
+        let place = place.real().map_err(|fault| format!("The working directory cannot be opened: {fault}"))?;
         let mut command = walls(python, runner, fonts, &place)?;
         command.arg("-I").arg(runner).current_dir(&place).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -157,7 +159,7 @@ mod unix {
 
     #[cfg(target_os = "macos")]
     fn walls(python: &Path, runner: &Path, fonts: &Path, place: &Path) -> Result<Command, String> {
-        let root = runner.parent().and_then(|root| root.canonicalize().ok()).ok_or("Python has no folder")?;
+        let root = runner.parent().and_then(|root| root.real().ok()).ok_or("Python has no folder")?;
         let room = place.join(crate::tools::TMP_ROOM);
         std::fs::create_dir_all(&room).map_err(|fault| fault.to_string())?;
         let mut command = Command::new(SANDBOX);
