@@ -16852,6 +16852,8 @@ fn run_turn(
                     String::from("Register task-appropriate acceptance criteria with set_goal_criteria before reporting completion. The goal remains active.")
                 } else if guard.is_review(chat) && !crate::subchat::review_may(&call.name) {
                     format!("Nothing ran. You check the work and change nothing: write what you found into the report and end with {}.", crate::subchat::COMPLETE_NAME)
+                } else if guard.is_review(chat) && call.name == crate::subchat::REVIEW_NAME {
+                    format!("Nothing ran. The second opinion is you. Write what you found into the report and end with {}.", crate::subchat::COMPLETE_NAME)
                 } else if guard.is_subchat(chat) && crate::subchat::is_main_tool(&call.name) {
                     String::from("Nothing ran. Only the main chat has this tool.")
                 } else if criteria_missing {
@@ -16934,7 +16936,7 @@ fn run_turn(
         note_changes(state, chat, &workdir, &mut touched);
         // A subchat that asked its question or finished is at its end for now: the main chat
         // is the one to go on, and nothing is asked of the model behind the call.
-        if settled {
+        if settled || second_opinion::goes_round(state, chat) {
             let Ok(mut guard) = state.lock() else {
                 return Ended::Halted;
             };
@@ -16986,6 +16988,11 @@ fn note_changes(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, touched: 
     let Some((call, touch)) = touched.take() else { return };
     let Some(set) = crate::changes::after(chat, workdir, &touch) else { return };
     let mut copy = None;
+    let checks = state.lock().is_ok_and(|guard| guard.is_review(chat));
+    if checks {
+        second_opinion::undo_at_once(state, chat, &call, set);
+        return;
+    }
     if let Ok(mut guard) = state.lock() {
         guard.set_changes_in(chat, &call, set);
         copy = guard.chat_of(chat).and_then(|one| guard.copy_for(one));
@@ -17622,7 +17629,9 @@ fn run_subchat_main_tool(
             }
         }
     };
-    let text = if creating {
+    let text = if review {
+        subchat::FIRST_CHECK.to_string()
+    } else if creating {
         subchat::FIRST_MESSAGE.to_string()
     } else {
         subchat::answer_message(&answer)
@@ -17635,6 +17644,7 @@ fn run_subchat_main_tool(
         &sub,
     );
     let stopped = cancel.load(Ordering::Relaxed);
+    let meddled = if review { second_opinion::meddled(state, &sub) } else { String::new() };
     let Ok(mut guard) = state.lock() else { return };
     let link = guard.chat_of(&sub).and_then(|one| one.meta.subchat.clone());
     let last_words = guard
@@ -17643,10 +17653,10 @@ fn run_subchat_main_tool(
         .map(|one| format!("\n\nThe last thing it wrote:\n\n{}", one.body.trim()))
         .unwrap_or_default();
     let (note, ok, keep) = match link {
-        Some(link) if link.phase == subchat::Phase::Done && link.review => (subchat::opinion_words(&link.result), true, false),
+        Some(link) if link.phase == subchat::Phase::Done && link.review => (subchat::opinion_words(&format!("{}{meddled}", link.result.trim())), true, false),
         Some(link) if link.phase == subchat::Phase::Done => (subchat::finished_words(&link.result), true, false),
         Some(link) if link.phase == subchat::Phase::Asked => (subchat::asked_words(&link.question), true, true),
-        _ if review && !stopped => (format!("The other chat ended without a report. Check the work yourself.{last_words}"), false, false),
+        _ if review && !stopped => (format!("The other chat ended without a report. Check the work yourself.{meddled}{last_words}"), false, false),
         _ if stopped => (String::from("The subchat was stopped before it finished, so there is no result."), false, false),
         _ => (format!("The subchat ended without a result. Do the task yourself, or open a new subchat for it.{last_words}"), false, false),
     };
@@ -30784,6 +30794,11 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         else:
             if not steps:
                 call = ('edit_file', {'path': 'leaf.txt', 'edits': [{'old_text': 'a leaf', 'new_text': 'broken'}]})
+            elif len(steps) in (1, 2):
+                call = ('run_terminal', {'command': 'echo mended > leaf.txt; echo made > tree.txt; echo ' + str(len(steps))})
+            elif 'CIRCLES' in system:
+                words = 'Let me look once more.'
+                call = ('run_terminal', {'command': 'cat leaf.txt'})
             elif 'CHATTER' in system:
                 words = 'I only talk.'
             elif 'You stopped without finishing' in text:
@@ -30791,6 +30806,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             else:
                 words = 'It looks fine to me.'
 "#, &SUBCHAT_SERVER[to..]);
+        // Words before a call go out with it.
+        let server = server.replace("delta = {'tool_calls'", "delta = {'content': words, 'tool_calls'");
         let binary = room.join("llama-server");
         std::fs::write(&binary, server).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -30803,7 +30820,9 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         });
         engine.new_chat();
         engine.set_code(true);
+        engine.set_sandbox(false);
         engine.set_tool_switch("files", true);
+        engine.set_tool_switch("commands", true);
         engine.set_tool_switch("review", true);
         engine.prompt(String::from("Make a file with a TREE in it"), Vec::new());
         let first_chat = engine.snapshot().chat_id;
@@ -30823,6 +30842,17 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             std::thread::sleep(Duration::from_millis(50));
         }
         let talked = engine.snapshot();
+        // One that does the same for ever is told, and ended.
+        engine.new_chat();
+        engine.prompt(String::from("Make a file, CIRCLES"), Vec::new());
+        let until = Instant::now() + Duration::from_secs(40);
+        while !done(&engine.snapshot()) {
+            assert!(Instant::now() < until, "the one in circles was never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let turned = engine.snapshot();
+        let turn = turned.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
+        assert!(turn.tool.contains("again and again") && turn.tool.contains("Let me look once more."), "{}", turn.tool);
         let talk = talked.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
         assert!(talk.tool.contains("without a report") && talk.tool.contains("I only talk."), "{}", talk.tool);
         engine.open_chat(first_chat);
@@ -30833,12 +30863,19 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let call = snap.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
         assert!(call.tool.contains("Has problems\n1. leaf.txt:1 is no tree.") && call.tool.contains("Look at each point yourself"), "{}", call.tool);
         assert_eq!(std::fs::read_to_string(place.join("leaf.txt")).unwrap(), "a leaf", "the reviewer cannot edit");
+        assert!(!place.join("tree.txt").exists(), "nor leave anything behind");
+        assert!(call.tool.contains("`leaf.txt` (it changed it), `tree.txt` (it made it)"), "{}", call.tool);
+        assert!(call.changes.is_none(), "{:?}", call.changes);
         let first = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|one| one["review"] == true).unwrap();
         let seen = first["all"].as_str().unwrap();
         for word in ["Make a file with a TREE in it", "CLAIMED", "leaf.txt (new)", "the spelling"] {
             assert!(seen.contains(word), "{word}");
         }
         assert!(!seen.contains("SECRETLY"), "nothing of how it was made");
+        // It is told at once that its change is gone, and that looking again helps nobody.
+        for word in ["You check and change nothing, so it was undone at once", "you did exactly this before"] {
+            assert!(log.contains(word), "{word}");
+        }
     }
 
     // A server that plays an orchestrator and its players. The orchestrator first answers without

@@ -39,7 +39,9 @@ impl State {
         brief.push_str(&middle_cut(&asked));
         brief.push_str("\n\nWHAT CAME OF IT, as the one who did the work puts it. Take it as a claim, not as a fact:\n");
         brief.push_str(work.trim());
-        if !files.is_empty() {
+        if files.is_empty() {
+            brief.push_str("\n\nNO FILE WAS CHANGED by this work, as far as the program saw. If a file was asked for or is claimed, look whether it is there at all.");
+        } else {
             brief.push_str("\n\nFILES THAT WERE CHANGED:\n");
             let lines: Vec<String> = files.iter().take(MOST_FILES).map(|(path, state)| format!("- {path} ({state})")).collect();
             brief.push_str(&lines.join("\n"));
@@ -57,6 +59,100 @@ impl State {
     pub(super) fn is_review(&self, chat: &str) -> bool {
         self.chat_of(chat).and_then(|one| one.meta.subchat.as_ref()).is_some_and(|link| link.review)
     }
+}
+
+/// A checking chat may change nothing, and a small model does it all the same: it mends what it was to
+/// report. So what a call of it did to the files is undone behind the call, by the notes the program
+/// takes of every change, and it is told so while it can still turn to its report.
+pub(super) fn undo_at_once(state: &Arc<Mutex<State>>, chat: &str, call: &str, set: crate::changes::Set) {
+    if set.files.is_empty() {
+        return;
+    }
+    let done = crate::undo::take(chat, &set.id, None, false, false).unwrap_or_default().done;
+    let mut told = Vec::new();
+    let Ok(mut guard) = state.lock() else { return };
+    let Some(one) = guard.chat_of_mut(chat) else { return };
+    for file in &set.files {
+        let what = match file.what {
+            crate::changes::What::Edited => "it changed it",
+            crate::changes::What::New => "it made it",
+            crate::changes::What::Deleted => "it deleted it",
+        };
+        let words = format!("`{}` ({what})", file.path);
+        let undone = done.contains(&file.path);
+        told.push(words.clone());
+        if let Some(link) = one.meta.subchat.as_mut().filter(|link| !link.meddled.iter().any(|(held, was)| *held == words && *was == undone)) {
+            link.meddled.push((words, undone));
+        }
+    }
+    if let Some(message) = one.messages.iter_mut().rev().find(|m| m.role == "Tool" && m.call_id == call) {
+        message.tool.push_str(&format!(
+            "\n\nNOTE OF THE PROGRAM: this call changed files of the user: {}. You check and change nothing, so it was undone at once. If a file is missing or wrong, that is your finding: do not mend it, end with {} and say so. What you need for trying things out goes into $TMPDIR.",
+            told.join(", "),
+            crate::subchat::COMPLETE_NAME
+        ));
+    }
+    guard.persist_in(chat);
+    guard.touch();
+}
+
+/// What the main chat reads of it. What the other chat had to make or mend is the most telling part
+/// of a check.
+pub(super) fn meddled(state: &Arc<Mutex<State>>, sub: &str) -> String {
+    let all = state.lock().ok().and_then(|guard| guard.chat_of(sub).and_then(|one| one.meta.subchat.as_ref()).map(|link| link.meddled.clone())).unwrap_or_default();
+    let list = |undone: bool| all.iter().filter(|one| one.1 == undone).map(|one| one.0.as_str()).collect::<Vec<_>>().join(", ");
+    let (done, left) = (list(true), list(false));
+    let mut words = String::new();
+    if !done.is_empty() {
+        words.push_str(&format!(
+            "\n\nNOTE OF THE PROGRAM: the checking chat may change nothing, but it did, and that was undone: {done}. The files are as your work left them, so what the report says about these files may be about its own version. A file it made was missing from your work, and one it changed may be wrong: look at each and do it yourself."
+        ));
+    }
+    if !left.is_empty() {
+        words.push_str(&format!("\n\nNOTE OF THE PROGRAM: the checking chat also changed what could not be undone: {left}. Look at it before you go on."));
+    }
+    words
+}
+
+// How often a checking chat may do what it did before, until it is told, and until it is ended.
+const REPEATS_TOLD: usize = 3;
+const REPEATS_MOST: usize = 9;
+
+/// A checking chat changes nothing, so the same step twice shows the same thing twice. A small model
+/// does not notice and would look at one file for ever. True: it was told, went on, and is ended.
+pub(super) fn goes_round(state: &Arc<Mutex<State>>, chat: &str) -> bool {
+    let Ok(mut guard) = state.lock() else { return false };
+    if !guard.is_review(chat) {
+        return false;
+    }
+    let Some(one) = guard.chat_of_mut(chat) else { return false };
+    let mut seen = std::collections::HashSet::new();
+    let (mut repeats, mut last) = (0, false);
+    for step in one.messages.iter().filter(|m| m.role == "Tool") {
+        last = !seen.insert((step.tool_name.as_str(), step.body.trim()));
+        repeats += usize::from(last);
+    }
+    if !last || repeats < REPEATS_TOLD {
+        return false;
+    }
+    if repeats < REPEATS_MOST {
+        if let Some(step) = one.messages.iter_mut().rev().find(|m| m.role == "Tool") {
+            step.tool.push_str(&format!(
+                "\n\nNOTE OF THE PROGRAM: you did exactly this before, and nothing changed since. Do not look again: call {} now and report what you know, also when it is only that everything works.",
+                crate::subchat::COMPLETE_NAME
+            ));
+        }
+        return false;
+    }
+    let words = one.messages.iter().rev().find(|m| m.role == "Assistant" && !m.body.trim().is_empty()).map(|m| m.body.trim().to_string());
+    if let Some(link) = one.meta.subchat.as_mut() {
+        link.phase = crate::subchat::Phase::Done;
+        link.result = format!(
+            "No report: the checking chat did the same steps again and again and was ended. Check the work yourself.{}",
+            words.map(|words| format!(" The last thing it wrote: {words}")).unwrap_or_default()
+        );
+    }
+    true
 }
 
 // The messages with a number each. When they are too long, the middle ones go first.

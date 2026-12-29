@@ -36,8 +36,8 @@ pub struct Group {
 fn known(part: &str) -> Option<(&'static str, &'static str)> {
     Some(match part {
         "commands" => ("terminal", "Run shell commands in the working directory: look through, search and read files, build, test, use git, run scripts and programs, also in the background."),
-        "python" => ("python", "Run Python with variables that stay between calls: exact and symbolic maths, statistics, data files, plots shown as pictures. Use it for every calculation that has to be right."),
-        "files" => ("files", "Change a file by replacing text in it, and create new files. The way to edit code and documents."),
+        "python" => ("python", "Run Python with variables that stay between calls: exact and symbolic maths, statistics, data files, plots shown as pictures. Use it for every calculation that has to be right. It is for calculating: a script the user asked for is made with files."),
+        "files" => ("files", "Create a file, and change one by replacing text in it. Needed whenever the user asks for a file, a script or a document: code that was only run is not saved anywhere."),
         "picture" => ("images", "Look at pictures, cut out and enlarge a part of one, look at frames of a video or GIF, and see an HTML file as a browser draws it."),
         "ask" => ("ask_user", "Stop and ask the user a question with answers to choose from, when you cannot go on without a decision of theirs."),
         "suggest" => ("suggestions", "End an answer with up to three buttons for what the user may want next."),

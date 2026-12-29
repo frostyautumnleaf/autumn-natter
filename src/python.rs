@@ -37,7 +37,7 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Run Python code in this chat's own Python 3.13. It works like a notebook: variables, functions and imports stay for the next call, and the value of the last line is shown without print. np (numpy), sp (sympy), plt (matplotlib.pyplot) and the usual standard modules are there without an import. Figures are shown to the user when the call ends, so leave out plt.show() and savefig. Calculate with it instead of in your head. For exact results use whole numbers, fractions.Fraction or sympy (sp.Rational(1, 3), sp.sqrt(2), sp.integrate, sp.solve), not floats. It runs in a sandbox: it reads and writes files of the working directory, and has no network and no other packages.",
+            "description": "Run Python code in this chat's own Python 3.13. It works like a notebook: variables, functions and imports stay for the next call, and the value of the last line is shown without print. np (numpy), sp (sympy), plt (matplotlib.pyplot) and the usual standard modules are there without an import. Figures are shown to the user when the call ends, so leave out plt.show() and savefig. Calculate with it instead of in your head. For exact results use whole numbers, fractions.Fraction or sympy (sp.Rational(1, 3), sp.sqrt(2), sp.integrate, sp.solve), not floats. It runs in a sandbox: it reads and writes files of the working directory, and has no network and no other packages. The code of a call is not saved as a file: when the user asked for a script or a file, create that file.",
             "parameters": {
                 "type": "object",
                 "properties": {

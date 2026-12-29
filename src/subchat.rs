@@ -47,6 +47,8 @@ pub const REVIEW_TASK: &str = "Check the finished work and report what is wrong 
 // The first message of a subchat, the one the user sees at its head. The task itself is in the
 // instructions that follow the head, where a goal's is.
 pub const FIRST_MESSAGE: &str = "Begin the task.";
+// The one of a chat that checks: a small model answers "Begin the task" with a greeting.
+pub const FIRST_CHECK: &str = "Begin the check now. Look first at what is really there, then try it out, and end with subchat_complete.";
 
 // True of any of the five tools.
 pub fn is_tool(name: &str) -> bool {
@@ -115,6 +117,9 @@ pub struct Link {
     // It checks the work of the chat that made it, and `context` is what it is told of that work.
     #[serde(default)]
     pub review: bool,
+    // What a checking chat did to files although it may not, and whether that was undone.
+    #[serde(default)]
+    pub meddled: Vec<(String, bool)>,
 }
 
 // ---------------------------------------------------------------- the words
@@ -156,7 +161,8 @@ pub fn review_prompt(brief: &str) -> String {
          1. Take the user's words one by one and see for yourself whether each wish is met: open the files, run the program and its tests, look at pages and pictures, work out numbers and facts again.\n\
          2. Then look for what nobody asked about but would hurt: errors, cases that break it, lost data, changes that do not belong to the request.\n\
          3. Try to prove each suspicion wrong before you report it. Report only what you saw happen or can show in the file. Leave out matters of taste.\n\n\
-         Change nothing: no file is edited, and what a command writes must be thrown away afterwards.\n\n\
+         Change nothing: no file is edited, and what a command writes must be thrown away afterwards. Never make a file that is missing and never mend one that is wrong: that it is missing or wrong is what you report. Files you need for trying something out go into $TMPDIR.\n\n\
+         Where the user asks for a second opinion or a check, that is you. Do not look for another.\n\n\
          End with {COMPLETE_NAME}. Its message is all that is read of your work. Begin it with one line, \"Holds up\" or \"Has problems\". Then list the problems, the worst first, each with where it is (file and line), what happens and how you saw it. Close with one line on what you tried that works, and one on what you could not check. A normal answer does not finish the check. If you stop without calling {COMPLETE_NAME}, you will be told to go on.",
     )
 }

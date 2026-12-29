@@ -446,7 +446,7 @@ pub(super) fn run_task_tool(
                 } else {
                     format!("There is no task {id}.")
                 };
-                if known.is_empty() { format!("{first} No command runs in the background.") } else { format!("{first} Running: {}.", known.join(", ")) }
+                if known.is_empty() { format!("{first} No command runs in the background. This tool only follows commands that run_terminal has started: to run one, or to write a file with one, call run_terminal.") } else { format!("{first} Running: {}.", known.join(", ")) }
             })
             .unwrap_or_default();
         return finish(&words, false);

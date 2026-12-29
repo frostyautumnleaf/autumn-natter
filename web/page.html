@@ -13254,6 +13254,14 @@ function showOnly(opener) {
   if (opener) { opener(); }
 }
 
+// Escape puts the menus of the badges away, as a click beside them does.
+document.addEventListener('keydown', function (event) {
+  if (event.key !== 'Escape' || !MENUS.some(function (one) { return el[one] && !el[one].classList.contains('hidden'); })) { return; }
+  event.preventDefault();
+  event.stopPropagation();
+  showOnly(null);
+}, true);
+
 // The right button of the mouse anywhere over a badge that holds a drop-down opens that
 // drop-down. The menu of the window would otherwise come up over the badge, and the choice the
 // user was reaching for would stay out of reach.
