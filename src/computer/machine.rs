@@ -35,8 +35,9 @@ fn finish(wanted: Wanted, eyes: Box<dyn Eyes>, hands: Box<dyn super::hands::Hand
     Ok(session)
 }
 
+pub use system::{eyes, real};
 #[cfg(target_os = "linux")]
-pub use system::{eyes, private, real, Viewer};
+pub use system::{private, Viewer};
 
 /// Everything the programs tell, as it comes: for looking into a program that is told wrongly.
 pub fn print_elements() {
@@ -222,5 +223,77 @@ mod system {
         let hands = hands::linux::open(&source, Some(&display), &screens, Pointer::Own)?;
         let sight = Sight { camera: Camera::new(source.clone(), Some(display.clone())), source: source.clone(), display: Some(display), reader };
         finish(Wanted { overlay: false, ..wanted }, Box::new(sight), hands, Box::new(Inside(Arc::downgrade(room), source)), None, never)
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+mod system {
+    use super::*;
+    #[cfg(target_os = "macos")]
+    use crate::computer::{access::macos::Reader, desk::macos as desk, hands::macos as hand, overlay::macos::Desktop as Pictures, picture::macos as camera};
+    #[cfg(windows)]
+    use crate::computer::{access::windows::Reader, desk::windows as desk, hands::windows as hand, overlay::windows::Desktop as Pictures, picture::windows as camera};
+    use crate::computer::{element::Told, geometry::Screen, overlay::Overlay, programs};
+    use image::RgbaImage;
+
+    struct Sight(Reader);
+
+    impl Eyes for Sight {
+        fn screens(&mut self) -> Result<Vec<Screen>, String> {
+            desk::screens()
+        }
+        fn windows(&mut self) -> Result<Vec<Window>, String> {
+            Ok(desk::windows())
+        }
+        fn read(&mut self, windows: &[Window]) -> Vec<Told> {
+            self.0.read(windows)
+        }
+        fn picture(&mut self, screen: &Screen) -> Result<RgbaImage, String> {
+            camera::screen(screen)
+        }
+        fn without_own(&self) -> bool {
+            desk::can_leave_out()
+        }
+    }
+
+    struct Desktop;
+
+    impl Host for Desktop {
+        fn open(&mut self, name: &str) -> Result<String, String> {
+            programs::open(name)
+        }
+        fn raise(&mut self, window: &Window) -> bool {
+            desk::raise(window)
+        }
+        fn pointer(&mut self) -> Option<(f64, f64)> {
+            desk::pointer()
+        }
+    }
+
+    /// Only looking.
+    pub fn eyes() -> Result<Box<dyn Eyes>, String> {
+        Ok(Box::new(Sight(Reader::open()?)))
+    }
+
+    /// The user's own desktop.
+    pub fn real(wanted: Wanted) -> Result<Session, String> {
+        let screens = desk::screens()?;
+        let eyes = eyes()?;
+        let hands = hand::open(wanted.pointer)?;
+        let stage = if wanted.overlay {
+            let (stop, ended) = (wanted.stop.clone(), wanted.ended.clone());
+            Some(Stage::open(
+                || Pictures::open().map(|d| Box::new(d) as Box<dyn Overlay>),
+                wanted.wishes.taste.clone(),
+                screens,
+                move || {
+                    stop.store(true, Ordering::Relaxed);
+                    ended();
+                },
+            )?)
+        } else {
+            None
+        };
+        finish(wanted, eyes, hands, Box::new(Desktop), stage, rules::is_own)
     }
 }

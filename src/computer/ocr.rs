@@ -39,6 +39,8 @@ const GROW: f64 = 1.6;
 const LEAST_SURE: f32 = 0.62;
 /// More than this many lines of one call are a wall of text, which is not what a list is for.
 const MOST_LINES: usize = 240;
+/// Measured, as a part of the height of a line: a space is 0.2 wide, the gap in a menu bar 0.8.
+const GAP: f64 = 0.45;
 
 pub struct Reader {
     find: Model,
@@ -131,9 +133,13 @@ impl Reader {
                 let input = NdTensor::from_data([1, 3, READ_HEIGHT as usize, w as usize], input);
                 let out = self.read.run_one(input.view().into(), on(pool)).map_err(|e| e.to_string())?;
                 let out: NdTensor<f32, 3> = out.try_into().map_err(|_| String::from("the reader gave something unknown"))?;
-                let (text, sure) = self.spell(&out.to_vec(), out.size(2));
-                if sure >= LEAST_SURE && worth_keeping(&text) {
-                    lines.push(Line { text, sure, at: *place });
+                let (letters, sure) = self.spell(&out.to_vec(), out.size(2));
+                if sure >= LEAST_SURE {
+                    for (text, from, to) in pieces(&letters, &part.gaps(), f64::from(part.w)) {
+                        if worth_keeping(&text) {
+                            lines.push(Line { text, sure, at: Rect::new(place.x + from, place.y, (to - from).min(place.w - from), place.h) });
+                        }
+                    }
                 }
             }
             Ok(lines)
@@ -155,23 +161,43 @@ impl Reader {
         Ok(lines)
     }
 
-    /// The letters with the best marks, one after the other; a letter that stays the same counts once.
-    fn spell(&self, marks: &[f32], classes: usize) -> (String, f32) {
-        let (mut text, mut last, mut sum, mut count) = (String::new(), 0usize, 0.0f32, 0u32);
-        for step in marks.chunks_exact(classes) {
+    /// The letters with the best marks, one after the other, each with its place from 0 to 1; a
+    /// letter that stays the same counts once.
+    fn spell(&self, marks: &[f32], classes: usize) -> (Vec<(&str, f64)>, f32) {
+        let (mut text, mut last, mut sum, mut count) = (Vec::new(), 0usize, 0.0f32, 0u32);
+        let steps = (marks.len() / classes.max(1)).max(1) as f64;
+        for (n, step) in marks.chunks_exact(classes).enumerate() {
             let (best, mark) = step.iter().enumerate().fold((0, f32::MIN), |held, (at, m)| if *m > held.1 { (at, *m) } else { held });
             if best != 0 && best != last {
-                match self.letters.get(best - 1) {
-                    Some(letter) => text.push_str(letter),
-                    None => text.push(' '),
-                }
+                text.push((self.letters.get(best - 1).map_or(" ", String::as_str), (n as f64 + 0.5) / steps));
                 sum += mark;
                 count += 1;
             }
             last = best;
         }
-        (text.trim().to_string(), if count == 0 { 0.0 } else { sum / count as f32 })
+        (text, if count == 0 { 0.0 } else { sum / count as f32 })
     }
+}
+
+/// The words of a menu bar or a row of a table are often found as one line. Where the gap is far wider
+/// than a space, they are things of their own: (text, from, to) in pixels.
+fn pieces(letters: &[(&str, f64)], gaps: &[(f64, f64)], wide: f64) -> Vec<(String, f64, f64)> {
+    let mut pieces = vec![(String::new(), 0.0, wide)];
+    let mut gaps = gaps.iter().peekable();
+    for (letter, at) in letters {
+        while let Some((from, to)) = gaps.next_if(|(from, to)| (from + to) / 2.0 < at * wide) {
+            let last = pieces.last_mut().expect("one is always there");
+            // Before the first letter there is nothing to part.
+            if last.0.trim().is_empty() {
+                continue;
+            }
+            let edge = (to - from) * 0.25;
+            last.2 = from + edge;
+            pieces.push((String::new(), to - edge, wide));
+        }
+        pieces.last_mut().expect("one is always there").0.push_str(letter);
+    }
+    pieces.into_iter().map(|(text, from, to)| (text.trim().to_string(), from, to)).collect()
 }
 
 fn on(threads: &Arc<ThreadPool>) -> Option<RunOptions> {
@@ -298,6 +324,32 @@ impl RgbPart {
         false
     }
 
+    /// Runs of columns without any letter that are far wider than a space.
+    fn gaps(&self) -> Vec<(f64, f64)> {
+        let light = |x: u32, y: u32| {
+            let at = ((y * self.w + x) * 3) as usize;
+            (i32::from(self.data[at]) * 299 + i32::from(self.data[at + 1]) * 587 + i32::from(self.data[at + 2]) * 114) / 1000
+        };
+        // The edge may show the frame of a button or a piece of the line above.
+        let edge = self.h / 6;
+        let plain = |x: u32| {
+            let (least, most) = (edge..self.h - edge).fold((i32::MAX, i32::MIN), |(least, most), y| (least.min(light(x, y)), most.max(light(x, y))));
+            most - least < 34
+        };
+        let mut gaps = Vec::new();
+        let mut from = None;
+        for x in 0..=self.w {
+            if x < self.w && plain(x) {
+                from.get_or_insert(x);
+            } else if let Some(start) = from.take() {
+                if f64::from(x - start) >= f64::from(self.h) * GAP {
+                    gaps.push((f64::from(start), f64::from(x)));
+                }
+            }
+        }
+        gaps
+    }
+
     /// A pixel between four others.
     fn at(&self, x: f64, y: f64) -> [f32; 3] {
         let x = x.clamp(0.0, f64::from(self.w - 1));
@@ -371,6 +423,21 @@ mod tests {
         let (x, y) = found[0].middle();
         assert_eq!((x, y), (14.0, 8.0));
         assert!(found[0].w > 24.0 && found[0].h > 10.0, "{:?}", found[0]);
+    }
+
+    #[test]
+    fn words_far_apart_are_things_of_their_own() {
+        // Letters 6 wide with a gap of 2, a space of 6 and a gap of 24, in a line 20 high.
+        let mut picture = RgbaImage::from_pixel(100, 20, image::Rgba([250, 250, 250, 255]));
+        for x in [4, 12, 24, 54, 62] {
+            for (dx, y) in (0..6).flat_map(|dx| (5..15).map(move |y| (dx, y))) {
+                picture.put_pixel(x + dx, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let gaps = RgbPart::cut(&picture, Rect::new(0.0, 0.0, 100.0, 20.0)).gaps();
+        assert_eq!(gaps, [(30.0, 54.0), (68.0, 100.0)]);
+        let letters = [("o", 0.07), ("f", 0.15), (" ", 0.21), ("a", 0.27), (" ", 0.4), ("g", 0.57), ("o", 0.65)];
+        assert_eq!(pieces(&letters, &gaps, 100.0), [("of a".to_string(), 0.0, 36.0), ("go".to_string(), 48.0, 100.0)]);
     }
 
     #[test]

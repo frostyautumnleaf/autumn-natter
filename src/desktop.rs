@@ -899,7 +899,10 @@ pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea,
 pub use platform::{capture_area, capture_shared, shared_screen_at};
 
 pub fn is_wayland() -> bool {
-    platform::is_wayland()
+    #[cfg(target_os = "linux")]
+    return platform::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 #[cfg(target_os = "linux")]

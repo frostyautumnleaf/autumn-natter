@@ -54,21 +54,30 @@ impl Gaps {
         // A place that was busy and is plain now has nothing left to read, but its old text goes.
         let moving: Vec<u8> = (0..marks.len()).map(|at| if changed[at] && before.is_some() { before.map_or(0, |s| s.moving[at]).saturating_add(1) } else { 0 }).collect();
         let read: Vec<bool> = (0..marks.len()).map(|at| changed[at] && busy[at] && (films || moving[at] < FILM)).collect();
-        let areas = patches(&read, &busy, across, down);
+        let mut areas = patches(&read, &busy, across, down);
+        if let Some(seen) = before {
+            areas = with_whole_lines(areas, &seen.lines.iter().map(|l| picture.pixels(&l.at)).collect::<Vec<_>>());
+        }
         let mut lines: Vec<Line> = Vec::new();
         if let Some(seen) = before {
             let gone = |line: &Line| {
                 let at = picture.pixels(&line.at);
-                over(&at, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.3)
+                over(&at, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.9)
             };
             lines.extend(seen.lines.iter().filter(|l| !gone(l)).cloned());
         }
         if !areas.is_empty() {
-            for line in reader.read(&image, &areas, picture.scale())? {
-                lines.push(Line { at: picture.desktop(&line.at), ..line });
-            }
+            let new = reader.read(&image, &areas, picture.scale())?;
+            lines = together(lines, new.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect());
         }
         lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
+        if std::env::var("LAB_GAPS").is_ok() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let _ = image.save(format!("gaps{n}.png"));
+            println!("GAPS {n} {key} area {:?} skip {skip:?}\n   areas {areas:?}\n   lines {:?}", picture.area, lines.iter().map(|l| (&l.text, l.at.x as i32, l.at.y as i32, l.at.w as i32)).collect::<Vec<_>>());
+        }
         self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, lines: lines.clone() });
         Ok(lines)
     }
@@ -183,6 +192,25 @@ fn over(at: &Rect, across: u32, down: u32) -> impl Iterator<Item = usize> {
     (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (y * across + x) as usize))
 }
 
+/// An area that cuts through a line that was read before takes all of it.
+fn with_whole_lines(areas: Vec<Rect>, lines: &[Rect]) -> Vec<Rect> {
+    let whole = |area: Rect| lines.iter().filter(|l| area.cut(l).is_some_and(|c| c.w > 2.0 && c.h > 2.0)).fold(area, |a, l| a.join(l));
+    joined(areas.into_iter().map(whole).collect())
+}
+
+/// What was read before and what was read now. An area may still cut through a line: a piece of a
+/// line never takes its place, but a longer one does.
+fn together(mut kept: Vec<Line>, new: Vec<Line>) -> Vec<Line> {
+    for line in new {
+        if kept.iter().any(|old| line.at.share_in(&old.at) > 0.5 && old.at.share_in(&line.at) < 0.7) {
+            continue;
+        }
+        kept.retain(|old| old.at.share_in(&line.at) < 0.7);
+        kept.push(line);
+    }
+    kept
+}
+
 /// Tiles to read, joined to areas: each with the busy tiles beside it, so no word is cut in two.
 fn patches(read: &[bool], busy: &[bool], across: u32, down: u32) -> Vec<Rect> {
     let (w, h) = (across as i32, down as i32);
@@ -217,8 +245,11 @@ fn patches(read: &[bool], busy: &[bool], across: u32, down: u32) -> Vec<Rect> {
         let side = f64::from(TILE);
         found.push((Rect::new(f64::from(x0) * side - 6.0, f64::from(y0) * side - 6.0, f64::from(x1 - x0 + 1) * side + 12.0, f64::from(y1 - y0 + 1) * side + 12.0), count));
     }
-    // Areas that touch are one.
-    let mut areas: Vec<Rect> = found.into_iter().map(|(r, _)| r).collect();
+    joined(found.into_iter().map(|(r, _)| r).collect())
+}
+
+/// Areas that touch are one.
+fn joined(mut areas: Vec<Rect>) -> Vec<Rect> {
     let mut again = true;
     while again {
         again = false;
@@ -271,6 +302,19 @@ mod tests {
 
     fn line(text: &str, x: f64, y: f64, w: f64) -> Line {
         Line { text: text.into(), sure: 1.0, at: Rect::new(x, y, w, 18.0) }
+    }
+
+    #[test]
+    fn a_line_is_read_whole_or_not_at_all() {
+        let line = |text: &str, x: f64, y: f64, w: f64, h: f64| Line { text: text.into(), sure: 1.0, at: Rect::new(x, y, w, h) };
+        // A menu closed below the menu bar: the area begins in the middle of its words.
+        let old = [line("View Help", 121.0, 27.0, 79.0, 24.0), line("far away", 0.0, 300.0, 80.0, 20.0)];
+        let areas = with_whole_lines(vec![Rect::new(0.0, 42.0, 900.0, 60.0)], &old.iter().map(|l| l.at).collect::<Vec<_>>());
+        assert_eq!(areas, [Rect::new(0.0, 27.0, 900.0, 75.0)]);
+        let texts = |lines: Vec<Line>| lines.into_iter().map(|l| l.text).collect::<Vec<_>>();
+        assert_eq!(texts(together(old[..1].to_vec(), vec![line("10W", 130.0, 42.0, 30.0, 9.0)])), ["View Help"]);
+        assert_eq!(texts(together(old[..1].to_vec(), vec![line("View Help Window", 121.0, 27.0, 150.0, 24.0)])), ["View Help Window"]);
+        assert_eq!(texts(together(old[..1].to_vec(), vec![line("Undo", 121.0, 60.0, 50.0, 20.0)])), ["View Help", "Undo"]);
     }
 
     #[test]

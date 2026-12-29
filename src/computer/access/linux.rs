@@ -10,6 +10,7 @@
 
 use super::super::element::{Element, Kind, Role, Silent, States, Tick, Told, Window};
 use super::super::geometry::Rect;
+use super::{amount, readable};
 use futures::future::{join, join4, join_all};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -519,11 +520,7 @@ impl Reader {
         if has(VALUE) && matches!(*role, Role::Slider | Role::Progress | Role::Number) && element.value.is_none() {
             let (now, most) = join(self.property::<f64>(thing, VALUE, "CurrentValue"), self.property::<f64>(thing, VALUE, "MaximumValue")).await;
             if let Some(now) = now {
-                element.value = Some(match (*role, most) {
-                    (Role::Progress, Some(most)) if most > 0.0 => format!("{}%", (now / most * 100.0).round()),
-                    (Role::Slider, Some(most)) => format!("{} of {}", plain(now), plain(most)),
-                    _ => plain(now),
-                });
+                element.value = Some(amount(*role, now, 0.0, most.unwrap_or(0.0)));
             }
         }
         if *role == Role::Choice && element.value.is_none() {
@@ -877,41 +874,6 @@ fn states_of(number: u32, s: Bits) -> States {
     }
 }
 
-/// "3" for 3.0, "0.25" for 0.25.
-fn plain(value: f64) -> String {
-    let text = format!("{value:.2}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// "previewLabel" as "preview label"; names that say nothing give nothing.
-fn readable(id: &str) -> String {
-    let last = id.rsplit(['.', '/', ':']).next().unwrap_or("");
-    let mut words = String::new();
-    let mut low = false;
-    for c in last.chars() {
-        if c == '_' || c == '-' {
-            words.push(' ');
-            low = false;
-        } else {
-            if c.is_uppercase() && low {
-                words.push(' ');
-            }
-            low = c.is_lowercase();
-            words.extend(c.to_lowercase());
-        }
-    }
-    let words = words.trim().to_string();
-    let says_nothing = words.is_empty()
-        || words.starts_with('q')
-        || words.chars().any(|c| c.is_ascii_digit())
-        || ["widget", "frame", "label", "button", "tool button", "push button", "item"].contains(&words.as_str());
-    if says_nothing {
-        String::new()
-    } else {
-        words
-    }
-}
-
 /// A program with a Chromium inside: those list their elements only when the switch was on at their start.
 fn chromium(pid: u32) -> bool {
     let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else { return false };
@@ -976,21 +938,6 @@ fn listen(bus: &Connection, changes: &Arc<Changes>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_for_programmers_become_readable() {
-        assert_eq!(readable("OBSBasic.centralwidget.previewContainer.preview"), "preview");
-        assert_eq!(readable("MainWindow.zoomSlider"), "zoom slider");
-        assert_eq!(readable("QWidget"), "");
-        assert_eq!(readable("widget_12"), "");
-    }
-
-    #[test]
-    fn numbers_are_short() {
-        assert_eq!(plain(3.0), "3");
-        assert_eq!(plain(0.25), "0.25");
-        assert_eq!(plain(100.0), "100");
-    }
 
     #[test]
     fn places_in_a_program_become_places_on_the_desktop() {

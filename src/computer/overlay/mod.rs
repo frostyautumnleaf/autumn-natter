@@ -5,8 +5,12 @@
 use super::geometry::{Rect, Screen};
 use resvg::tiny_skia::Pixmap;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod x11;
 

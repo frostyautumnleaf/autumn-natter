@@ -169,6 +169,97 @@ pub fn onto_a_screen(screens: &[Screen], x: f64, y: f64) -> (f64, f64) {
     }
 }
 
+/// A screen as the desktop counts it and in the real pixels Windows counts in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Placed {
+    pub screen: Screen,
+    pub real: Rect,
+}
+
+/// Windows counts every screen in real pixels, whatever its scaling. Here a screen is as large as
+/// its programs believe (a button is as large on a sharp screen as on another one), so the screens
+/// have to be put beside each other anew: each where it touches one that has its place already.
+/// Given are name, real pixels, scale and whether it is the main one.
+pub fn arranged(screens: Vec<(String, Rect, f64, bool)>) -> Vec<Placed> {
+    let mut open = screens;
+    let mut done: Vec<Placed> = Vec::new();
+    while !open.is_empty() {
+        // Where a screen goes that touches one that is placed.
+        let beside = |(_, r, scale, _): &(String, Rect, f64, bool)| -> Option<(f64, f64)> {
+            let (w, h) = ((r.w / scale).round(), (r.h / scale).round());
+            done.iter().find_map(|p| {
+                let (o, a, k) = (&p.real, &p.screen.area, p.screen.scale);
+                // What sticks out at the start is counted in its own pixels.
+                let along = |from: f64, to: f64, start: f64| (start + (to - from) / if to >= from { k } else { *scale }).round();
+                let (level, over) = (r.y < o.bottom() && r.bottom() > o.y, r.x < o.right() && r.right() > o.x);
+                let near = |a: f64, b: f64| (a - b).abs() < 2.0;
+                match () {
+                    _ if level && near(r.x, o.right()) => Some((a.right(), along(o.y, r.y, a.y))),
+                    _ if level && near(r.right(), o.x) => Some((a.x - w, along(o.y, r.y, a.y))),
+                    _ if over && near(r.y, o.bottom()) => Some((along(o.x, r.x, a.x), a.bottom())),
+                    _ if over && near(r.bottom(), o.y) => Some((along(o.x, r.x, a.x), a.y - h)),
+                    _ => None,
+                }
+            })
+        };
+        // The main one first, then what touches one that is placed.
+        let next = open.iter().position(|s| if done.is_empty() { s.3 } else { beside(s).is_some() }).unwrap_or(0);
+        let place = beside(&open[next]);
+        let (name, real, scale, main) = open.remove(next);
+        let (x, y) = place.unwrap_or(((real.x / scale).round(), (real.y / scale).round()));
+        let mut area = Rect::new(x, y, (real.w / scale).round(), (real.h / scale).round());
+        // Whatever happens, no two lie over each other.
+        while let Some(under) = done.iter().find(|p| p.screen.area.cut(&area).is_some()) {
+            area.x = under.screen.area.right();
+        }
+        done.push(Placed { screen: Screen { number: 0, name, area, scale, main }, real });
+    }
+    let order = ordered(done.iter().map(|p| p.screen.clone()).collect());
+    order.into_iter().filter_map(|screen| done.iter().find(|p| p.screen.area == screen.area).map(|p| Placed { real: p.real, screen })).collect()
+}
+
+/// From real pixels to the desktop and back.
+#[derive(Clone, Debug, Default)]
+pub struct Layout(pub Vec<Placed>);
+
+impl Layout {
+    /// The screen most of a rectangle of real pixels is on.
+    pub fn on(&self, real: &Rect) -> Option<&Placed> {
+        let far = |p: &&Placed| {
+            let (x, y) = real.middle();
+            let (dx, dy) = ((p.real.x - x).max(x - p.real.right()).max(0.0), (p.real.y - y).max(y - p.real.bottom()).max(0.0));
+            dx.hypot(dy)
+        };
+        self.0.iter().min_by(|a, b| far(a).total_cmp(&far(b)))
+    }
+
+    pub fn units(&self, real: &Rect) -> Rect {
+        self.on(real).map_or(*real, |p| p.units(real))
+    }
+
+    /// The real pixel of a place on the desktop.
+    pub fn real(&self, x: f64, y: f64) -> (f64, f64) {
+        let screens: Vec<Screen> = self.0.iter().map(|p| p.screen.clone()).collect();
+        let Some(p) = screen_at(&screens, x, y).and_then(|s| self.0.iter().find(|p| p.screen.number == s.number)) else { return (x, y) };
+        p.pixel(x, y)
+    }
+}
+
+impl Placed {
+    pub fn units(&self, real: &Rect) -> Rect {
+        if real.is_empty() {
+            return Rect::default();
+        }
+        let (k, a) = (self.screen.scale, self.screen.area);
+        Rect::new((real.x - self.real.x) / k + a.x, (real.y - self.real.y) / k + a.y, real.w / k, real.h / k)
+    }
+
+    pub fn pixel(&self, x: f64, y: f64) -> (f64, f64) {
+        let (k, a) = (self.screen.scale, self.screen.area);
+        ((x - a.x) * k + self.real.x, (y - a.y) * k + self.real.y)
+    }
+}
+
 /// The corners a pointer can be pushed into: where the desktop ends on two sides. Where another
 /// screen follows, the pointer only passes by. Each is the outermost point of its screen.
 pub fn corners(screens: &[Screen]) -> Vec<(f64, f64)> {
@@ -194,6 +285,37 @@ mod tests {
 
     fn screen(name: &str, x: f64, y: f64, w: f64, h: f64) -> Screen {
         Screen { number: 0, name: name.into(), area: Rect::new(x, y, w, h), scale: 1.0, main: x == 0.0 }
+    }
+
+    #[test]
+    fn screens_of_different_sharpness_stand_beside_each_other() {
+        let r = Rect::new;
+        let all = vec![
+            (String::from("left"), r(-1920.0, 200.0, 1920.0, 1080.0), 1.0, false),
+            (String::from("main"), r(0.0, 0.0, 3840.0, 2160.0), 2.0, true),
+            (String::from("right"), r(3840.0, 0.0, 2560.0, 1440.0), 1.25, false),
+            (String::from("above"), r(0.0, -1440.0, 2560.0, 1440.0), 1.25, false),
+        ];
+        let layout = Layout(arranged(all));
+        let area = |name: &str| layout.0.iter().find(|p| p.screen.name == name).unwrap().screen.area;
+        assert_eq!(area("main"), r(0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(area("left"), r(-1920.0, 100.0, 1920.0, 1080.0));
+        assert_eq!(area("right"), r(1920.0, 0.0, 2048.0, 1152.0));
+        assert_eq!(area("above"), r(0.0, -1152.0, 2048.0, 1152.0));
+        assert_eq!(layout.0.iter().map(|p| p.screen.number).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        // A button in the middle of the sharp screen, and back.
+        let button = layout.units(&r(2000.0, 1000.0, 200.0, 60.0));
+        assert_eq!(button, r(1000.0, 500.0, 100.0, 30.0));
+        assert_eq!(layout.real(1000.0, 500.0), (2000.0, 1000.0));
+        assert_eq!(layout.real(1920.0, 0.0), (3840.0, 0.0));
+        assert_eq!(layout.units(&r(3965.0, 125.0, 125.0, 25.0)), r(2020.0, 100.0, 100.0, 20.0));
+        // Corners in the middle are ways through here as well.
+        let two = Layout(arranged(vec![(String::from("a"), r(0.0, 0.0, 3840.0, 2160.0), 2.0, true), (String::from("b"), r(3840.0, 0.0, 1920.0, 1080.0), 1.0, false)]));
+        let screens: Vec<Screen> = two.0.iter().map(|p| p.screen.clone()).collect();
+        assert_eq!(corners(&screens).len(), 4);
+        // Nothing touches: they still do not lie over each other.
+        let apart = arranged(vec![(String::from("a"), r(0.0, 0.0, 1920.0, 1080.0), 1.0, true), (String::from("b"), r(2500.0, 0.0, 3840.0, 2160.0), 2.0, false)]);
+        assert!(apart[0].screen.area.cut(&apart[1].screen.area).is_none());
     }
 
     #[test]
