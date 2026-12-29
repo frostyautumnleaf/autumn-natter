@@ -1193,7 +1193,7 @@ impl Session {
                 // Where only the picture tells, rows are not known well enough to skip any.
                 let silent = self.watcher.scene.window_at(to.0, to.1).is_some_and(|w| w.silent.is_some());
                 let mut now = now;
-                if !careful && !silent && passed_unread(&mark, &now) {
+                if !careful && !silent && passed_unread(&mark, &now, down == 0) {
                     // It glides on after the wheel, and so past rows that nobody read: back to where
                     // these begin, and from there one step at a time.
                     careful = true;
@@ -1204,7 +1204,7 @@ impl Session {
                             return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
                         }
                         now = self.sight(window);
-                        if !passed_unread(&mark, &now) {
+                        if !passed_unread(&mark, &now, down == 0) {
                             break;
                         }
                     }
@@ -1222,7 +1222,7 @@ impl Session {
             return Ok((Answer::done("Nothing moved: this is the end, or it does not scroll here."), false));
         }
         let way = if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" };
-        let unread = if passed_unread(&start, &now) { unread(&start_names, &self.names(&now), down < 0 || right < 0) } else { String::new() };
+        let unread = if passed_unread(&start, &now, down == 0) { unread(&start_names, &self.names(&now), down < 0 || right < 0) } else { String::new() };
         Ok((Answer::done(format!("Scrolled {way}.{unread}")), true))
     }
 
@@ -1626,13 +1626,20 @@ fn there(names: &str) -> String {
 }
 
 /// Whether so much was scrolled at once that nothing of what was in sight is left: then something may
-/// lie between that nobody read.
-fn passed_unread(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)]) -> bool {
-    let place = |list: &[(u32, i64, i64)], n: u32| list.iter().find(|t| t.0 == n).map(|t| (t.1, t.2));
-    let gone = before.iter().filter(|t| place(after, t.0).is_none()).count();
-    let new = after.iter().filter(|t| place(before, t.0).is_none()).count();
-    let moved = before.iter().any(|t| place(after, t.0).is_some_and(|at| at != (t.1, t.2)));
-    gone >= 3 && new >= 3 && !moved
+/// lie between that nobody read. What still tells the two looks together is a row that was there before
+/// and moved along with the list. A button that goes elsewhere in the same moment tells nothing.
+fn passed_unread(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)], across: bool) -> bool {
+    let (along, aside) = (|t: &(u32, i64, i64)| if across { t.1 } else { t.2 }, |t: &(u32, i64, i64)| if across { t.2 } else { t.1 });
+    let only = |one: &[(u32, i64, i64)], other: &[(u32, i64, i64)]| -> Vec<i64> { one.iter().filter(|t| !other.iter().any(|o| o.0 == t.0)).map(along).collect() };
+    let (gone, new) = (only(before, after), only(after, before));
+    if gone.len() < 3 || new.len() < 3 {
+        return false;
+    }
+    // Where the rows lie. The last one may stand out a little.
+    let (low, high) = gone.iter().chain(&new).fold((i64::MAX, i64::MIN), |(low, high), at| (low.min(*at), high.max(*at)));
+    let edge = (high - low) / 4;
+    let among = |at: i64| (low - edge..=high + edge).contains(&at);
+    !before.iter().any(|b| after.iter().any(|a| a.0 == b.0 && (along(a) - along(b)).abs() > 2 && (aside(a) - aside(b)).abs() <= 2 && among(along(a)) && among(along(b))))
 }
 
 /// Between which two things of a list nothing was read. `up`: the way back.
@@ -1668,10 +1675,24 @@ mod tests {
     fn a_long_way_at_once_is_told_to_have_skipped_something() {
         // A heading that stays (1) and rows of a list.
         let rows = |from: u32| std::iter::once((1, 0, 0)).chain((0..5).map(|n| (from + n, 10, 20 + i64::from(n) * 20))).collect::<Vec<_>>();
-        assert!(passed_unread(&rows(10), &rows(40)));
+        assert!(passed_unread(&rows(10), &rows(40), false));
         // One row is in sight before and after: nothing was missed.
-        assert!(!passed_unread(&rows(10), &rows(14)));
-        assert!(!passed_unread(&rows(10), &rows(10)));
+        assert!(!passed_unread(&rows(10), &rows(14), false));
+        assert!(!passed_unread(&rows(10), &rows(10), false));
+    }
+
+    #[test]
+    fn a_button_that_moves_elsewhere_does_not_hide_rows_that_went_by() {
+        // Chrome on a Mac: its profile button (57) gets shorter in the very look in which the list jumps.
+        let rows = |from: u32| (0..7).map(move |n| (from + n, 35, 303 + i64::from(n) * 17));
+        let page = |button: (u32, i64, i64), from: u32| std::iter::once(button).chain(rows(from)).chain([(76, 62, 479), (95, 42, 567)]).collect::<Vec<_>>();
+        assert!(passed_unread(&page((57, 711, 77), 87), &page((57, 844, 77), 145), false));
+        // Something below the list slides up a little: that is no row either.
+        let mut slid = page((57, 844, 77), 145);
+        slid.last_mut().unwrap().2 -= 20;
+        assert!(passed_unread(&page((57, 711, 77), 87), &slid, false));
+        // The last row is the first one now: nothing was missed, whatever the button does.
+        assert!(!passed_unread(&page((57, 711, 77), 87), &page((57, 844, 77), 93), false));
     }
 
     #[test]
