@@ -141,6 +141,9 @@ impl Corner {
             _ => Corner::Top,
         }
     }
+    fn low(self) -> bool {
+        matches!(self, Corner::BottomLeft | Corner::BottomRight)
+    }
     fn next(self) -> Corner {
         match self {
             Corner::Top => Corner::TopRight,
@@ -392,6 +395,8 @@ struct Play {
     field: Field,
     /// The box is open, since when, and whether it had the keyboard.
     open: Option<(Instant, bool)>,
+    /// How far from the companion's bar it stands, so that it hides nothing the model said.
+    apart: f64,
     /// The user pressed the companion in the middle of a step: it opens after that.
     wanted: bool,
     /// Something is said in the bar until then.
@@ -439,6 +444,7 @@ impl Play {
             turn,
             field: Field::default(),
             open: None,
+            apart: 0.0,
             wanted: false,
             news: None,
             field_drawn: None,
@@ -526,6 +532,7 @@ impl Play {
             }
         }
         if self.wanted && self.companion.is_some() && !self.sending.load(Ordering::Relaxed) && self.turn.user() {
+            self.apart = self.clear_of_words();
             (self.wanted, self.open, self.field_drawn) = (false, Some((Instant::now(), false)), None);
             self.field.used = Instant::now();
             self.news = self.news.take().filter(|(words, _)| words != GOT);
@@ -766,16 +773,44 @@ impl Play {
     /// The place of what the model says: below the companion, or above one at the lower edge. It
     /// stays there when the companion has gone.
     fn beside_companion(&self, room: (f32, f32), pointer: (f64, f64)) -> Option<Rect> {
-        let mut by = self.area_of(self.companion.as_ref().map_or(self.stood, Companion::size), pointer)?;
-        if self.open.is_some() {
-            by = by.join(&self.box_area(pointer)?);
-        }
-        Some(words_at(self.corner, &by, room, &screen_at(&self.screens, pointer.0, pointer.1)?.area))
+        let by = self.area_of(self.companion.as_ref().map_or(self.stood, Companion::size), pointer)?;
+        let screen = screen_at(&self.screens, pointer.0, pointer.1)?.area;
+        let place = words_at(self.corner, &by, room, &screen);
+        Some(match self.open.and_then(|_| self.box_area(pointer, self.apart)).filter(|b| b.cut(&place).is_some()) {
+            Some(taken) => words_at(self.corner, &by.join(&taken), room, &screen),
+            None => place,
+        })
     }
 
-    /// The box with its button: next to the companion's bar.
-    fn box_area(&self, pointer: (f64, f64)) -> Option<Rect> {
-        let by = self.companion_area(pointer)?;
+    /// Where a note stands.
+    fn note_area(&self, note: &marks::Note, now: f64) -> Rect {
+        let (at, room) = (note.at.at(now), note.room(&self.fonts));
+        let own = Rect::new(f64::from(at.0.round()), f64::from(at.1.round()), f64::from(room.0.ceil()), f64::from(room.1.ceil()));
+        if note.beside { self.beside_companion(room, self.at).unwrap_or(own) } else { own }
+    }
+
+    /// How far from the bar the box has to open to hide no words. It stays there while it is open,
+    /// also when the words go.
+    fn clear_of_words(&self) -> f64 {
+        let now = self.since.elapsed().as_secs_f64();
+        let words: Vec<Rect> = self.marks.notes.values().filter(|n| n.strength(now) > 0.0).map(|n| self.note_area(n, now)).collect();
+        let mut apart = 0.0;
+        for _ in 0..=words.len() {
+            let Some(all) = self.box_area(self.at, apart) else { break };
+            let Some(hidden) = words.iter().find(|w| w.grow(4.0).cut(&all).is_some()) else { return apart };
+            apart += if self.corner.low() { all.bottom() - hidden.y } else { hidden.bottom() - all.y } + 6.0;
+        }
+        // No room for both.
+        0.0
+    }
+
+    /// The box with its button: next to the companion's bar, or so far from it.
+    fn box_area(&self, pointer: (f64, f64), apart: f64) -> Option<Rect> {
+        let mut by = self.companion_area(pointer)?;
+        by.h += apart;
+        if self.corner.low() {
+            by.y -= apart;
+        }
         let (w, h) = self.field.size(&self.fonts);
         Some(words_at(self.corner, &by, (w + field::send_size() - 8.0, h.max(field::send_size())), &screen_at(&self.screens, pointer.0, pointer.1)?.area))
     }
@@ -925,7 +960,7 @@ impl Play {
         if self.open.is_none() {
             return Ok(());
         }
-        let Some(all) = self.box_area(self.at) else { return Ok(()) };
+        let Some(all) = self.box_area(self.at, self.apart) else { return Ok(()) };
         let scale = screen_at(&self.screens, self.at.0, self.at.1).map_or(1.0, |s| self.overlay.scale(s) as f32);
         let (w, h) = self.field.size(&self.fonts);
         let place = Rect::new(all.x, all.y, f64::from(w), f64::from(h));
@@ -981,9 +1016,7 @@ impl Play {
         for note in self.marks.notes.values().filter(|n| n.strength(now) > 0.0) {
             let key = MARKS + u64::from(note.number);
             wanted.insert(key);
-            let (at, room) = (note.at.at(now), note.room(&self.fonts));
-            let own = Rect::new(f64::from(at.0.round()), f64::from(at.1.round()), f64::from(room.0.ceil()), f64::from(room.1.ceil()));
-            let place = if note.beside { self.beside_companion(room, self.at).unwrap_or(own) } else { own };
+            let place = self.note_area(note, now);
             let ready = self.finished.contains(&key) && note.strength(now) >= 1.0;
             if ready && self.sheets.get(&key) == Some(&place) {
                 continue;
@@ -1069,7 +1102,7 @@ fn words_at(corner: Corner, by: &Rect, room: (f32, f32), screen: &Rect) -> Rect 
         Corner::TopLeft | Corner::BottomLeft => by.x,
         Corner::TopRight | Corner::BottomRight => by.right() - w,
     };
-    let y = if matches!(corner, Corner::BottomLeft | Corner::BottomRight) { by.y - h - 6.0 } else { by.bottom() + 6.0 };
+    let y = if corner.low() { by.y - h - 6.0 } else { by.bottom() + 6.0 };
     Rect::new(x.min(screen.right() - w - 8.0).max(screen.x + 8.0).round(), y.min(screen.bottom() - h - 8.0).max(screen.y + 8.0).round(), w, h)
 }
 
@@ -1286,6 +1319,45 @@ mod tests {
         let before = fake.0.lock().unwrap().len();
         stage.away(false);
         comes("all back", || [POINTER, COMPANION, BODY].iter().all(|key| fake.0.lock().unwrap()[before..].iter().any(|s| s.0 == *key)));
+    }
+
+    #[test]
+    fn the_box_hides_nothing_that_was_said() {
+        for (corner, low) in [(Corner::Top, false), (Corner::BottomRight, true)] {
+            let typist = Typist::default();
+            let since = Instant::now();
+            let mut play = Play::new(Box::new(typist.clone()), Taste { corner, ..Taste::default() }, screens(), since, Arc::default(), Arc::default());
+            let said: Said = Arc::new(|_| Ok(()));
+            play.draw().unwrap();
+            // Words beside the companion, and a remark about something right there.
+            let note = |number: u32, beside: bool, at: (f64, f64), until: Option<f64>| marks::Note { number, at: marks::Glide::still((at.0 as f32, at.1 as f32)), text: "Which one?".into(), color: [255; 4], size: 20.0, bold: false, wide: 300.0, from: 0.0, already: 99, quick: 60.0, spoken: true, beside, until };
+            let mut marks = Marks::default();
+            marks.notes.insert("main".into(), note(1, true, (0.0, 0.0), None));
+            play.take(Do::Marks(Box::new(marks.clone())), &mut Vec::new());
+            play.draw().unwrap();
+            let there = play.box_area(play.at, 0.0).unwrap();
+            marks.notes.insert("other".into(), note(2, false, (there.x + 20.0, if low { there.y - 40.0 } else { there.bottom() + 10.0 }), Some(since.elapsed().as_secs_f64() + 0.4)));
+            play.take(Do::Marks(Box::new(marks)), &mut Vec::new());
+            play.draw().unwrap();
+            let words: Vec<Rect> = play.sheets.iter().filter(|(key, _)| **key >= MARKS).map(|(_, at)| *at).collect();
+            assert_eq!(words.len(), 2);
+            play.pressed_body();
+            play.talk(false, &said);
+            play.draw().unwrap();
+            let (field, send) = (play.sheets[&FIELD], play.sheets[&SEND]);
+            for one in &words {
+                assert!(field.cut(one).is_none() && send.cut(one).is_none(), "{corner:?}: {field:?} hides {one:?}");
+                assert!(play.sheets.values().any(|at| at == one), "the words stay where they are");
+                assert!(if low { field.bottom() < one.y } else { field.y > one.bottom() });
+            }
+            // The words go; the box stays under the hands of who types.
+            std::thread::sleep(Duration::from_millis(800));
+            play.draw().unwrap();
+            assert_eq!(play.sheets.keys().filter(|key| **key >= MARKS).count(), 1);
+            assert_eq!(play.sheets[&FIELD], field);
+            play.shut();
+            assert!(!play.sheets.contains_key(&FIELD));
+        }
     }
 
     #[test]

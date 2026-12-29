@@ -78,6 +78,8 @@ pub struct Letters {
     state: Ptr,
     compose: Ptr,
     held: u32,
+    /// A letter by its number, as GTK has it: Ctrl+Shift+U, the number, space.
+    number: Option<String>,
 }
 
 const SHIFT: u32 = 1;
@@ -104,7 +106,7 @@ impl Letters {
             if !table.is_null() {
                 (lib.table_unref)(table);
             }
-            Some(Letters { lib, context, keymap: null_mut(), state: null_mut(), compose, held: 0 })
+            Some(Letters { lib, context, keymap: null_mut(), state: null_mut(), compose, held: 0, number: None })
         }
     }
 
@@ -164,6 +166,26 @@ impl Letters {
 
     /// What a key means in a text box. `held`: Shift, Ctrl and the like, as X11 counts them.
     pub fn typed_with(&mut self, symbol: u32, held: u32) -> Pressed {
+        if held & (CTRL | SHIFT) == CTRL | SHIFT && matches!(symbol, 0x55 | 0x75) {
+            self.forget();
+            self.number = Some(String::new());
+            return Pressed::Nothing;
+        }
+        if let Some(number) = &mut self.number {
+            match symbol {
+                // The keys that only change others.
+                0xffe1..=0xffee => {}
+                0x30..=0x39 | 0x41..=0x46 | 0x61..=0x66 if number.len() < 6 => number.extend(char::from_u32(symbol)),
+                0xff08 if !number.is_empty() => drop(number.pop()),
+                0x20 | 0xff0d | 0xff8d => {
+                    let letter = u32::from_str_radix(number, 16).ok().and_then(char::from_u32).filter(|c| !c.is_control());
+                    self.number = None;
+                    return letter.map_or(Pressed::Nothing, |c| Pressed::Key(Typed::Text(c.to_string())));
+                }
+                _ => self.number = None,
+            }
+            return Pressed::Nothing;
+        }
         if let Some(name) = name(symbol) {
             self.forget();
             return Pressed::Key(Typed::Key { name, word: held & CTRL != 0, shift: held & SHIFT != 0 });
@@ -211,6 +233,7 @@ impl Letters {
 
     /// An accent that waits for its letter waits no longer.
     pub fn forget(&mut self) {
+        self.number = None;
         if !self.compose.is_null() {
             // SAFETY: as above.
             unsafe { (self.lib.reset)(self.compose) };
@@ -271,6 +294,10 @@ mod tests {
         assert_eq!((letters.typed_with(0x76, CTRL), letters.typed_with(0x61, CTRL), letters.typed_with(0x61, 8)), (Pressed::Paste, Pressed::Key(Typed::All), Pressed::Nothing));
         assert_eq!(letters.typed_with(0xff08, CTRL), Pressed::Key(Typed::Key { name: "backspace", word: true, shift: false }));
         assert_eq!(letters.typed_with(0xffe1, 0), Pressed::Nothing, "Shift by itself");
+        // A letter by its number, and one that was given up.
+        let mut all = |keys: &[(u32, u32)]| keys.iter().map(|(symbol, held)| letters.typed_with(*symbol, *held)).filter(|p| *p != Pressed::Nothing).collect::<Vec<_>>();
+        assert_eq!(all(&[(0x55, CTRL | SHIFT), (0xffe1, SHIFT), (0x46, 0), (0x36, 0), (0x20, 0), (0x31, 0)]), [text("ö"), text("1")]);
+        assert_eq!(all(&[(0x55, CTRL | SHIFT), (0x66, 0), (0xff1b, 0), (0x36, 0)]), [text("6")]);
         if !letters.compose.is_null() {
             // The key for ´, then e.
             assert_eq!((letters.typed_with(0xfe51, 0), letters.typed_with(0x65, 0)), (Pressed::Nothing, text("é")));

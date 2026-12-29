@@ -34,9 +34,9 @@ impl Layout {
             let body = &body[..end];
             rest = &rest[name.len()..];
             let Some(code) = codes.get(name).and_then(|c| c.checked_sub(8)) else { continue };
-            // The first list of names that are symbols: skip "type[Group1]".
-            let list = body.match_indices('[').map(|(at, _)| &body[at + 1..]).find(|l| !l.starts_with("Group") && !l.starts_with("group"));
-            let Some(list) = list.and_then(|l| l.split(']').next()) else { continue };
+            // The first list of names that are symbols: skip "type[Group1]=", in newer versions "type[1]=".
+            let mut lists = body.match_indices('[').filter_map(|(at, _)| body[at + 1..].split_once(']'));
+            let Some((list, _)) = lists.find(|(_, after)| !after.trim_start().starts_with('=')) else { continue };
             for (level, symbol) in list.split(',').take(3).enumerate() {
                 let Some(c) = character(symbol.trim()) else { continue };
                 if level == 2 {
@@ -129,6 +129,14 @@ xkb_symbols "pc+de" {
         let text = GERMAN.replace("> = ", ">               = ");
         assert_eq!(Layout::read(&text).find('Q'), Some((16, true)));
         assert!(Layout::read(&text).has('€') && Layout::read(&text).find('€').is_none());
+    }
+
+    #[test]
+    fn newer_keymaps_only_count_their_groups() {
+        let text = GERMAN.replace("type= \"FOUR", "type[1]= \"FOUR").replace("[Group1]= [", "[1]= [");
+        assert!(text.contains("symbols[1]= [ "));
+        let layout = Layout::read(&text);
+        assert_eq!((layout.find('q'), layout.find('Q'), layout.find('1')), (Some((16, false)), Some((16, true)), Some((2, false))));
     }
 
     #[test]
