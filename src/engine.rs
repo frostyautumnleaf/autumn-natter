@@ -5458,6 +5458,7 @@ impl State {
                         .tool_notice
                         .iter()
                         .map(|notice| notice.words.clone())
+                        .chain((!message.news.is_empty()).then(|| message.news.clone()))
                         .chain(message.progress_list.as_ref().and(progress).map(progress_list::with_message))
                         .collect();
                     if !words.is_empty() {
@@ -9004,6 +9005,41 @@ impl Engine {
             }),
             None => json!({}),
         }
+    }
+
+    /// Take back what one answer changed on the disk, one file of it or all, or with `again` bring
+    /// it back. A file that was changed since is not written over without `over`. See `crate::undo`.
+    pub fn take_back(&self, chat: &str, set: &str, path: &str, again: bool, over: bool) -> Result<crate::undo::Moved, String> {
+        let shown = |guard: &State| {
+            guard.chat_of(chat).is_some_and(|one| {
+                one.messages.iter().any(|m| m.changes.as_ref().is_some_and(|held| held.id == set))
+            })
+        };
+        {
+            let state = self.state.lock().map_err(|_| "The program is busy")?;
+            if !shown(&state) {
+                return Err(String::from("This change is not in the chat any more"));
+            }
+            if state.live_ref(chat).generating {
+                return Err(String::from("An answer is being written. Wait for its end, or stop it first"));
+            }
+        }
+        let made = crate::undo::take(chat, set, (!path.is_empty()).then_some(path), again, over)?;
+        let mut state = self.state.lock().map_err(|_| "The program is busy")?;
+        if let Some(one) = state.chat_of_mut(chat) {
+            for path in &made.done {
+                crate::news::changed_back(&mut one.meta.news, set, path, again);
+            }
+            let held = one.messages.iter_mut().filter_map(|m| m.changes.as_mut()).filter(|held| held.id == set);
+            for file in held.flat_map(|held| held.files.iter_mut()).filter(|file| made.done.contains(&file.path)) {
+                file.back = !again;
+            }
+        }
+        if !made.done.is_empty() {
+            state.persist_in(chat);
+            state.touch();
+        }
+        Ok(made)
     }
 
     // Take one chat away for good. The window goes to the first screen when it was the chat
@@ -14741,10 +14777,12 @@ fn run_turn(
             .unwrap_or(false);
         if let Some(chat) = state.chat_of_mut(chat) {
             if adding {
+                let news = crate::news::take(&mut chat.meta.news);
                 chat.messages.push(Message {
                     id: store::new_id(),
                     role: "You".to_string(),
                     body: text.clone(),
+                    news,
                     attachments: kept.clone(),
                     when: store::now_secs(),
                     progress_list: progress_after_user(chat),

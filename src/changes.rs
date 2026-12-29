@@ -7,12 +7,16 @@
 //! answer first changed it is kept until the next message of the user, and every count is made
 //! against that: a line written and taken out again in one answer counts for nothing.
 //!
+//! Where the folder of the chat is too large to be looked over, git is asked what differs instead.
+//! A command that runs outside the sandbox may also write past the folder, so the files and folders
+//! it names there are looked at in the same way.
+//!
 //! The counts go with the message of the newest call that changed something. The lines are only
-//! wanted when the user opens a file, so they are in a table of their own.
+//! wanted when the user opens a file, so they are in a table of their own. What the files held
+//! before goes to `crate::undo`, from where the user can take a change back.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -24,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::workspace::{self, Line};
-use crate::{config, db, editfile, proglog};
+use crate::{config, db, editfile, proglog, undo};
 
 // The most entries of a folder that are looked over, and the longest the first look may take. A
 // folder that is larger or slower is not compared: only the file tools are counted there.
@@ -34,6 +38,13 @@ const LONGEST_WALK: Duration = Duration::from_millis(1500);
 const MOST_ONE: u64 = 2 * 1024 * 1024;
 const MOST_HELD: usize = 64 * 1024 * 1024;
 const LONGEST_READ: Duration = Duration::from_millis(2000);
+// What is too large for the memory is put aside on the disk, as far as this goes. A disk that can
+// share the blocks of two files takes no room for it, and is not held to the limit.
+const MOST_ASIDE: u64 = 384 * 1024 * 1024;
+// A folder a command names outside the folder of the chat, and how many such places are followed.
+const MOST_WALKED_OUTSIDE: usize = 4000;
+const MOST_PLACES: usize = 12;
+const MOST_NAMED_FILES: usize = 60;
 // The most lines of either side of a comparison.
 const MOST_COMPARED: usize = 20_000;
 // The most files one call is followed over, and the most that are named in a chat.
@@ -76,6 +87,12 @@ pub struct File {
     // True of a file with no lines to count: an image, or a file too long to compare.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plain: bool,
+    // The user took this change back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub back: bool,
+    // What the file held before could not be kept, so the change cannot be taken back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
 }
 
 /// Everything one answer changed. The totals are of all the files, also of those not named.
@@ -94,6 +111,9 @@ pub struct Set {
 pub enum Touch {
     File(PathBuf),
     Folder,
+    // The folder, and what the words of the command name besides. `outside` is true of a command
+    // that no sandbox keeps in the folder.
+    Command { text: String, outside: bool },
 }
 
 /// What the call named may change, or nothing for a call that changes no file.
@@ -102,7 +122,10 @@ pub fn touch_of(name: &str, arguments: &str, workdir: &Path, in_room: bool) -> O
         editfile::EDIT_NAME | editfile::CREATE_NAME => {
             editfile::place_kept(workdir, &editfile::file_of(arguments), in_room).ok().map(Touch::File)
         }
-        crate::tools::TOOL_NAME | "browser_edit_file" => Some(Touch::Folder),
+        crate::tools::TOOL_NAME => {
+            Some(Touch::Command { text: crate::tools::parse_arguments(arguments).0, outside: !in_room })
+        }
+        "browser_edit_file" => Some(Touch::Folder),
         name if crate::mcp::is_tool(name)
             || crate::media::is_tool(name)
             || crate::mockup::is_tool(name)
@@ -114,47 +137,80 @@ pub fn touch_of(name: &str, arguments: &str, workdir: &Path, in_room: bool) -> O
 
 // What a file held at one moment.
 #[derive(Clone, Debug)]
-enum Held {
+pub(crate) enum Held {
     Nothing,
-    Text(String),
-    // Not text, or too long to read. The mark tells two of them apart, when the file was read.
-    Other(Option<u64>),
+    Bytes(Arc<Vec<u8>>),
+    // Too large for the memory, so a copy on the disk holds it.
+    Aside(Arc<undo::Aside>),
+    // There, and not read.
+    Unknown,
 }
 
 impl Held {
-    fn same(&self, other: &Held) -> bool {
-        match (self, other) {
+    // Whether the file at this place still holds this.
+    fn same(&self, path: &Path) -> bool {
+        match (self, read_now(path)) {
             (Held::Nothing, Held::Nothing) => true,
-            (Held::Text(a), Held::Text(b)) => a == b,
-            (Held::Other(Some(a)), Held::Other(Some(b))) => a == b,
+            (Held::Bytes(a), Held::Bytes(b)) => *a == b,
+            (Held::Bytes(_) | Held::Aside(_), Held::Nothing) => false,
+            (Held::Aside(copy), _) => undo::same_files(copy.place(), path),
             _ => false,
         }
     }
     fn size(&self) -> usize {
-        if let Held::Text(text) = self { text.len() } else { 0 }
+        if let Held::Bytes(bytes) = self { bytes.len() } else { 0 }
+    }
+    // The text of it, when it is one.
+    fn text(&self) -> Option<String> {
+        match self {
+            Held::Nothing => Some(String::new()),
+            Held::Bytes(bytes) if !bytes.contains(&0) => Some(String::from_utf8_lossy(bytes).into_owned()),
+            _ => None,
+        }
     }
 }
 
-fn held_of(bytes: Vec<u8>) -> Held {
-    if bytes.contains(&0) {
-        let mut mark = std::collections::hash_map::DefaultHasher::new();
-        bytes.hash(&mut mark);
-        return Held::Other(Some(mark.finish()));
-    }
-    Held::Text(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(odd) => String::from_utf8_lossy(odd.as_bytes()).into_owned(),
-    })
+// What a file held before the answer changed it, with all it takes to put it back.
+#[derive(Clone, Debug)]
+pub(crate) struct First {
+    pub held: Held,
+    // Who may read, write and run it, where the system has such marks.
+    pub mode: Option<u32>,
+    // The folders that were not there before the file was made, the deepest first.
+    pub made: Vec<PathBuf>,
 }
 
-fn read_now(path: &Path) -> Held {
+pub(crate) fn read_now(path: &Path) -> Held {
     let Ok(about) = fs::symlink_metadata(path) else { return Held::Nothing };
     if !about.is_file() || about.len() > MOST_ONE {
-        return Held::Other(None);
+        return Held::Unknown;
     }
     let mut bytes = Vec::new();
     let read = fs::File::open(path).and_then(|file| file.take(MOST_ONE + 1).read_to_end(&mut bytes));
-    if read.is_err() { Held::Other(None) } else { held_of(bytes) }
+    if read.is_err() { Held::Unknown } else { Held::Bytes(Arc::new(bytes)) }
+}
+
+pub(crate) fn mode_of(about: &fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(about.permissions().mode() & 0o7777)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = about;
+        None
+    }
+}
+
+// The folders over a file that are not there, the deepest first.
+fn missing_over(path: &Path) -> Vec<PathBuf> {
+    path.ancestors().skip(1).take_while(|one| !one.as_os_str().is_empty() && !one.exists()).map(Path::to_path_buf).collect()
+}
+
+fn first_now(path: &Path) -> First {
+    let mode = fs::symlink_metadata(path).ok().and_then(|about| mode_of(&about));
+    First { held: read_now(path), mode, made: missing_over(path) }
 }
 
 // What the disk says of a file without reading it.
@@ -165,6 +221,7 @@ struct Stat {
     // When the file was last touched in any way, where the system keeps it: a program may set the
     // time of writing back.
     touched: (i64, i64),
+    mode: Option<u32>,
 }
 
 fn moment(when: std::io::Result<SystemTime>) -> (u64, u32) {
@@ -183,14 +240,21 @@ impl Stat {
         };
         #[cfg(not(unix))]
         let touched = (0, 0);
-        Stat { size: about.len(), written: moment(about.modified()), touched }
+        Stat { size: about.len(), written: moment(about.modified()), touched, mode: mode_of(about) }
     }
+}
+
+// The files of a folder, and the folders in it.
+#[derive(Default)]
+struct Seen {
+    files: HashMap<PathBuf, Stat>,
+    folders: HashSet<PathBuf>,
 }
 
 // Every file of the folder that is somebody's work, by its path from the top. Nothing when the
 // folder is too large. Links are not followed.
-fn walk(root: &Path, git: bool, until: Option<Instant>) -> Option<HashMap<PathBuf, Stat>> {
-    let mut out = HashMap::new();
+fn walk(root: &Path, git: bool, most: usize, until: Option<Instant>) -> Option<Seen> {
+    let mut out = Seen::default();
     let mut waiting = vec![PathBuf::new()];
     let mut walked = 0usize;
     while let Some(folder) = waiting.pop() {
@@ -198,7 +262,7 @@ fn walk(root: &Path, git: bool, until: Option<Instant>) -> Option<HashMap<PathBu
         let Ok(read) = fs::read_dir(root.join(&folder)) else { continue };
         for entry in read.flatten() {
             walked += 1;
-            if walked > MOST_WALKED || (walked % 256 == 0 && until.is_some_and(|until| Instant::now() > until)) {
+            if walked > most || (walked % 256 == 0 && until.is_some_and(|until| Instant::now() > until)) {
                 return None;
             }
             let Ok(kind) = entry.file_type() else { continue };
@@ -210,10 +274,11 @@ fn walk(root: &Path, git: bool, until: Option<Instant>) -> Option<HashMap<PathBu
                 continue;
             }
             if kind.is_dir() {
+                out.folders.insert(folder.join(&name));
                 waiting.push(folder.join(&name));
             } else if kind.is_file() {
                 if let Ok(about) = entry.metadata() {
-                    out.insert(folder.join(&name), Stat::of(&about));
+                    out.files.insert(folder.join(&name), Stat::of(&about));
                 }
             }
         }
@@ -333,72 +398,340 @@ fn contents(root: &Path, names: &[String]) -> HashMap<String, Vec<u8>> {
 
 // ---- the watch over one answer
 
+// How a folder is followed: by reading it, or by asking git when there is too much to read.
+enum Way {
+    Read {
+        git: bool,
+        seen: Seen,
+        untouched: HashMap<PathBuf, String>,
+    },
+    Asked {
+        // The commit the folder stood on, and what every file held that was not as in it.
+        commit: String,
+        other: HashMap<PathBuf, First>,
+    },
+}
+
 // The folder as it was when it was last looked over.
 struct Folder {
-    git: bool,
-    stats: HashMap<PathBuf, Stat>,
-    untouched: HashMap<PathBuf, String>,
+    root: PathBuf,
+    most: usize,
+    way: Way,
     texts: HashMap<PathBuf, Held>,
     bytes: usize,
 }
 
 impl Folder {
-    fn new(root: &Path) -> Option<Folder> {
+    fn new(root: &Path, most: usize) -> Option<Folder> {
         let began = Instant::now();
         let top = git(root, &["rev-parse", "--show-toplevel"], Vec::new()).is_some_and(|said| !said.is_empty());
         // A folder that lies ignored in a repository around it is no part of that repository.
         let around = top && git(root, &["check-ignore", "."], Vec::new()).is_some_and(|said| !said.is_empty());
         let git = top && !around;
-        let stats = walk(root, git, Some(began + LONGEST_WALK))?;
-        let untouched = if git { untouched(root, &stats) } else { HashMap::new() };
-        let mut made = Folder { git, stats: HashMap::new(), untouched, texts: HashMap::new(), bytes: 0 };
-        let until = Instant::now() + LONGEST_READ;
-        for (path, stat) in &stats {
-            if !made.untouched.contains_key(path) {
-                made.keep(root, path, stat, Some(until));
+        let blank = |way: Way| Folder { root: root.to_path_buf(), most, way, texts: HashMap::new(), bytes: 0 };
+        let Some(seen) = walk(root, git, most, Some(began + LONGEST_WALK)) else {
+            if !git {
+                return None;
             }
+            let (commit, other) = asked(root)?;
+            return Some(blank(Way::Asked { commit, other }));
+        };
+        let untouched = if git { untouched(root, &seen.files) } else { HashMap::new() };
+        // The smallest first, so that as many as possible are held.
+        let mut wanted: Vec<(PathBuf, Stat)> = seen
+            .files
+            .iter()
+            .filter(|(path, _)| !untouched.contains_key(*path))
+            .map(|(path, stat)| (path.clone(), *stat))
+            .collect();
+        wanted.sort_by_key(|(_, stat)| stat.size);
+        let mut made = blank(Way::Read { git, seen, untouched });
+        let until = Instant::now() + LONGEST_READ;
+        let mut room = MOST_ASIDE;
+        for (path, stat) in &wanted {
+            made.keep(path, stat, Some(until), &mut room);
         }
-        made.stats = stats;
         Some(made)
     }
 
     // Hold what a file has in it, as far as there is room and time.
-    fn keep(&mut self, root: &Path, path: &Path, stat: &Stat, until: Option<Instant>) {
+    fn keep(&mut self, path: &Path, stat: &Stat, until: Option<Instant>, room: &mut u64) {
         self.let_go(path);
-        let room = self.bytes + stat.size as usize <= MOST_HELD && until.is_none_or(|until| Instant::now() < until);
-        let held = if room { read_now(&root.join(path)) } else { Held::Other(None) };
+        let late = until.is_some_and(|until| Instant::now() > until);
+        let place = self.root.join(path);
+        let held = if late {
+            Held::Unknown
+        } else if stat.size <= MOST_ONE && self.bytes + stat.size as usize <= MOST_HELD {
+            read_now(&place)
+        } else {
+            undo::put_aside(&place, stat.size, room).map_or(Held::Unknown, |one| Held::Aside(Arc::new(one)))
+        };
         self.bytes += held.size();
         self.texts.insert(path.to_path_buf(), held);
     }
 
     fn let_go(&mut self, path: &Path) {
-        self.untouched.remove(path);
+        if let Way::Read { untouched, .. } = &mut self.way {
+            untouched.remove(path);
+        }
         if let Some(old) = self.texts.remove(path) {
             self.bytes -= old.size();
         }
     }
 
-    // The files that are not as they were, and the folder as it is now.
-    fn moved(&self, now: &HashMap<PathBuf, Stat>) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = now
+    // Look again. The files that are not as they were are given back with what they held, when
+    // they are asked for; from now on the folder is known as it is. False when it grew too large.
+    fn look(&mut self, tell: Option<&mut dyn FnMut(PathBuf, First)>) -> bool {
+        let root = self.root.clone();
+        let (git, seen, untouched) = match &mut self.way {
+            Way::Asked { commit, other } => {
+                let Some((now, changed)) = asked(&root) else { return false };
+                if let Some(tell) = tell {
+                    for (path, was) in told_by_git(&root, commit, other, &now, &changed) {
+                        tell(root.join(path), was);
+                    }
+                }
+                (*commit, *other) = (now, changed);
+                return true;
+            }
+            Way::Read { git, seen, untouched } => (*git, seen, untouched),
+        };
+        let Some(now) = walk(&root, git, self.most, None) else { return false };
+        let mut moved: Vec<PathBuf> = now
+            .files
             .iter()
-            .filter(|(path, stat)| self.stats.get(*path) != Some(stat))
+            .filter(|(path, stat)| seen.files.get(*path) != Some(stat))
             .map(|(path, _)| path.clone())
-            .chain(self.stats.keys().filter(|path| !now.contains_key(*path)).cloned())
+            .chain(seen.files.keys().filter(|path| !now.files.contains_key(*path)).cloned())
             .collect();
-        out.sort();
-        out
-    }
-
-    fn settle(&mut self, root: &Path, now: HashMap<PathBuf, Stat>, moved: &[PathBuf]) {
-        for path in moved {
-            match now.get(path) {
-                Some(stat) => self.keep(root, path, stat, None),
-                None => self.let_go(path),
+        moved.sort();
+        if let Some(tell) = tell {
+            let skip = if git && !moved.is_empty() { ignored(&root, &moved) } else { HashSet::new() };
+            let wanted: Vec<&PathBuf> = moved.iter().filter(|path| !skip.contains(*path)).take(MOST_CHANGED).collect();
+            let small = |path: &&&PathBuf| seen.files.get(**path).is_some_and(|stat| stat.size <= MOST_ONE);
+            let names: Vec<String> =
+                wanted.iter().filter(small).filter_map(|path| untouched.get(*path).cloned()).collect();
+            let blobs = contents(&root, &names);
+            for path in wanted {
+                let stat = seen.files.get(path);
+                let held = match (stat, untouched.get(path)) {
+                    (None, _) => Held::Nothing,
+                    // Contents of another length went through a filter on their way to the disk.
+                    (Some(stat), Some(name)) if stat.size <= MOST_ONE => match blobs.get(name) {
+                        Some(bytes) if bytes.len() as u64 == stat.size => Held::Bytes(Arc::new(bytes.clone())),
+                        _ => Held::Unknown,
+                    },
+                    (Some(stat), Some(name)) => undo::from_git(&root, name, stat.size)
+                        .map_or(Held::Unknown, |one| Held::Aside(Arc::new(one))),
+                    (Some(_), None) => self.texts.get(path).cloned().unwrap_or(Held::Unknown),
+                };
+                let made = if stat.is_none() {
+                    path.ancestors()
+                        .skip(1)
+                        .take_while(|one| !one.as_os_str().is_empty() && !seen.folders.contains(*one))
+                        .map(|one| root.join(one))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                tell(root.join(path), First { held, mode: stat.and_then(|stat| stat.mode), made });
             }
         }
-        self.stats = now;
+        let stats: Vec<(PathBuf, Option<Stat>)> =
+            moved.into_iter().map(|path| { let stat = now.files.get(&path).copied(); (path, stat) }).collect();
+        *seen = now;
+        let mut room = MOST_ASIDE;
+        for (path, stat) in stats {
+            match stat {
+                Some(stat) => self.keep(&path, &stat, None, &mut room),
+                None => self.let_go(&path),
+            }
+        }
+        true
     }
+}
+
+// What git says of a folder that is too large to be read: the commit it stands on, and every file
+// that is not as in it, with what it holds.
+fn asked(root: &Path) -> Option<(String, HashMap<PathBuf, First>)> {
+    let commit = git(root, &["rev-parse", "-q", "--verify", "HEAD"], Vec::new())?;
+    let commit = String::from_utf8_lossy(&commit).trim().to_string();
+    if commit.is_empty() {
+        return None;
+    }
+    let mut out = HashMap::new();
+    for args in [
+        &["diff", "--name-only", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv", "-z", "HEAD"][..],
+        &["ls-files", "--others", "--exclude-standard", "-z"][..],
+    ] {
+        for one in git(root, args, Vec::new())?.split(|byte| *byte == 0).filter(|one| !one.is_empty()) {
+            if out.len() >= MOST_CHANGED {
+                return None;
+            }
+            let path = PathBuf::from(String::from_utf8_lossy(one).into_owned());
+            let first = first_now(&root.join(&path));
+            out.insert(path, first);
+        }
+    }
+    Some((commit, out))
+}
+
+// The files that differ between two looks of git, each with what it held at the first.
+fn told_by_git(
+    root: &Path,
+    commit: &str,
+    before: &HashMap<PathBuf, First>,
+    now: &str,
+    after: &HashMap<PathBuf, First>,
+) -> Vec<(PathBuf, First)> {
+    let mut paths: Vec<PathBuf> = before.keys().chain(after.keys()).cloned().collect();
+    if commit != now {
+        let said = git(root, &["diff", "--name-only", "--relative", "--no-renames", "--no-ext-diff", "-z", commit, now], Vec::new());
+        paths.extend(
+            said.unwrap_or_default()
+                .split(|byte| *byte == 0)
+                .filter(|one| !one.is_empty())
+                .map(|one| PathBuf::from(String::from_utf8_lossy(one).into_owned())),
+        );
+    }
+    paths.sort();
+    paths.dedup();
+    paths.truncate(MOST_CHANGED);
+    // What the folder is called from the top of the repository, which is how git names a file of a commit.
+    let inside = git(root, &["rev-parse", "--show-prefix"], Vec::new())
+        .map(|said| String::from_utf8_lossy(&said).trim_end().to_string())
+        .unwrap_or_default();
+    let named: Vec<PathBuf> = paths.iter().filter(|path| !before.contains_key(*path)).cloned().collect();
+    let names: Vec<String> = named.iter().map(|path| format!("{commit}:{inside}{}", slashed(path))).collect();
+    let given = names.iter().flat_map(|name| format!("{name}\n").into_bytes()).collect();
+    let about = git(root, &["cat-file", "--batch-check"], given).unwrap_or_default();
+    let mut blobs: HashMap<PathBuf, (String, u64)> = HashMap::new();
+    for (path, line) in named.iter().zip(String::from_utf8_lossy(&about).lines()) {
+        let words: Vec<&str> = line.split(' ').collect();
+        if let [name, "blob", size] = words[..] {
+            blobs.insert(path.clone(), (name.to_string(), size.parse().unwrap_or(u64::MAX)));
+        }
+    }
+    let small: Vec<String> = blobs.values().filter(|(_, size)| *size <= MOST_ONE).map(|(name, _)| name.clone()).collect();
+    let texts = contents(root, &small);
+    paths
+        .into_iter()
+        .filter_map(|path| {
+            let first = match before.get(&path) {
+                Some(first) => first.clone(),
+                None => {
+                    let held = match blobs.get(&path) {
+                        None => Held::Nothing,
+                        Some((name, size)) if *size <= MOST_ONE => {
+                            texts.get(name).map_or(Held::Unknown, |bytes| Held::Bytes(Arc::new(bytes.clone())))
+                        }
+                        Some((name, size)) => {
+                            undo::from_git(root, name, *size).map_or(Held::Unknown, |one| Held::Aside(Arc::new(one)))
+                        }
+                    };
+                    let made = after.get(&path).filter(|_| matches!(held, Held::Nothing)).map(|_| Vec::new()).unwrap_or_default();
+                    let mode = after.get(&path).and_then(|one| one.mode);
+                    First { held, mode, made }
+                }
+            };
+            (!first.held.same(&root.join(&path))).then_some((path, first))
+        })
+        .collect()
+}
+
+// The files and folders the words of a command name, as far as they can be told: what follows a
+// `cd` is where the next names are looked for. The names are whole and hold no `..`.
+fn named_in(text: &str, root: &Path) -> Vec<PathBuf> {
+    let home = dirs::home_dir();
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut base = root.to_path_buf();
+    let mut entering = false;
+    // The first word of a command is the program it runs.
+    let mut program = true;
+    for word in words_of(text) {
+        if word == "\n" {
+            (entering, program) = (false, true);
+            continue;
+        }
+        if word == "cd" || word == "pushd" {
+            (entering, program) = (true, false);
+            continue;
+        }
+        if program && !word.contains('=') {
+            program = matches!(word.as_str(), "sudo" | "env" | "exec" | "time" | "nohup" | "then" | "do" | "else" | "!" | "{");
+            continue;
+        }
+        let word = word.split_once('=').filter(|(name, _)| name.starts_with('-') || !name.contains('/')).map_or(word.as_str(), |(_, value)| value);
+        if word.is_empty() || word.starts_with('-') || word.contains("://") {
+            continue;
+        }
+        let tail = |mark: &str| word.strip_prefix(mark).map(|rest| rest.trim_start_matches('/').to_string());
+        let place = match (tail("~/").or_else(|| tail("$HOME")).or_else(|| tail("${HOME}")), &home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ if word == "~" => match &home {
+                Some(home) => home.clone(),
+                None => continue,
+            },
+            _ => base.join(word),
+        };
+        // A star stands for names that are not known here, so the folder over it is meant.
+        let place: PathBuf = place.components().take_while(|one| !one.as_os_str().to_string_lossy().contains(['*', '?', '[', '$', '`'])).collect();
+        let mut whole = PathBuf::new();
+        for one in place.components() {
+            match one {
+                std::path::Component::ParentDir => { whole.pop(); }
+                std::path::Component::CurDir => {}
+                other => whole.push(other),
+            }
+        }
+        if entering {
+            base = whole.clone();
+            entering = false;
+        }
+        if !out.contains(&whole) {
+            out.push(whole);
+        }
+    }
+    out
+}
+
+// The words of a line of the shell, with a line end where one command stops and the next begins.
+fn words_of(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut letters = text.chars().peekable();
+    while let Some(one) = letters.next() {
+        match (quote, one) {
+            (Some(mark), one) if one == mark => quote = None,
+            (Some(_), one) => word.push(one),
+            (None, '\'' | '"') => quote = Some(one),
+            (None, '\\') => word.extend(letters.next()),
+            (None, one) if one.is_whitespace() || matches!(one, ';' | '|' | '&' | '<' | '>' | '(' | ')') => {
+                if !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+                if matches!(one, '\n' | ';' | '|' | '&' | '(' | ')') {
+                    out.push(String::from("\n"));
+                }
+            }
+            (None, one) => word.push(one),
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+// Whether a place is too much, or nobody's work: the whole disk, the home of the user, what the
+// system keeps for itself.
+fn too_wide(place: &Path) -> bool {
+    let own = ["/dev", "/proc", "/sys", "/run"];
+    place.parent().is_none()
+        || own.iter().any(|one| place.starts_with(one))
+        || dirs::home_dir().is_some_and(|home| home.starts_with(place))
+        || place.starts_with(&config::paths().data)
 }
 
 // The comparison of one file, kept until the file changes again.
@@ -412,13 +745,16 @@ struct Watch {
     id: String,
     root: PathBuf,
     // Every file the answer changed, with what it held before the first change.
-    first: BTreeMap<PathBuf, Held>,
+    first: BTreeMap<PathBuf, First>,
     compared: HashMap<PathBuf, Compared>,
     folder: Option<Folder>,
     // The folder is too large to be looked over.
     vast: bool,
+    // What commands named besides: folders outside the folder of the chat, and single files.
+    others: Vec<Folder>,
+    files: BTreeMap<PathBuf, First>,
     // The file a call of a file tool is about to write, as it was.
-    pending: Option<(PathBuf, Held)>,
+    pending: Option<(PathBuf, First)>,
 }
 
 static WATCHES: LazyLock<Mutex<HashMap<String, Arc<Mutex<Watch>>>>> = LazyLock::new(Default::default);
@@ -434,6 +770,8 @@ fn watch_of(chat: &str, workdir: &Path) -> Option<Arc<Mutex<Watch>>> {
             compared: HashMap::new(),
             folder: None,
             vast: false,
+            others: Vec::new(),
+            files: BTreeMap::new(),
             pending: None,
         }))
     };
@@ -451,29 +789,51 @@ pub fn before(chat: &str, workdir: &Path, touch: &Touch, whole: bool) {
     let Some(watch) = watch_of(chat, workdir) else { return };
     let Ok(mut watch) = watch.lock() else { return };
     let watch = &mut *watch;
-    match touch {
-        Touch::File(path) => watch.pending = Some((path.clone(), read_now(path))),
-        Touch::Folder if watch.vast => {}
-        Touch::Folder => match &mut watch.folder {
-            None => {
-                watch.folder = Folder::new(&watch.root);
-                if watch.folder.is_none() {
-                    watch.vast = true;
-                    proglog::note(proglog::FOLDERS, &format!("{} is too large to follow what commands change in it", watch.root.display()));
-                }
+    if let Touch::File(path) = touch {
+        watch.pending = Some((path.clone(), first_now(path)));
+        return;
+    }
+    if !whole {
+        // What moved between two calls was moved by somebody else.
+        watch.others.retain_mut(|one| one.look(None));
+        for (path, first) in watch.files.iter_mut() {
+            *first = first_now(path);
+        }
+    }
+    match &mut watch.folder {
+        _ if watch.vast => {}
+        None => {
+            watch.folder = Folder::new(&watch.root, MOST_WALKED);
+            if watch.folder.is_none() {
+                watch.vast = true;
+                proglog::note(proglog::FOLDERS, &format!("{} is too large to follow what commands change in it", watch.root.display()));
             }
-            Some(_) if whole => {}
-            Some(folder) => match walk(&watch.root, folder.git, None) {
-                Some(now) => {
-                    let moved = folder.moved(&now);
-                    folder.settle(&watch.root, now, &moved);
-                }
-                None => {
-                    watch.folder = None;
-                    watch.vast = true;
-                }
-            },
-        },
+        }
+        Some(_) if whole => {}
+        Some(folder) => {
+            if !folder.look(None) {
+                watch.folder = None;
+                watch.vast = true;
+            }
+        }
+    }
+    let Touch::Command { text, outside } = touch else { return };
+    for place in named_in(text, &watch.root) {
+        let inside = place.starts_with(&watch.root);
+        if (inside && !watch.vast) || (!inside && !outside) || too_wide(&place) || place == watch.root {
+            continue;
+        }
+        if watch.files.contains_key(&place) || watch.others.iter().any(|one| place.starts_with(&one.root)) {
+            continue;
+        }
+        if place.is_dir() {
+            if watch.others.len() < MOST_PLACES {
+                watch.others.extend(place.canonicalize().ok().and_then(|place| Folder::new(&place, MOST_WALKED_OUTSIDE)));
+            }
+        } else if watch.files.len() < MOST_NAMED_FILES && place.parent().is_some_and(|over| over.is_dir() || inside) {
+            let first = first_now(&place);
+            watch.files.insert(place, first);
+        }
     }
 }
 
@@ -483,44 +843,28 @@ pub fn after(chat: &str, workdir: &Path, touch: &Touch) -> Option<Set> {
     let watch = watch_of(chat, workdir)?;
     let mut watch = watch.lock().ok()?;
     let watch = &mut *watch;
-    let mut changed = false;
-    match touch {
-        Touch::File(_) => {
-            let (path, was) = watch.pending.take()?;
-            if !was.same(&read_now(&path)) {
-                watch.first.entry(path).or_insert(was);
-                changed = true;
-            }
-        }
-        Touch::Folder => {
-            let folder = watch.folder.as_mut()?;
-            let Some(now) = walk(&watch.root, folder.git, None) else {
+    let mut found: Vec<(PathBuf, First)> = Vec::new();
+    if let Touch::File(_) = touch {
+        found.push(watch.pending.take()?);
+    } else {
+        let mut tell = |path: PathBuf, was: First| found.push((path, was));
+        if let Some(folder) = watch.folder.as_mut() {
+            if !folder.look(Some(&mut tell)) {
                 watch.folder = None;
                 watch.vast = true;
-                return None;
-            };
-            let moved = folder.moved(&now);
-            let skip = if folder.git && !moved.is_empty() { ignored(&watch.root, &moved) } else { HashSet::new() };
-            let wanted: Vec<&PathBuf> = moved.iter().filter(|path| !skip.contains(*path)).take(MOST_CHANGED).collect();
-            let names: Vec<String> = wanted.iter().filter_map(|path| folder.untouched.get(*path).cloned()).collect();
-            let blobs = contents(&watch.root, &names);
-            for path in wanted {
-                let was = match (folder.stats.get(path), folder.untouched.get(path)) {
-                    (None, _) => Held::Nothing,
-                    // Contents of another length went through a filter on their way to the disk.
-                    (Some(stat), Some(name)) => match blobs.get(name) {
-                        Some(bytes) if bytes.len() as u64 == stat.size && stat.size <= MOST_ONE => held_of(bytes.clone()),
-                        _ => Held::Other(None),
-                    },
-                    (Some(_), None) => folder.texts.get(path).cloned().unwrap_or(Held::Other(None)),
-                };
-                let whole = watch.root.join(path);
-                if !was.same(&read_now(&whole)) {
-                    watch.first.entry(whole).or_insert(was);
-                    changed = true;
-                }
             }
-            folder.settle(&watch.root, now, &moved);
+        }
+        watch.others.retain_mut(|one| one.look(Some(&mut tell)));
+        for (path, first) in watch.files.iter_mut() {
+            let now = first_now(path);
+            tell(path.clone(), std::mem::replace(first, now));
+        }
+    }
+    let mut changed = false;
+    for (path, was) in found {
+        if !was.held.same(&path) {
+            watch.first.entry(path).or_insert(was);
+            changed = true;
         }
     }
     changed.then(|| watch.set(chat))
@@ -530,6 +874,7 @@ impl Watch {
     // All that was changed, compared with what was there before the answer.
     fn set(&mut self, chat: &str) -> Set {
         let mut rows: Vec<(String, Option<String>)> = Vec::new();
+        let mut kept_for_undo: Vec<(String, &Path, &First)> = Vec::new();
         for (path, was) in &self.first {
             let stat = fs::symlink_metadata(path).ok().map(|about| Stat::of(&about));
             if self.compared.get(path).is_some_and(|one| one.stat == stat) {
@@ -537,17 +882,25 @@ impl Watch {
             }
             let name = slashed(path.strip_prefix(&self.root).unwrap_or(path));
             let kept: usize = self.compared.iter().filter(|(one, _)| *one != path).map(|(_, one)| one.letters).sum();
-            let made = compare(&name, was, &read_now(path));
+            let made = compare(&name, &was.held, path);
             let words = made.as_ref().map(|(_, lines)| kept_lines(lines, MOST_KEPT.saturating_sub(kept)));
             self.compared.insert(path.clone(), Compared {
                 stat,
                 file: made.map(|(file, _)| file),
                 letters: words.as_ref().map_or(0, String::len),
             });
+            kept_for_undo.push((name.clone(), path, was));
             rows.push((name, words));
         }
         if let Err(problem) = write_rows(chat, &self.id, &rows) {
             proglog::note(proglog::STORE, &format!("the changed lines of an answer are not kept: {problem}"));
+        }
+        let lost = undo::keep(chat, &self.id, &kept_for_undo).unwrap_or_else(|problem| {
+            proglog::note(proglog::STORE, &format!("what files held before an answer is not kept: {problem}"));
+            kept_for_undo.iter().map(|(name, ..)| name.clone()).collect()
+        });
+        for one in self.compared.values_mut().filter_map(|one| one.file.as_mut()) {
+            one.lost |= lost.contains(&one.path);
         }
         let mut files: Vec<File> = self.compared.values().filter_map(|one| one.file.clone()).collect();
         // The file with the most changes first.
@@ -560,22 +913,26 @@ impl Watch {
 }
 
 // One file before and after. Nothing when it is as it was.
-fn compare(name: &str, was: &Held, now: &Held) -> Option<(File, Vec<Line>)> {
-    if was.same(now) {
+fn compare(name: &str, was: &Held, path: &Path) -> Option<(File, Vec<Line>)> {
+    if was.same(path) {
         return None;
     }
+    let now = &read_now(path);
     let what = match (was, now) {
         (Held::Nothing, _) => What::New,
         (_, Held::Nothing) => What::Deleted,
         _ => What::Edited,
     };
-    let text = |held: &Held| match held {
-        Held::Nothing => Some(String::new()),
-        Held::Text(text) => Some(text.clone()),
-        Held::Other(_) => None,
+    let mut file = File {
+        path: name.to_string(),
+        what,
+        add: 0,
+        cut: 0,
+        plain: true,
+        back: false,
+        lost: matches!(was, Held::Unknown),
     };
-    let mut file = File { path: name.to_string(), what, add: 0, cut: 0, plain: true };
-    let (Some(old), Some(new)) = (text(was), text(now)) else { return Some((file, Vec::new())) };
+    let (Some(old), Some(new)) = (was.text(), now.text()) else { return Some((file, Vec::new())) };
     let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
     if old.len() > MOST_COMPARED || new.len() > MOST_COMPARED {
         return Some((file, Vec::new()));
@@ -681,6 +1038,7 @@ pub fn begin(chat: &str, carried: &[&str]) {
     if let Err(problem) = gone {
         proglog::note(proglog::STORE, &format!("changed lines are not removed: {problem}"));
     }
+    undo::sweep(chat, carried);
 }
 
 /// The turn is over. What the files held before stays, for an answer may be gone on with; the rest
@@ -690,6 +1048,8 @@ pub fn rest(chat: &str) {
     if let Some(watch) = held {
         if let Ok(mut watch) = watch.lock() {
             watch.folder = None;
+            watch.others.clear();
+            watch.files.clear();
             watch.pending = None;
         }
     }
@@ -851,7 +1211,7 @@ mod tests {
         }
         fs::write(room.join(".git/info/attributes"), "* filter=trap\n").unwrap();
 
-        let stats = walk(&room, true, None).unwrap();
+        let stats = walk(&room, true, MOST_WALKED, None).unwrap().files;
         let mut known: Vec<String> = untouched(&room, &stats).keys().map(|path| slashed(path)).collect();
         known.sort();
         assert_eq!(known, [".gitignore", "src/a b.txt", "src/gone.txt"]);
@@ -874,6 +1234,62 @@ mod tests {
         .is_none());
         assert!(!trap.exists(), "a helper of the repository was run");
         let _ = fs::remove_dir_all(&room);
+    }
+
+    // A repository with more in it than is read is followed by what git says of it.
+    #[test]
+    fn a_repository_too_large_to_be_read_is_asked_of_git() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let _turn = config::test_turn();
+        setup();
+        let top = repository("vast");
+        let room = top.join("part");
+        fs::create_dir_all(room.join("src")).unwrap();
+        for (name, text) in [("src/a.txt", "one\n"), ("b.txt", "b\n"), ("mine.txt", "mine\n"), ("gone.txt", "gone\n")] {
+            fs::write(room.join(name), text).unwrap();
+        }
+        in_git(&top, &["add", "."]);
+        in_git(&top, &["commit", "-qm", "first"]);
+        fs::write(room.join("mine.txt"), "mine\nuser\n").unwrap();
+        let mut folder = Folder::new(&room, 2).unwrap();
+        assert!(matches!(folder.way, Way::Asked { .. }));
+        fs::write(room.join("src/a.txt"), "two\n").unwrap();
+        fs::write(room.join("mine.txt"), "model\n").unwrap();
+        fs::write(room.join("new.txt"), "new\n").unwrap();
+        fs::remove_file(room.join("gone.txt")).unwrap();
+        fs::write(room.join("b.txt"), "committed\n").unwrap();
+        in_git(&top, &["commit", "-qm", "second", "part/b.txt"]);
+        let mut found = Vec::new();
+        assert!(folder.look(Some(&mut |path: PathBuf, was: First| {
+            found.push(format!("{}: {:?}", slashed(path.strip_prefix(&room).unwrap()), was.held.text()));
+        })));
+        assert_eq!(found, [
+            r#"b.txt: Some("b\n")"#,
+            r#"gone.txt: Some("gone\n")"#,
+            r#"mine.txt: Some("mine\nuser\n")"#,
+            r#"new.txt: Some("")"#,
+            r#"src/a.txt: Some("one\n")"#,
+        ]);
+        let mut again = 0;
+        assert!(folder.look(Some(&mut |_: PathBuf, _: First| again += 1)));
+        assert_eq!(again, 0);
+        let _ = fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn the_places_a_command_names_are_told() {
+        let root = Path::new("/w/project");
+        let named = |text: &str| -> Vec<String> {
+            named_in(text, root).iter().map(|one| slashed(one)).filter(|one| !one.starts_with("/w/project")).collect()
+        };
+        assert_eq!(named("cp a.txt ../b.txt"), ["/w/b.txt"]);
+        assert_eq!(named("cd '/tmp/x y' && rm -f *.log sub/z"), ["/tmp/x y", "/tmp/x y/sub/z"]);
+        assert_eq!(named("curl https://a.b/c --output=/tmp/c.html >/tmp/log 2>&1"), ["/tmp/c.html", "/tmp/log"]);
+        assert_eq!(named("ls -la src"), Vec::<String>::new());
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(named("echo x >> ~/.profile"), [slashed(&home.join(".profile"))]);
     }
 
     #[test]
@@ -902,7 +1318,7 @@ mod tests {
     fn only_calls_that_may_write_are_followed() {
         let room = room("which");
         let touch = |name: &str| touch_of(name, r#"{"path":"src/new.rs"}"#, &room, true);
-        assert_eq!(touch(crate::tools::TOOL_NAME), Some(Touch::Folder));
+        assert!(matches!(touch(crate::tools::TOOL_NAME), Some(Touch::Command { outside: false, .. })));
         assert_eq!(touch(editfile::CREATE_NAME), Some(Touch::File(room.join("src/new.rs"))));
         for name in [crate::search::NAME, crate::rag::NAME, crate::askuser::NAME, crate::progress_list::SHOW_NAME] {
             assert_eq!(touch(name), None, "{name}");

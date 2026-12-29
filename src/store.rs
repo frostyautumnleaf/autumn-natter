@@ -669,6 +669,10 @@ pub struct ChatMeta {
     // Set on a player: whose it is, its part, and where it is. A chat of the user's never has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<crate::orchestra::Player>,
+    // What the user did since the last answer besides writing, which the model is told in front of
+    // the next message. See `crate::news`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub news: Vec<crate::news::News>,
     // Tokens used by the last answer.
     pub context_used: u64,
 }
@@ -721,6 +725,7 @@ impl Default for ChatMeta {
             evaluation: None,
             orchestra: None,
             player: None,
+            news: Vec::new(),
             context_used: 0,
         }
     }
@@ -805,6 +810,9 @@ pub struct Message {
     // A change of the tools told to the model in front of this message of the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_notice: Option<crate::toolnotes::Notice>,
+    // What the user did before this message of theirs, in the words the model is told it with.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub news: String,
     // Tool name plus arguments, for a tool call. Empty for other messages.
     #[serde(default)]
     pub tool: String,

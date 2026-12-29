@@ -2,6 +2,8 @@
 // file hangs from it by an autumn leaf. The bigger the leaf, the more lines changed; the redder, the
 // more of them were taken out. A file opens in its place and shows its lines. The program counts the
 // changes and gives them with the messages (`changes`); the lines are asked for when a file is opened.
+// Beside every file, and beside all of them, stands the way to take the change back, and to bring it
+// again: the program puts the files as they were (`/api/take_back`, src/undo.rs).
 (function () {
   'use strict';
   var native = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke;
@@ -51,9 +53,32 @@
     /* An open file is the last: the branch goes past its lines no further than its leaf. */
     .cf-files:has(> .cf-lines:last-child)::before { height: calc(100% - var(--cf-last, 0px) - 15px); }
     .cf .cf-file { position: relative; padding-left: 17px; }
-    .cf-one > .cf-file { padding-left: 15px; }
+    .cf-one > .cf-row > .cf-file { padding-left: 15px; }
+    .cf-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .cf .cf-row > .cf-file { flex: 1 1 auto; width: auto; }
+    .cf .cf-undo { flex: none; justify-content: center; width: 28px; min-height: 28px; color: var(--dim); opacity: 0; }
+    .cf .cf-undo svg { width: 14px; height: 14px; }
+    .cf .cf-undo:hover { color: var(--text); background: var(--hover); }
+    .cf .cf-row:hover > .cf-undo, .cf .cf-undo:focus-visible, .cf .cf-undo.on { opacity: 1; }
+    .cf .cf-undo:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .cf .cf-undo[disabled] { visibility: hidden; }
+    .cf .cf-dir { padding-right: 34px; }
+    .cf .cf-all { flex: none; width: auto; min-height: 26px; padding: 0 9px; border-radius: 7px; font-size: 12.5px; color: var(--dim); gap: 6px; }
+    .cf .cf-all svg { width: 13px; height: 13px; }
+    .cf .cf-all:hover { background: var(--hover); color: var(--text); }
+    .cf .cf-all:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .cf .cf-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+    .cf .cf-was .cf-name span:last-child, .cf .cf-was .cf-p, .cf .cf-was .cf-m { color: var(--faint); text-decoration: line-through; }
+    .cf .cf-was .cf-leaf { opacity: .4; }
+    .cf-ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 4px 0 8px; padding: 9px 12px; border: 1px solid var(--line);
+      border-radius: var(--cf-r); background: var(--surface-2); color: var(--text-2); font-size: 13px; }
+    .cf-ask > span { flex: 1 1 260px; min-width: 0; overflow-wrap: anywhere; }
+    .cf .cf-ask button { width: auto; min-height: 28px; padding: 0 11px; border: 1px solid var(--line); border-radius: 7px; color: var(--text); font-size: 12.5px; }
+    .cf .cf-ask button:hover { background: var(--hover); }
+    .cf .cf-ask button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    @media (hover: none) { .cf .cf-undo { opacity: 1; } }
     .cf .cf-leaf { position: absolute; left: -19px; top: 1px; width: 28px; height: 28px; overflow: visible; transform-origin: 0 50%; }
-    .cf-one > .cf-file .cf-leaf { left: -20px; }
+    .cf-one > .cf-row > .cf-file .cf-leaf { left: -20px; }
     .cf .cf-leaf .blade { fill: currentColor; stroke: none; }
     .cf .cf-leaf .stalk { stroke: color-mix(in oklab, currentColor 62%, #3a1408); stroke-width: 7; }
     .cf .cf-leaf .rib { stroke: color-mix(in oklab, currentColor 45%, #3a1408); stroke-width: 3.6; opacity: .55; }
@@ -102,6 +127,8 @@
 
   var FILES = 'M5.2 4.4V2.4h5.2L13 5v6.4h-2.4M3 4.6h4.9l2.6 2.6v6.4H3z';
   var FOLD = 'M6 3.5 10.5 8 6 12.5';
+  var UNDO = 'M5.6 3 2.6 6l3 3M2.9 6h6.6a3.6 3.6 0 0 1 0 7.2H6.4';
+  var REDO = 'M10.4 3l3 3-3 3M13.1 6H6.5a3.6 3.6 0 0 0 0 7.2h3.1';
   // The leaf of the program icon, in the square of 128 it is drawn in, on a longer stalk.
   var BLADE = 'M64 14C72 16 84 24 92 34 90 40 84 42 78 44 88 48 104 50 112 58 110 64 100 66 92 68 100 74 96 84 98 90 '
     + '94 96 78 100 70 96 67 94 65 91 64 88 63 91 61 94 58 96 50 100 34 96 30 90 32 84 28 74 36 68 28 66 18 64 16 58 '
@@ -170,7 +197,7 @@
       set.files.forEach(function (file) {
         var one = at['/' + file.path];
         if (!one) {
-          one = at['/' + file.path] = { path: file.path, what: file.what, add: 0, cut: 0, sets: [] };
+          one = at['/' + file.path] = { path: file.path, what: file.what, add: 0, cut: 0, sets: [], back: true, lost: false };
           var cutAt = file.path.lastIndexOf('/');
           one.dir = file.path.slice(0, Math.max(cutAt, 0));
           one.name = file.path.slice(cutAt + 1);
@@ -179,6 +206,8 @@
         one.add += file.add || 0;
         one.cut += file.cut || 0;
         one.sets.push(set.id);
+        one.back = one.back && !!file.back;
+        one.lost = one.lost || !!file.lost;
       });
     }
     if (out) { out.files.sort(function (a, b) { return b.add + b.cut - a.add - a.cut; }); }
@@ -187,7 +216,7 @@
 
   function key(changed) {
     return changed ? changed.sets.join('+') + '=' + changed.files.length + '+' + changed.more + ':' + changed.add + '-' + changed.cut
-      + changed.files.map(function (one) { return one.path + one.what + one.add + '-' + one.cut; }).join('|') : '';
+      + changed.files.map(function (one) { return one.path + one.what + one.add + '-' + one.cut + (one.back ? 'b' : ''); }).join('|') : '';
   }
 
   // The folders, those with the most changes first. A folder with one file in it is that file.
@@ -216,6 +245,13 @@
     return asked.then(function (answer) { return answer || { ok: false }; }, function (problem) {
       return { ok: false, status: String(problem) };
     });
+  }
+
+  function takeBack(chat, set, path, again, over) {
+    var body = { chat: chat, set: set, path: path, again: again, over: over };
+    return new Promise(function (done) {
+      window.dispatchEvent(new CustomEvent('autumn-agentic-action', { detail: { path: '/api/take_back', body: body, onResult: done } }));
+    }).then(function (answer) { return answer || { ok: false }; });
   }
 
   function gap(words) { return part('div', 'cf-gap', '\u22ef ' + words); }
@@ -341,10 +377,79 @@
       else { name.append(part('span', '', file.name)); }
       made.append(leaf(file, most, hung++), name);
       if (SAID[file.what]) { made.append(part('span', 'cf-tag', SAID[file.what] + (PICTURE.test(file.name) ? ' picture' : ''))); }
+      if (file.back) { made.append(part('span', 'cf-tag', 'taken back')); }
       made.append(drawing('cf-fold', '<path d="' + FOLD + '"/>'), numbers(file));
+      made.classList.toggle('cf-was', file.back);
       made.setAttribute('aria-label', file.path + (SAID[file.what] ? ', ' + SAID[file.what] : '') + ', ' + count(file.add) + ' lines added, '
         + count(file.cut) + ' removed. ' + (open ? 'Hide' : 'Show') + ' the lines.');
-      return open ? [made, linesOf(file, hold, chat)] : [made];
+      var row = part('div', 'cf-row');
+      row.append(made, undo(file, 'cf-undo' + (file.back ? ' on' : ''), ''));
+      var out = [row];
+      if (hold.ask && hold.ask.path === file.path) { out.push(question()); }
+      if (open) { out.push(linesOf(file, hold, chat)); }
+      return out;
+    }
+
+    // Take back one file, or all when none is named; and once that was done, bring it again.
+    function undo(file, cls, words) {
+      var again = file ? file.back : changed.files.every(function (one) { return one.back || one.lost; });
+      var what = again ? 'Bring back' : 'Take back';
+      var made = button(cls, 'undo ' + (file ? file.path : ''), null, function () { move(file ? file.path : '', again, false); });
+      made.append(drawing('', '<path d="' + (again ? REDO : UNDO) + '"/>'));
+      if (words) { made.append(what + words); }
+      made.title = again ? (file ? 'Bring this change back again' : 'Bring all of these changes back again')
+        : file ? 'Take this change back: the file is put as it was before the answer' : 'Take everything back: the files are put as they were before the answer';
+      made.setAttribute('aria-label', what + (file ? ' ' + file.path : ' all changed files'));
+      if (file ? file.lost : changed.files.every(function (one) { return one.lost; })) {
+        made.disabled = true;
+      }
+      return made;
+    }
+    // An answer that went on after the program was closed has two sets: the later one is taken back first.
+    function move(path, again, over) {
+      var sets = changed.sets.slice();
+      if (!again) { sets.reverse(); }
+      if (path) {
+        var file = changed.files.find(function (one) { return one.path === path; });
+        sets = sets.filter(function (set) { return file && file.sets.indexOf(set) >= 0; });
+      }
+      hold.ask = null;
+      var all = { changed: [], failed: [], status: '' };
+      sets.reduce(function (before, set) {
+        return before.then(function (going) {
+          if (!going) { return false; }
+          return takeBack(chat, set, path, again, over).then(function (answer) {
+            if (answer.ok === false) { all.status = answer.status || 'This did not work'; return false; }
+            all.changed = all.changed.concat(answer.changed || []);
+            all.failed = all.failed.concat(answer.failed || []);
+            return !(answer.changed || []).length;
+          });
+        });
+      }, Promise.resolve(true)).then(function () {
+        if (all.changed.length || all.failed.length || all.status) {
+          hold.ask = { path: path, again: again, changed: all.changed, failed: all.failed, status: all.status };
+          settled(box, paint);
+        }
+      });
+    }
+    // What stands in the way, with what the user can do about it.
+    function question() {
+      var ask = hold.ask;
+      var made = part('div', 'cf-ask');
+      made.setAttribute('role', 'alert');
+      var some = function (paths) { return paths.length > 3 ? paths.slice(0, 3).join(', ') + ' and ' + (paths.length - 3) + ' more' : paths.join(', '); };
+      made.append(part('span', '', ask.changed.length
+        ? some(ask.changed) + (ask.changed.length === 1 ? ' was' : ' were') + ' changed after this answer, in the same place. Write over that? It can be brought back.'
+        : ask.status || 'Not moved: ' + some(ask.failed.map(function (one) { return one.path + ' (' + one.why + ')'; })) + '.'));
+      if (ask.changed.length) {
+        var yes = button('', 'over', null, function () { move(ask.path, ask.again, true); });
+        yes.textContent = ask.again ? 'Bring back anyway' : 'Take back anyway';
+        made.append(yes);
+      }
+      var no = button('', 'leave', null, function () { hold.ask = null; });
+      no.textContent = ask.changed.length ? 'Leave it' : 'Close';
+      made.append(no);
+      return made;
     }
     function rest(name, left, what) {
       var made = button('cf-more', 'more ' + name, null, function () { hold.all[name] = true; });
@@ -370,12 +475,16 @@
         made.title = file.path;
       }
       made.append(drawing('', '<path d="' + FILES + '"/>'), name, numbers(changed), drawing('cf-fold', '<path d="' + FOLD + '"/>'));
-      return made;
+      made.classList.toggle('cf-was', single && file.back);
+      var head = part('div', 'cf-head');
+      head.append(made, undo(single ? file : null, 'cf-all', single ? '' : ' all'));
+      return head;
     }
 
     function paint() {
       hung = 0;
       var parts = [top()];
+      if (hold.ask && (single || !hold.ask.path)) { parts.push(question()); }
       if (single) {
         if (hold.open[changed.files[0].path]) { parts.push(linesOf(changed.files[0], hold, chat)); }
       } else if (!hold.shut) {

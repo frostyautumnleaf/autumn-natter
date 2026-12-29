@@ -1464,6 +1464,18 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
                 .and_then(|root| crate::workspace::inside(&root, crate::mockup::ROOT));
             place.and_then(|place| crate::mockup::change(&place, &value)).unwrap_or_else(|why| refused(&why))
         }
+        // Take back what an answer changed on the disk, or bring it again.
+        "/api/take_back" | "take_back" => {
+            let chat = text_field(&value, "chat");
+            let made = engine.take_back(&chat, &text_field(&value, "set"), &text_field(&value, "path"), flag(&value, "again"), flag(&value, "over"));
+            made.map_or_else(|why| refused(&why), |made| json!({
+                "ok": true,
+                "done": made.done,
+                "merged": made.merged,
+                "changed": made.changed,
+                "failed": made.failed.iter().map(|(path, why)| json!({ "path": path, "why": why })).collect::<Vec<_>>(),
+            }))
+        }
         "/api/send" | "send" => {
             let text = text_field(&value, "text");
             // The files the user hung on the message, in the order the user hung them. A
