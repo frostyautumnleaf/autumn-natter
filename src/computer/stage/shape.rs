@@ -79,16 +79,20 @@ pub struct Morph {
     reach: Soft,
     heading: f32,
     last: Option<P>,
+    /// How long it has been a dot since it arrived.
+    landed: f32,
 }
 
 impl Default for Morph {
     fn default() -> Morph {
-        Morph { arrow: Soft { now: 1.0, speed: 0.0 }, size: Soft { now: 1.0, speed: 0.0 }, reach: Soft::default(), heading: 0.0, last: None }
+        Morph { arrow: Soft { now: 1.0, speed: 0.0 }, size: Soft { now: 1.0, speed: 0.0 }, reach: Soft::default(), heading: 0.0, last: None, landed: ROUND }
     }
 }
 
-/// How long the dot takes to look like the arrow again.
-pub const SETTLE_MS: u64 = 150;
+/// How long it stays a dot where it arrived, in seconds: long enough to be seen.
+const ROUND: f32 = 0.05;
+/// How long it takes from arriving until it looks like the arrow again.
+pub const SETTLE_MS: u64 = 190;
 
 impl Morph {
     /// `flying`: it is on its way; `dot`: it draws or writes and stays a dot; `down`: a button is held.
@@ -102,7 +106,14 @@ impl Morph {
             let turn = (new - self.heading + PI).rem_euclid(TAU) - PI;
             self.heading += if self.reach.now < 3.0 { turn } else { turn * (1.0 - (-dt * 38.0).exp()) };
         }
-        self.arrow.follow(if flying || dot { 0.0 } else { 1.0 }, if flying || dot { 60.0 } else { 26.0 }, dt);
+        // First the tail is drawn in, then it is a dot for a moment, then the arrow comes back.
+        if flying {
+            self.landed = 0.0;
+        } else if self.reach.now < 0.8 {
+            self.landed += dt;
+        }
+        let round = flying || dot || self.landed < ROUND;
+        self.arrow.follow(if round { 0.0 } else { 1.0 }, if round { 60.0 } else { 32.0 }, dt);
         self.reach.follow((speed * REACH).min(LONGEST), 150.0, dt);
         self.size.follow(if down { 0.7 } else { 1.0 }, if down { 55.0 } else { 26.0 }, dt);
         Pose { arrow: self.arrow.now.clamp(0.0, 1.0), reach: self.reach.now.max(0.0), heading: self.heading, size: self.size.now }
@@ -110,7 +121,7 @@ impl Morph {
 
     pub fn at_rest(&self) -> bool {
         let still = |s: &Soft, aim: f32| (s.now - aim).abs() < 0.004 && s.speed.abs() < 0.02;
-        still(&self.reach, 0.0) && (still(&self.arrow, 1.0) || still(&self.arrow, 0.0)) && (still(&self.size, 1.0) || still(&self.size, 0.7))
+        self.landed >= ROUND && still(&self.reach, 0.0) && (still(&self.arrow, 1.0) || still(&self.arrow, 0.0)) && (still(&self.size, 1.0) || still(&self.size, 0.7))
     }
 }
 
@@ -340,6 +351,8 @@ mod tests {
         let at = |when: f32| poses.iter().min_by(|a, b| (a.0 - when).abs().total_cmp(&(b.0 - when).abs())).unwrap().1;
         assert!(at(0.0).arrow > 0.9 && at(0.16).arrow < 0.05 && at(0.16).reach > 80.0);
         assert!(at(0.32).reach < 9.0 && at(0.32).arrow < 0.2, "{:?}", at(0.32));
+        // It is seen as a clean dot before the arrow comes back.
+        assert!(poses.iter().filter(|(t, p)| *t > 0.32 && p.arrow < 0.03 && p.reach < 1.0).count() >= 5);
         assert!(at(0.32 + SETTLE_MS as f32 / 1000.0).arrow > 0.85 && at(0.9).arrow > 0.999 && morph.at_rest());
         // Never a jump from one picture to the next.
         assert!(poses.windows(2).all(|w| (w[0].1.arrow - w[1].1.arrow).abs() < 0.25 && w[1].1.arrow <= 1.0));
