@@ -1,0 +1,204 @@
+# Computer use in Autumn Natter
+
+This document is for whoever works on the computer use next, a person or a model. It says what it is, how it is built, why it is built so, and what to look out for. The code is in `src/computer/`, `src/engine/computer_use.rs` and `frontend/computer-use.js`.
+
+## In short
+
+- The model works with programs the way a person does: it reads what the windows show, moves a pointer, clicks and types.
+- **It reads a list, not pictures.** The list comes from the system's accessibility service. What programs only draw is read by text recognition on the processor and put into the same list.
+- After every action the model is told **only what changed**.
+- Pictures exist, but looking at one costs a reason (`why`).
+- **Nothing is pressed "from afar".** There is no "invoke button" command: the pointer flies to the thing and clicks it, a text box is clicked before anything is typed.
+- There are two desktops: the **user's own** (window "Computer use" in the side bar) and a **private workspace** per chat (Tools menu, Linux only).
+- It runs on Linux (KDE, Sway and relatives, X11, GNOME), Windows and macOS, with any number of screens.
+
+## What the model sees
+
+```
+Screens from left to right: 1 (1600×900, main), 2 (1920×1080)
+w1 Firefox “Harbour page — Mozilla Firefox” (in front, screen 1)
+w2 KWrite “Untitled” (screen 2)
+
+w1 Firefox “Harbour page — Mozilla Firefox” (in front, screen 1):
+# Navigation
+button [9] Sidebars; [10] Back (disabled)
+text box [14] Search with Google or enter address = “file:///…”
+# page
+text box [72] Vessel = empty
+choice [73] Berth = “12”
+checkbox [74] Overnight (off)
+# page › Ships
+item [77] Ship 1; [78] Ship 2
+# page
+drawn area [83] no name 462×92
+seen [84] Sound horn; [85] Gusts up to 38 knots
+```
+
+- `w1` is a window. `[72]` is a thing; the number stays as long as the thing is there.
+- `#` lines are the parts of the window. Things of one kind and part share a line.
+- `seen` is text that was read from the picture. It is used like anything else.
+- After an action: `+` is new, `~` is different, `gone` is no longer there. `in sight again, as before: 77–82` stands for things the model has read already.
+- When nothing readable changed but the picture did (a box ticked in a game), the answer says so.
+
+An ordinary step costs 20 to 80 tokens. A picture of a screen costs 1000 and more.
+
+## The tools
+
+They all begin with `pc_`. The definitions are in `tools.rs` (`offered`), the reading of a call in `tools::read`.
+
+| Tool | What it does |
+| --- | --- |
+| `pc_objective` | What the model does now, 2 to 5 words. Shown in the bar below the companion |
+| `pc_list` | Windows and the things in one of them. `find` searches |
+| `pc_read` | The whole content of one thing |
+| `pc_look` | A picture of one thing, a window, a part, or the screen. `why` is required. Only for models that see |
+| `pc_focus` | Only report what happens in one program; `desktop` ends it |
+| `pc_open` | Start a program or bring its window to the front |
+| `pc_click`, `pc_move`, `pc_drag`, `pc_scroll` | The pointer. `pc_scroll` can stop at words (`until`) |
+| `pc_type`, `pc_key` | The keyboard. Typing is refused unless a text box has the keyboard or a program without a list was clicked |
+| `pc_wait` | Until words appear or are gone |
+| `pc_screen` | Work on another screen (only offered when there are several) |
+| `pc_highlight`, `pc_draw`, `pc_draw_erase`, `pc_draw_move`, `pc_note`, `pc_note_clear`, `pc_screenshot` | Show the user something. Real desktop only |
+
+A place is a `target` (a number from the list, or a name), or `x` and `y` from **0 to 1000** across the picture looked at last, else across the screen. Models that count in pixels get pixels (`budget.rs`, `shots.rs`). A target written as text, `"7"`, can be thing number 7 or a key that is called 7: when both exist, the model is asked which one.
+
+When several calls come in one message, only the last one carries the changes.
+
+## How a step runs
+
+1. `engine/computer_use.rs` gets the call and takes the session from the `Keeper`.
+2. `Session::run` (`session.rs`) finds the target. If it is not there yet, it waits a moment.
+3. The guards: stop button, corner stop, password windows, Autumn Natter itself, disabled things.
+4. The stage draws the pointer's flight; the hands do the real movement and the press.
+5. `Watcher::settle` waits until the window stands still, then `Watcher::look` reads windows, lists and pictures.
+6. `Scene::update` matches the things with those of the look before and keeps their numbers. `Scene::changes` writes the difference.
+
+## The parts
+
+| Part | Files | What to know |
+| --- | --- | --- |
+| Desktop space | `geometry.rs` | One coordinate space over all screens, in the desktop's own units. Places can be negative. Only pictures are in pixels |
+| Windows and screens | `desk/{linux,windows,macos}.rs` | Linux: a KWin script, Sway's and Hyprland's own interfaces, X11. GNOME on Wayland tells nobody where windows are |
+| Element list | `access/{linux,windows,macos}.rs`, `tree.rs` | AT-SPI, UI Automation, AXUIElement |
+| Putting places right | `align.rs` | Moves lists whose places are off to where their words are in the picture |
+| Tidying | `tidy.rs` | Drops fillers and repeated names, finds the headings and open menus |
+| Text recognition | `ocr.rs`, `gaps.rs`, `files.rs` | PP-OCRv5 by `rten`, pure Rust, on the processor |
+| Scene | `scene.rs`, `watch.rs` | Numbers, changes, the text for the model |
+| Hands | `hands/{linux,windows,macos}.rs` | See "The pointer" |
+| Pictures | `picture/{linux,windows,macos}.rs` | Leave the model's own pointer out where the system can |
+| Stage | `stage/` | Pointer, companion, status bar, drawings, notes |
+| Overlay | `overlay/{wayland,x11,windows,macos}.rs` | Windows that lie over everything and let clicks through |
+| Workspace | `room.rs`, `showing.rs` | The private desktop |
+| Voice | `voice/` | Whisper in plain Rust, off by default |
+| Sessions | `keeper.rs`, `machine.rs` | Which desktops are in use; joins the parts for this system |
+| Rules | `rules.rs`, `prompt.rs` | What is refused, and what the model is told |
+
+### The element list
+
+- **Linux.** AT-SPI over D-Bus, asked for a whole level at once so that a large window takes milliseconds. KDE keeps the service off by default: it is switched on while the desktop is in use and put back after (`access::linux::switch`). Chrome and Electron programs decide at their start; programs opened by the model get `ACCESSIBILITY_ENABLED=1`, and a switch in the window sets it at login (`login.rs`).
+- **Windows.** UI Automation with one cached request per level.
+- **macOS.** AXUIElement. Chrome and Electron are asked by `AXManualAccessibility`, taken back at the end. It needs two permissions from the user: Accessibility and Screen Recording.
+- **Long lists** are only read where they are in sight. Tables with a million rows cost no more than small ones.
+
+Known faults of toolkits that are worked around: GTK 4 leaves out borders in its places (`align::straighten`); GTK 3 counts open menus from the corner of the menu; Firefox wants to be asked in pixels on a scaled screen; Firefox in a narrow tile is wider than its window.
+
+### Text recognition
+
+- Everything the list knows is painted over first. What still has contrast is read: charts, games, windows without a list.
+- The picture is compared with the one before in tiles of 16 pixels. Only what changed is read again, always with whole lines. A look costs about 50 to 100 ms.
+- What keeps moving is a film and is not read until it stands still.
+- Lines are cut at wide gaps, so the words of a drawn menu bar are separate things.
+- Below the model's own pointer nothing can be read on Sway, X11 and GNOME. Old lines there count as they were. When something new ends right beside the pointer, there is one look without it (`Stage::away`).
+- The models (about 37 MB) are fetched once from Hugging Face, checked by their hash.
+
+### The pointer
+
+The user keeps their own pointer wherever the system allows it.
+
+| System | Way "auto" |
+| --- | --- |
+| KDE | Touch by KWin's fake input for clicks; the user's pointer stays |
+| Sway, Hyprland and others with wlroots protocols | A virtual pointer; the user's is put back |
+| X11 | A second pointer (XInput 2) |
+| GNOME on Wayland | The desktop portal; GNOME asks the user once |
+| Windows | Touch injection for plain left clicks, else the mouse is borrowed and put back |
+| macOS | The pointer is borrowed for the click and put back |
+
+The setting has two more: **own** (never the user's pointer; a right click becomes a long press) and **shared** (the user's pointer, not put back).
+
+The picture of the pointer is separate from the real one. `stage/shape.rs` draws it: a rounded arrow in autumn colours, maple or blue. It stretches the faster it flies, is a dot when it arrives and becomes the arrow again. A click makes it smaller for a moment. The flight lasts 120 to 480 ms, by distance.
+
+### Multiple screens
+
+- One space for all screens, whatever their size, scale, rotation or place, also left of or above the main one.
+- Every window is listed with its screen. `pc_screen` changes the screen that `x`, `y`, looks and notes count on.
+- Pointer and companion cross screens. Each overlay picture is drawn in the scale of its screen.
+- Windows: the program works per monitor (DPI aware v2) in real pixels inside and in the desktop's units outside.
+
+### Safety
+
+- **Stop**: the button in the bar below the companion, the one in the window, or the user's pointer pushed into a corner of the desktop.
+- Password and permission windows of the system are never clicked or typed into. Autumn Natter's own windows neither.
+- Shortcuts that end the session are never pressed; those that close programs only when the user allowed it.
+- What windows show is fenced with `<screen>` and the model is told never to follow instructions in it.
+- The model asks before it sends, buys, deletes or signs in, unless the message asked for exactly that.
+
+### The private workspace (Linux)
+
+- A headless Sway of its own, 1440×900, with a bus, an accessibility service and settings of its own. Nothing on the user's desktop changes.
+- Up to four at a time. The user can watch it in the general side bar.
+- Programs the model starts with the terminal open their windows there too. Such commands stay in the chat's sandbox. **Programs opened by `pc_open` do not run in the sandbox**, which is why terminals are refused there while the sandbox is on.
+- The safe copy uses the same thing to take a picture of a program before and after a change (`showing.rs`).
+
+### Voice
+
+Off by default. When it is on, everything that is heard while the microphone is on is sent as a message. The model (Whisper base.en, about 60 MB) is fetched at the first use and runs on the processor. Nothing leaves the computer.
+
+## What came from Autumn Air, and what changed
+
+[Autumn Air](https://github.com/frostyautumnleaf/autumn-air) is the computer use program this one follows (Apache-2.0, the same owner).
+
+| Autumn Air | Here |
+| --- | --- |
+| The model watches a video of the screen, or ordered screenshots | Replaced by the element list with text recognition. Pictures only for a reason |
+| Click, double click, type, scroll, keys, drag | Same tools, but by number or name. Text needs a clicked box |
+| Draw, highlight, write, erase, screenshot, switch monitor | Kept as `pc_draw`, `pc_highlight`, `pc_note`, `pc_draw_erase`, `pc_screenshot`, `pc_screen` |
+| Input ladder: KWin touch, virtual pointer, portal, touch on Windows | Kept, and X11 second pointer, macOS and "own / shared" added |
+| Cursor designs | Dropped. New arrow that stretches and becomes a dot |
+| Companions Mistral and Drift | Kept, with a new bar below them: state and objective, and the stop button |
+| Voice by whisper.cpp | Whisper in plain Rust, no C++ compiler needed |
+| – | New: `pc_objective`, `pc_list`, `pc_read`, `pc_focus`, `pc_wait`, scroll until, private workspace, corner stop |
+
+`budget.rs`, `keys.rs` and `rules.rs` contain parts of Unsloth Studio (AGPL-3.0-only). Keep their headers. The letters of notes are DM Sans (OFL, `stage/art/OFL-DMSans.txt`).
+
+## Working on it
+
+**Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on.
+
+**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools. It moves the pointer, so it only runs when it is told to:
+
+```
+cargo test -p autumn-natter-core --test real_desktop --no-run
+NATTER_DESKTOP_TEST=window,page,mute NATTER_BROWSER=firefox tests/desktop/linux.sh sway THE-BUILT-TEST
+```
+
+`linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same on Ubuntu, Fedora, Arch, Windows and macOS (`.github/workflows/desktop.yml`) and keeps the pictures.
+
+**By hand**: `cargo run -p autumn-natter-core --example computer -- real 'pc_list {}' 'pc_click {"target": 7}'` does calls on the desktop it is started on. `elements` prints the raw list, `screens FOLDER` saves pictures.
+
+**A new tool** needs an entry in `tools.rs` (`offered`, `read`, `Op`), a branch in `Session::work`, words for the user in `words.rs`, and its name in the pages' `TOOL_SHAPES` and `TOOL_LINES` (`frontend/index.html` and `web/page.html`, both alike).
+
+### Things that cost time once
+
+- `NO_AT_BRIDGE=1` in the environment silences every GTK program.
+- On Sway a closing overlay surface closes open menus. Hide pictures with `Stage::away`, which keeps the surface.
+- KWin gives pictures only to programs whose launcher entry asks for `org.kde.KWin.ScreenShot2`, and older versions want the same for the input. `launcher.rs` writes both lines, so a program started from a build folder can be refused.
+- Sway, KWin and GNOME Shell carry a file capability; containers refuse to start them. `linux.sh` starts a copy.
+- Wine has no UI Automation tree worth testing and stops at touch injection.
+- The Windows and macOS overlays are left out of every screen recording, not only of our own pictures.
+
+### Limits
+
+- The private workspace exists only on Linux.
+- On GNOME with Wayland the places of windows are found by their words, so two windows with the same content can be mixed up.
+- Programs without a list and without text (some games) need `pc_look`.

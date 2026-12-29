@@ -30,13 +30,16 @@ case $kind in
   gnome)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME; bare gnome-shell
     [ -e /run/dbus/system_bus_socket ] || { mkdir -p /run/dbus; dbus-daemon --system --fork; }
+    # GNOME Shell does not start without the service for logins; its own tests use this stand-in too.
+    busctl --system status org.freedesktop.login1 > /dev/null 2>&1 || { python3 -m dbusmock --system --template logind > "$NATTER_DESKTOP_OUT/logind.log" 2>&1 & sleep 1.5; }
     gsettings set org.gnome.desktop.interface toolkit-accessibility true; gsettings set org.gnome.desktop.interface enable-animations false
     gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
     pipewire > "$NATTER_DESKTOP_OUT/pipewire.log" 2>&1 & sleep .3; wireplumber > "$NATTER_DESKTOP_OUT/wireplumber.log" 2>&1 &
     gnome-shell --headless --virtual-monitor 1600x900 --virtual-monitor 1280x1024 > "$log" 2>&1 & ;;
   x11)
     export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=X DISPLAY=:77 GDK_BACKEND=x11
-    Xvfb :77 -screen 0 2880x1024x24 > "$log" 2>&1 &
+    # Without -noreset the two monitors are gone as soon as xrandr ends.
+    Xvfb :77 -noreset -screen 0 2880x1024x24 > "$log" 2>&1 &
     for i in $(seq 50); do [ -e /tmp/.X11-unix/X77 ] && break; sleep .1; done; sleep .5
     xrandr --setmonitor left 1600/400x900/225+0+0 screen; xrandr --setmonitor right 1280/320x1024/256+1600+0 none
     openbox >> "$log" 2>&1 & ;;

@@ -85,7 +85,10 @@ fn start(name: &str) -> Child {
         let own = std::env::temp_dir().join(format!("natter-browser-{}", std::process::id()));
         let mut call = Command::new(&browser);
         if browser.to_lowercase().contains("firefox") {
+            // A new profile greets with dialogs and pages of its own.
+            let quiet = ["browser.preonboarding.enabled", "browser.aboutwelcome.enabled", "datareporting.policy.dataSubmissionEnabled", "browser.shell.checkDefaultBrowser"];
             let _ = std::fs::create_dir_all(&own);
+            let _ = std::fs::write(own.join("user.js"), quiet.map(|name| format!("user_pref(\"{name}\", false);\n")).concat());
             call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
         } else {
             call.arg(format!("--user-data-dir={}", own.display())).args(["--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=900,760", "--window-position=20,20", "--new-window"]).arg(page);

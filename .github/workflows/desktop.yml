@@ -40,32 +40,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
-        - { name: Ubuntu X11, kind: x11, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0 fonts-dejavu-core ca-certificates curl xz-utils libasound2t64 libdbus-glib-1-2 && curl -sL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar xJ -C /opt && ln -s /opt/firefox/firefox /usr/bin/firefox" }
-        - { name: Fedora Sway, kind: sway, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 firefox dejavu-sans-fonts procps-ng" }
-        - { name: Arch KDE, kind: kwin, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject gtk3 firefox ttf-dejavu mesa" }
-        - { name: Fedora GNOME, kind: gnome, image: "fedora:latest", install: "dnf install -y gnome-shell xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject gtk3 firefox dejavu-sans-fonts procps-ng" }
+        - { name: Ubuntu X11, kind: x11, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi python3-gi-cairo gir1.2-gtk-3.0 librsvg2-common adwaita-icon-theme fonts-dejavu-core ca-certificates curl xz-utils libasound2t64 libdbus-glib-1-2 && curl -sL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar xJ -C /opt && ln -s /opt/firefox/firefox /usr/bin/firefox" }
+        - { name: Fedora Sway, kind: sway, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
+        - { name: Arch KDE, kind: kwin, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject python-cairo gtk3 librsvg firefox ttf-dejavu mesa" }
+        - { name: Fedora GNOME, kind: gnome, image: "fedora:latest", install: "dnf install -y gnome-shell xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject python3-dbusmock gtk3 librsvg2 firefox dejavu-sans-fonts procps-ng" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
-    container:
-      image: ${{ matrix.image }}
-      options: --shm-size=2g
     timeout-minutes: 20
     steps:
     - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
       with: { name: real_desktop }
-    - name: Install the desktop
-      run: ${{ matrix.install }}
+    # KWin gives pictures only when it draws with OpenGL, and that takes a graphics card: one of software.
+    - name: Make a graphics card
+      if: matrix.kind == 'kwin'
+      run: |
+        sudo apt-get update && sudo apt-get install -y "linux-modules-extra-$(uname -r)"
+        sudo modprobe vgem && sleep 1 && sudo chmod a+rw /dev/dri/* ; ls -l /dev/dri
     - name: Work on it
-      env: { NATTER_BROWSER: firefox, NATTER_DESKTOP_TEST: "window,page,mute" }
-      run: chmod +x real_desktop && timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop
+      env:
+        INSTALL: ${{ matrix.install }}
+      run: |
+        chmod +x real_desktop; mkdir -p desktop-out
+        docker run --rm --init --shm-size=2g $([ -e /dev/dri ] && echo --device /dev/dri) -v "$PWD:/work" -w /work \
+          -e INSTALL -e NATTER_BROWSER=firefox -e NATTER_DESKTOP_TEST=window,page,mute ${{ matrix.image }} \
+          bash -c '(eval "$INSTALL") > desktop-out/install.txt 2>&1 || { tail -30 desktop-out/install.txt; exit 1; }; timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop'
     - uses: actions/upload-artifact@v4
       if: always()
       with: { name: "out-linux-${{ matrix.kind }}", path: desktop-out }
 
   windows:
+    strategy:
+      fail-fast: false
+      matrix: { part: [desktop, core] }
+    name: Windows ${{ matrix.part }}
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     defaults: { run: { shell: bash } }
     steps:
     - uses: actions/checkout@v4
@@ -74,26 +84,33 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+        key: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
     - name: Build
-      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-run
+      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
     - name: Work on the desktop
+      if: matrix.part == 'desktop'
+      timeout-minutes: 12
       env:
         NATTER_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
         NATTER_DESKTOP_OUT: desktop-out
         NATTER_DESKTOP_POINTERS: auto,own,shared
       run: cargo test -p autumn-natter-core --test real_desktop
     - name: Test the core
-      if: always()
+      if: matrix.part == 'core'
+      timeout-minutes: 12
       run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
     - uses: actions/upload-artifact@v4
-      if: always()
+      if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-windows, path: desktop-out }
 
   macos:
+    strategy:
+      fail-fast: false
+      matrix: { part: [desktop, core] }
+    name: macOS ${{ matrix.part }}
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
     - uses: actions/cache@v4
@@ -101,21 +118,24 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+        key: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
     - name: Build
-      run: |
-        env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-run
-        swiftc -o harbour tests/desktop/window.swift
+      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
     - name: Work on the desktop
+      if: matrix.part == 'desktop'
+      timeout-minutes: 12
       env:
         NATTER_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
         NATTER_DESKTOP_OUT: desktop-out
         NATTER_DESKTOP_POINTERS: auto,own,shared
-      run: NATTER_WINDOW=$PWD/harbour cargo test -p autumn-natter-core --test real_desktop
+      run: |
+        swiftc -o harbour tests/desktop/window.swift
+        NATTER_WINDOW=$PWD/harbour cargo test -p autumn-natter-core --test real_desktop
     - name: Test the core
-      if: always()
+      if: matrix.part == 'core'
+      timeout-minutes: 12
       run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
     - uses: actions/upload-artifact@v4
-      if: always()
+      if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-macos, path: desktop-out }

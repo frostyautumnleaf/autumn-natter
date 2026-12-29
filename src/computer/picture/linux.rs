@@ -305,15 +305,21 @@ fn kwin(area: &Rect) -> Result<RgbaImage, String> {
             .build()
             .await
             .map_err(|e| e.to_string())?;
-        // KWin 6.8 crashes when it is asked for a picture while it draws without OpenGL.
-        let kind: zbus::zvariant::OwnedValue = session
-            .call_method(Some("org.kde.KWin"), "/Compositor", Some("org.freedesktop.DBus.Properties"), "Get", &("org.kde.kwin.Compositing", "compositingType"))
-            .await
-            .map_err(|e| format!("KWin does not say how it draws: {e}"))?
-            .body()
-            .deserialize()
-            .map_err(|e| e.to_string())?;
-        let kind: String = kind.try_into().unwrap_or_default();
+        // KWin 6.8 crashes, and the whole session with it, when it is asked for a picture while it
+        // draws without OpenGL. Even the question how it draws does it then, so another comes first.
+        let ask = async |what: &str| -> Result<zbus::zvariant::OwnedValue, String> {
+            session
+                .call_method(Some("org.kde.KWin"), "/Compositor", Some("org.freedesktop.DBus.Properties"), "Get", &("org.kde.kwin.Compositing", what))
+                .await
+                .map_err(|e| format!("KWin does not say how it draws: {e}"))?
+                .body()
+                .deserialize()
+                .map_err(|e| e.to_string())
+        };
+        if !bool::try_from(ask("active").await?).unwrap_or(false) {
+            return Err(String::from("KWin draws without OpenGL and can give no picture"));
+        }
+        let kind: String = ask("compositingType").await?.try_into().unwrap_or_default();
         if !kind.starts_with("gl") {
             return Err(format!("KWin draws without OpenGL ({kind}) and can give no picture"));
         }
