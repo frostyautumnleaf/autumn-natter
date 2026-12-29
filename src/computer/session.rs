@@ -284,6 +284,7 @@ impl Session {
         let acts = op.acts();
         let quiet = op.shows() || matches!(op, Op::Objective(_));
         let expects = acts && !matches!(op, Op::Scroll { .. });
+        self.watcher.gaps.news();
         let mut answer = match self.work(op) {
             Ok(answer) => answer,
             Err(problem) => Answer { said: problem, ..Answer::default() },
@@ -303,9 +304,29 @@ impl Session {
         }
         answer.seen = if self.told { self.watcher.scene.changes() } else { self.first() };
         if answer.seen.is_empty() && answer.ok && expects {
-            answer.said.push_str(" Nothing changed that can be seen.");
+            let news = self.watcher.gaps.news();
+            answer.said.push_str(&self.unread(&news));
         }
         answer
+    }
+
+    /// No words changed. A box that was ticked in a program without a list still looks different.
+    fn unread(&self, news: &[Rect]) -> String {
+        let scene = &self.watcher.scene;
+        let front = scene.front().map(|w| w.number);
+        let mut there: Vec<&Rect> = news.iter().filter(|r| { let (x, y) = r.middle(); scene.window_at(x, y).map(|w| w.number) == front }).collect();
+        // What changed next to the pointer is what it did; far away something else may be going on.
+        let far = |r: &Rect| { let (x, y) = r.middle(); (x - self.at.0).hypot(y - self.at.1) };
+        there.sort_by(|a, b| far(a).total_cmp(&far(b)));
+        match there.first() {
+            None => String::from(" Nothing changed that can be seen."),
+            Some(near) if far(near) < 60.0 => String::from(" No words changed, but the picture did near the pointer."),
+            Some(near) => {
+                let (x, y) = near.middle();
+                let thing = scene.at(x, y).map(|t| format!(" at [{}] {}", t.number, one_line(&t.item.name, 40))).unwrap_or_default();
+                format!(" No words changed, but the picture did{thing}.")
+            }
+        }
     }
 
     fn first(&mut self) -> String {
@@ -417,6 +438,12 @@ impl Session {
         Err(format!("Nothing here is called “{}”. Use a number from the list.", one_line(name, 60)))
     }
 
+    /// Several things are called so, or a part of the list is: waiting changes nothing.
+    fn anything_like(&self, name: &str) -> bool {
+        let front = self.watcher.scene.front().map(|w| w.number);
+        self.watcher.scene.things.iter().any(|t| !t.under && Some(t.window) == front && (holds(&t.item.name, name) || t.item.group.last().is_some_and(|g| holds(g, name))))
+    }
+
     /// Where a place is on the desktop, and the thing there when it was named.
     fn find(&mut self, place: &Place) -> Result<((f64, f64), Option<Thing>), String> {
         self.fresh()?;
@@ -435,7 +462,14 @@ impl Session {
                 Ok((thing.spot, Some(thing)))
             }
             Place::Named(name) => {
-                let thing = self.named(name)?;
+                let mut found = self.named(name);
+                let until = Instant::now() + Duration::from_millis(900);
+                while found.is_err() && !self.anything_like(name) && Instant::now() < until {
+                    // It may only just be coming.
+                    self.settle(300)?;
+                    found = self.named(name);
+                }
+                let thing = found?;
                 Ok((thing.spot, Some(thing)))
             }
             Place::Either(number, name) => {

@@ -124,6 +124,7 @@ impl Room {
             // Every kind of program is told that somebody wants its list of elements.
             ("ACCESSIBILITY_ENABLED", "1".into()),
             ("GNOME_ACCESSIBILITY", "1".into()),
+            ("NO_AT_BRIDGE", "0".into()),
             ("QT_ACCESSIBILITY", "1".into()),
             ("QT_LINUX_ACCESSIBILITY_ALWAYS_ON", "1".into()),
         ];

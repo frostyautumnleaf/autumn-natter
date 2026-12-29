@@ -4,6 +4,8 @@
 //!
 //!     NATTER_DESKTOP_TEST=window,page cargo test -p autumn-natter-core --test real_desktop
 //!
+//! On Linux tests/desktop/linux.sh starts a desktop without a screen for it.
+//!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
 //! NATTER_BROWSER. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
@@ -43,9 +45,9 @@ fn all(wanted: &str) -> bool {
             let mut desk = Desk::open(way, reader.clone());
             let mut program = start(name);
             let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(&mut desk, name)));
+            desk.picture(&format!("{name}-{way}"));
             if done.is_err() {
                 good = false;
-                desk.picture(&format!("{name}-{way}"));
                 println!("######## {name}, pointer: {way}: FAILED");
             } else {
                 println!("######## {name}, pointer: {way}: ok");
@@ -59,7 +61,7 @@ fn all(wanted: &str) -> bool {
 }
 
 fn start(name: &str) -> Child {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop");
+    let folder = std::env::var("NATTER_DESKTOP_FILES").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop"), PathBuf::from);
     let mut call = if name == "window" {
         let mut call = if cfg!(windows) {
             let mut call = Command::new("powershell");
@@ -155,7 +157,7 @@ fn scenario(desk: &mut Desk, name: &str) {
     let until = Instant::now() + Duration::from_secs(60);
     loop {
         let list = desk.call("pc_list", json!({}));
-        if list.seen.contains(title) && list.seen.contains("Overnight") {
+        if list.seen.contains(title) && list.seen.contains("] Overnight (off") {
             break;
         }
         assert!(Instant::now() < until, "“{title}” does not come up");

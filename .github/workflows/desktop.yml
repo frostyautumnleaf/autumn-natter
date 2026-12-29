@@ -1,0 +1,119 @@
+name: Desktop
+
+# Computer use works on real desktops here: a native window and a page in a browser are used by
+# the tools of the model, see tests/real_desktop.rs.
+on:
+  push:
+    branches: [ "main", "computer-use-rewrite" ]
+  pull_request:
+    branches: [ "main" ]
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_PROFILE_DEV_DEBUG: "false"
+  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  NATTER_DESKTOP_TEST: window,page
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+    - name: Build the test
+      run: |
+        env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --test real_desktop
+        cp "$(ls -t target/debug/deps/real_desktop-* target/debug/build/autumn-natter-core/*/out/real_desktop-* 2>/dev/null | grep -v '\.d$' | head -1)" real_desktop
+    - uses: actions/upload-artifact@v4
+      with: { name: real_desktop, path: real_desktop }
+
+  linux:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { name: Ubuntu X11, kind: x11, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0 fonts-dejavu-core ca-certificates curl xz-utils libasound2t64 libdbus-glib-1-2 && curl -sL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar xJ -C /opt && ln -s /opt/firefox/firefox /usr/bin/firefox" }
+        - { name: Fedora Sway, kind: sway, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 firefox dejavu-sans-fonts procps-ng" }
+        - { name: Arch KDE, kind: kwin, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject gtk3 firefox ttf-dejavu mesa" }
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+      options: --shm-size=2g
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
+      with: { name: real_desktop }
+    - name: Install the desktop
+      run: ${{ matrix.install }}
+    - name: Work on it
+      env: { NATTER_BROWSER: firefox }
+      run: chmod +x real_desktop && timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: "out-linux-${{ matrix.kind }}", path: desktop-out }
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+    - name: Build
+      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-run
+    - name: Work on the desktop
+      env:
+        NATTER_BROWSER: 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+        NATTER_DESKTOP_OUT: desktop-out
+        NATTER_DESKTOP_POINTERS: auto,own,shared
+      run: cargo test -p autumn-natter-core --test real_desktop
+    - name: Test the core
+      if: always()
+      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: out-windows, path: desktop-out }
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+    - name: Build
+      run: |
+        env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-run
+        swiftc -o harbour tests/desktop/window.swift
+    - name: Work on the desktop
+      env:
+        NATTER_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        NATTER_DESKTOP_OUT: desktop-out
+        NATTER_DESKTOP_POINTERS: auto,own,shared
+      run: NATTER_WINDOW=$PWD/harbour cargo test -p autumn-natter-core --test real_desktop
+    - name: Test the core
+      if: always()
+      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with: { name: out-macos, path: desktop-out }

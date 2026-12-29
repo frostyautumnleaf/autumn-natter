@@ -32,6 +32,8 @@ const FILM: u8 = 3;
 #[derive(Default)]
 pub struct Gaps {
     windows: HashMap<String, Seen>,
+    /// Where pictures changed since somebody asked last, on the desktop. No films.
+    news: Vec<Rect>,
 }
 
 impl Gaps {
@@ -53,6 +55,10 @@ impl Gaps {
         let was_busy = |at: usize| before.is_some_and(|seen| seen.busy[at]);
         // A place that was busy and is plain now has nothing left to read, but its old text goes.
         let moving: Vec<u8> = (0..marks.len()).map(|at| if changed[at] && before.is_some() { before.map_or(0, |s| s.moving[at]).saturating_add(1) } else { 0 }).collect();
+        if before.is_some() && self.news.len() < 4000 {
+            let place = |at: u32| Rect::new(f64::from(at % across * TILE), f64::from(at / across * TILE), f64::from(TILE), f64::from(TILE));
+            self.news.extend((0..marks.len()).filter(|at| changed[*at] && moving[*at] < FILM).map(|at| picture.desktop(&place(at as u32))));
+        }
         let read: Vec<bool> = (0..marks.len()).map(|at| changed[at] && busy[at] && (films || moving[at] < FILM)).collect();
         let mut areas = patches(&read, &busy, across, down);
         if let Some(seen) = before {
@@ -73,6 +79,11 @@ impl Gaps {
         lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
         self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, lines: lines.clone() });
         Ok(lines)
+    }
+
+    /// The places that changed since this was asked last.
+    pub fn news(&mut self) -> Vec<Rect> {
+        std::mem::take(&mut self.news)
     }
 
     pub fn forget(&mut self, keep: &dyn Fn(&str) -> bool) {

@@ -36,7 +36,7 @@ pub struct Watcher {
     pub eyes: Box<dyn Eyes>,
     /// Text recognition; without its files only the lists are read.
     pub reader: Option<Arc<Reader>>,
-    gaps: Gaps,
+    pub gaps: Gaps,
     pub scene: Scene,
     /// Where the model's own pointer and notes lie: nothing to read there.
     pub blind: Vec<Rect>,

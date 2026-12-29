@@ -183,7 +183,7 @@ mod system {
             }
         };
         // Chromium programs list their elements only when they are told at their start.
-        command.env("ACCESSIBILITY_ENABLED", "1");
+        command.env("ACCESSIBILITY_ENABLED", "1").env_remove("NO_AT_BRIDGE");
         let null = std::process::Stdio::null;
         let mut child = command.stdin(null()).stdout(null()).stderr(null()).process_group(0).spawn().map_err(|_| format!("{} could not be started.", entry.shown))?;
         std::thread::spawn(move || {
