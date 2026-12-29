@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::toolload::{self, Told};
+
 // How a model of each family is told to write a call, for a chat whose head has no tools and so
 // never says it.
 pub const XML_FORMAT: &str = "<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>";
@@ -48,6 +50,9 @@ pub struct Base {
     // The goal whose instruction is in the first message of the system.
     #[serde(default)]
     pub goal: Option<String>,
+    // The groups of tools the first message of the system says can be loaded. See `toolload`.
+    #[serde(default)]
+    pub later: Vec<Told>,
     // The mark of the rest of the head. A head that changed for another reason is read again in
     // any case, so the list is then settled afresh.
     #[serde(default)]
@@ -68,6 +73,10 @@ pub struct Notice {
     // when the notice says nothing of a goal.
     #[serde(default)]
     pub goal: Option<String>,
+    // The groups that can be loaded, as the model was told of them by this notice. Absent when it
+    // says nothing of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<Vec<Told>>,
     // The words of the message of the system.
     pub words: String,
 }
@@ -160,6 +169,8 @@ pub fn notice(
     base: &Base,
     notices: &[&Notice],
     current: &[Value],
+    waiting: &[Told],
+    usable: impl Fn(&str) -> bool,
     goal: Option<&str>,
     format: Option<&str>,
     texts: impl Fn(&BTreeSet<String>) -> Vec<String>,
@@ -167,14 +178,19 @@ pub fn notice(
     let known = known(base, notices);
     let active = active(base, notices);
     let now: BTreeSet<String> = current.iter().map(|one| name_of(one).to_string()).collect();
-    let off: Vec<String> = active.difference(&now).cloned().collect();
+    // The way to load groups is not taken away with the last of them: it says that none is left.
+    let off: Vec<String> = active.difference(&now).filter(|name| *name != toolload::NAME).cloned().collect();
     let on: Vec<String> = now.difference(&active).cloned().collect();
     let news = goal_news(base, notices, goal);
-    if on.is_empty() && off.is_empty() && news.is_none() {
+    let told = notices.iter().rev().find_map(|one| one.later.as_ref()).unwrap_or(&base.later);
+    let groups = toolload::news(told, waiting, usable);
+    if on.is_empty() && off.is_empty() && news.is_none() && groups.is_none() {
         return None;
     }
     let (again, new): (Vec<String>, Vec<String>) =
         on.iter().cloned().partition(|name| known.contains_key(name));
+    // The way to load groups comes with the words about the groups.
+    let named: Vec<String> = new.iter().filter(|name| *name != toolload::NAME).cloned().collect();
     let mut parts = Vec::new();
     if !off.is_empty() {
         parts.push(format!(
@@ -195,11 +211,15 @@ pub fn notice(
         .collect();
     if !added.is_empty() {
         let definitions: Vec<String> = added.iter().map(|one| one["function"].to_string()).collect();
-        parts.push(format!(
-            "IMPORTANT - NEW TOOLS ENABLED. The user has switched on: {}. You may use them from now on. Call each one directly by its own name, as you call any tool. Their definitions:\n{}",
-            listed(&new),
-            definitions.join("\n")
-        ));
+        let definitions = definitions.join("\n");
+        parts.push(if named.is_empty() {
+            format!("IMPORTANT - NEW TOOL. You may call this tool from now on, directly by its own name. Its definition:\n{definitions}")
+        } else {
+            format!(
+                "IMPORTANT - NEW TOOLS ENABLED. The user has switched on: {}. You may use them from now on. Call each one directly by its own name, as you call any tool. Their definitions:\n{definitions}",
+                listed(&named)
+            )
+        });
         if let Some(format) = format {
             parts.push(format!("To call a tool, use exactly this format:\n{format}"));
         }
@@ -209,7 +229,11 @@ pub fn notice(
         parts.push(words);
         now
     });
-    Some(Notice { on, off, added, goal, words: parts.join("\n\n") })
+    let later = groups.map(|words| {
+        parts.push(words);
+        waiting.to_vec()
+    });
+    Some(Notice { on, off, added, goal, later, words: parts.join("\n\n") })
 }
 
 // True when the byte at `at` is inside a fenced block of code.
@@ -316,6 +340,10 @@ mod tests {
         json!({ "type": "function", "function": { "name": name, "description": format!("does {name}") } })
     }
 
+    fn news_of(base: &Base, notices: &[&Notice], current: &[Value], goal: Option<&str>, format: Option<&str>, texts: impl Fn(&BTreeSet<String>) -> Vec<String>) -> Option<Notice> {
+        notice(base, notices, current, &[], |_| false, goal, format, texts)
+    }
+
     fn base(names: &[&str]) -> Base {
         Base { tools: names.iter().map(|name| tool(name)).collect(), ..Base::default() }
     }
@@ -323,23 +351,23 @@ mod tests {
     #[test]
     fn a_switch_is_told_in_short_and_a_new_tool_in_full() {
         let base = base(&["a"]);
-        assert!(notice(&base, &[], &[tool("a")], None, None, |_| Vec::new()).is_none());
+        assert!(news_of(&base, &[], &[tool("a")], None, None, |_| Vec::new()).is_none());
 
-        let off = notice(&base, &[], &[], None, None, |_| Vec::new()).unwrap();
+        let off = news_of(&base, &[], &[], None, None, |_| Vec::new()).unwrap();
         assert_eq!(off.off, ["a"]);
         assert!(off.words.contains("DISABLED") && !off.words.contains("does a"));
 
-        let again = notice(&base, &[&off], &[tool("a")], None, None, |_| Vec::new()).unwrap();
+        let again = news_of(&base, &[&off], &[tool("a")], None, None, |_| Vec::new()).unwrap();
         assert_eq!(again.on, ["a"]);
         assert!(again.added.is_empty() && !again.words.contains("does a"));
 
-        let new = notice(&base, &[], &[tool("a"), tool("b")], None, None, |_| vec!["How to b.".into()]).unwrap();
+        let new = news_of(&base, &[], &[tool("a"), tool("b")], None, None, |_| vec!["How to b.".into()]).unwrap();
         assert!(new.words.contains("does b") && new.words.contains("How to b."));
         assert!(!new.words.contains("does a"));
 
         // A tool that came in a notice is known after it, and switching it back is short too.
-        let gone = notice(&base, &[&new], &[tool("a")], None, None, |_| Vec::new()).unwrap();
-        let back = notice(&base, &[&new, &gone], &[tool("a"), tool("b")], None, None, |_| Vec::new()).unwrap();
+        let gone = news_of(&base, &[&new], &[tool("a")], None, None, |_| Vec::new()).unwrap();
+        let back = news_of(&base, &[&new, &gone], &[tool("a"), tool("b")], None, None, |_| Vec::new()).unwrap();
         assert!(back.added.is_empty() && !back.words.contains("does b"));
         assert_eq!(late(&base, &[&new]), [tool("b")]);
     }
@@ -347,7 +375,7 @@ mod tests {
     #[test]
     fn a_goal_is_told_in_full_once() {
         let base = base(&[]);
-        let tell = |notices: &[&Notice], goal| notice(&base, notices, &[], goal, None, |_| Vec::new());
+        let tell = |notices: &[&Notice], goal| news_of(&base, notices, &[], goal, None, |_| Vec::new());
         let first = tell(&[], Some("ship it")).unwrap();
         assert!(first.words.contains("This comes before changing anything") && first.words.contains("ACTIVE GOAL") && first.words.contains("ship it"));
         assert!(tell(&[&first], Some("ship it")).is_none());

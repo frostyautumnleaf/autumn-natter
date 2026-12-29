@@ -712,6 +712,9 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         // cannot be in one and not the other: a line the page does not read is drawn as switched
         // on, for a switch nothing reports is taken for on, and a click on it then sends it off.
         "tool_switches": tool_switches_value(&snap.tool_switches),
+        // The lines that are on demand, and those of them the model has loaded in this chat.
+        "tools_later": snap.tool_switches.later,
+        "tools_loaded": snap.tools_loaded,
         "search": snap.search_enabled,
         // Retrieval: the badge of the chat, and what the `.sources` folder of its working
         // directory holds. The badge is drawn from these: a folder with nothing in it, or files
@@ -1715,6 +1718,14 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             }
             engine.set_tool_switch(&part, flag(&value, "on"));
             done()
+        }
+        // One line of the menu in one of its three states: on, on demand, or off.
+        "/api/tool_state" | "tool_state" => {
+            if engine.set_tool_state(&text_field(&value, "part"), &text_field(&value, "state")) {
+                done()
+            } else {
+                refused("A tool is on, on demand or off")
+            }
         }
         "/api/computer_target" | "computer_target" => {
             let target = match text_field(&value, "target").as_str() {

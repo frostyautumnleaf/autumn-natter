@@ -2082,6 +2082,21 @@ img.pic { animation: plate-in 180ms ease-out; }
 .menu button.toggle.on .sw { background: var(--accent); }
 .menu button.toggle.on .sw::after { transform: translateX(9px);
   background: var(--on-accent); }
+.menu .tool3 { display: flex; align-items: center; gap: 10px; padding-right: 6px; border-radius: 7px; color: var(--text-2); }
+.menu .tool3:hover { background: var(--hover, transparent); }
+.menu .tool3.on { color: var(--ink); }
+.menu .tool3 > button { flex: 1 1 auto; min-width: 0; color: inherit; background: none; }
+.menu .ways { flex: 0 0 auto; display: inline-flex; padding: 1px; border-radius: 999px; background: var(--line); }
+.menu .ways button { width: auto; min-width: 0; margin: 0; padding: 1px 7px; border: 0; border-radius: 999px; background: none;
+  color: var(--dim); font-size: 10.5px; line-height: 16px; text-align: center; white-space: nowrap; }
+.menu .ways button:hover { color: var(--ink); background: none; }
+.menu .ways button[aria-checked="true"] { background: var(--surface); color: var(--ink); }
+.menu .ways button.on[aria-checked="true"] { background: var(--accent); color: var(--on-accent); }
+.menu .ways button.later[aria-checked="true"] { background: color-mix(in srgb, var(--accent) 34%, var(--surface)); }
+.menu .ways button.later.loaded::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 4px;
+  border-radius: 50%; background: currentColor; vertical-align: 1px; }
+.menu .menu-head.ways-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding-right: 6px; }
+.menu .menu-head.ways-head .ways button { text-transform: none; letter-spacing: 0; }
 .menu button.browser-open-row { margin-top: 4px; padding-top: 9px;
   border-top: 1px solid var(--line); border-radius: 0 0 7px 7px; color: var(--ink); }
 .badge .down { width: 11px; height: 11px; margin-left: 1px; opacity: .65; }
@@ -5916,32 +5931,15 @@ function mcpMenuServers(s) {
   return out;
 }
 
-// One line of the menu: the marker, the name, and a switch. The menu stays open under a click,
-// so the switch is seen to move.
-function mcpLine(one) {
-  var line = make('button', 'toggle' + (one.on ? ' on' : ''));
-  line.type = 'button';
+// One line of the menu: the marker, the name, and the three states.
+function mcpLine(s, one) {
   var tools = one.tools || [];
-  line.title = (one.fault
+  return wayLine(s, 'mcp:' + one.id, one.name || '', one.fault
     ? 'The server did not answer: ' + one.fault
     : (tools.length
       ? tools.length + ' tools: ' + tools.slice(0, 6).join(', ')
-      : 'This server has nothing to propose.'))
-    + ' Click to propose the tools of this server to the model, or to remove them.';
-  var ico = make('span', 'ico');
-  ico.appendChild(mark(mcpIconOf(one)));
-  line.appendChild(ico);
-  var word = make('span', 'word');
-  word.textContent = one.name || '';
-  line.appendChild(word);
-  line.appendChild(make('span', 'sw'));
-  line.addEventListener('click', function (event) {
-    event.stopPropagation();
-    post('/api/mcp_on', { id: one.id, on: !one.on });
-  });
-  return line;
+      : 'This server has nothing to propose.'), !!one.on, mcpIconOf(one));
 }
-
 // The lines of the drop-down of the badge of the tools. Each line is one switch over a type of
 // tool of the program, and the badge itself is the switch over all of them: a tool whose line
 // is off is not proposed even while the badge is on, and a badge that is off returns nothing
@@ -6055,7 +6053,67 @@ function anyToolOn(s) {
   return false;
 }
 
-// One line of the menu of the badge: a type of tool, with a switch at the end of it. The menu
+// The three states of a line of the menu of the tools: the model has the tool, the model knows that it exists and loads it
+// when it needs it, or the model has nothing of it.
+var TOOL_WAYS = [
+  ['off', 'Off', 'Off: the model does not have it.'],
+  ['later', 'On demand', 'On demand: the model knows what it is for and loads it when it needs it, which keeps room free in the context.'],
+  ['on', 'On', 'On: the model has it from the start.']
+];
+
+// The state of one line. `part` is the name the engine knows it by.
+function toolWay(s, part, on) {
+  if (!on) { return 'off'; }
+  return (s.tools_later || []).indexOf(part) >= 0 ? 'later' : 'on';
+}
+
+function toolWays(name, now, loaded, act) {
+  var ways = make('span', 'ways');
+  ways.setAttribute('role', 'radiogroup');
+  ways.setAttribute('aria-label', name);
+  TOOL_WAYS.forEach(function (way) {
+    var button = make('button', way[0] + (loaded && way[0] === 'later' ? ' loaded' : ''));
+    button.type = 'button';
+    button.setAttribute('role', 'radio');
+    button.setAttribute('aria-checked', way[0] === now ? 'true' : 'false');
+    button.title = way[2] + (loaded && way[0] === 'later' ? ' It is loaded in this chat.' : '');
+    button.textContent = way[1];
+    button.addEventListener('click', function (event) {
+      event.stopPropagation();
+      act(way[0]);
+    });
+    ways.appendChild(button);
+  });
+  return ways;
+}
+
+// One line of the menu of the badge: a type of tool, with its three states at the end of it. A press on the name goes to
+// the next state. The menu stays open under a click.
+function wayLine(s, part, word, tip, on, icon) {
+  var now = toolWay(s, part, on);
+  var act = function (way) { post('/api/tool_state', { part: part, state: way }); };
+  var line = make('div', 'tool3' + (on ? ' on' : ''));
+  var name = make('button');
+  name.type = 'button';
+  name.title = tip;
+  if (icon) {
+    var ico = make('span', 'ico');
+    ico.appendChild(mark(icon));
+    name.appendChild(ico);
+  }
+  var text = make('span', 'word');
+  text.textContent = word;
+  name.appendChild(text);
+  name.addEventListener('click', function (event) {
+    event.stopPropagation();
+    act({ on: 'later', later: 'off', off: 'on' }[now]);
+  });
+  line.appendChild(name);
+  line.appendChild(toolWays(word, now, now === 'later' && (s.tools_loaded || []).indexOf(part) >= 0, act));
+  return line;
+}
+
+// A line of the menu that is a setting of a tool, with a switch at the end of it. The menu
 // stays open under a click, so the switch is seen to move.
 function switchLine(word, tip, on, act, icon) {
   var line = make('button', 'toggle' + (on ? ' on' : ''));
@@ -6089,7 +6147,7 @@ function toolLine(part, word, tip, on) {
 // every look at the state - and the state is looked at several times a second while an answer arrives - takes the node
 // a click began on away before the click ends, and the click is not one.
 function toolMenuKey(s) {
-  return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.computer_use_available, s.computer_workspace_available,
+  return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.tools_later, s.tools_loaded, s.computer_use_available, s.computer_workspace_available,
     s.computer_target, s.computer_cursor_shared, compactionOn(s), mcpMenuServers(s).map(function (one) {
       return [one.id, one.name, !!one.on, one.fault || '', (one.tools || []).length];
     })]);
@@ -6111,24 +6169,28 @@ function fillToolMenu(s) {
   head.textContent = 'Tools of the program';
   left.appendChild(head);
   var lines = shownToolLines(s);
+  // The control at the head puts every line of the column in one state. It shows a state only while all of them are in it.
+  var ways = lines.map(function (one) { return toolWay(s, one[0], !!s.code && held[one[0]] !== false); });
+  head.classList.add('ways-head');
+  head.appendChild(toolWays('All tools of the program', ways.every(function (way) { return way === ways[0]; }) ? ways[0] : '', false, function (way) {
+    lines.forEach(function (one) { post('/api/tool_state', { part: one[0], state: way }); });
+  }));
   for (var n = 0; n < lines.length; n++) {
     var one = lines[n];
     // The lines that offer or track something are a section of their own at the foot of the column.
     if (one[4] === 'offer' && (n === 0 || lines[n - 1][4] !== 'offer')) { left.appendChild(make('div', 'sep')); }
-    left.appendChild(toolLine(one[0], one[1], one[2] + (s.code ? ''
-      : ' The badge of the tools is off, so no tool is proposed at all.'),
-      held[one[0]] !== false));
+    left.appendChild(wayLine(s, one[0], one[1], one[2], !!s.code && held[one[0]] !== false));
   }
   var right = make('div', 'menu-col');
   var reach = make('div', 'menu-head');
   reach.textContent = 'Search and agents';
   right.appendChild(reach);
-  right.appendChild(switchLine('Search',
+  right.appendChild(wayLine(s, 'search', 'Search',
     'Let the model search the web and read a page of it. Search runs in the program, not in the sandbox of a command: a command has no network access. Search touches no file of the computer, and nothing that is read is stored.',
-    !!s.search, function () { post('/api/search', { on: !s.search }); }, SEARCH_MARK));
-  right.appendChild(switchLine('Subchats',
+    !!s.search, SEARCH_MARK));
+  right.appendChild(wayLine(s, 'subchats', 'Subchats',
     'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.',
-    !!held.subchats, function () { post('/api/tool_switch', { part: 'subchats', on: !held.subchats }); }, SUBCHATS_MARK));
+    !!held.subchats, SUBCHATS_MARK));
   var agents = make('div', 'menu-sub');
   agents.appendChild(mark(AGENTIC_MARK));
   var agentWord = make('span');
@@ -6149,7 +6211,7 @@ function fillToolMenu(s) {
     none.textContent = 'No server is in this menu. Add one in the MCP tab of the settings.';
     right.appendChild(none);
   }
-  for (var m = 0; m < standing.length; m++) { right.appendChild(mcpLine(standing[m])); }
+  for (var m = 0; m < standing.length; m++) { right.appendChild(mcpLine(s, standing[m])); }
   menu.appendChild(left);
   menu.appendChild(right);
 }
@@ -6170,9 +6232,9 @@ function closeToolMenu() {
 // of the program, so the row under the composer holds no badge for them.
 function appendAgenticLines(menu, s) {
   var held = s.tool_switches || {};
-  menu.appendChild(toolLine('browser_use', 'Browser use',
+  menu.appendChild(wayLine(s, 'browser_use', 'Browser use',
     'Open public pages, read their text and links, click, type and scroll, manage tabs, and read or edit files in this chat’s workspace.', held.browser_use === true));
-  if (s.computer_use_available !== false) menu.appendChild(toolLine('computer_use', 'Computer use',
+  if (s.computer_use_available !== false) menu.appendChild(wayLine(s, 'computer_use', 'Computer use',
     'Requires a vision-enabled model. Lets the model inspect screenshots and control mouse and keyboard on this computer; enable only when you want desktop interaction.', held.computer_use === true));
   if (held.browser_use === true) {
     var openBrowser = make('button', 'toggle browser-open-row');
@@ -7695,6 +7757,11 @@ var TOOL_SHAPES = {
   // many steps the call wrote; the block of the list itself is above the
   // other blocks an answer ends with, and only once the answer has stopped.
   // The naming of the chat. The block names the chat by the name it was given.
+  load_tools: {
+    mark: 'M8 2.4v6.8M5.2 6.6 8 9.4l2.8-2.8M2.8 10.6v2.6h10.4v-2.6',
+    head: 'Loading tools: ', done: 'Loaded tools: ', word: 'groups', end: 'result',
+    empty: 'none', begun: 'the names of the groups'
+  },
   name_chat: {
     mark: 'M3 3.4h10M3 7h6.4M3 10.6h4M10.6 13l.4-2 3.2-3.2 1.6 1.6L12.6 12.6z',
     head: 'Naming the chat: ', done: 'Named the chat: ', pluralDone: 'Named the chat: ',

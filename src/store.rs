@@ -353,6 +353,11 @@ pub struct ToolSwitches {
     // when it is done. On everywhere, as the name of the chat is. See `crate::progress_list`.
     #[serde(default = "switch_on")]
     pub progress: bool,
+    // The lines that are on demand while they are on: the model is told what they are for, and loads
+    // them when it needs them. Beside the lines above, `search` and `mcp:` with the id of a server.
+    // See `crate::toolload`.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub later: std::collections::BTreeSet<String>,
 }
 
 // The switch of a tool that nothing has touched yet.
@@ -382,6 +387,7 @@ impl Default for ToolSwitches {
             tasks: false,
             title: true,
             progress: true,
+            later: Default::default(),
         }
     }
 }
@@ -413,6 +419,7 @@ impl ToolSwitches {
             tasks: true,
             title: true,
             progress: true,
+            later: Default::default(),
         }
     }
 
@@ -473,6 +480,13 @@ impl ToolSwitches {
             ("full_resolution", self.full_resolution),
             ("subchats", self.subchats),
         ]
+    }
+
+    // Switch every tool of the program off, and leave the agents and the settings of them as they are.
+    pub fn shut_program(&mut self) {
+        for (part, _) in self.words() {
+            self.set(part, false);
+        }
     }
 
     // Whether any line of the drop-down is on. With none of them on the badge of the tools has
@@ -669,6 +683,9 @@ pub struct ChatMeta {
     // Set on a player: whose it is, its part, and where it is. A chat of the user's never has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<crate::orchestra::Player>,
+    // The parts of the tools on demand that the model has loaded in this chat.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub tools_loaded: std::collections::BTreeSet<String>,
     // What the user did since the last answer besides writing, which the model is told in front of
     // the next message. See `crate::news`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -725,6 +742,7 @@ impl Default for ChatMeta {
             evaluation: None,
             orchestra: None,
             player: None,
+            tools_loaded: Default::default(),
             news: Vec::new(),
             context_used: 0,
         }

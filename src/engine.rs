@@ -502,6 +502,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             steps::partial_words(raw),
         ),
         // The naming of the chat is named by the name itself.
+        crate::toolload::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(crate::toolload::partial_words(raw), "tools"),
+        ),
         crate::chat_title::NAME => (
             tools::live_arguments(raw),
             String::new(),
@@ -1747,6 +1752,8 @@ pub struct Snap {
     // Which of the tools of the program the model may reach in the open chat. The badge of the
     // tools is the switch over all of them; these are the lines of its drop-down.
     pub tool_switches: store::ToolSwitches,
+    // The groups on demand the model has loaded in the open chat.
+    pub tools_loaded: std::collections::BTreeSet<String>,
     // The switch of the web search of the open chat.
     pub search_enabled: bool,
     // Retrieval: the switch of the open chat, and what the sources of its working directory are
@@ -2481,6 +2488,13 @@ impl State {
         let mut sub = Chat { meta, messages: Vec::new() };
         // The head of the chat is the head of the subchat: the list of tools and the texts about
         // them are copied, and only the mark of the rest of the head is the subchat's own.
+        // A group the chat loaded later is not in that head, so the subchat loads it for itself.
+        let in_head: std::collections::BTreeSet<String> = base
+            .iter()
+            .flat_map(|base| base.tools.iter())
+            .filter_map(|one| self.part_of_tool(crate::toolnotes::name_of(one)))
+            .collect();
+        sub.meta.tools_loaded.retain(|part| in_head.contains(part));
         sub.meta.tool_base = base.map(|mut base| {
             base.mark = self.head_mark(&sub);
             base
@@ -4996,8 +5010,50 @@ impl State {
         made.finish()
     }
 
-    // The tools the chat has switched on at this moment, as they would be listed.
+    // The tools the chat has switched on at this moment, as they would be listed. The groups on
+    // demand that are not loaded yet are left out, and the way to load them is among the tools.
     fn offered_now_in(&self, chat_id: &str) -> Vec<Value> {
+        self.offered_split_in(chat_id).0
+    }
+
+    // The part of the menu of the tools a tool belongs to, the servers of the user's own and the
+    // search of the web with it.
+    fn part_of_tool(&self, name: &str) -> Option<String> {
+        if name == search::NAME {
+            return Some(String::from("search"));
+        }
+        if let Some((slug, _)) = mcp::split_tool(name) {
+            return self.cfg.mcp_servers.iter().find(|one| one.slug() == slug).map(|one| format!("mcp:{}", one.id));
+        }
+        group_of(name).map(String::from)
+    }
+
+    // What the menu calls a part.
+    fn part_word(&self, part: &str) -> String {
+        match part.strip_prefix("mcp:") {
+            Some(id) => self.cfg.mcp_servers.iter().find(|one| one.id == id).map(|one| one.name.clone()).unwrap_or_default(),
+            None if part == "search" => String::from("Web search"),
+            None => tool_group_word(part),
+        }
+    }
+
+    // The parts of the menu whose tools the model of this chat has seen the definitions of.
+    fn parts_known_in(&self, chat_id: &str) -> std::collections::BTreeSet<String> {
+        let Some((chat, base)) = self.chat_of(chat_id).and_then(|chat| Some((chat, chat.meta.tool_base.as_ref()?))) else {
+            return Default::default();
+        };
+        if !chat.messages.iter().any(|one| matches!(one.role.as_str(), "Assistant" | "Tool")) {
+            return Default::default();
+        }
+        crate::toolnotes::known(base, &notices_of(&chat.messages)).keys().filter_map(|name| self.part_of_tool(name)).collect()
+    }
+
+    // The groups that can be loaded now, as the model is told of them.
+    fn waiting_now_in(&self, chat_id: &str) -> Vec<crate::toolload::Told> {
+        self.offered_split_in(chat_id).1.iter().map(crate::toolload::Group::told).collect()
+    }
+
+    fn offered_split_in(&self, chat_id: &str) -> (Vec<Value>, Vec<crate::toolload::Group>) {
         let held = self.chat_of(chat_id);
         let mut switches = held.map(|c| c.meta.tools.clone()).unwrap_or_default();
         // The model is looked at only when it matters, for this runs as a call is written.
@@ -5043,7 +5099,118 @@ impl State {
             list.retain(|one| !crate::subchat::is_tool(crate::toolnotes::name_of(one)));
             list.extend(crate::orchestra::definitions(set));
         }
-        list
+        // What is on demand, taken out of the list group by group.
+        let Some(meta) = held.map(|c| &c.meta).filter(|meta| !meta.tools.later.is_empty()) else {
+            return (list, Vec::new());
+        };
+        let mut groups: Vec<(String, Vec<Value>)> = Vec::new();
+        let mut any = false;
+        list.retain(|one| {
+            let name = crate::toolnotes::name_of(one);
+            let part = self.part_of_tool(name).filter(|part| meta.tools.later.contains(part) && !crate::subchat::is_sub_tool(name));
+            let Some(part) = part else { return true };
+            any = true;
+            if meta.tools_loaded.contains(&part) {
+                return true;
+            }
+            match groups.iter_mut().find(|(held, _)| *held == part) {
+                Some((_, tools)) => tools.push(one.clone()),
+                None => groups.push((part, vec![one.clone()])),
+            }
+            false
+        });
+        if any {
+            list.push(crate::toolload::definition());
+        }
+        let groups = groups
+            .into_iter()
+            .map(|(part, tools)| crate::toolload::Group::new(&part, &self.part_word(&part), tools))
+            .collect();
+        (list, groups)
+    }
+
+    // Whether the tools of a part are at hand in a chat: switched on, and not waiting to be loaded.
+    fn part_at_hand(meta: &store::ChatMeta, part: &str) -> bool {
+        !meta.tools.later.contains(part) || meta.tools_loaded.contains(part)
+    }
+
+    // The model asks for groups of tools. Their definitions are the result of the call, and ride on
+    // the message of it the way a tool switched on in the menu rides on the next message of the user.
+    fn load_tools_in(&mut self, chat_id: &str, message_id: &str, arguments: &str) {
+        use crate::toolnotes;
+        let (at_hand, waiting) = self.offered_split_in(chat_id);
+        let near: Vec<(String, Option<String>)> = at_hand
+            .iter()
+            .map(|one| toolnotes::name_of(one).to_string())
+            .map(|name| { let part = self.part_of_tool(&name); (name, part) })
+            .collect();
+        let mut made = crate::toolload::load(arguments, &waiting, |asked| {
+            let plain = |text: &str| text.to_lowercase().replace([' ', '-', '_'], "");
+            near.iter().any(|(name, part)| {
+                plain(name) == plain(asked)
+                    || part.as_deref().is_some_and(|part| {
+                        let group = crate::toolload::Group::new(part, &self.part_word(part), Vec::new());
+                        [group.name.as_str(), group.label.as_str()].iter().any(|one| plain(one) == plain(asked))
+                    })
+            })
+        });
+        if !made.parts.is_empty() {
+            let new: std::collections::BTreeSet<String> =
+                made.definitions.iter().map(|one| toolnotes::name_of(one).to_string()).collect();
+            let texts = self.texts_for(chat_id, self.chat_of(chat_id).map_or(0, |one| one.messages.len()), &new);
+            made.words = std::iter::once(made.words).chain(texts).collect::<Vec<_>>().join("\n\n");
+            if let Some(chat) = self.chat_of_mut(chat_id) {
+                chat.meta.tools_loaded.extend(made.parts);
+                if let Some(message) = chat.messages.iter_mut().find(|one| one.id == message_id) {
+                    message.tool_notice = Some(toolnotes::Notice {
+                        on: new.into_iter().collect(),
+                        added: made.definitions,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        self.finish_tool_in(chat_id, message_id, &made.words, made.ok);
+    }
+
+    // The longer instructions that go with tools the model of a chat is shown for the first time.
+    // `until` is how many messages of the chat came before them.
+    fn texts_for(&self, chat_id: &str, until: usize, new: &std::collections::BTreeSet<String>) -> Vec<String> {
+        use crate::toolnotes;
+        let Some((chat, base)) = self.chat_of(chat_id).and_then(|chat| Some((chat, chat.meta.tool_base.as_ref()?))) else {
+            return Vec::new();
+        };
+        let earlier = notices_of(&chat.messages[..until.min(chat.messages.len())]);
+        let mut texts = Vec::new();
+        // The first tools of a chat that began with none bring the rule of them along.
+        if base.tools.is_empty() && earlier.iter().all(|one| one.added.is_empty()) {
+            texts.push(tools::CALL_RULE.to_string());
+        }
+        if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
+            texts.push(tasks::system_prompt().to_string());
+        }
+        if !base.title && new.iter().any(|name| name == crate::chat_title::NAME) {
+            texts.push(crate::chat_title::late_prompt().to_string());
+        }
+        if !base.progress && new.contains(progress_list::SHOW_NAME) {
+            texts.push(progress_list::system_prompt());
+        }
+        if !base.pictures && new.contains(viewimage::NAME) && self.frames_can_go_in(chat_id) {
+            texts.push(viewimage::system_prompt(chat.meta.tools.media));
+        }
+        if !base.media && new.iter().any(|name| media::is_tool(name)) {
+            texts.push(media::system_prompt().to_string());
+        }
+        if !base.mockup && new.iter().any(|name| mockup::is_tool(name)) {
+            texts.push(mockup::system_prompt());
+        }
+        if !base.subchats && new.iter().any(|name| crate::subchat::is_main_tool(name)) {
+            texts.push(crate::subchat::main_prompt());
+        }
+        if base.rag.is_none() && new.contains(rag::NAME) {
+            texts.push(self.rag_words_for(chat).to_string());
+        }
+        texts
     }
 
     // The chat template of the model of a chat, where it can be read.
@@ -5148,6 +5315,7 @@ impl State {
             let outdated = base.tools.iter().any(|one| toolnotes::name_of(one) == "use_added_tool");
             // One that was settled for a model that sees nothing, and now has one that does, has the tools and not their use.
             let sees_now = !base.pictures
+                && Self::part_at_hand(&chat.meta, "picture")
                 && base.tools.iter().any(|one| toolnotes::name_of(one) == viewimage::NAME)
                 && self.frames_can_go_in(chat_id);
             (!spoken && chat.meta.subchat.is_none()) || outdated || sees_now || cannot_add || base.mark != mark
@@ -5156,13 +5324,14 @@ impl State {
         if fresh {
             let base = toolnotes::Base {
                 tools: current.to_vec(),
-                tasks: chat.meta.tools.tasks,
-                title: chat.meta.tools.title && chat.meta.subchat.is_none(),
-                progress: chat.meta.tools.progress && chat.meta.subchat.is_none(),
-                media: chat.meta.tools.media,
-                mockup: chat.meta.tools.mockup,
-                pictures: self.frames_can_go_in(chat_id),
-                subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none(),
+                tasks: chat.meta.tools.tasks && Self::part_at_hand(&chat.meta, "tasks"),
+                title: chat.meta.tools.title && chat.meta.subchat.is_none() && Self::part_at_hand(&chat.meta, "title"),
+                progress: chat.meta.tools.progress && chat.meta.subchat.is_none() && Self::part_at_hand(&chat.meta, "progress"),
+                media: chat.meta.tools.media && Self::part_at_hand(&chat.meta, "media"),
+                mockup: chat.meta.tools.mockup && Self::part_at_hand(&chat.meta, "mockup"),
+                pictures: self.frames_can_go_in(chat_id) && Self::part_at_hand(&chat.meta, "picture"),
+                subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none() && Self::part_at_hand(&chat.meta, "subchats"),
+                later: self.waiting_now_in(chat_id),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
                 goal: goal_in_prompt(chat),
                 mark,
@@ -5174,38 +5343,18 @@ impl State {
             }
         } else if let (Some(place), Some(base)) = (waiting, chat.meta.tool_base.as_ref()) {
             let goal = goal_in_prompt(chat);
-            let made = toolnotes::notice(base, &earlier, current, goal.as_deref(), format, |new| {
-                let mut texts = Vec::new();
-                // The first tools of a chat that began with none bring the rule of them along.
-                if base.tools.is_empty() && earlier.iter().all(|one| one.added.is_empty()) {
-                    texts.push(tools::CALL_RULE.to_string());
-                }
-                if !base.tasks && tasks::definitions().iter().any(|one| new.contains(toolnotes::name_of(one))) {
-                    texts.push(tasks::system_prompt().to_string());
-                }
-                if !base.title && new.iter().any(|name| name == crate::chat_title::NAME) {
-                    texts.push(crate::chat_title::late_prompt().to_string());
-                }
-                if !base.progress && new.contains(progress_list::SHOW_NAME) {
-                    texts.push(progress_list::system_prompt());
-                }
-                if !base.pictures && new.contains(viewimage::NAME) && self.frames_can_go_in(chat_id) {
-                    texts.push(viewimage::system_prompt(chat.meta.tools.media));
-                }
-                if !base.media && new.iter().any(|name| media::is_tool(name)) {
-                    texts.push(media::system_prompt().to_string());
-                }
-                if !base.mockup && new.iter().any(|name| mockup::is_tool(name)) {
-                    texts.push(mockup::system_prompt());
-                }
-                if !base.subchats && new.iter().any(|name| crate::subchat::is_main_tool(name)) {
-                    texts.push(crate::subchat::main_prompt());
-                }
-                if base.rag.is_none() && new.contains(rag::NAME) {
-                    texts.push(self.rag_words_for(chat).to_string());
-                }
-                texts
-            });
+            let usable: std::collections::BTreeSet<String> =
+                current.iter().filter_map(|one| self.part_of_tool(toolnotes::name_of(one))).collect();
+            let made = toolnotes::notice(
+                base,
+                &earlier,
+                current,
+                &self.waiting_now_in(chat_id),
+                |part| usable.contains(part),
+                goal.as_deref(),
+                format,
+                |new| self.texts_for(chat_id, place, new),
+            );
             // A subchat is told its tools in its own words: the user switched nothing.
             let made = if chat.meta.subchat.is_some() {
                 made.map(|mut one| {
@@ -5239,7 +5388,8 @@ impl State {
         let known = toolnotes::known(base, &notices_of(&chat.messages));
         let now = self.offered_now_in(chat_id);
         let (off, kept): (Vec<ToolCall>, Vec<ToolCall>) = calls.iter().cloned().partition(|call| {
-            known.contains_key(&call.name)
+            call.name != crate::toolload::NAME
+                && known.contains_key(&call.name)
                 && !now.iter().any(|one| toolnotes::name_of(one) == call.name)
         });
         (kept, off.into_iter().map(|call| call.name).collect())
@@ -5260,27 +5410,33 @@ impl State {
         if base.map_or_else(|| !self.offered_now_in(&chat.meta.id).is_empty(), |base| !base.tools.is_empty()) {
             header.push(tools::CALL_RULE.to_string());
         }
-        if base.map_or(chat.meta.tools.tasks, |base| base.tasks) {
+        // The groups on demand stand right behind the rule of the tools.
+        header.push(match base {
+            Some(base) => crate::toolload::system_prompt(&base.later),
+            None => crate::toolload::system_prompt(&self.waiting_now_in(&chat.meta.id)),
+        });
+        let at_hand = |part: &str| Self::part_at_hand(&chat.meta, part);
+        if base.map_or(chat.meta.tools.tasks && at_hand("tasks"), |base| base.tasks) {
             header.push(tasks::system_prompt().to_string());
         }
-        if base.map_or(chat.meta.tools.title && chat.meta.subchat.is_none(), |base| base.title) {
+        if base.map_or(chat.meta.tools.title && chat.meta.subchat.is_none() && at_hand("title"), |base| base.title) {
             header.push(crate::chat_title::system_prompt().to_string());
         }
-        if base.map_or(chat.meta.tools.progress && chat.meta.subchat.is_none(), |base| base.progress) {
+        if base.map_or(chat.meta.tools.progress && chat.meta.subchat.is_none() && at_hand("progress"), |base| base.progress) {
             header.push(progress_list::system_prompt());
         }
-        let media_on = base.map_or(chat.meta.tools.media, |base| base.media);
+        let media_on = base.map_or(chat.meta.tools.media && at_hand("media"), |base| base.media);
         // How the tools that show an image are used, for a model that can see one.
-        if base.map_or_else(|| self.frames_can_go_in(&chat.meta.id), |base| base.pictures) {
+        if base.map_or_else(|| self.frames_can_go_in(&chat.meta.id) && at_hand("picture"), |base| base.pictures) {
             header.push(viewimage::system_prompt(media_on));
         }
         if media_on {
             header.push(media::system_prompt().to_string());
         }
-        if base.map_or(chat.meta.tools.mockup, |base| base.mockup) {
+        if base.map_or(chat.meta.tools.mockup && at_hand("mockup"), |base| base.mockup) {
             header.push(mockup::system_prompt());
         }
-        if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none(), |base| base.subchats) {
+        if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none() && at_hand("subchats"), |base| base.subchats) {
             header.push(crate::subchat::main_prompt());
         }
         // A model never told the folder of sources exists does not think to search it. What is
@@ -6430,6 +6586,7 @@ impl State {
                 .find(|one| one.state == link::PairState::Waiting)
                 .map(|one| (one.id.clone(), one.name.clone(), one.address.clone(), one.code.clone())),
             tool_switches,
+            tools_loaded: chat.map(|one| one.meta.tools_loaded.clone()).unwrap_or_default(),
             search_enabled: chat
                 .map(|c| c.meta.search_enabled)
                 .unwrap_or(self.new_search),
@@ -7959,6 +8116,74 @@ impl Engine {
             format!("{} are off", word)
         };
         state.set_status(&words);
+    }
+
+    /// One line of the menu of the tools, in one of its three states: `on`, `later` (the model loads
+    /// it when it needs it) or `off`. Beside the lines of the program there are `search` and `mcp:`
+    /// with the id of a server.
+    pub fn set_tool_state(&self, part: &str, wanted: &str) -> bool {
+        if !matches!(wanted, "on" | "later" | "off") {
+            return false;
+        }
+        let on = wanted != "off";
+        let was = {
+            let Ok(mut state) = self.state.lock() else { return false };
+            let state = &mut *state;
+            let chat = state.open_id();
+            let known = state.parts_known_in(&chat).contains(part);
+            let was = match part.strip_prefix("mcp:") {
+                Some(id) => state.mcp_of(&chat).iter().any(|one| one == id),
+                None if part == "search" => state.chat_of(&chat).map_or(state.new_search, |one| one.meta.search_enabled),
+                None => {
+                    let held = state.chat_of(&chat).map(|one| &one.meta);
+                    let switches = held.map_or(&state.new_tools, |meta| &meta.tools);
+                    let door = held.map_or(state.new_code, |meta| meta.code_enabled);
+                    let reach = matches!(part, "browser_use" | "computer_use" | "subchats");
+                    switches.value_of(part) && (door || reach)
+                }
+            };
+            let mark = |held: &mut std::collections::BTreeSet<String>, put: bool| {
+                if put { held.insert(part.to_string()); } else { held.remove(part); }
+            };
+            // With the badge of the tools off, the menu shows every line as off. A line switched on
+            // there comes alone, and does not bring back what was on before.
+            let alone = on && group_of_program(part);
+            if alone && !state.new_code {
+                state.new_tools.shut_program();
+            }
+            // A line that is switched off is on again the way it was.
+            if on {
+                mark(&mut state.new_tools.later, wanted == "later");
+            }
+            if let Some(chat) = state.chat_mut() {
+                if alone && !chat.meta.code_enabled {
+                    chat.meta.tools.shut_program();
+                }
+                if on {
+                    mark(&mut chat.meta.tools.later, wanted == "later");
+                }
+                // A model that has the definitions already does not have to load them.
+                mark(&mut chat.meta.tools_loaded, wanted == "later" && known);
+            }
+            state.remember_new_chat();
+            state.persist_async();
+            state.touch();
+            was
+        };
+        if was != on {
+            match part.strip_prefix("mcp:") {
+                Some(id) => self.set_mcp(id, on),
+                None if part == "search" => self.set_search(on),
+                None => self.set_tool_switch(part, on),
+            }
+        }
+        if wanted == "later" {
+            if let Ok(mut state) = self.state.lock() {
+                let words = format!("{}: the model loads them when it needs them", state.part_word(part));
+                state.set_status(&words);
+            }
+        }
+        true
     }
 
     pub fn set_computer_target(&self, target: store::ComputerTarget) -> bool {
@@ -10312,6 +10537,7 @@ impl Snap {
             link_note: String::new(),
             link_request: None,
             tool_switches: store::ToolSwitches::default(),
+            tools_loaded: Default::default(),
             search_enabled: false,
             rag: RagSnap::default(),
             sandbox_enabled: true,
@@ -16430,6 +16656,11 @@ fn is_writing(call: &ToolCall) -> bool {
     !call.name.trim().is_empty() || !call.arguments.trim().is_empty()
 }
 
+// Whether a part of the menu is a tool of the program, behind the badge of the tools.
+fn group_of_program(part: &str) -> bool {
+    store::ToolSwitches::default().words().iter().any(|(one, _)| *one == part)
+}
+
 // The tools the model is proposed for one step, or nothing at all when it is proposed none. The
 // terminal tool and the tools that work on the files remain and fall together with the badge of
 // the tools, for all of them change what is on the computer. The web search is on a switch of
@@ -17149,6 +17380,7 @@ fn run_program_tool(
         suggest::NAME => "Offering a next step",
         steps::NAME => "Writing the steps of the work",
         crate::chat_title::NAME => "Naming the chat",
+        crate::toolload::NAME => "Loading tools",
         name if progress_list::is_tool(name) => "Showing how far the work is",
         planning::INIT_NAME => "Writing the plan",
         planning::EDIT_NAME => "Changing the plan",
@@ -17725,6 +17957,11 @@ fn run_program_tool(
     // the answer once the model has stopped writing.
     // The name of the chat. Nothing is waited for: the name is written to the chat at once, and
     // the side bar and the window show it. A subchat is never renamed.
+    if call.name == crate::toolload::NAME {
+        let Ok(mut guard) = state.lock() else { return };
+        guard.load_tools_in(chat, &message_id, &call.arguments);
+        return;
+    }
     if call.name == crate::chat_title::NAME {
         let made = crate::chat_title::run(&call.arguments);
         let Ok(mut guard) = state.lock() else { return };
@@ -24362,6 +24599,132 @@ mod tests {
         let messages = undated(&history);
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[1]["content"], handoff_block("The parser was updated."));
+    }
+
+    // The names of the tools the model is offered, and what the head of the chat says of the groups.
+    fn at_hand(state: &State) -> Vec<String> {
+        state.offered_now_in(&state.open_id()).iter().map(|one| crate::toolnotes::name_of(one).to_string()).collect()
+    }
+
+    // What the settling before a request adds to the newest message of the user.
+    fn told(state: &mut State) -> String {
+        let chat = state.open_id();
+        let current = state.offered_now_in(&chat);
+        state.settle_tools_in(&chat, &current);
+        state.chat().unwrap().messages.last().unwrap().tool_notice.as_ref().map(|one| one.words.clone()).unwrap_or_default()
+    }
+
+    // The model calls load_tools, as the loop that runs the calls does it.
+    fn loads(state: &mut State, groups: &str) -> Message {
+        let chat = state.open_id();
+        let call = ToolCall {
+            id: store::new_id(),
+            name: String::from(crate::toolload::NAME),
+            arguments: json!({ "groups": [groups] }).to_string(),
+            ..Default::default()
+        };
+        let id = state.begin_tool_in(&chat, &call, groups, "", 0);
+        state.load_tools_in(&chat, &id, &call.arguments);
+        state.chat().unwrap().messages.iter().find(|one| one.id == id).unwrap().clone()
+    }
+
+    // A group on demand is named in the head without a definition, comes with the call that loads it, stays, and is taken
+    // away again by the menu.
+    #[test]
+    fn a_group_on_demand_is_loaded_by_the_model_and_taken_away_by_the_user() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.state.lock().unwrap().start_chat();
+        for (part, way) in [("commands", "on"), ("files", "later"), ("tasks", "later"), ("search", "later")] {
+            assert!(engine.set_tool_state(part, way));
+        }
+        assert!(!engine.set_tool_state("files", "perhaps"));
+        let mut state = engine.state.lock().unwrap();
+        add_message(&mut state, "You", "hello");
+        assert_eq!(told(&mut state), "", "a new chat has it all in its head");
+        let names = at_hand(&state);
+        assert!(names.contains(&"run_terminal".into()) && names.contains(&"load_tools".into()), "{names:?}");
+        assert!(!names.contains(&"edit_file".into()) && !names.contains(&"web_search".into()), "{names:?}");
+        let head = state.system_head(state.chat().unwrap());
+        assert!(head.contains("TOOLS ON DEMAND") && head.contains("- files: ") && head.contains("Tools: edit_file, create_file."), "{head}");
+        assert!(head.contains("- web_search: ") && !head.contains(&tasks::system_prompt()), "{head}");
+
+        // The call brings the definitions, and what is to be known of the use of the tools.
+        let made = loads(&mut state, "files");
+        assert!(made.tool.contains("Loaded: files.") && made.tool.contains("\"name\":\"edit_file\""), "{}", made.tool);
+        assert!(loads(&mut state, "tasks").tool.contains(&tasks::system_prompt()));
+        assert!(loads(&mut state, "files").tool.starts_with("Already loaded"));
+        assert!(loads(&mut state, "nothing of this").tool.contains("The groups you can load are: web_search."));
+        assert!(at_hand(&state).contains(&"edit_file".into()));
+        add_message(&mut state, "Assistant", "done");
+        add_message(&mut state, "You", "more");
+        assert_eq!(told(&mut state), "", "nothing changed for the model");
+        let mark = state.chat().unwrap().meta.tool_base.as_ref().unwrap().mark;
+
+        // Off: the model is told, and a call is not run. On demand again: the definitions are known, so the tool is at hand.
+        drop(state);
+        engine.set_tool_state("files", "off");
+        let mut state = engine.state.lock().unwrap();
+        let words = told(&mut state);
+        assert!(words.contains("DISABLED") && words.contains("edit_file"), "{words}");
+        let calls = [ToolCall { name: String::from("edit_file"), ..Default::default() }];
+        let chat = state.open_id();
+        let (heeded, _) = state.heeded_calls(&chat, &calls);
+        assert!(heeded.is_empty(), "the tool was switched off");
+        assert!(loads(&mut state, "files").tool.contains("There is no group of this name to load: files."));
+        add_message(&mut state, "Assistant", "I cannot");
+        add_message(&mut state, "You", "and now?");
+        drop(state);
+        engine.set_tool_state("files", "later");
+        let mut state = engine.state.lock().unwrap();
+        let words = told(&mut state);
+        assert!(words.contains("edit_file") && !words.contains("\"parameters\""), "{words}");
+        assert!(at_hand(&state).contains(&"edit_file".into()));
+        assert_eq!(state.chat().unwrap().meta.tool_base.as_ref().unwrap().mark, mark, "the head stayed as it was");
+    }
+
+    // What is put on demand in the middle of a chat is told with the next message, and a group switched off before it was
+    // ever loaded can be loaded no more.
+    #[test]
+    fn a_group_put_on_demand_in_the_middle_of_a_chat_is_told_of() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+        }
+        engine.set_code(false);
+        // The badge was off, so this line comes alone.
+        engine.set_tool_state("commands", "on");
+        let mut state = engine.state.lock().unwrap();
+        assert!(!state.chat().unwrap().meta.tools.files && state.chat().unwrap().meta.code_enabled);
+        add_message(&mut state, "You", "hello");
+        told(&mut state);
+        assert!(!at_hand(&state).contains(&"load_tools".into()));
+        add_message(&mut state, "Assistant", "hello");
+        add_message(&mut state, "You", "look it up");
+        drop(state);
+        engine.set_tool_state("search", "later");
+        engine.set_tool_state("mockup", "later");
+        // A tool the model has already stays at hand when it goes on demand.
+        engine.set_tool_state("commands", "later");
+        let mut state = engine.state.lock().unwrap();
+        let words = told(&mut state);
+        assert!(words.contains("load_tools") && words.contains("- web_search: ") && words.contains("- mockup: "), "{words}");
+        assert!(!words.contains("- terminal: ") && at_hand(&state).contains(&"run_terminal".into()), "{words}");
+        add_message(&mut state, "Assistant", "looked");
+        add_message(&mut state, "You", "go on");
+        assert_eq!(told(&mut state), "", "it is said once");
+        drop(state);
+        engine.set_tool_state("mockup", "off");
+        let mut state = engine.state.lock().unwrap();
+        let words = told(&mut state);
+        assert!(words.contains("GROUPS DISABLED") && words.contains("mockup") && !words.contains("web_search"), "{words}");
+        // The choice opens the next chat.
+        state.start_chat();
+        assert!(state.chat().unwrap().meta.tools.later.contains("search") && state.chat().unwrap().meta.tools_loaded.is_empty());
     }
 
     // The end of the conversation before a summary goes through it, above the summary, within the budget; a tool call in it

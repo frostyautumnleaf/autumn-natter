@@ -94,6 +94,7 @@ pub mod tasks;
 pub mod tether;
 pub mod tokens;
 pub mod news;
+pub mod toolload;
 pub mod toolnotes;
 pub mod undo;
 pub mod tools;
