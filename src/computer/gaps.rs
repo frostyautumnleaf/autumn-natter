@@ -36,6 +36,15 @@ struct News {
     read: Vec<bool>,
 }
 
+/// Whether the text at this place has to go, because the place looks different. A place that was busy
+/// and is plain now has nothing left to read, but its old text goes. What looks as before keeps its
+/// text, even if it is read again with what is around it: a reading depends on where it was cut out.
+fn gone(at: &Rect, changed: &[bool], read: &[bool], busy: &[bool], was_busy: &[bool], across: u32, down: u32) -> bool {
+    // The edge of a box close above or below a line is not the line.
+    let core = Rect { y: at.y + at.h * 0.25, h: at.h * 0.5, ..*at };
+    over(&core, across, down).any(|t| read[t] || changed[t] && (busy[t] || was_busy[t]))
+}
+
 /// How many tiles with something new in them touch a hidden one.
 fn beside(changed: &[bool], busy: &[bool], hidden: &[bool], across: usize) -> usize {
     let is_hidden = |at: usize, x: isize, y: isize| {
@@ -103,7 +112,6 @@ impl Gaps {
             self.news.extend((0..marks.len()).filter(|at| changed[*at] && moving[*at] < FILM).map(|at| picture.desktop(&place(at as u32))));
         }
         self.veiled |= beside(&changed, &busy, &hidden, across as usize) >= 2;
-        let was_busy = |at: usize| before.is_some_and(|seen| seen.busy[at]);
         let mut areas = patches(&read, &busy, across, down);
         if let Some(seen) = before {
             areas = with_whole_lines(areas, &seen.lines.iter().map(|l| picture.pixels(&l.at)).collect::<Vec<_>>());
@@ -111,15 +119,8 @@ impl Gaps {
         let mut lines: Vec<Line> = Vec::new();
         let mut partly: Vec<Line> = Vec::new();
         if let Some(seen) = before {
-            // A place that was busy and is plain now has nothing left to read, but its old text goes.
-            let gone = |line: &Line| {
-                let at = picture.pixels(&line.at);
-                // The edge of a box close above or below a line is not the line.
-                let core = Rect { y: at.y + at.h * 0.25, h: at.h * 0.5, ..at };
-                over(&core, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.9)
-            };
             for line in &seen.lines {
-                if !gone(line) {
+                if !gone(&picture.pixels(&line.at), &changed, &read, &busy, &seen.busy, across, down) {
                     lines.push(line.clone());
                 } else if over(&picture.pixels(&line.at), across, down).any(|t| hidden[t]) {
                     partly.push(line.clone());
@@ -461,6 +462,20 @@ mod tests {
         assert_eq!(beside(&on(&[0, 3, 8]), &on(&[0, 3, 8]), &on(&[5, 6]), 4), 0);
         // The end of a row is not beside the start of the next.
         assert_eq!(beside(&on(&[3]), &on(&[3]), &on(&[4]), 4), 0);
+    }
+
+    #[test]
+    fn a_text_that_looks_as_before_stays_although_its_surroundings_are_read_again() {
+        // One row of six tiles: a text in the first two, another in the last two, which changed.
+        let (busy, on) = ([true, true, false, false, true, true], |at: &[usize]| (0..6).map(|n| at.contains(&n)).collect::<Vec<bool>>());
+        let (first, last) = (Rect::new(2.0, 2.0, 26.0, 12.0), Rect::new(66.0, 2.0, 26.0, 12.0));
+        let gone = |at: &Rect, changed: &[usize], read: &[usize], now: &[bool; 6]| gone(at, &on(changed), &on(read), now, &busy, 6, 1);
+        assert!(!gone(&first, &[4, 5], &[4, 5], &busy));
+        assert!(gone(&last, &[4, 5], &[4, 5], &busy));
+        // It was wiped away: nothing to read there, but the text is gone.
+        assert!(gone(&last, &[4, 5], &[], &[true, true, false, false, false, false]));
+        // A film that stands still now is read, although it did not change since the last look.
+        assert!(gone(&last, &[], &[4], &busy));
     }
 
     #[test]
