@@ -479,10 +479,13 @@
   field.addEventListener('keydown', function (event) {
     if (event.isComposing || event.altKey || event.defaultPrevented) { return; }
     var text = field.value, from = field.selectionStart, to = field.selectionEnd, made = null;
-    if (event.ctrlKey || event.metaKey) {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+      made = newLine(text, from, to) || { text: text.slice(0, from) + '\n' + text.slice(to), from: from + 1, to: from + 1 };
+    } else if (event.ctrlKey || event.metaKey) {
       var mark = !event.shiftKey && MARKS[event.key.toLowerCase()], kind = event.shiftKey && LISTS[event.code];
       made = mark ? wrap(text, from, to, mark) : kind ? toggle(text, from, to, kind) : null;
-    } else if (event.key === 'Enter' && (event.shiftKey || touch)) { made = newLine(text, from, to); }
+    // While an answer is written, Shift and Enter put the message into the waiting list instead.
+    } else if (event.key === 'Enter' && (touch || event.shiftKey && !(cur && cur.generating))) { made = newLine(text, from, to); }
     else if (event.key === 'Tab') { made = shift(text, from, to, event.shiftKey); }
     else if (event.key === 'Backspace' && !event.shiftKey) { made = unmark(text, from, to); }
     if (!made) { return; }

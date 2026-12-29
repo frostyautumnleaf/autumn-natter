@@ -2140,6 +2140,7 @@ img.pic { animation: plate-in 180ms ease-out; }
 /* An even size, as the button's is, so the marker lies on whole pixels: at an odd size it starts half a pixel
    in, is rounded, and sits right of the middle and below it. */
 .send .svg { width: 16px; height: 16px; stroke-width: 2; display: block; }
+.sends { flex: 0 0 auto; display: flex; gap: 6px; }
 .send .mark-stop { display: none; fill: currentColor; stroke: none; }
 .send.live { opacity: 1; }
 .send.live:hover { background: var(--warm); }
@@ -3550,6 +3551,11 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <textarea id="draft" rows="1" spellcheck="false"
           placeholder="Write a message for the model"></textarea>
         </div>
+        <!--   Beside the stop, while an answer is being written and the box holds something. -->
+        <span class="sends">
+        <button class="send live hidden" id="sendnow" type="button" title="Send now: the model reads it at its next step (Enter). Shift + Enter, or a long press here, has it wait for the end of the answer." aria-label="Send now">
+          <svg class="svg" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.4V3.6M4.4 7.2 8 3.6l3.6 3.6"/></svg>
+        </button>
         <button class="send" id="send" title="Send the message">
           <!--   One place carries the two markers of the box: the way out, while there is something
           to send, and the square of the stop, while an answer is being written. -->
@@ -3558,6 +3564,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
             <rect class="mark-stop" x="4" y="4" width="8" height="8" rx="1.2"/>
           </svg>
         </button>
+        </span>
       </div>
     </div>
     <div class="dock-row">
@@ -4353,13 +4360,13 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 
 <script src="../frontend/markdown.js?v=5"></script>
 <script src="markdown-copy.js?v=2"></script>
-<script src="draft-markdown.js?v=2"></script>
+<script src="draft-markdown.js?v=3"></script>
 <script src="../frontend/corporate.js?v=31"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=16"></script>
 <script src="files-panel.js?v=4"></script>
 <script src="mockup-canvas.js?v=1"></script>
-<script src="tasks-panel.js?v=2"></script>
+<script src="tasks-panel.js?v=3"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
@@ -4374,7 +4381,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
 <script src="chat-search.js?v=1"></script>
-<script src="commands.js?v=3"></script>
+<script src="commands.js?v=4"></script>
 <script>'use strict';
 
 // The page sends requests to the engine over the small HTTP server of the remote mode. The
@@ -4642,6 +4649,7 @@ function draw(s) {
   // the stop.
   var live = !!s.generating || anythingToSend();
   el.send.className = 'send' + (s.generating ? ' stop' : '') + (live ? ' live' : '');
+  byId('sendnow').classList.toggle('hidden', !s.generating || !anythingToSend());
 
   if (window.autumnChanges) { window.autumnChanges.told(s); }
   keepSelection(function () { drawThread(s); });
@@ -6306,7 +6314,7 @@ function rateWords(per) {
 // space the badges need: the marker now reports the same when the user rests the pointer on it.
 function sendTitle(s) {
   if (s && s.generating) { return 'Stop the answer (Esc)'; }
-  return 'Send (Enter). Shift + Enter makes a new line.';
+  return 'Send (Enter). Shift + Enter or Ctrl + Enter makes a new line.';
 }
 
 // A list is built again only when its content changed. This keeps an open choice list of the
@@ -7512,6 +7520,11 @@ function thinkingBox(m) {
 // form at the left of the header. The marker of the terminal tool is the box it has
 // always had.
 var TOOL_SHAPES = {
+  terminal_task: {
+    mark: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
+    head: 'Background task: ', word: 'task', end: 'output',
+    empty: 'a background task', begun: 'a background task'
+  },
   run_terminal: {
     mark: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
     head: '', word: 'command', end: 'output',
@@ -8254,7 +8267,8 @@ function toolBox(m) {
   }
   var state = make('span', 'state' + (running ? ' run' : '')
     + (cut ? ' cut' : (m.failed ? ' fail' : '')));
-  state.textContent = running ? 'running' : (cut ? 'cancelled' : (m.failed ? 'failed' : 'done'));
+  state.textContent = running ? 'running' : (cut ? 'cancelled' : (m.failed ? 'failed'
+    : (m.task && m.tool_name === 'run_terminal' ? 'in the background' : 'done')));
   if (!images) { head.appendChild(state); }
   // How long a command ran, drawn only by the themes that have a column for it.
   if (!running && m.took_ms) {
@@ -12701,11 +12715,12 @@ function sendLook() {
   var live = anythingToSend() || !!cur.generating;
   el.send.classList.toggle('live', live && !cur.generating);
   el.send.title = sendTitle(cur);
+  byId('sendnow').classList.toggle('hidden', !cur.generating || !anythingToSend());
   var command = window.autumnCommands && window.autumnCommands.picked();
   el.draft.placeholder = command
     ? command.hint
     : cur.generating
-      ? 'The model is writing - press Enter to queue this message'
+      ? 'Enter sends into the answer \u00b7 Shift + Enter waits for its end'
       : (cur.home || !(cur.messages && cur.messages.length))
         ? 'Write a message, or type / for the commands'
         : 'Write a message for the model';
@@ -12747,7 +12762,8 @@ function messageBody(text, files) {
   return body;
 }
 
-function send() {
+// `wait` puts a message that is written while the model is writing at the end of the waiting list.
+function send(wait) {
   // What the box and the chat look like, taken before anything of the box is changed: the text
   // leaves from the very place it was written.
   var was = window.autumnSend.look();
@@ -12764,11 +12780,17 @@ function send() {
   heldFiles = [];
   drawParts();
   grow();
-  // The model is still writing, so the message waits its turn in the list. The list is kept by
-  // the program, and the program sends it when the answer is over - which it does as well after
-  // this page is closed.
+  // The model is still writing. The message goes into the answer, where the model reads it at its
+  // next step, or waits its turn in the list. The program keeps both, and sends what waits when
+  // the answer is over, also after this page is closed.
   if (cur && cur.generating) {
-    post('/api/queue_add', messageBody(text, files));
+    post(wait ? '/api/queue_add' : '/api/send', messageBody(text, files), function (answer) {
+      if (answer && answer.ok !== false && answer.sent !== false) { return; }
+      el.draft.value = text + (el.draft.value ? '\n\n' + el.draft.value : '');
+      heldFiles = files.concat(heldFiles);
+      drawParts();
+      grow();
+    });
     return;
   }
   // The message is in the chat as the request is sent. One that waits its turn in the list is
@@ -12778,13 +12800,12 @@ function send() {
   post('/api/send', messageBody(text, files), told);
 }
 
-// Text that was not in the box go out the same path as text that did: the list over the box
-// while the model is writing, the request otherwise.
+// Text that was not in the box goes out the same path as text that was.
 function sendWords(text) {
   var words = String(text || '').trim();
   if (!words) { return; }
   if (cur && cur.generating) {
-    post('/api/queue_add', messageBody(words, []));
+    post('/api/send', messageBody(words, []));
     return;
   }
   post('/api/send', messageBody(words, []), window.autumnSend.go(words, words, [], window.autumnSend.look(true)));
@@ -13030,6 +13051,8 @@ el.send.addEventListener('click', function () {
   if (cur && cur.generating) { post('/api/cancel'); return; }
   send();
 });
+byId('sendnow').addEventListener('click', function () { send(); });
+byId('sendnow').addEventListener('contextmenu', function (e) { e.preventDefault(); send(true); });
 // Send the loaded model away. The model of the choice is kept, so the button is not a way of
 // un-choosing a model: it only gives the memory back until the next message needs it.
 el.unloadmodel.addEventListener('click', function () {
@@ -14410,9 +14433,11 @@ byId('planOverlay').addEventListener('click', function (e) {
 
 el.draft.addEventListener('keydown', function (e) {
   if (window.autumnCommands && window.autumnCommands.keys(e)) { return; }
-  if (e.key === 'Enter' && !e.shiftKey && !touch) {
+  // Shift has a message wait for the end of the answer. With no answer it is a new line, as Ctrl is
+  // always: see draft-markdown.js.
+  if (e.key === 'Enter' && !touch && !e.ctrlKey && !e.metaKey && !e.isComposing && (!e.shiftKey || (cur && cur.generating))) {
     e.preventDefault();
-    send();
+    send(e.shiftKey);
   } else if (e.key === 'Escape') {
     if (el.thinkmenu && !el.thinkmenu.classList.contains('hidden')) {
       closeThinkMenu();

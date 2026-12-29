@@ -689,6 +689,9 @@ pub struct ChatMeta {
     // The parts of the tools on demand that the model has loaded in this chat.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub tools_loaded: std::collections::BTreeSet<String>,
+    // How many commands of the chat went to the background, which is what the next is named after.
+    #[serde(default, skip_serializing_if = "none_made")]
+    pub tasks_made: u32,
     // What the user did since the last answer besides writing, which the model is told in front of
     // the next message. See `crate::news`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -747,6 +750,7 @@ impl Default for ChatMeta {
             player: None,
             temporary: false,
             tools_loaded: Default::default(),
+            tasks_made: 0,
             news: Vec::new(),
             context_used: 0,
         }
@@ -796,6 +800,10 @@ fn is_zero(count: &u64) -> bool {
     *count == 0
 }
 
+fn none_made(count: &u32) -> bool {
+    *count == 0
+}
+
 // One message. The role is "You", "Assistant", "Tool", "Note", "Chapter" or "Summary". A
 // "Chapter" is kept for markers in older conversations and is never drawn as a message. A
 // summary is the handoff summary of a compaction: it holds its place too, it is drawn as the heading of the
@@ -826,6 +834,9 @@ pub struct Message {
     // that never ran, and for one run before this was kept.
     #[serde(default)]
     pub took_ms: u64,
+    // The background task a terminal command became, and the message its result came with.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub task: String,
     // Tokens the model wrote for this message, thinking and tool calls included, as the server counted them.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tokens: u64,

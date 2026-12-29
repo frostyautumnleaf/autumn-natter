@@ -182,6 +182,10 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
                     "command": {
                         "type": "string",
                         "description": "The command or the script."
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "true: come back at once with a task id while the command goes on, for servers and long work. Its result comes to you by itself when it ends."
                     }
                 },
                 "required": ["command"]
@@ -2301,7 +2305,7 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        assert_eq!(keys, vec![String::from("command")]);
+        assert_eq!(keys, ["background", "command"]);
         let want = call
             .get("parameters")
             .and_then(|p| p.get("required"))

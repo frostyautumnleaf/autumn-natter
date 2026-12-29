@@ -22,6 +22,7 @@ pub mod adblock;
 pub mod agentic;
 pub mod arguments;
 pub mod askuser;
+pub mod background;
 pub mod blender_mcp;
 pub mod changes;
 pub mod chat_search;

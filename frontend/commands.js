@@ -3,6 +3,7 @@
 // found by its name or by what it does. The one that is picked stands in the line of the message as a block, with the
 // field it needs in it. What is on in the chat stands in tags over the box, each with its way to stop it: the plan, the
 // orchestration, the evaluation and the messages that wait are made here, and the goal, whose row is in the page, stands among them.
+// So do the commands that run in the background and the messages the model has not read yet.
 //
 // The commands and their words come from the engine (planning::list). Both pages load this script. It calls the page's
 // own `el`, `cur`, `make`, `mark`, `post`, `grow`, `sendLook`, `chatIdOf`, `messageBody`, `heldFiles`, `drawParts`,
@@ -16,6 +17,8 @@
     '/evaluation': 'M2.8 6h9.6l-2.2-2.2M13.2 10H3.6l2.2 2.2',
     '/program': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4',
     '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
+    tasks: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
+    now: 'M3 8h9M8.6 4.4 12.2 8l-3.6 3.6',
   };
   var CROSS = 'M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2';
   var PENCIL = 'M3 12.6h2.2l6-6-2.2-2.2-6 6v2.2zM10 3.6l2.2 2.2';
@@ -71,6 +74,12 @@
       + '.cm-tag b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 600; }'
       + '.cm-tag > span { flex: 0 40 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }'
       + '.cm-tag.held { border-color: var(--ink-fail); }'
+      + 'button.cm-tag { padding-right: 11px; color: var(--dim); font: inherit; font-size: 12.5px; cursor: pointer; }'
+      + 'button.cm-tag:hover { background: var(--hover); }'
+      + '.cm-tag.cm-now b { flex: 0 0 auto; }'
+      + '.cm-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: cm-beat 1.6s ease-in-out infinite; }'
+      + '@keyframes cm-beat { 50% { opacity: .25; } }'
+      + '@media (prefers-reduced-motion: reduce) { .cm-dot { animation: none; } }'
       + '.cm-tag .word { flex: 0 0 auto; padding: 0 4px; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; }'
       + '.cm-tag .word:hover { text-decoration: underline; }'
       + '.cm-tag .qedit-box { width: min(420px, 70vw); margin: 4px 0; }'
@@ -473,8 +482,8 @@
 
   // ---------------------------------------------------------------- the tags over the box
 
-  function tag(path, name, said, tip) {
-    var node = make('div', 'cm-tag');
+  function tag(path, name, said, tip, as) {
+    var node = make(as || 'div', 'cm-tag');
     var head = make('b');
     head.textContent = name;
     node.append(mark(path), head);
@@ -487,8 +496,11 @@
     if (!setUp()) { return; }
     var chat = chatNow();
     var waiting = cur && !cur.home ? queuePlanned : [];
+    var now = cur && !cur.home && cur.queue ? cur.queue.now || [] : [];
+    var tasks = cur && !cur.home ? cur.tasks || [] : [];
     var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, chat.orchestra, !!(cur && cur.players), !!(cur && cur.generating), queueHeld,
-      waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; })]);
+      waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; }),
+      now.map(function (one) { return [one.id, one.text]; }), tasks.map(function (one) { return one.id; })]);
     // A message that is being written again keeps its tag until it is done.
     if (made !== tagMark && !el.cmtags.querySelector('.qedit-box')) {
       tagMark = made;
@@ -523,6 +535,21 @@
         test.appendChild(end);
         el.cmtags.appendChild(test);
       }
+      if (tasks.length) {
+        var many = tag(MARKS.tasks, tasks.length === 1 ? '1 background task' : tasks.length + ' background tasks',
+          tasks.length === 1 ? tasks[0].command.trim().split('\n')[0] : '', 'Commands that go on while the model works or waits. Click to see them.', 'button');
+        many.type = 'button';
+        many.insertBefore(make('i', 'cm-dot'), many.firstChild);
+        many.addEventListener('click', function () { if (window.autumnTasks) { window.autumnTasks.open(); } });
+        el.cmtags.appendChild(many);
+      }
+      now.forEach(function (one) {
+        var node = tag(MARKS.now, 'Goes in next', one.text.trim().split('\n')[0] || (one.files || []).join(', '),
+          'The model reads this message as soon as it is done with the step it is at');
+        node.classList.add('cm-now');
+        node.appendChild(button('cm-x', CROSS, 'Do not send this message', function () { post('/api/queue_remove', { id: one.id }); }));
+        el.cmtags.appendChild(node);
+      });
       waiting.forEach(function (one) {
         var node = tag(MARKS['/program'], 'Waits for \u201c' + one.waits + '\u201d', queueWords(one) + (one.text && one.files.length ? ', ' + (one.files.length === 1 ? '1 file' : one.files.length + ' files') : ''),
           queueHeld ? 'It could not be sent. The reason is on the status line.' : 'Sent when an answer has these words: ' + one.waits);

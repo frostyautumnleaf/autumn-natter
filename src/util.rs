@@ -1,6 +1,6 @@
 // Small helpers that do not belong to one system.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -56,7 +56,22 @@ pub struct Watch {
     stop: Arc<AtomicBool>,
     // The two output pipes of the run, so what it has printed can be read while it runs.
     printed: Arc<Mutex<Vec<Words>>>,
+    // Where the run is typed into, when it was started to be.
+    typed: Arc<Mutex<Typed>>,
 }
+
+// The input of a run. One that nobody types into is given none, so a program that asks for a word
+// goes on without it instead of waiting for good.
+#[derive(Debug, Default)]
+enum Typed {
+    #[default]
+    None,
+    Wanted,
+    Open(std::process::ChildStdin),
+}
+
+// How long a program is given to take what is typed into it.
+const TYPING: Duration = Duration::from_secs(3);
 
 // The number that means a call with no end of time.
 const NO_LIMIT: u64 = u64::MAX / 2;
@@ -74,7 +89,57 @@ impl Watch {
             limit: Arc::new(AtomicU64::new(millis.min(NO_LIMIT))),
             stop: Arc::new(AtomicBool::new(false)),
             printed: Arc::new(Mutex::new(Vec::new())),
+            typed: Arc::default(),
         }
+    }
+
+    // The run is typed into while it goes on.
+    pub fn with_input(self) -> Watch {
+        if let Ok(mut typed) = self.typed.lock() {
+            *typed = Typed::Wanted;
+        }
+        self
+    }
+
+    // Type something into the run. A program that does not take it is not waited for.
+    pub fn write(&self, text: &str) -> Result<(), String> {
+        let (typed, text) = (self.typed.clone(), text.to_string());
+        let (told, hearing) = mpsc::channel();
+        std::thread::spawn(move || {
+            let made = match typed.lock().as_deref_mut() {
+                Ok(Typed::Open(pipe)) => pipe.write_all(text.as_bytes()).and_then(|_| pipe.flush()).map_err(|fault| fault.to_string()),
+                _ => Err(String::from("it was started without an input")),
+            };
+            let _ = told.send(made);
+        });
+        hearing.recv_timeout(TYPING).unwrap_or_else(|_| Err(String::from("it does not read its input")))
+    }
+
+    // Close the input of the run, which is how a program that reads to the end of it goes on.
+    pub fn end_input(&self) {
+        if let Ok(mut typed) = self.typed.try_lock() {
+            *typed = Typed::None;
+        }
+    }
+
+    // What the run printed since the places given, which are moved on to the end of it.
+    pub fn fresh(&self, from: &mut [usize; 2]) -> String {
+        let Ok(held) = self.printed.lock() else { return String::new() };
+        let mut parts = Vec::new();
+        for (words, at) in held.iter().zip(from.iter_mut()) {
+            let (text, end) = words.since(*at);
+            *at = end;
+            let text = text.trim_matches(['\n', '\r']).trim_end();
+            if !text.is_empty() {
+                parts.push(text.to_string());
+            }
+        }
+        parts.join("\n")
+    }
+
+    // Take the clock away: the run may go on for as long as it takes.
+    pub fn no_limit(&self) {
+        self.limit.store(NO_LIMIT, Ordering::Relaxed);
     }
 
     // The end of what the run has printed so far, no more than `most` bytes of each pipe.
@@ -238,7 +303,7 @@ pub fn capture_watch_in<A: AsRef<std::ffi::OsStr>>(
 pub fn capture_command(mut command: Command, watch: &Watch) -> Capture {
     in_its_own_group(&mut command);
     let mut child = match command
-        .stdin(Stdio::null())
+        .stdin(if watch.typed.lock().is_ok_and(|typed| matches!(*typed, Typed::Wanted)) { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -248,6 +313,9 @@ pub fn capture_command(mut command: Command, watch: &Watch) -> Capture {
     };
 
     let pid = child.id();
+    if let (Some(pipe), Ok(mut typed)) = (child.stdin.take(), watch.typed.lock()) {
+        *typed = Typed::Open(pipe);
+    }
 
     // Read the two output pipes at the same time, each on a thread of its own. One pipe must
     // not wait for the other, or a program that prints a lot stops writing, and neither of them
@@ -408,6 +476,23 @@ impl Words {
         let before = if held.gone > 0 { 0 } else { most.saturating_sub(held.tail.len()).min(held.head.len()) };
         let end = [&held.head[held.head.len() - before..], &held.tail[held.tail.len().saturating_sub(most)..]].concat();
         String::from_utf8_lossy(&end).to_string()
+    }
+
+    // What came after the place given, and the place it ends at.
+    fn since(&self, at: usize) -> (String, usize) {
+        let Ok(held) = self.0.lock() else { return (String::new(), at) };
+        let whole = held.head.len() + held.gone + held.tail.len();
+        if at == 0 {
+            return (held.text(), whole);
+        }
+        let head = &held.head[at.min(held.head.len())..];
+        let left = held.head.len() + held.gone;
+        let tail = &held.tail[at.saturating_sub(left).min(held.tail.len())..];
+        let mut text = String::from_utf8_lossy(&[head, tail].concat()).into_owned();
+        if held.gone > 0 && at < left {
+            text = format!("(Some of the output is left out here.)\n{text}");
+        }
+        (text, whole)
     }
 
     // The text as they are now at this moment.

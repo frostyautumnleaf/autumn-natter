@@ -148,6 +148,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         download::NAME => ["Offering files", "Offered files", "Offering files", "Offered files"],
         suggest::NAME => ["Offering a next step", "Offered a next step", "Offering next steps", "Offered next steps"],
         steps::NAME => ["Writing the steps", "Wrote the steps", "Writing the steps", "Wrote the steps"],
+        crate::background::NAME => ["Looking at a background task", "Looked at a background task", "Looking at background tasks", "Looked at background tasks"],
         crate::chat_title::NAME => ["Naming the chat", "Named the chat", "Naming the chat", "Named the chat"],
         crate::toolload::NAME => ["Loading tools", "Loaded tools", "Loading tools", "Loaded tools"],
         progress_list::SHOW_NAME => ["Setting up the progress list", "Set up the progress list", "Setting up the progress list", "Set up the progress list"],
@@ -255,6 +256,9 @@ fn own_words(name: &str, args: &Value) -> Option<(String, String)> {
     if name == tools::TOOL_NAME {
         let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
         return command_words::describe(command).map(|said| (said.doing, said.done));
+    }
+    if name == crate::background::NAME {
+        return crate::background::own_words(args);
     }
     if name == crate::agentic::COMPUTER_NAME {
         return crate::agentic::computer_words(args);

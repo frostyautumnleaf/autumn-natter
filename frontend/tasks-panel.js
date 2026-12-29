@@ -1,5 +1,6 @@
 // The Terminal tasks tab of the general sidebar: the terminal calls of the chat that is open,
-// the one running first and the finished ones under it, newest first. It is opened from the New
+// the ones running first and the finished ones under them, newest first. A command that went to the
+// background runs on after its call, and its result came with a message of its own. The tab is opened from the New
 // tab page, and the tab itself belongs to the sidebar, in agentic-browser.js.
 (function () {
   'use strict';
@@ -46,9 +47,9 @@
 
   var latest = null;
   var view = null;
-  // What the program says of the command that is running: its output so far and how long it has
-  // been at it, with the moment that was said.
-  var live = null;
+  // What the program says of the commands that are running, by the message of their call: the output
+  // so far and how long they have been at it, with the moment that was said.
+  var live = {};
   var asking = false;
 
   function el(tag, cls, words) {
@@ -68,13 +69,22 @@
     return Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm';
   }
 
-  function send(path) {
-    if (native) { return native('action', { path: path, body: {} }); }
+  function send(path, body) {
+    if (native) { return native('action', { path: path, body: body || {} }); }
     return window.fetch('/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: '{}' }).then(function (answer) { return answer.json(); });
+      body: JSON.stringify(body || {}) }).then(function (answer) { return answer.json(); });
   }
 
-  function runningOf(m) { return /^running \.\.\.$/i.test(m.tool || ''); }
+  function taskOf(m) {
+    return m.task && ((latest && latest.tasks) || []).find(function (one) { return one.message === m.id; });
+  }
+  function runningOf(m) { return /^running \.\.\.$/i.test(m.tool || '') || !!taskOf(m); }
+  // The message that brought the result of a command that ran in the background.
+  function endOf(m) {
+    return m.task && ((latest && latest.messages) || []).find(function (one) {
+      return one.role === 'Tool' && one.task === m.task && one.id !== m.id && one.tool_name === 'terminal_task';
+    });
+  }
 
   function calls() {
     return ((latest && latest.messages) || []).filter(function (m) {
@@ -100,7 +110,9 @@
     stop.type = 'button';
     stop.title = 'Stop this command';
     stop.setAttribute('aria-label', stop.title);
-    stop.addEventListener('click', function () { send('tool_cancel'); });
+    stop.addEventListener('click', function () {
+      if (made.task) { send('task_stop', { id: made.task }); } else { send('tool_cancel'); }
+    });
     top.append(title, side, stop);
     var body = el('div', 'bt-body');
     var command = el('pre');
@@ -108,7 +120,7 @@
     body.append(command, output);
     node.append(top, body);
     var made = { id: id, node: node, title: title, words: words, side: side, stop: stop,
-      command: command, output: output, chosen: false };
+      command: command, output: output, chosen: false, task: '' };
     title.addEventListener('click', function () {
       made.chosen = true;
       node.classList.toggle('open');
@@ -119,23 +131,27 @@
 
   function fill(one, m) {
     var running = runningOf(m);
+    var apart = taskOf(m);
+    var end = !running && endOf(m);
+    one.task = apart ? apart.id : '';
     var title = m.summary || commandHead(m.body) || 'A command';
     write(one.words, title);
     one.title.title = title;
     write(one.command, '$ ' + (m.body || ''));
-    var mine = running && live && live.id === m.id ? live : null;
-    var output = running ? (mine ? mine.output : '') : (m.tool || '');
+    var mine = running ? live[m.id] : null;
+    var output = running ? (mine ? mine.output : '') : ((end || m).tool || '');
     if (one.output.textContent !== output) {
-      var end = one.output.scrollHeight - one.output.scrollTop - one.output.clientHeight < 24;
+      var low = one.output.scrollHeight - one.output.scrollTop - one.output.clientHeight < 24;
       one.output.textContent = output;
       // The output of a running command is followed while the view is at its end.
-      if (running && end) { one.output.scrollTop = one.output.scrollHeight; }
+      if (running && low) { one.output.scrollTop = one.output.scrollHeight; }
     }
-    var bad = !running && (m.failed || m.cancelled);
+    var bad = !running && (m.failed || m.cancelled || (end && end.failed));
+    var took = (end || m).took_ms;
     write(one.side, running
-      ? (mine ? span(mine.elapsed + Date.now() - mine.at) : '')
-      : m.cancelled ? 'Cancelled' : m.failed ? 'Failed'
-        : m.took_ms ? span(m.took_ms) : '');
+      ? (apart ? 'In the background' + (mine ? ' \u00b7 ' : '') : '') + (mine ? span(mine.elapsed + Date.now() - mine.at) : '')
+      : m.cancelled ? 'Cancelled' : bad ? 'Failed'
+        : took ? span(took) : m.task && !end ? 'Ended' : '');
     one.side.classList.toggle('bad', !!bad);
     one.stop.hidden = !running;
     // A running command stands open until the user says otherwise, and shuts when it is done.
@@ -192,12 +208,14 @@
     asking = true;
     send('running_output').then(function (answer) {
       asking = false;
-      live = answer && answer.id
-        ? { id: answer.id, output: answer.output || '', elapsed: answer.elapsed_ms || 0, at: Date.now() }
-        : null;
+      live = {};
+      if (answer && answer.id) { live[answer.id] = said(answer); }
+      ((answer && answer.tasks) || []).forEach(function (one) { live[one.message] = said(one); });
       draw();
     }, function () { asking = false; });
   }
+
+  function said(one) { return { output: one.output || '', elapsed: one.elapsed_ms || 0, at: Date.now() }; }
 
   function head(tag, words) {
     var node = el(tag, 'bt-head');

@@ -331,6 +331,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "failed": m.failed,
                 // How long a terminal command ran, for the Terminal tasks tab.
                 "took_ms": m.took_ms,
+                "task": m.task,
                 // Tokens of the whole answer, on its last message alone.
                 "tokens": reply_tokens[i],
                 // A call the context window filled under. The block of it reports what the tool
@@ -641,8 +642,16 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "held": one.held,
                 "items": one.items.iter().map(row).collect::<Vec<Value>>(),
                 "planned": one.planned.iter().map(row).collect::<Vec<Value>>(),
+                "now": one.now.iter().map(row).collect::<Vec<Value>>(),
             })
         }),
+        // The commands that run in the background, each with the message of the call that began it.
+        "tasks": snap.tasks.iter().map(|one| json!({
+            "id": one.id,
+            "message": one.message,
+            "command": one.command,
+            "elapsed_ms": one.elapsed_ms,
+        })).collect::<Vec<Value>>(),
         // The thinking that comes with a live answer, how long it lasted and whether it has
         // stopped. The page writes the last two on the header of the panel.
         "reasoning": snap.live_reasoning,
@@ -1526,6 +1535,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
                 Err(problem) => refused(&problem),
             }
         }
+        "/api/task_stop" | "task_stop" => match engine.stop_task(&text_field(&value, "id")) {
+            Ok(()) => done(),
+            Err(problem) => refused(&problem),
+        },
         "/api/queue_remove" | "queue_remove" => {
             let Some(id) = value.get("id").and_then(|one| one.as_u64()) else {
                 return refused("No message was named");

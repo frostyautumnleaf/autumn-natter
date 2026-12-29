@@ -47,6 +47,10 @@ use crate::summarise;
 use crate::tasks;
 use crate::tools;
 use crate::viewimage;
+
+mod meanwhile;
+pub use meanwhile::TaskRow;
+use meanwhile::TakenIn;
 use crate::viewpage;
 use crate::viewvideo;
 
@@ -111,6 +115,9 @@ struct WaitingList {
     // messages above: they are sent when an answer contains the text they wait for, and not
     // when their turn comes.
     planned: Vec<QueueItem>,
+    // The messages the user sent into the answer that is being written. They wait for its next
+    // step only: see `meanwhile`.
+    now: Vec<QueueItem>,
     seq: u64,
     // When the last message of this list was sent. Two of them must not go out on top of one
     // another: the chat has to say it is writing again first.
@@ -119,6 +126,12 @@ struct WaitingList {
     // with it. A list that cannot be sent is not asked again every moment: it waits for the
     // user to touch it, or to send a word.
     held: bool,
+}
+
+impl WaitingList {
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.planned.is_empty() && self.now.is_empty()
+    }
 }
 
 // One row of the waiting list, as a page is given it. All of the files is not needed for a row:
@@ -145,6 +158,8 @@ pub struct WaitingSnap {
     // The programmed messages, which the page draws in a section of their own under the same
     // header.
     pub planned: Vec<QueuedRow>,
+    // The messages the model reads at its next step.
+    pub now: Vec<QueuedRow>,
     // True when the list is held back because a message of it could not be sent. The reason is
     // in the status line of the window.
     pub held: bool,
@@ -506,6 +521,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(crate::toolload::partial_words(raw), "tools"),
+        ),
+        crate::background::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(crate::background::partial_words(raw), "a background task"),
         ),
         crate::chat_title::NAME => (
             tools::live_arguments(raw),
@@ -1947,6 +1967,8 @@ pub struct Snap {
     // composer is drawn from here, so a page that is opened again finds the list as the program
     // kept it, and a page that is closed leaves it be.
     pub queue: Option<WaitingSnap>,
+    // The commands of the chat that run in the background.
+    pub tasks: Vec<TaskRow>,
     // The subchat the chat has open, drawn as a chat of its own, and what it is. The first is on
     // the snapshot of the chat that made it; the second is on the snapshot of the subchat.
     pub subchat: Option<Box<Snap>>,
@@ -2074,6 +2096,8 @@ pub struct ChatLive {
     pub ctx_fresh: bool,
     // Tokens written since the last message of the model was put in the chat.
     reply_tokens: u64,
+    // The user stopped the answer, so a command that ends in the background does not begin another.
+    quiet: bool,
     // A response used an excerpt of a tool result that would not fit in the prompt.
     tool_result_shortened: bool,
     // Tool runs that have returned but whose result has not gone through the check that
@@ -2149,6 +2173,8 @@ pub struct State {
     // well when no page is left to look at the chat, for the list belongs to the program and
     // not to the window.
     queues: Vec<WaitingList>,
+    // The terminal commands that run in the background, of every chat.
+    tasks: Vec<crate::background::Task>,
     // The model is loading, so the window shows a spinner.
     pub busy: bool,
     // True while a llama-server run holds the model in the memory of the computer. The worker
@@ -2353,6 +2379,7 @@ impl State {
     // Take the live state of a chat away, which is what a chat that is removed leaves behind.
     fn live_drop(&mut self, chat: &str) {
         self.live.remove(chat);
+        self.drop_tasks(chat, false);
     }
 
     // Say that one chat is no longer being answered, and that the program is busy only while
@@ -3048,7 +3075,7 @@ impl State {
     // own list, for the page draws them in a section of their own.
     fn queue_snap_in(&self, chat_id: &str) -> Option<WaitingSnap> {
         let one = self.queue_of(chat_id)?;
-        if one.items.is_empty() && one.planned.is_empty() {
+        if one.is_empty() {
             return None;
         }
         let row = |item: &QueueItem| QueuedRow {
@@ -3066,6 +3093,7 @@ impl State {
             held: one.held,
             items: one.items.iter().map(row).collect(),
             planned: one.planned.iter().map(row).collect(),
+            now: one.now.iter().map(row).collect(),
         })
     }
 
@@ -3154,7 +3182,7 @@ impl State {
         // The rest a message needs is counted from now, and the list starts again on its own
         // once it has expired.
         list.held = false;
-        if list.items.is_empty() && list.planned.is_empty() {
+        if list.is_empty() {
             self.queues.remove(at);
         }
         self.touch();
@@ -6742,6 +6770,7 @@ impl State {
                 left: one.watch.left().map(|left| left.as_secs() as u32),
             }),
             queue: self.queue_snap(),
+            tasks: self.task_rows(&self.open_id()),
             rev: self.rev,
             structure_rev: self.structure_rev,
             subchat: None,
@@ -7043,6 +7072,7 @@ impl Engine {
             closing: Arc::new(AtomicBool::new(false)),
             hold: hold.clone(),
             queues: Vec::new(),
+            tasks: Vec::new(),
             busy: false,
             // Nothing has been loaded yet: the first message starts the run.
             model_loaded: false,
@@ -7208,6 +7238,10 @@ impl Engine {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
+        // An answer that is being written reads it at its next step.
+        if Self::say_now(&mut state, &text, &files) {
+            return true;
+        }
         let Some(sent) = Self::prepare_message(&mut state, text, files) else {
             return false;
         };
@@ -7784,6 +7818,8 @@ impl Engine {
                 list.planned.remove(at);
             } else if let Some(at) = list.items.iter().position(|one| one.id == id) {
                 list.items.remove(at);
+            } else if let Some(at) = list.now.iter().position(|one| one.id == id) {
+                list.now.remove(at);
             } else {
                 return false;
             }
@@ -7792,7 +7828,7 @@ impl Engine {
             list.held = false;
             Some((
                 list.chat.clone(),
-                list.items.is_empty() && list.planned.is_empty(),
+                list.is_empty(),
             ))
         };
         let Some((chat, empty)) = taken else {
@@ -7917,6 +7953,7 @@ impl Engine {
         let flag = state.turn_cancel.get(chat).cloned();
         if let Some(flag) = flag.as_ref() {
             flag.store(true, Ordering::SeqCst);
+            state.live_mut(chat).quiet = true;
         }
         if let Some(one) = state.live_of(chat).and_then(|one| one.running.as_ref()) {
             one.watch.stop_now();
@@ -9318,8 +9355,9 @@ impl Engine {
                 "id": one.id,
                 "output": one.watch.printed(MOST),
                 "elapsed_ms": one.watch.elapsed().as_millis() as u64,
+                "tasks": Self::task_outputs(&state, MOST),
             }),
-            None => json!({}),
+            None => json!({ "tasks": Self::task_outputs(&state, MOST) }),
         }
     }
 
@@ -10427,7 +10465,9 @@ impl Engine {
     // second call waits for the first.
     pub fn shutdown(&self) {
         let until = Instant::now() + CLOSE_WAIT;
-        if let Ok(state) = self.state.lock() {
+        let mut tasks = Vec::new();
+        if let Ok(mut state) = self.state.lock() {
+            tasks = state.tasks_at_close();
             state.closing.store(true, Ordering::SeqCst);
             for flag in state.turn_cancel.values() {
                 flag.store(true, Ordering::SeqCst);
@@ -10437,6 +10477,7 @@ impl Engine {
                 running.watch.stop_now();
             }
         }
+        crate::background::stop_all(&tasks, meanwhile::TASKS_CLOSE);
         let _ = self.jobs.send(Job::Shutdown);
         #[cfg(target_os = "linux")]
         {
@@ -10731,6 +10772,7 @@ impl Snap {
             ask: None,
             running: None,
             queue: None,
+            tasks: Vec::new(),
             rev: 0,
             structure_rev: 0,
             subchat: None,
@@ -10750,7 +10792,8 @@ fn run_send(
     state: &Arc<Mutex<State>>,
     server: &ServerSlot,
     cancel: &Arc<AtomicBool>,
-    sent: SentMessage,
+    // Nothing when the turn begins with what a command in the background came to.
+    sent: Option<SentMessage>,
     chat: &str) {
     // The turn begins with the conversation as it is now, and whether a handoff summary is wanted
     // is weighed on that conversation and nothing else: what a summary means is behind its marker
@@ -10760,18 +10803,21 @@ fn run_send(
     // space is weighed afresh, and a summarisation is asked for again when the limit is come to.
     if let Ok(mut guard) = state.lock() {
         guard.live_mut(chat).room_spent = false;
+        guard.drop_tasks(chat, true);
     }
     // `/summarise` has no message of its own: the summary is written, and the model goes on from
     // it as it does after a summary the program asked for itself. A goal that waits for the user
     // goes on waiting.
-    let mut turn = if sent.summarise {
+    let mut turn = if sent.is_none() {
+        Turn::Retry
+    } else if sent.as_ref().is_some_and(|one| one.summarise) {
         let made = summarise_now(state, server, cancel, chat);
         if !made || cancel.load(Ordering::Relaxed) || goal_state(state, chat).1 {
             return;
         }
         Turn::Continue
     } else {
-        Turn::Sent(sent)
+        sent.map_or(Turn::Retry, Turn::Sent)
     };
     // How many times the model has been asked to go on with its work after a handoff summary of
     // this one send.
@@ -11163,6 +11209,8 @@ enum Turn2 {
     Send(SentMessage),
     // Answer the chat again from the conversation as it is now.
     Retry,
+    // Read the results of commands that ended in the background, and go on from them.
+    Woken,
     // Go on with the answer the user stopped.
     Resume(String),
     // Write the handoff summary the chat owes, and go on after it.
@@ -11303,7 +11351,8 @@ fn run_retry(
     // The retried answer is new work the same way, and the space is weighed afresh.
     if let Ok(mut guard) = state.lock() {
         guard.live_mut(chat).room_spent = false;
-        guard.begin_changes_in(chat);
+        guard.drop_tasks(chat, true);
+        guard.new_changes_in(chat);
     }
     let mut turn = Turn::Retry;
     let mut goings_on = 0usize;
@@ -11353,7 +11402,8 @@ fn spawn_turn(
     let tx = sender.clone();
     std::thread::spawn(move || {
         match what {
-            Turn2::Send(sent) => run_send(&st, &srv, &cancel, sent, &chat),
+            Turn2::Send(sent) => run_send(&st, &srv, &cancel, Some(sent), &chat),
+            Turn2::Woken => run_send(&st, &srv, &cancel, None, &chat),
             Turn2::Retry => run_retry(&st, &srv, &cancel, &chat),
             Turn2::Resume(id) => {
                 // The text the user stopped are at the end of the conversation, so the request
@@ -11379,7 +11429,10 @@ fn spawn_turn(
             }
             Turn2::Player(turn) => run_player(&st, &srv, &cancel, &chat, turn),
         }
-        crate::changes::rest(&chat);
+        // A command in the background goes on changing files.
+        if !st.lock().is_ok_and(|guard| guard.tasks_run(&chat)) {
+            crate::changes::rest(&chat);
+        }
         let _ = tx.send(Job::Done(chat));
     });
 }
@@ -11444,6 +11497,15 @@ fn dispatch(
             let Some(sent) = queue_step(state, &chat) else { continue };
             busy.insert(chat.clone());
             spawn_turn(state, server, sender, chat, Turn2::Send(sent));
+        }
+        // Last the results of commands that ended after the answer of their chat did.
+        let woken = state.lock().map(|guard| guard.chats_to_wake()).unwrap_or_default();
+        for chat in woken {
+            if busy.contains(chat.as_str()) || !room_for(state, worn.as_deref(), busy, &chat) {
+                continue;
+            }
+            busy.insert(chat.clone());
+            spawn_turn(state, server, sender, chat, Turn2::Woken);
         }
     }
 }
@@ -11552,6 +11614,10 @@ fn worker(
                 if let Ok(mut guard) = state.lock() {
                     end_turn_cancel(&mut guard, &chat);
                     guard.sweep_players();
+                    // A message the answer had no step left for is the next to be answered.
+                    if let Some(sent) = guard.left_over(&chat) {
+                        pending.insert(0, (Job::Prompt { chat: chat.clone(), sent }, chat.clone()));
+                    }
                     let idle = !guard.any_generating();
                     drop(guard);
                     if idle && replace_run {
@@ -15143,7 +15209,8 @@ fn run_turn(
             // A message of the user begins a turn of its own, so the marker of an answer that
             // never came to its end is no longer wanted: the user has written past it.
             state.clear_stopped_marks_in(chat, );
-            state.begin_changes_in(chat);
+            state.new_changes_in(chat);
+            state.live_mut(chat).quiet = false;
         }
         if lost > 0 {
             let text = format!(
@@ -15317,6 +15384,21 @@ fn run_turn(
         // be written out, unless the conversation comes to the limit again under it.
         room_cut.store(false, Ordering::Relaxed);
         let cut_flag = room_cut.clone();
+        // What came in while the last step was on its way goes into the conversation before this one.
+        // The user's own words begin the work again, with all of the space it is given.
+        if !resuming {
+            match meanwhile::take_in(state, chat, &workdir) {
+                TakenIn::Nothing => {}
+                TakenIn::Results => {
+                    carried = Some(String::new());
+                }
+                TakenIn::Message => {
+                    carried = Some(String::new());
+                    (steps, commands, silences, empty_asks, marker_asks) = (1, 0, 0, 0, 0);
+                    room_made = false;
+                }
+            }
+        }
         // The word this step is asked with. A turn that only goes on with the work after a
         // handoff summary of the chat composer is asked with the word that names the call the
         // conversation ends on, and an answer that was stopped at the limit and went on after
@@ -15535,6 +15617,8 @@ fn run_turn(
         let stream_state = state.clone();
         let mut text_update = Instant::now();
         let mut reason_update = Instant::now();
+        let steered = std::cell::Cell::new(false);
+        let thought_cut = room_cut.clone();
         // The thinking of this step is measured, so that the header of the panel can say how
         // long the model thought for.
         if let Ok(mut guard) = state.lock() {
@@ -15679,6 +15763,12 @@ fn run_turn(
                     }
                     live.live_thought_done = false;
                     live.live_reasoning.push_str(piece);
+                    // The user wrote something. A thought is cut short for it, for nothing is lost
+                    // with one; words and calls come to their end first.
+                    if live.live_text.trim().is_empty() && live.live_tools.is_empty() && !resuming && guard.now_waits(chat) {
+                        steered.set(true);
+                        thought_cut.store(true, Ordering::Relaxed);
+                    }
                     // A thought is a note about the answer as well: the text that was sent is
                     // worked through by now.
                     if finish_progress(&mut guard, chat) {
@@ -15911,6 +16001,14 @@ fn run_turn(
         // and the space being removed is what the limit was set aside to prevent. What the
         // model wrote remains, the call it was writing is written down for the model to read
         // again, the space is freed, and the answer is asked on from where it was stopped.
+        if answer.interrupted && steered.get() && !cancel.load(Ordering::Relaxed) {
+            if !answer_thinking.trim().is_empty() || !answer_text.trim().is_empty() {
+                guard.push_message_in(chat, "Assistant", &answer_text, &answer_thinking, thought_ms, false);
+            }
+            guard.persist_in(chat);
+            carried = None;
+            continue;
+        }
         if answer.interrupted {
             // The call, or the calls, that were being written. A call stopped before it had a
             // name of its own is still a call the model was put to and must hear of, so long as
@@ -16663,6 +16761,12 @@ fn run_turn(
                 }
                 continue;
             }
+            // A command in the background is waited for as long as the model wants to.
+            if call.name == crate::background::NAME {
+                let thinking = std::mem::take(&mut thoughts);
+                meanwhile::run_task_tool(call, &thinking, thought_ms, state, cancel, chat);
+                continue;
+            }
             // The two tools of an orchestrator write to its players and wait for what comes back.
             if crate::orchestra::is_tool(&call.name) {
                 let thinking = std::mem::take(&mut thoughts);
@@ -16738,9 +16842,10 @@ fn changes_ahead(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path, call: &T
     if !tool_allowed_in(state, chat, &call.name) {
         return None;
     }
-    // The players of an orchestra write at any time, not only while a call waits for them.
+    // The players of an orchestra write at any time, not only while a call waits for them, and so
+    // does a command in the background.
     let (jailed, whole) = state.lock().ok().and_then(|guard| {
-        guard.chat_of(chat).map(|one| (one.meta.sandbox_enabled, one.meta.orchestra.is_some()))
+        guard.chat_of(chat).map(|one| (one.meta.sandbox_enabled, one.meta.orchestra.is_some() || guard.tasks_run(chat)))
     })?;
     let touch = crate::changes::touch_of(&call.name, &call.arguments, workdir, jailed)?;
     crate::changes::before(chat, workdir, &touch, whole);
@@ -16790,7 +16895,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         | crate::goal::UPDATE_NAME => {
             Some("goal")
         }
-        tools::TOOL_NAME => Some("commands"),
+        tools::TOOL_NAME | crate::background::NAME => Some("commands"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME => Some("picture"),
         download::NAME => Some("hand_out"),
@@ -17075,6 +17180,7 @@ fn offered(
     if code_on {
         if switches.commands {
             list.push(tools::definition(sandbox, access));
+            list.push(crate::background::definition());
         }
         if switches.files {
             list.push(editfile::edit_definition(sandbox));
@@ -17176,6 +17282,10 @@ fn wait_for_answer(
         if held.is_some() {
             return held;
         }
+        // A message instead of an answer ends the question: the model reads it next.
+        if state.lock().is_ok_and(|guard| guard.now_waits(chat)) {
+            return Some(String::from("(The user wrote a message instead of answering. It follows.)"));
+        }
         if seconds > 0 && began.elapsed().as_secs() >= seconds as u64 {
             return None;
         }
@@ -17225,8 +17335,10 @@ fn run_command(
     let untagged = reason_wanted(state)
         .then(|| crate::reason::refusal(&crate::reason::of_arguments(&call.arguments)))
         .flatten();
-    // The clock of the call, from the Chatting settings.
-    let watch = tool_watch(state);
+    // The clock of the call, from the Chatting settings. A command that is to go on in the background
+    // is given none, and one that can be typed into.
+    let asked = crate::background::asked_for(&call.arguments);
+    let watch = if asked { crate::util::Watch::unbounded().with_input() } else { tool_watch(state) };
     let message_id = {
         let Ok(mut guard) = state.lock() else { return };
         let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
@@ -17237,7 +17349,15 @@ fn run_command(
     };
     // The command runs under the clock of the call: it is stopped when its time is removed, or
     // when the user requests it, and all it had printed by then returns with it.
-    let outcome = tools::run_watched(&command, workdir, sandbox_on, access, &watch);
+    // It may also go on without the call: see `meanwhile`.
+    let outcome = match meanwhile::run_or_leave(state, chat, &message_id, &command, workdir, sandbox_on, access, &watch, asked) {
+        Ok(end) => end,
+        Err(words) => {
+            let Ok(mut guard) = state.lock() else { return };
+            guard.finish_tool_in(chat, &message_id, &words, true);
+            return;
+        }
+    };
     let mut output = outcome.output;
     if untagged.is_some() {
         output = format!(
@@ -17333,7 +17453,7 @@ fn run_subchat_main_tool(
         state,
         server,
         cancel,
-        SentMessage { text, files: Vec::new(), summarise: false, queued: None },
+        Some(SentMessage { text, files: Vec::new(), summarise: false, queued: None }),
         &sub,
     );
     let stopped = cancel.load(Ordering::Relaxed);
@@ -17395,6 +17515,12 @@ fn run_orchestra_tool(
         }
         if let Some(said) = guard.letters_for(chat, all) {
             break said;
+        }
+        if guard.now_waits(chat) {
+            break format!(
+                "The user wrote a message, so the waiting ended. The players go on with their work: read what they write with {}.",
+                crate::orchestra::WAIT_NAME
+            );
         }
         drop(guard);
         std::thread::sleep(Duration::from_millis(100));
@@ -20442,7 +20568,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         run.join().unwrap();
-        assert_eq!(engine.running_output(), json!({}));
+        assert_eq!(engine.running_output(), json!({ "tasks": [] }));
         let made = crate::web::state(&engine.snapshot(), None);
         let took = made["messages"]
             .as_array()
@@ -25740,6 +25866,117 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             }
             assert_eq!(roles, expected, "{name}");
         }
+    }
+
+    // A message does not wait for a command: the command goes on in the background, and the model reads
+    // its result when it ends, also when its answer is long over. One that ends after the user stopped
+    // the answer waits for the next message, and what runs when the program closes ends with it.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_goes_on_while_the_model_answers_and_its_result_comes_back() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-llama/meanwhile");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        // The model does the one call of the newest message, and says what it read last.
+        let old = "        delta = {'content': words}\n        if call:\n";
+        let server = FAKE_SERVER.replace(old, r#"        last = messages[-1]
+        said = str(last.get('content'))
+        call = last.get('role') == 'user' and 'DO [' in said
+        delta = {'content': 'READ ' + last.get('role') + ' ' + said[-60:]}
+        if call:
+            todo = json.JSONDecoder().raw_decode(said[said.rindex('DO [') + 3:])[0]
+            delta = {'tool_calls': [{'index': 0, 'id': 'c%d' % len(messages), 'type': 'function',
+                     'function': {'name': todo[0], 'arguments': json.dumps(todo[1])}}]}
+        elif False:
+"#);
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, server).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        engine.set_code(true);
+        engine.set_tool_switch("commands", true);
+        engine.set_sandbox(false);
+        let wait = |what: &str, test: &dyn Fn(&Snap) -> bool| -> Snap {
+            let until = Instant::now() + Duration::from_secs(15);
+            loop {
+                let snap = engine.snapshot();
+                if test(&snap) {
+                    return snap;
+                }
+                let seen: Vec<String> = snap.messages.iter().map(|one| format!("{}: {} | {}", one.role, one.body, one.tool)).collect();
+                assert!(Instant::now() < until, "{what}: {seen:#?} {}", snap.status);
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        };
+        let last = |snap: &Snap| snap.messages.last().map(|one| one.body.clone()).unwrap_or_default();
+        let ask = |command: &str, background: bool| {
+            engine.prompt(format!("DO {}", json!([tools::TOOL_NAME, { "command": command, "background": background }])), Vec::new())
+        };
+
+        assert!(ask("echo a > made.txt; echo begun; sleep 3; echo b >> made.txt; echo over", false));
+        wait("the command runs", &|snap| snap.running.is_some());
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(engine.prompt(String::from("How is it going?"), Vec::new()));
+        let rows = engine.snapshot().queue.map(|one| one.now.len());
+        assert_eq!(rows, Some(1), "the message is shown until the model has it");
+        let snap = wait("the answer comes before the command ends", &|snap| last(snap).contains("How is it going?") && !snap.generating);
+        let roles: Vec<&str> = snap.messages.iter().map(|one| one.role.as_str()).collect();
+        assert_eq!(roles, ["You", "Tool", "You", "Assistant"]);
+        assert!(snap.messages[1].tool.contains("as task t1") && snap.messages[1].tool.ends_with("begun"), "{}", snap.messages[1].tool);
+        assert_eq!((snap.messages[1].task.as_str(), snap.tasks.len(), snap.tasks[0].id.as_str()), ("t1", 1, "t1"));
+        assert!(snap.queue.is_none());
+        let snap = wait("the result begins an answer of its own", &|snap| last(snap).starts_with("READ tool") && !snap.generating);
+        let made = &snap.messages[4];
+        assert_eq!((made.role.as_str(), made.tool_name.as_str(), made.task.as_str()), ("Tool", crate::background::NAME, "t1"));
+        assert!(made.tool.ends_with("over") && !made.tool.contains("begun") && last(&snap).ends_with("over"), "{}", made.tool);
+        assert_eq!(made.changes.as_ref().map(|set| set.files.len()), Some(1), "what it changed after the call is known");
+        assert!(snap.tasks.is_empty());
+
+        // The user stops the answer, and is not spoken to by what ends afterwards.
+        ask("sleep 3; echo late", true);
+        wait("it is in the background", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        ask("sleep 30", false);
+        wait("another command holds the answer", &|snap| snap.running.is_some());
+        engine.cancel();
+        let before = wait("both have ended", &|snap| snap.tasks.is_empty() && !snap.generating).messages.len();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(engine.snapshot().messages.len(), before);
+        engine.prompt(String::from("And now?"), Vec::new());
+        let snap = wait("the next message brings it", &|snap| last(snap).starts_with("READ tool") && !snap.generating && snap.messages.len() > before);
+        let late = &snap.messages[snap.messages.len() - 2];
+        assert!(late.task == "t2" && late.tool.contains("late"), "{}", late.tool);
+
+        // The user stops a command: that is told with the next message as well.
+        ask("sleep 60", true);
+        wait("the third runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        assert!(engine.stop_task("t3").is_ok() && engine.stop_task("t9").is_err());
+        let before = wait("it is gone", &|snap| snap.tasks.is_empty()).messages.len();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(engine.snapshot().messages.len(), before);
+
+        engine.prompt(String::from("It was me."), Vec::new());
+        wait("that is told", &|snap| last(snap).starts_with("READ tool") && !snap.generating && snap.messages.len() > before);
+        let long = format!("sleep 61.{}", std::process::id());
+        ask(&format!("{long} & {long}"), true);
+        let snap = wait("the fourth runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        let chat = snap.chat_id.clone();
+        engine.shutdown();
+        let news = engine.state.lock().unwrap().chat_of(&chat).unwrap().meta.news.clone();
+        assert!(news.iter().any(|one| one.words.contains("t4")), "{news:?}");
+        let left = std::process::Command::new("pgrep").args(["-f", &long]).output().map(|made| made.stdout).unwrap_or_default();
+        assert!(left.is_empty(), "nothing of it runs on: {}", String::from_utf8_lossy(&left));
     }
 
     // The files an answer changed go with the newest call that changed something, whether a file tool
