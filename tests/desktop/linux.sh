@@ -1,5 +1,5 @@
 #!/bin/bash
-# Starts a desktop without a screen and works on it: linux.sh sway|kwin|x11 TEST-PROGRAM
+# Starts a desktop without a screen and works on it: linux.sh sway|kwin|x11|gnome TEST-PROGRAM
 # Nothing of the desktop of whoever calls it is touched: it has a bus, a folder and a home of its own.
 set -u
 kind=$1; test=$(readlink -f "$2"); here=$(dirname "$(readlink -f "$0")")
@@ -9,19 +9,31 @@ if [ -z "${INSIDE:-}" ]; then
   unset DISPLAY WAYLAND_DISPLAY SWAYSOCK AT_SPI_BUS_ADDRESS NO_AT_BRIDGE
   export INSIDE=1 HOME=$room/home XDG_RUNTIME_DIR=$room XDG_CONFIG_HOME=$room/home/.config XDG_DATA_HOME=$room/home/.local/share ACCESSIBILITY_ENABLED=1 ATSPI_DBUS_IMPLEMENTATION=dbus-daemon
   # Firefox asks for the desktop's portals, which have nothing to offer here.
-  mkdir -p "$room/dbus-1/services"; printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > "$room/dbus-1/services/org.freedesktop.portal.Desktop.service"
+  if [ "$kind" != gnome ]; then
+    mkdir -p "$room/dbus-1/services"; printf '[D-BUS Service]\nName=org.freedesktop.portal.Desktop\nExec=/bin/false\n' > "$room/dbus-1/services/org.freedesktop.portal.Desktop.service"
+  fi
   dbus-run-session -- bash "$0" "$kind" "$test"; code=$?
   rm -rf "$room"; exit $code
 fi
 log=$NATTER_DESKTOP_OUT/$kind.log
+# Desktops may ask for a better place in the queue of the system. Containers refuse programs with
+# such a right; a copy has none.
+bare() { mkdir -p "$XDG_RUNTIME_DIR/bare"; cp "$(readlink -f "$(command -v "$1")")" "$XDG_RUNTIME_DIR/bare/$1"; PATH=$XDG_RUNTIME_DIR/bare:$PATH; }
 case $kind in
   sway)
     printf 'xwayland enable\nfocus_follows_mouse no\noutput HEADLESS-1 resolution 1600x900 position 0,0\noutput HEADLESS-2 resolution 1920x1080 position 1600,-100 scale 1.5\nfocus output HEADLESS-1\n' > "$HOME/sway.conf"
-    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway; bare sway
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=2 sway -c "$HOME/sway.conf" > "$log" 2>&1 & ;;
   kwin)
-    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE; bare kwin_wayland
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --output-count 2 --width 1600 --height 900 --no-lockscreen > "$log" 2>&1 & ;;
+  gnome)
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME; bare gnome-shell
+    [ -e /run/dbus/system_bus_socket ] || { mkdir -p /run/dbus; dbus-daemon --system --fork; }
+    gsettings set org.gnome.desktop.interface toolkit-accessibility true; gsettings set org.gnome.desktop.interface enable-animations false
+    gsettings set org.gnome.shell welcome-dialog-last-shown-version 999
+    pipewire > "$NATTER_DESKTOP_OUT/pipewire.log" 2>&1 & sleep .3; wireplumber > "$NATTER_DESKTOP_OUT/wireplumber.log" 2>&1 &
+    gnome-shell --headless --virtual-monitor 1600x900 --virtual-monitor 1280x1024 > "$log" 2>&1 & ;;
   x11)
     export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=X DISPLAY=:77 GDK_BACKEND=x11
     Xvfb :77 -screen 0 2880x1024x24 > "$log" 2>&1 &
@@ -36,5 +48,9 @@ if [ "$kind" != x11 ]; then
   export WAYLAND_DISPLAY=$w; s=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1); [ -n "$s" ] && export SWAYSOCK=$s
 fi
 sleep 1.5
+if [ "$kind" = gnome ]; then
+  sleep 4; dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
+  python3 "$here/allow.py" > "$NATTER_DESKTOP_OUT/allow.txt" 2>&1 &
+fi
 "$test"; code=$?
 kill $desk 2>/dev/null; exit $code

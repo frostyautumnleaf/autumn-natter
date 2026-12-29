@@ -41,6 +41,10 @@ fn quoted(path: &str) -> String {
     out
 }
 
+// KDE lets only programs that say so here take pictures of the desktop and move a pointer: the
+// computer use.
+const KDE: &str = "X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input";
+
 // The icon is given by its place, not by its name. A desktop already running when the icon
 // folder is first made does not look in it, and shows no icon for the name until the next login.
 fn entry(program: &Path, icon: &Path) -> String {
@@ -55,6 +59,7 @@ fn entry(program: &Path, icon: &Path) -> String {
          Terminal=false\n\
          Categories=Utility;\n\
          StartupWMClass={APP_NAME}\n\
+         {KDE}\n\
          {OURS}\n",
         quoted(&program.display().to_string())
     )

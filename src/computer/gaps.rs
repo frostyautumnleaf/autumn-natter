@@ -23,7 +23,49 @@ pub struct Seen {
     busy: Vec<bool>,
     /// How many looks in a row a tile was different: films and animations.
     moving: Vec<u8>,
+    /// Changed, but not read yet: it moved like a film. It is read when it stands still.
+    late: Vec<bool>,
     lines: Vec<Line>,
+}
+
+/// What is new in a picture, tile by tile.
+struct News {
+    changed: Vec<bool>,
+    moving: Vec<u8>,
+    late: Vec<bool>,
+    read: Vec<bool>,
+}
+
+/// How many tiles with something new in them touch a hidden one.
+fn beside(changed: &[bool], busy: &[bool], hidden: &[bool], across: usize) -> usize {
+    let is_hidden = |at: usize, x: isize, y: isize| {
+        let (column, row) = ((at % across) as isize + x, (at / across) as isize + y);
+        column >= 0 && row >= 0 && column < across as isize && hidden.get(row as usize * across + column as usize).copied().unwrap_or(false)
+    };
+    (0..changed.len()).filter(|at| changed[*at] && busy[*at] && [(-1, 0), (1, 0), (0, -1), (0, 1)].iter().any(|(x, y)| is_hidden(*at, *x, *y))).count()
+}
+
+/// Compares the tiles with those of the look before. `hidden`: the model's own pointer or notes lie
+/// over them, so nothing is known about them now and they count as they were.
+fn compare(before: Option<&Seen>, marks: &mut [u64], busy: &mut [bool], hidden: &[bool], films: bool) -> News {
+    let count = marks.len();
+    let mut news = News { changed: vec![false; count], moving: vec![0; count], late: vec![false; count], read: vec![false; count] };
+    for at in 0..count {
+        let late = before.is_some_and(|b| b.late[at]);
+        if hidden[at] {
+            // Without a look before: different from everything that can come.
+            (marks[at], busy[at]) = before.map_or((u64::MAX, false), |b| (b.marks[at], b.busy[at]));
+            news.moving[at] = before.map_or(0, |b| b.moving[at]);
+            news.late[at] = late;
+            continue;
+        }
+        news.changed[at] = before.is_none_or(|b| b.marks[at] != marks[at]);
+        news.moving[at] = before.filter(|_| news.changed[at]).map_or(0, |b| b.moving[at].saturating_add(1));
+        let wanted = (news.changed[at] || late) && busy[at];
+        news.read[at] = wanted && (films || news.moving[at] < FILM);
+        news.late[at] = wanted && !news.read[at];
+    }
+    news
 }
 
 /// A place that changed so many looks in a row is a film: it is read only when somebody asks.
@@ -34,51 +76,79 @@ pub struct Gaps {
     windows: HashMap<String, Seen>,
     /// Where pictures changed since somebody asked last, on the desktop. No films.
     news: Vec<Rect>,
+    /// Something new was drawn right beside the model's pointer or notes: it may go on below them.
+    veiled: bool,
 }
 
 impl Gaps {
     /// The texts in a picture, with their places on the desktop. `skip`: places to leave alone,
-    /// because the list knows them, another window lies over them or the model's own pointer does.
-    /// `films`: also read what keeps moving.
-    pub fn read(&mut self, reader: &Reader, key: &str, picture: &Picture, skip: &[Rect], films: bool) -> Result<Vec<Line>, String> {
+    /// because the list knows them or another window lies over them. `blind`: where the model's own
+    /// pointer and notes are; what was read there before is still so. `films`: also read what keeps
+    /// moving.
+    pub fn read(&mut self, reader: &Reader, key: &str, picture: &Picture, skip: &[Rect], blind: &[Rect], films: bool) -> Result<Vec<Line>, String> {
         let mut image = picture.image.clone();
-        for place in skip {
+        for place in skip.iter().chain(blind) {
             cover(&mut image, &picture.pixels(place).grow(1.0));
         }
         let (across, down) = (image.width().div_ceil(TILE), image.height().div_ceil(TILE));
-        let (marks, busy) = tiles(&image, across, down);
+        let (mut marks, mut busy) = tiles(&image, across, down);
         let before = self.windows.get(key).filter(|seen| seen.area == picture.area && seen.marks.len() == marks.len());
-        let changed: Vec<bool> = match before {
-            Some(seen) => marks.iter().zip(&seen.marks).map(|(a, b)| a != b).collect(),
-            None => vec![true; marks.len()],
-        };
-        let was_busy = |at: usize| before.is_some_and(|seen| seen.busy[at]);
-        // A place that was busy and is plain now has nothing left to read, but its old text goes.
-        let moving: Vec<u8> = (0..marks.len()).map(|at| if changed[at] && before.is_some() { before.map_or(0, |s| s.moving[at]).saturating_add(1) } else { 0 }).collect();
+        let mut hidden = vec![false; marks.len()];
+        for place in blind {
+            over(&picture.pixels(place).grow(2.0), across, down).for_each(|at| hidden[at] = true);
+        }
+        let News { changed, moving, late, read } = compare(before, &mut marks, &mut busy, &hidden, films);
         if before.is_some() && self.news.len() < 4000 {
             let place = |at: u32| Rect::new(f64::from(at % across * TILE), f64::from(at / across * TILE), f64::from(TILE), f64::from(TILE));
             self.news.extend((0..marks.len()).filter(|at| changed[*at] && moving[*at] < FILM).map(|at| picture.desktop(&place(at as u32))));
         }
-        let read: Vec<bool> = (0..marks.len()).map(|at| changed[at] && busy[at] && (films || moving[at] < FILM)).collect();
+        self.veiled |= beside(&changed, &busy, &hidden, across as usize) >= 2;
+        let was_busy = |at: usize| before.is_some_and(|seen| seen.busy[at]);
         let mut areas = patches(&read, &busy, across, down);
         if let Some(seen) = before {
             areas = with_whole_lines(areas, &seen.lines.iter().map(|l| picture.pixels(&l.at)).collect::<Vec<_>>());
         }
         let mut lines: Vec<Line> = Vec::new();
+        let mut partly: Vec<Line> = Vec::new();
         if let Some(seen) = before {
+            // A place that was busy and is plain now has nothing left to read, but its old text goes.
             let gone = |line: &Line| {
                 let at = picture.pixels(&line.at);
-                over(&at, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.9)
+                // The edge of a box close above or below a line is not the line.
+                let core = Rect { y: at.y + at.h * 0.25, h: at.h * 0.5, ..at };
+                over(&core, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.9)
             };
-            lines.extend(seen.lines.iter().filter(|l| !gone(l)).cloned());
+            for line in &seen.lines {
+                if !gone(line) {
+                    lines.push(line.clone());
+                } else if over(&picture.pixels(&line.at), across, down).any(|t| hidden[t]) {
+                    partly.push(line.clone());
+                }
+            }
         }
         if !areas.is_empty() {
             let new = reader.read(&image, &areas, picture.scale())?;
-            lines = together(lines, new.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect());
+            let new: Vec<Line> = new.into_iter().map(|line| Line { at: picture.desktop(&line.at), ..line }).collect();
+            // Of a line under the pointer only a piece can be read, or nothing: what it said before
+            // counts, unless what is in sight of it says something else.
+            let here = |new: &Line, old: &Line| new.at.share_in(&old.at.grow(4.0)) > 0.7;
+            let still = |old: &Line| {
+                let under: Vec<usize> = over(&picture.pixels(&old.at), across, down).collect();
+                let mut pieces = new.iter().filter(|n| here(n, old)).peekable();
+                !under.iter().any(|t| changed[*t]) || if pieces.peek().is_some() { pieces.any(|n| plain(&old.text).contains(&plain(&n.text))) } else { under.iter().filter(|t| hidden[**t]).count() * 3 > under.len() }
+            };
+            partly.retain(still);
+            let new: Vec<Line> = new.iter().filter(|n| !partly.iter().any(|old| here(n, old))).cloned().chain(partly.iter().cloned()).collect();
+            lines = together(lines, new);
         }
         lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
-        self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, lines: lines.clone() });
+        self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, late, lines: lines.clone() });
         Ok(lines)
+    }
+
+    /// Whether something new may lie below the model's own pictures, since this was asked last.
+    pub fn veiled(&mut self) -> bool {
+        std::mem::take(&mut self.veiled)
     }
 
     /// The places that changed since this was asked last.
@@ -355,6 +425,42 @@ mod tests {
         assert_eq!(text[0].at, Rect::new(10.0, 0.0, 420.0, 39.0));
         let list = paragraphs(vec![line("Berth 1", 10.0, 0.0, 60.0), line("Berth 2", 10.0, 21.0, 60.0), line("Berth 3", 10.0, 42.0, 60.0)]);
         assert_eq!(list.len(), 3);
+    }
+
+    #[test]
+    fn a_film_is_read_when_it_stands_still_and_what_the_pointer_hides_is_as_it_was() {
+        let open = [false; 2];
+        let mut seen = Seen::default();
+        let mut look = |marks: [u64; 2], hidden: [bool; 2]| {
+            let (mut marks, mut busy) = (marks, [true; 2]);
+            let before = (!seen.marks.is_empty()).then_some(&seen);
+            let news = compare(before, &mut marks, &mut busy, &hidden, false);
+            seen = Seen { marks: marks.to_vec(), busy: busy.to_vec(), moving: news.moving, late: news.late, ..Seen::default() };
+            (news.read, news.changed)
+        };
+        assert_eq!(look([1, 9], open).0, [true, true]);
+        assert_eq!(look([2, 9], open).0, [true, false]);
+        assert_eq!(look([3, 9], open).0, [true, false]);
+        assert_eq!(look([4, 9], open).0, [false, false]);
+        assert_eq!(look([5, 9], open).0, [false, false]);
+        // It stands still: now it is read, and only once.
+        assert_eq!(look([5, 9], open).0, [true, false]);
+        assert_eq!(look([5, 9], open).0, [false, false]);
+        // The pointer comes and goes: nothing is new. Something else under it: that is.
+        assert_eq!(look([5, 77], [false, true]).1, [false, false]);
+        assert_eq!(look([5, 9], open).1, [false, false]);
+        assert_eq!(look([5, 77], [false, true]).1, [false, false]);
+        assert_eq!(look([5, 10], open).0, [false, true]);
+    }
+
+    #[test]
+    fn what_is_new_beside_the_pointer_may_go_on_below_it() {
+        // Three rows of four; the pointer hides the two in the middle of the second.
+        let on = |at: &[usize]| (0..12).map(|n| at.contains(&n)).collect::<Vec<bool>>();
+        assert_eq!(beside(&on(&[1, 2, 9]), &on(&[1, 2, 9]), &on(&[5, 6]), 4), 3);
+        assert_eq!(beside(&on(&[0, 3, 8]), &on(&[0, 3, 8]), &on(&[5, 6]), 4), 0);
+        // The end of a row is not beside the start of the next.
+        assert_eq!(beside(&on(&[3]), &on(&[3]), &on(&[4]), 4), 0);
     }
 
     #[test]

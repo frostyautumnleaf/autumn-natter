@@ -64,6 +64,13 @@ pub fn alike(a: &str, b: &str) -> f64 {
     1.0 - row[b.len()] as f64 / most as f64
 }
 
+/// The same words, read a little wrong from a picture: "Snip 42" is "Ship 42", never "Ship 43".
+pub fn misread(read: &str, words: &str) -> bool {
+    let (read, words) = (plain(read), plain(words));
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>();
+    words.chars().count() >= 5 && digits(&read) == digits(&words) && alike(&read, &words) >= 0.8
+}
+
 /// A word of the list that was found in the picture: how far it has to be moved.
 #[derive(Clone, Copy, Debug)]
 struct Find {
@@ -251,6 +258,12 @@ mod tests {
     }
     fn line(text: &str, at: [f64; 4]) -> Line {
         Line { text: text.into(), sure: 1.0, at: Rect::new(at[0], at[1], at[2], at[3]) }
+    }
+
+    #[test]
+    fn a_letter_read_wrong_is_forgiven_and_a_digit_is_not() {
+        assert!(misread("Snip 42", "Ship 42") && misread("Overniqht", "overnight"));
+        assert!(!misread("Ship 43", "Ship 42") && !misread("Sent", "Send") && !misread("Open file", "Save file"));
     }
 
     #[test]

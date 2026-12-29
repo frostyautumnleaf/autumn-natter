@@ -16,7 +16,8 @@ env:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # The oldest system of the ones below: what is built here runs on newer ones, not the other way.
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
     - uses: actions/cache@v4
@@ -24,8 +25,8 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
+        key: desktop-24.04-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-24.04-${{ hashFiles('Cargo.lock') }}-
     - name: Build the test
       run: |
         env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --test real_desktop
@@ -42,6 +43,7 @@ jobs:
         - { name: Ubuntu X11, kind: x11, image: "ubuntu:24.04", install: "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb x11-xserver-utils openbox at-spi2-core dbus dbus-x11 python3-gi gir1.2-gtk-3.0 fonts-dejavu-core ca-certificates curl xz-utils libasound2t64 libdbus-glib-1-2 && curl -sL 'https://download.mozilla.org/?product=firefox-latest-ssl&os=linux64&lang=en-US' | tar xJ -C /opt && ln -s /opt/firefox/firefox /usr/bin/firefox" }
         - { name: Fedora Sway, kind: sway, image: "fedora:latest", install: "dnf install -y sway xorg-x11-server-Xwayland at-spi2-core dbus-daemon python3-gobject gtk3 firefox dejavu-sans-fonts procps-ng" }
         - { name: Arch KDE, kind: kwin, image: "archlinux:latest", install: "pacman -Syu --noconfirm kwin xorg-xwayland at-spi2-core python-gobject gtk3 firefox ttf-dejavu mesa" }
+        - { name: Fedora GNOME, kind: gnome, image: "fedora:latest", install: "dnf install -y gnome-shell xdg-desktop-portal-gnome xdg-desktop-portal-gtk pipewire wireplumber at-spi2-core dbus-daemon python3-gobject gtk3 firefox dejavu-sans-fonts procps-ng" }
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     container:
@@ -55,7 +57,7 @@ jobs:
     - name: Install the desktop
       run: ${{ matrix.install }}
     - name: Work on it
-      env: { NATTER_BROWSER: firefox }
+      env: { NATTER_BROWSER: firefox, NATTER_DESKTOP_TEST: "window,page,mute" }
       run: chmod +x real_desktop && timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop
     - uses: actions/upload-artifact@v4
       if: always()

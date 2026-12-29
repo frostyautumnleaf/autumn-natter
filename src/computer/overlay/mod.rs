@@ -35,6 +35,9 @@ pub trait Overlay {
     }
     fn show(&mut self, sheet: &Sheet) -> Result<(), String>;
     fn remove(&mut self, key: u64);
+    /// Everything is taken off for one picture only and comes back at once: what the desktop would
+    /// notice, such as a surface that closes and takes an open menu along, has to stay.
+    fn hold(&mut self, _on: bool) {}
     /// Brings everything since the last call to the screen at once.
     fn flush(&mut self) -> Result<(), String>;
     /// The sheets whose button the user has pressed since the last call.

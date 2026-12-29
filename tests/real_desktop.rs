@@ -7,7 +7,8 @@
 //! On Linux tests/desktop/linux.sh starts a desktop without a screen for it.
 //!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
-//! NATTER_BROWSER. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
+//! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
+//! is read. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
 use autumn_natter_core::computer::{files, hands, machine, session, tools};
 use serde_json::{json, Value};
@@ -44,7 +45,7 @@ fn all(wanted: &str) -> bool {
             println!("\n######## {name}, pointer: {way}");
             let mut desk = Desk::open(way, reader.clone());
             let mut program = start(name);
-            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scenario(&mut desk, name)));
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if name == "mute" { mute(&mut desk) } else { scenario(&mut desk, name) }));
             desk.picture(&format!("{name}-{way}"));
             if done.is_err() {
                 good = false;
@@ -62,7 +63,7 @@ fn all(wanted: &str) -> bool {
 
 fn start(name: &str) -> Child {
     let folder = std::env::var("NATTER_DESKTOP_FILES").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop"), PathBuf::from);
-    let mut call = if name == "window" {
+    let mut call = if name != "page" {
         let mut call = if cfg!(windows) {
             let mut call = Command::new("powershell");
             call.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(folder.join("window.ps1"));
@@ -72,7 +73,7 @@ fn start(name: &str) -> Child {
             Command::new(std::env::var("NATTER_WINDOW").expect("NATTER_WINDOW: the built window.swift"))
         } else {
             let mut call = Command::new("python3");
-            call.arg(folder.join("window.py"));
+            call.arg(folder.join("window.py")).env("NO_AT_BRIDGE", if name == "mute" { "1" } else { "0" });
             call
         };
         call.stdin(Stdio::null());
@@ -201,4 +202,20 @@ fn scenario(desk: &mut Desk, name: &str) {
     desk.does("pc_click", json!({"target": "Vessel", "button": "right"}), "Paste");
     desk.does("pc_key", json!({"keys": "escape"}), "");
     desk.does("pc_highlight", json!({"target": "Book", "text": "This one"}), "");
+}
+
+/// A program that tells nothing: everything is read from its picture.
+fn mute(desk: &mut Desk) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while !desk.call("pc_list", json!({})).seen.contains("Overnight") {
+        assert!(Instant::now() < until, "the window does not come up");
+        std::thread::sleep(Duration::from_millis(700));
+    }
+    let ticked = desk.call("pc_click", json!({"target": "Overnight"}));
+    assert!(ticked.ok && ticked.said.contains("the picture did"), "{}", ticked.said);
+    desk.does("pc_click", json!({"target": "Book"}), "at 12 overnight");
+    desk.does("pc_scroll", json!({"target": "Ship 3", "direction": "down", "until": "Ship 42", "steps": 40}), "Ship 42");
+    desk.does("pc_click", json!({"target": "Ship 42"}), "Chose Ship 42");
+    desk.does("pc_click", json!({"target": "Tools"}), "Clear");
+    desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
 }

@@ -37,6 +37,8 @@ pub struct Watcher {
     /// Text recognition; without its files only the lists are read.
     pub reader: Option<Arc<Reader>>,
     pub gaps: Gaps,
+    /// Read places that keep moving as well: while the wheel turns, a list looks like a film.
+    pub films: bool,
     pub scene: Scene,
     /// Where the model's own pointer and notes lie: nothing to read there.
     pub blind: Vec<Rect>,
@@ -94,7 +96,7 @@ impl Watcher {
     }
 
     pub fn new(eyes: Box<dyn Eyes>, reader: Option<Arc<Reader>>, own: fn(&Window) -> bool) -> Watcher {
-        Watcher { eyes, reader, gaps: Gaps::default(), scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
+        Watcher { eyes, reader, gaps: Gaps::default(), films: false, scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
     }
 
     /// Look at the desktop as it is now. `films`: also read places that keep moving.
@@ -137,7 +139,7 @@ impl Watcher {
             if let Some(reader) = self.reader.clone() {
                 for screen in &screens {
                     if let Some(picture) = shots.of(self.eyes.as_mut(), &screen.area) {
-                        screen_lines.extend(self.gaps.read(&reader, &format!("screen {}", screen.name), &picture, &self.blind, films)?);
+                        screen_lines.extend(self.gaps.read(&reader, &format!("screen {}", screen.name), &picture, &[], &self.blind, films)?);
                     }
                 }
             }
@@ -213,17 +215,17 @@ impl Watcher {
                     // Menus of other programs lie over everything.
                     let others = popups.iter().enumerate().filter(|(n, _)| *n != at).flat_map(|(_, p)| p);
                     // The title is known already, and its buttons are no text.
-                    let mut skip: Vec<Rect> = over.iter().chain(others).chain(&self.blind).chain(&titlebar::strip(window)).copied().collect();
+                    let mut skip: Vec<Rect> = over.iter().chain(others).chain(&titlebar::strip(window)).copied().collect();
                     if strip.is_some() {
                         bar = titlebar::buttons(&picture, window, &self.order);
                     }
                     let lines = if told.skewed {
-                        let lines = self.gaps.read(&reader, &window.key, &picture, &skip, films)?;
+                        let lines = self.gaps.read(&reader, &window.key, &picture, &skip, &self.blind, films)?;
                         straighten(&mut told.elements, &lines);
                         lines
                     } else {
                         skip.extend(known_places(&told.elements));
-                        self.gaps.read(&reader, &window.key, &picture, &skip, films)?
+                        self.gaps.read(&reader, &window.key, &picture, &skip, &self.blind, films)?
                     };
                     seen = rest(lines, &known_places(&told.elements), &all_words(window, &told.elements));
                 }
@@ -276,7 +278,7 @@ impl Watcher {
                 std::thread::sleep(Duration::from_millis(45));
             }
         }
-        self.look(false)
+        self.look(self.films)
     }
 
     /// A picture of a part of the desktop.

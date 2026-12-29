@@ -1,7 +1,7 @@
 //! What the model is told: every window and every thing in it with a short number that stays, only
 //! what can be seen, and after a step only what changed since it was told last.
 
-use super::align::{alike, holds, plain};
+use super::align::{alike, holds, misread, plain};
 use super::element::{one_line, Kind, Role, Silent, Tick, Window};
 use super::geometry::{screen_of, uncovered, Rect, Screen};
 use super::tidy::Item;
@@ -257,6 +257,7 @@ impl Scene {
     pub fn has(&self, window: u32, words: &str) -> bool {
         self.window(window).is_some_and(|w| holds(&w.window.title, words))
             || self.things.iter().any(|t| t.window == window && !t.under && [&t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().any(|part| holds(part, words)))
+            || self.things.iter().any(|t| t.window == window && !t.under && t.item.role == Role::Seen && misread(&t.item.name, words))
     }
 
     pub fn window_at(&self, x: f64, y: f64) -> Option<&Placed> {

@@ -102,6 +102,8 @@ pub struct Wayland {
     leaves: HashMap<u64, Leaf>,
     /// One see-through pixel, for the grounds.
     clear: Option<Buffer>,
+    /// The pictures are away for a moment only.
+    held: bool,
 }
 
 impl Wayland {
@@ -131,7 +133,7 @@ impl Wayland {
         }
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
         queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
-        Ok(Wayland { connection, queue, state, compositor, subs, shm, viewer, shell, grounds: HashMap::new(), leaves: HashMap::new(), clear: None })
+        Ok(Wayland { connection, queue, state, compositor, subs, shm, viewer, shell, grounds: HashMap::new(), leaves: HashMap::new(), clear: None, held: false })
     }
 
     fn buffer(&self, size: (u32, u32)) -> Result<Buffer, String> {
@@ -319,6 +321,10 @@ impl Overlay for Wayland {
         Ok(())
     }
 
+    fn hold(&mut self, on: bool) {
+        self.held = on;
+    }
+
     fn remove(&mut self, key: u64) {
         if let Some(leaf) = self.leaves.remove(&key) {
             leaf.close();
@@ -334,7 +340,7 @@ impl Overlay for Wayland {
             ground.surface.commit();
         }
         // An empty surface over a screen would keep games from having it for themselves.
-        let empty: Vec<String> = self.grounds.keys().filter(|n| !self.leaves.values().any(|l| l.screen == **n)).cloned().collect();
+        let empty: Vec<String> = self.grounds.keys().filter(|n| !self.held && !self.leaves.values().any(|l| l.screen == **n)).cloned().collect();
         for name in empty {
             self.close_ground(&name);
         }

@@ -1,7 +1,7 @@
 //! One stretch of work on a desktop: it looks, moves the pointer, presses and types, and tells what
 //! changed. Everything above it (the chat, the window "Computer use") only knows its answers.
 
-use super::align::{holds, plain};
+use super::align::{holds, misread, plain};
 use super::element::{one_line, Kind, Role, Window};
 use super::geometry::{corners, onto_a_screen, screen_at, screen_of, Rect, Screen};
 use super::hands::{Button, Hands};
@@ -354,7 +354,18 @@ impl Session {
 
     fn settle(&mut self, most: u64) -> Result<(), String> {
         self.see_around_own();
+        self.watcher.gaps.veiled();
         self.watcher.settle(Duration::from_millis(90), Duration::from_millis(most))?;
+        // A menu that opened right where the model's pointer is: one look without the pointer.
+        if !self.watcher.blind.is_empty() && self.watcher.gaps.veiled() && !self.watcher.films {
+            if let Some(stage) = &self.stage {
+                stage.away(true);
+                self.watcher.blind.clear();
+                let looked = self.watcher.look(false);
+                stage.away(false);
+                looked?;
+            }
+        }
         self.looked = Some(Instant::now());
         self.screens_now();
         Ok(())
@@ -429,6 +440,10 @@ impl Session {
                     return Err(format!("Several things are called “{}”: {}. Use the number.", one_line(name, 60), list.join(", ")));
                 }
             }
+        }
+        let read: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.item.role == Role::Seen && misread(&t.item.name, name)).collect();
+        if let [one] = read[..] {
+            return Ok(one.clone());
         }
         // "drawn area", "slider": what has no name is called by its kind.
         let kinds: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && plain(t.item.role.word()) == asked).collect();
@@ -673,7 +688,12 @@ impl Session {
                 Ok(Answer::done(format!("{how} {}.", self.words(&at, thing.as_ref()))))
             }
             Op::Drag { way, button, with } => self.drag(&way, button, &with),
-            Op::Scroll { at, right, down, until } => self.scroll(at.as_ref(), right, down, until.as_deref()),
+            Op::Scroll { at, right, down, until } => {
+                self.watcher.films = true;
+                let answer = self.scroll(at.as_ref(), right, down, until.as_deref());
+                self.watcher.films = false;
+                answer
+            }
             Op::Type { text, replace, submit } => self.type_text(&text, replace, submit),
             Op::Key { chords, times } => self.press_keys(&chords, times),
             Op::Wait { ms, until, gone } => self.wait(ms, until.as_deref(), gone),
@@ -1025,7 +1045,9 @@ impl Session {
                 if now == mark {
                     return Ok(Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))));
                 }
-                stride = steps_a_look(&mark, &now, turned - looked, down == 0);
+                // Where only the picture tells, rows are not known well enough to skip any.
+                let silent = self.watcher.scene.window_at(to.0, to.1).is_some_and(|w| w.silent.is_some());
+                stride = if silent { 1 } else { steps_a_look(&mark, &now, turned - looked, down == 0) };
                 (mark, looked) = (now, turned);
             }
         }

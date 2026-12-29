@@ -490,6 +490,7 @@ impl Play {
             }
             Do::Away(away, done) => {
                 self.away = away;
+                self.overlay.hold(away);
                 if away {
                     self.forget();
                 }
