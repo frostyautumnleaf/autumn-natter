@@ -16,7 +16,7 @@ mod browser_tools;
 mod budget;
 mod computer;
 mod desk;
-mod keys;
+use crate::computer::keys;
 mod screen;
 
 use crate::tools;

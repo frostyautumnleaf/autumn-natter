@@ -17,7 +17,7 @@ default-members = ["src-tauri"]
 name = "autumn-natter-core"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.94"
 description = "Chat client for local LLMs. It uses llama.cpp as the inference backend."
 license = "AGPL-3.0-only"
 readme = "README.md"
@@ -94,10 +94,20 @@ png = "0.18"
 # PipeWire development headers at build time.
 enigo = "0.6.1"
 url = "2.5"
+# Computer use reads text out of pictures (drawn areas, games, programs that tell nothing). A pure
+# Rust runtime for the small PP-OCRv5 models, so no C++ library has to be shipped or found.
+rten = "0.28"
+rten-tensor = "0.28"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-x11rb = { version = "0.13", features = ["randr", "render", "xinput", "xtest"] }
+x11rb = { version = "0.13", features = ["randr", "render", "shape", "shm", "xinput", "xtest"] }
 wayland-client = "0.31"
+# The next three make the code for one protocol of KDE that the ready-made crates only have in an
+# older version, see `src/computer/hands/fake-input.xml`.
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+bitflags = "2"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 ashpd = { version = "0.12.3", default-features = false, features = ["async-std"] }
@@ -124,6 +134,29 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = "symbols"
+
+# Reading text out of a picture is arithmetic on millions of numbers: made for speed, also in the
+# builds for trying things out, where it would take seconds otherwise.
+[profile.release.package.rten]
+opt-level = 3
+[profile.release.package.rten-tensor]
+opt-level = 3
+[profile.release.package.rten-simd]
+opt-level = 3
+[profile.release.package.rten-vecmath]
+opt-level = 3
+[profile.release.package.rten-gemm]
+opt-level = 3
+[profile.dev.package.rten]
+opt-level = 3
+[profile.dev.package.rten-tensor]
+opt-level = 3
+[profile.dev.package.rten-simd]
+opt-level = 3
+[profile.dev.package.rten-vecmath]
+opt-level = 3
+[profile.dev.package.rten-gemm]
+opt-level = 3
 
 # The live checks that are in tests/ speak to a server of their own over HTTP, so they want the
 # same client the program speaks with. It is already in the list above; naming it here as well

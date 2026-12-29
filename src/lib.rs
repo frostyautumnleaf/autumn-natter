@@ -31,6 +31,7 @@ pub mod chat_title;
 pub mod attach;
 pub mod autumn;
 pub mod command_words;
+pub mod computer;
 pub mod config;
 pub mod contexts;
 pub mod cropimage;

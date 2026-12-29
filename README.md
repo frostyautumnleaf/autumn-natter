@@ -104,7 +104,7 @@ conversation about the plan is closed and the plan becomes the first message of 
 
 <h2 id="get-started"><img src="assets/readme/start.svg" width="30" align="absmiddle" alt="" />&nbsp;Get started</h2>
 
-You need [Rust](https://rustup.rs) 1.88 or newer (the build script installs it inside the checkout if it is missing), the
+You need [Rust](https://rustup.rs) 1.94 or newer (the build script installs it inside the checkout if it is missing), the
 [web view of your system](#build), and a model file (GGUF).
 
 ```bash

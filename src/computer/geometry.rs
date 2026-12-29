@@ -1,0 +1,210 @@
+//! Places on the desktop. There is one space for everything: the desktop's own units (what the
+//! system calls logical pixels, or points on a Mac), counted over all screens together. A screen
+//! on the left of the main one has negative places.
+
+/// A rectangle, or a place when it has no size.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    pub const fn new(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+    pub fn right(&self) -> f64 {
+        self.x + self.w
+    }
+    pub fn bottom(&self) -> f64 {
+        self.y + self.h
+    }
+    pub fn middle(&self) -> (f64, f64) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+    pub fn area(&self) -> f64 {
+        self.w.max(0.0) * self.h.max(0.0)
+    }
+    pub fn is_empty(&self) -> bool {
+        !(self.w > 0.0 && self.h > 0.0)
+    }
+    pub fn has(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+    pub fn shift(&self, x: f64, y: f64) -> Rect {
+        Rect { x: self.x + x, y: self.y + y, ..*self }
+    }
+    pub fn grow(&self, by: f64) -> Rect {
+        Rect { x: self.x - by, y: self.y - by, w: (self.w + 2.0 * by).max(0.0), h: (self.h + 2.0 * by).max(0.0) }
+    }
+    pub fn scale(&self, by: f64) -> Rect {
+        Rect { x: self.x * by, y: self.y * by, w: self.w * by, h: self.h * by }
+    }
+    /// What both have in common; nothing when they do not touch.
+    pub fn cut(&self, other: &Rect) -> Option<Rect> {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let (r, b) = (self.right().min(other.right()), self.bottom().min(other.bottom()));
+        (r > x && b > y).then_some(Rect { x, y, w: r - x, h: b - y })
+    }
+    /// The smallest rectangle around both.
+    pub fn join(&self, other: &Rect) -> Rect {
+        if self.is_empty() {
+            return *other;
+        }
+        if other.is_empty() {
+            return *self;
+        }
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Rect { x, y, w: self.right().max(other.right()) - x, h: self.bottom().max(other.bottom()) - y }
+    }
+    /// How much of this one lies in the other, 0 to 1.
+    pub fn share_in(&self, other: &Rect) -> f64 {
+        if self.is_empty() {
+            return if other.has(self.x, self.y) { 1.0 } else { 0.0 };
+        }
+        self.cut(other).map_or(0.0, |both| both.area() / self.area())
+    }
+    /// A place inside it, both numbers from 0 to 1000.
+    pub fn inside(&self, x: f64, y: f64) -> (f64, f64) {
+        (self.x + x.clamp(0.0, 1000.0) / 1000.0 * self.w, self.y + y.clamp(0.0, 1000.0) / 1000.0 * self.h)
+    }
+    /// The other way round: where a place is inside it, from 0 to 1000.
+    pub fn thousandth(&self, x: f64, y: f64) -> (f64, f64) {
+        if self.is_empty() {
+            return (0.0, 0.0);
+        }
+        ((x - self.x) / self.w * 1000.0, (y - self.y) / self.h * 1000.0)
+    }
+    /// What is left of this one when the other is laid over it: up to four pieces.
+    pub fn without(&self, other: &Rect) -> Vec<Rect> {
+        let Some(hit) = self.cut(other) else { return vec![*self] };
+        [
+            Rect::new(self.x, self.y, self.w, hit.y - self.y),
+            Rect::new(self.x, hit.bottom(), self.w, self.bottom() - hit.bottom()),
+            Rect::new(self.x, hit.y, hit.x - self.x, hit.h),
+            Rect::new(hit.right(), hit.y, self.right() - hit.right(), hit.h),
+        ]
+        .into_iter()
+        .filter(|piece| !piece.is_empty())
+        .collect()
+    }
+}
+
+/// The parts of `whole` that none of `covers` hides.
+pub fn uncovered(whole: Rect, covers: &[Rect]) -> Vec<Rect> {
+    let mut left = vec![whole];
+    for cover in covers {
+        if left.is_empty() {
+            break;
+        }
+        left = left.iter().flat_map(|piece| piece.without(cover)).collect();
+    }
+    left
+}
+
+/// One screen of the desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Screen {
+    /// Counted from 1, left to right.
+    pub number: usize,
+    /// As the system calls it ("DP-1"); may be empty.
+    pub name: String,
+    /// Where it is on the desktop.
+    pub area: Rect,
+    /// Real pixels to one unit of the desktop.
+    pub scale: f64,
+    pub main: bool,
+}
+
+/// Number the screens from left to right, so that "screen 2" is the one on the right of the first.
+pub fn ordered(mut screens: Vec<Screen>) -> Vec<Screen> {
+    screens.sort_by(|a, b| {
+        a.area.x.total_cmp(&b.area.x).then(a.area.y.total_cmp(&b.area.y)).then(a.name.cmp(&b.name))
+    });
+    for (at, screen) in screens.iter_mut().enumerate() {
+        screen.number = at + 1;
+    }
+    screens
+}
+
+/// The screen a place is on, else the nearest one.
+pub fn screen_at(screens: &[Screen], x: f64, y: f64) -> Option<&Screen> {
+    screens.iter().find(|s| s.area.has(x, y)).or_else(|| {
+        screens.iter().min_by(|a, b| {
+            let far = |s: &Screen| {
+                let dx = (s.area.x - x).max(x - s.area.right()).max(0.0);
+                let dy = (s.area.y - y).max(y - s.area.bottom()).max(0.0);
+                dx * dx + dy * dy
+            };
+            far(a).total_cmp(&far(b))
+        })
+    })
+}
+
+/// The screen most of a rectangle is on.
+pub fn screen_of<'a>(screens: &'a [Screen], area: &Rect) -> Option<&'a Screen> {
+    screens
+        .iter()
+        .filter_map(|s| s.area.cut(area).map(|both| (both.area(), s)))
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, s)| s)
+        .or_else(|| {
+            let (x, y) = area.middle();
+            screen_at(screens, x, y)
+        })
+}
+
+/// The rectangle around all screens.
+pub fn desktop(screens: &[Screen]) -> Rect {
+    screens.iter().fold(Rect::default(), |all, s| all.join(&s.area))
+}
+
+/// A place that is on a screen for certain: a place between two screens goes to the nearest one.
+pub fn onto_a_screen(screens: &[Screen], x: f64, y: f64) -> (f64, f64) {
+    match screen_at(screens, x, y) {
+        Some(s) => (x.clamp(s.area.x, s.area.right() - 1.0), y.clamp(s.area.y, s.area.bottom() - 1.0)),
+        None => (x, y),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen(name: &str, x: f64, y: f64, w: f64, h: f64) -> Screen {
+        Screen { number: 0, name: name.into(), area: Rect::new(x, y, w, h), scale: 1.0, main: x == 0.0 }
+    }
+
+    #[test]
+    fn screens_are_counted_from_the_left_also_left_of_the_main_one() {
+        let all = ordered(vec![screen("main", 0.0, 0.0, 1920.0, 1080.0), screen("left", -1280.0, 56.0, 1280.0, 1024.0), screen("right", 1920.0, -200.0, 1080.0, 1920.0)]);
+        assert_eq!(all.iter().map(|s| (s.number, s.name.as_str())).collect::<Vec<_>>(), [(1, "left"), (2, "main"), (3, "right")]);
+        assert_eq!(desktop(&all), Rect::new(-1280.0, -200.0, 4280.0, 1920.0));
+        assert_eq!(screen_at(&all, -5.0, 100.0).unwrap().name, "left");
+        assert_eq!(screen_at(&all, 2000.0, -100.0).unwrap().name, "right");
+        // Above the main screen there is nothing: the nearest one is taken.
+        assert_eq!(screen_at(&all, 500.0, -50.0).unwrap().name, "main");
+        assert_eq!(onto_a_screen(&all, 500.0, -50.0), (500.0, 0.0));
+        // A window over two screens belongs to the one that shows more of it.
+        assert_eq!(screen_of(&all, &Rect::new(-100.0, 100.0, 900.0, 500.0)).unwrap().name, "main");
+    }
+
+    #[test]
+    fn what_a_window_covers_is_taken_away() {
+        let whole = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let left = uncovered(whole, &[Rect::new(0.0, 0.0, 100.0, 40.0), Rect::new(50.0, 40.0, 100.0, 100.0)]);
+        assert_eq!(left.iter().map(Rect::area).sum::<f64>(), 50.0 * 60.0);
+        assert!(uncovered(whole, &[Rect::new(-5.0, -5.0, 200.0, 200.0)]).is_empty());
+        assert_eq!(uncovered(whole, &[Rect::new(200.0, 0.0, 10.0, 10.0)]), vec![whole]);
+    }
+
+    #[test]
+    fn places_inside_go_both_ways() {
+        let area = Rect::new(-1280.0, 56.0, 1280.0, 1024.0);
+        assert_eq!(area.inside(500.0, 250.0), (-640.0, 312.0));
+        let (x, y) = area.thousandth(-640.0, 312.0);
+        assert!((x - 500.0).abs() < 1e-9 && (y - 250.0).abs() < 1e-9);
+    }
+}

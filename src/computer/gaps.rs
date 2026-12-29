@@ -1,0 +1,322 @@
+//! What the element list does not say: text that is only in the picture.
+//!
+//! Everything the list knows is painted over with the colour around it. What still has contrast
+//! after that is worth reading: a chart, a drawn message, a window that tells nothing. The picture
+//! is compared with the one before in small tiles, so after a step only what changed is read again.
+
+use super::align::{alike, plain};
+use super::geometry::Rect;
+use super::ocr::{Line, Reader};
+use super::picture::Picture;
+use image::{Rgba, RgbaImage};
+use std::collections::HashMap;
+
+const TILE: u32 = 16;
+/// Two shades this near are the same: a cursor's soft shadow is no news.
+const SAME: i32 = 26;
+
+/// What was read in a window, and how it looked.
+#[derive(Default)]
+pub struct Seen {
+    area: Rect,
+    marks: Vec<u64>,
+    busy: Vec<bool>,
+    /// How many looks in a row a tile was different: films and animations.
+    moving: Vec<u8>,
+    lines: Vec<Line>,
+}
+
+/// A place that changed so many looks in a row is a film: it is read only when somebody asks.
+const FILM: u8 = 3;
+
+#[derive(Default)]
+pub struct Gaps {
+    windows: HashMap<String, Seen>,
+}
+
+impl Gaps {
+    /// The texts in a picture, with their places on the desktop. `skip`: places to leave alone,
+    /// because the list knows them, another window lies over them or the model's own pointer does.
+    /// `films`: also read what keeps moving.
+    pub fn read(&mut self, reader: &Reader, key: &str, picture: &Picture, skip: &[Rect], films: bool) -> Result<Vec<Line>, String> {
+        let mut image = picture.image.clone();
+        for place in skip {
+            cover(&mut image, &picture.pixels(place).grow(1.0));
+        }
+        let (across, down) = (image.width().div_ceil(TILE), image.height().div_ceil(TILE));
+        let (marks, busy) = tiles(&image, across, down);
+        let before = self.windows.get(key).filter(|seen| seen.area == picture.area && seen.marks.len() == marks.len());
+        let changed: Vec<bool> = match before {
+            Some(seen) => marks.iter().zip(&seen.marks).map(|(a, b)| a != b).collect(),
+            None => vec![true; marks.len()],
+        };
+        let was_busy = |at: usize| before.is_some_and(|seen| seen.busy[at]);
+        // A place that was busy and is plain now has nothing left to read, but its old text goes.
+        let moving: Vec<u8> = (0..marks.len()).map(|at| if changed[at] && before.is_some() { before.map_or(0, |s| s.moving[at]).saturating_add(1) } else { 0 }).collect();
+        let read: Vec<bool> = (0..marks.len()).map(|at| changed[at] && busy[at] && (films || moving[at] < FILM)).collect();
+        let areas = patches(&read, &busy, across, down);
+        let mut lines: Vec<Line> = Vec::new();
+        if let Some(seen) = before {
+            let gone = |line: &Line| {
+                let at = picture.pixels(&line.at);
+                over(&at, across, down).any(|t| changed[t] && (busy[t] || was_busy(t))) || areas.iter().any(|a| at.share_in(a) > 0.3)
+            };
+            lines.extend(seen.lines.iter().filter(|l| !gone(l)).cloned());
+        }
+        if !areas.is_empty() {
+            for line in reader.read(&image, &areas, picture.scale())? {
+                lines.push(Line { at: picture.desktop(&line.at), ..line });
+            }
+        }
+        lines.sort_by(|a, b| a.at.y.total_cmp(&b.at.y).then(a.at.x.total_cmp(&b.at.x)));
+        self.windows.insert(key.to_string(), Seen { area: picture.area, marks, busy, moving, lines: lines.clone() });
+        Ok(lines)
+    }
+
+    pub fn forget(&mut self, keep: &dyn Fn(&str) -> bool) {
+        self.windows.retain(|key, _| keep(key));
+    }
+}
+
+/// What is left of the texts when everything the list tells is taken away.
+pub fn rest(lines: Vec<Line>, known: &[Rect], words: &[String]) -> Vec<Line> {
+    let free = lines.into_iter().filter(|line| !known.iter().any(|k| line.at.share_in(k) > 0.7)).collect();
+    paragraphs(without_line_numbers(unsaid(free, words)))
+}
+
+/// An editor counts its lines at the side: 1, 2, 3 … below each other are no news.
+fn without_line_numbers(lines: Vec<Line>) -> Vec<Line> {
+    let number = |l: &Line| l.text.trim().parse::<u32>().ok();
+    let numbers: Vec<(usize, u32, Rect)> = lines.iter().enumerate().filter_map(|(at, l)| number(l).map(|n| (at, n, l.at))).collect();
+    let mut drop = vec![false; lines.len()];
+    for (at, n, place) in &numbers {
+        // Two others in the same column count on from it as evenly as it is far from them.
+        let along = numbers.iter().filter(|(other, m, p)| {
+            let (steps, way) = (f64::from(*m) - f64::from(*n), p.y - place.y);
+            other != at && steps != 0.0 && (p.right() - place.right()).abs().min((p.x - place.x).abs()) < 6.0 && way / steps > place.h * 0.7 && way / steps < place.h * 3.0
+        });
+        drop[*at] = along.count() >= 2;
+    }
+    let mut at = 0;
+    lines.into_iter().filter(|_| {
+        at += 1;
+        !drop[at - 1]
+    }).collect()
+}
+
+/// Leave out what the list says already, even if it says it for another place.
+fn unsaid(lines: Vec<Line>, words: &[String]) -> Vec<Line> {
+    let words: Vec<String> = words.iter().map(|w| plain(w)).filter(|w| w.len() >= 2).collect();
+    lines
+        .into_iter()
+        .filter(|line| {
+            let text = plain(&line.text);
+            text.is_empty() || !words.iter().any(|w| *w == text || (text.len() >= 4 && (w.contains(&text) || (w.len() >= 4 && alike(w, &text) >= 0.86))))
+        })
+        .collect()
+}
+
+/// Paint a place in the colour around it.
+fn cover(image: &mut RgbaImage, place: &Rect) {
+    let whole = Rect::new(0.0, 0.0, f64::from(image.width()), f64::from(image.height()));
+    let Some(at) = place.cut(&whole) else { return };
+    let (x0, y0) = (at.x as u32, at.y as u32);
+    let (x1, y1) = ((at.right().ceil() as u32).min(image.width()), (at.bottom().ceil() as u32).min(image.height()));
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    // The commonest colour of the edge is what the thing lies on.
+    let mut edge: HashMap<[u8; 3], u32> = HashMap::new();
+    let mut count = |p: &Rgba<u8>| *edge.entry([p[0] & 0xf8, p[1] & 0xf8, p[2] & 0xf8]).or_default() += 1;
+    for x in (x0..x1).step_by(2) {
+        count(image.get_pixel(x, y0));
+        count(image.get_pixel(x, y1 - 1));
+    }
+    for y in (y0..y1).step_by(2) {
+        count(image.get_pixel(x0, y));
+        count(image.get_pixel(x1 - 1, y));
+    }
+    let Some((colour, _)) = edge.into_iter().max_by_key(|(c, n)| (*n, *c)) else { return };
+    let fill = Rgba([colour[0], colour[1], colour[2], 255]);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            image.put_pixel(x, y, fill);
+        }
+    }
+}
+
+/// For every tile: a mark that changes when the tile does, and whether something is drawn in it.
+fn tiles(image: &RgbaImage, across: u32, down: u32) -> (Vec<u64>, Vec<bool>) {
+    let mut marks = Vec::with_capacity((across * down) as usize);
+    let mut busy = Vec::with_capacity(marks.capacity());
+    let raw = image.as_raw();
+    let line = image.width() as usize * 4;
+    for ty in 0..down {
+        for tx in 0..across {
+            let (x0, x1) = ((tx * TILE) as usize, ((tx + 1) * TILE).min(image.width()) as usize);
+            let (mut least, mut most, mut mark) = (i32::MAX, i32::MIN, 0xcbf2_9ce4_8422_2325u64);
+            for y in ty * TILE..((ty + 1) * TILE).min(image.height()) {
+                let row = &raw[y as usize * line + x0 * 4..y as usize * line + x1 * 4];
+                for p in row.chunks_exact(4) {
+                    let light = (i32::from(p[0]) * 299 + i32::from(p[1]) * 587 + i32::from(p[2]) * 114) / 1000;
+                    least = least.min(light);
+                    most = most.max(light);
+                    mark = (mark ^ (light as u64 / 6)).wrapping_mul(0x0000_0100_0000_01b3);
+                }
+            }
+            marks.push(mark);
+            busy.push(most - least > SAME);
+        }
+    }
+    (marks, busy)
+}
+
+/// The marks of all tiles, to see whether a picture changed.
+pub fn marks(image: &RgbaImage) -> Vec<u64> {
+    tiles(image, image.width().div_ceil(TILE), image.height().div_ceil(TILE)).0
+}
+
+/// The tiles under a place.
+fn over(at: &Rect, across: u32, down: u32) -> impl Iterator<Item = usize> {
+    let tile = |v: f64, most: u32| (v.max(0.0) as u32 / TILE).min(most.saturating_sub(1));
+    let (x0, x1, y0, y1) = (tile(at.x, across), tile(at.right(), across), tile(at.y, down), tile(at.bottom(), down));
+    (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (y * across + x) as usize))
+}
+
+/// Tiles to read, joined to areas: each with the busy tiles beside it, so no word is cut in two.
+fn patches(read: &[bool], busy: &[bool], across: u32, down: u32) -> Vec<Rect> {
+    let (w, h) = (across as i32, down as i32);
+    let mut held = vec![false; read.len()];
+    let mut found: Vec<(Rect, u32)> = Vec::new();
+    for start in 0..read.len() {
+        if held[start] || !read[start] {
+            continue;
+        }
+        let mut open = vec![start];
+        held[start] = true;
+        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
+        let mut count = 0;
+        while let Some(at) = open.pop() {
+            let (x, y) = (at as i32 % w, at as i32 / w);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            count += 1;
+            // Two tiles to the side, one up and down: words of a line belong together.
+            for (dx, dy) in [(-1, 0), (1, 0), (-2, 0), (2, 0), (0, -1), (0, 1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                    continue;
+                }
+                let next = (ny * w + nx) as usize;
+                // Busy tiles that did not change are taken along sideways only: the rest of a line.
+                if !held[next] && (read[next] || (busy[next] && dy == 0)) {
+                    held[next] = true;
+                    open.push(next);
+                }
+            }
+        }
+        let side = f64::from(TILE);
+        found.push((Rect::new(f64::from(x0) * side - 6.0, f64::from(y0) * side - 6.0, f64::from(x1 - x0 + 1) * side + 12.0, f64::from(y1 - y0 + 1) * side + 12.0), count));
+    }
+    // Areas that touch are one.
+    let mut areas: Vec<Rect> = found.into_iter().map(|(r, _)| r).collect();
+    let mut again = true;
+    while again {
+        again = false;
+        'all: for a in 0..areas.len() {
+            for b in a + 1..areas.len() {
+                if areas[a].cut(&areas[b]).is_some() {
+                    areas[a] = areas[a].join(&areas[b]);
+                    areas.remove(b);
+                    again = true;
+                    break 'all;
+                }
+            }
+        }
+    }
+    areas
+}
+
+/// Lines of one text become one text. Lines of a list stay apart: each can be clicked.
+fn paragraphs(lines: Vec<Line>) -> Vec<Line> {
+    let mut out: Vec<(Line, f64, Rect)> = Vec::new();
+    for line in lines {
+        let place = line.at;
+        let joined = out.iter_mut().rev().take(6).find(|(text, height, last)| {
+            let gap = place.y - last.bottom();
+            let long = last.w > height * 16.0;
+            let same = (place.h - *height).abs() < height * 0.35;
+            long && same && gap < height * 0.55 && gap > -height * 0.7 && (place.x - text.at.x).abs() < height * 1.2 && place.w <= last.w * 1.15 + 10.0
+        });
+        match joined {
+            Some((text, _, last)) => {
+                if text.text.ends_with('-') {
+                    text.text.pop();
+                } else {
+                    text.text.push(' ');
+                }
+                text.text.push_str(&line.text);
+                text.sure = text.sure.min(line.sure);
+                text.at = text.at.join(&place);
+                *last = place;
+            }
+            None => out.push((line, place.h, place)),
+        }
+    }
+    out.into_iter().map(|(line, _, _)| line).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, x: f64, y: f64, w: f64) -> Line {
+        Line { text: text.into(), sure: 1.0, at: Rect::new(x, y, w, 18.0) }
+    }
+
+    #[test]
+    fn a_covered_place_has_no_contrast_left() {
+        let mut image = RgbaImage::from_pixel(64, 32, Rgba([240, 240, 240, 255]));
+        for x in 10..50 {
+            image.put_pixel(x, 15, Rgba([0, 0, 0, 255]));
+        }
+        assert!(tiles(&image, 4, 2).1.iter().any(|b| *b));
+        cover(&mut image, &Rect::new(8.0, 10.0, 46.0, 12.0));
+        assert!(!tiles(&image, 4, 2).1.iter().any(|b| *b));
+    }
+
+    #[test]
+    fn what_the_list_says_is_not_told_again() {
+        let words = vec!["Save As…".to_string(), "Wind over the last three hours".to_string()];
+        let left = unsaid(vec![line("Save As", 0.0, 0.0, 50.0), line("last three hours", 0.0, 0.0, 50.0), line("Gusts 38 kn", 0.0, 0.0, 50.0), line("42", 0.0, 0.0, 20.0)], &words);
+        assert_eq!(left.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Gusts 38 kn", "42"]);
+    }
+
+    #[test]
+    fn the_line_numbers_of_an_editor_are_left_out() {
+        let mut all: Vec<Line> = (1..6).map(|n| line(&n.to_string(), 10.0, f64::from(n) * 20.0, 8.0)).collect();
+        all.push(line("17", 300.0, 60.0, 16.0));
+        all.push(line("42", 300.0, 80.0, 16.0));
+        assert_eq!(without_line_numbers(all).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["17", "42"]);
+    }
+
+    #[test]
+    fn a_text_is_joined_and_a_list_is_not() {
+        let text = paragraphs(vec![line("The skippers asked for a warning when a gust", 10.0, 0.0, 420.0), line("of the last three hours is over 34 knots.", 10.0, 21.0, 400.0)]);
+        assert_eq!(text.len(), 1);
+        assert_eq!(text[0].text, "The skippers asked for a warning when a gust of the last three hours is over 34 knots.");
+        assert_eq!(text[0].at, Rect::new(10.0, 0.0, 420.0, 39.0));
+        let list = paragraphs(vec![line("Berth 1", 10.0, 0.0, 60.0), line("Berth 2", 10.0, 21.0, 60.0), line("Berth 3", 10.0, 42.0, 60.0)]);
+        assert_eq!(list.len(), 3);
+    }
+
+    #[test]
+    fn only_changed_tiles_are_read_with_the_rest_of_their_line() {
+        // One row of eight busy tiles, the third one changed; another busy row below did not change.
+        let busy: Vec<bool> = (0..32).map(|n| n < 8 || (24..32).contains(&n)).collect();
+        let mut read = vec![false; 32];
+        read[2] = true;
+        let areas = patches(&read, &busy, 8, 4);
+        assert_eq!(areas.len(), 1);
+        assert_eq!((areas[0].w, areas[0].h), (8.0 * 16.0 + 12.0, 28.0));
+    }
+}

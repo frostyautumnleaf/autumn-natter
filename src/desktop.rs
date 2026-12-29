@@ -241,6 +241,49 @@ mod platform {
             .ok_or_else(|| String::from("The X11 screenshot pixels could not be decoded."))
     }
 
+    /// A part of the X11 desktop, over all its screens.
+    pub fn capture_area(area: &crate::computer::geometry::Rect) -> Result<RgbaImage, String> {
+        let (connection, screen_number) = connect()?;
+        capture_region(
+            &connection,
+            screen_number,
+            area.x.round() as i32,
+            area.y.round() as i32,
+            area.w.round().max(0.0) as u32,
+            area.h.round().max(0.0) as u32,
+        )
+    }
+
+    /// The shared screen that lies where the desktop has this one. The first call asks the user.
+    pub fn capture_shared(screen: &crate::computer::geometry::Screen) -> Result<RgbaImage, String> {
+        let shared = wayland_displays(true)?;
+        let id = match &shared[..] {
+            [only] => only.id,
+            all => {
+                all.iter()
+                    .find(|d| (f64::from(d.x) - screen.area.x).abs() < 2.0 && (f64::from(d.y) - screen.area.y).abs() < 2.0)
+                    .ok_or_else(|| format!("screen {} was not shared in the dialog of the desktop", screen.number))?
+                    .id
+            }
+        };
+        wayland_capture_display(id).map(|(_, image)| image)
+    }
+
+    /// The shared screen a place lies on.
+    pub fn shared_screen_at(x: f64, y: f64) -> Result<u32, String> {
+        let shared = wayland_displays(true)?;
+        shared
+            .iter()
+            .find(|d| {
+                x >= f64::from(d.x)
+                    && y >= f64::from(d.y)
+                    && x < f64::from(d.x) + f64::from(d.width)
+                    && y < f64::from(d.y) + f64::from(d.height)
+            })
+            .map(|d| d.id)
+            .ok_or_else(|| String::from("that place is on a screen that was not shared in the dialog of the desktop"))
+    }
+
     fn channel(pixel: u32, mask: u32) -> u8 {
         if mask == 0 {
             return 0;
@@ -843,6 +886,9 @@ pub fn capture_application_window(pid: u32, title: &str) -> Result<CapturedArea,
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(target_os = "linux")]
+pub use platform::{capture_area, capture_shared, shared_screen_at};
+
 pub fn is_wayland() -> bool {
     platform::is_wayland()
 }

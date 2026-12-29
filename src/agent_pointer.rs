@@ -31,6 +31,42 @@ pub fn with_pointer<T>(
     work(state.as_mut().unwrap()).map_err(|err| err.to_string())
 }
 
+/// The connection for keys. It keeps the normal keyboard: the window in front listens to that one,
+/// not to the keyboard that came with the second pointer.
+static KEYS: Mutex<Option<RustConnection>> = Mutex::new(None);
+
+/// Presses or releases a key of the normal keyboard.
+pub fn keyboard_key(keysym: u32, down: bool) -> Result<(), String> {
+    let mut held = KEYS.lock().map_err(|_| String::from("The keyboard is busy."))?;
+    if held.is_none() {
+        let (connection, _) = x11rb::connect(None).map_err(|e| format!("Could not connect to the X11 display: {e}"))?;
+        *held = Some(connection);
+    }
+    let sent = press_key(held.as_ref().expect("opened above"), keysym, down).map_err(|e| e.to_string());
+    if sent.is_err() {
+        *held = None;
+    }
+    sent
+}
+
+/// Types letters of any language on the normal keyboard.
+pub fn type_text(text: &str) -> Result<(), String> {
+    use enigo::Keyboard;
+    let mut keyboard = enigo::Enigo::new(&enigo::Settings::default()).map_err(|e| format!("Typing is unavailable: {e}"))?;
+    keyboard.text(text).map_err(|e| format!("Typing failed: {e}"))
+}
+
+fn press_key(connection: &RustConnection, keysym: u32, down: bool) -> Result<(), Error> {
+    let setup = connection.setup();
+    let first = setup.min_keycode;
+    let mapping = connection.get_keyboard_mapping(first, setup.max_keycode - first + 1)?.reply()?;
+    let width = usize::from(mapping.keysyms_per_keycode).max(1);
+    let at = mapping.keysyms.iter().position(|symbol| *symbol == keysym).ok_or("that key is not on this keyboard layout")?;
+    let event = if down { xproto::KEY_PRESS_EVENT } else { xproto::KEY_RELEASE_EVENT };
+    connection.xtest_fake_input(event, first + (at / width) as u8, 0, x11rb::NONE, 0, 0, 0)?.check()?;
+    Ok(())
+}
+
 pub fn close() {
     if let Some(state) = POINTER.get() {
         if let Ok(mut pointer) = state.lock() {
@@ -141,26 +177,7 @@ impl AgentPointer {
 
     /// A key of the keyboard that belongs to this pointer, so a click can carry a modifier.
     pub fn key(&self, keysym: u32, pressed: bool) -> Result<(), Error> {
-        let setup = self.connection.setup();
-        let first = setup.min_keycode;
-        let count = setup.max_keycode - first + 1;
-        let mapping = self.connection.get_keyboard_mapping(first, count)?.reply()?;
-        let width = usize::from(mapping.keysyms_per_keycode).max(1);
-        let at = mapping
-            .keysyms
-            .iter()
-            .position(|symbol| *symbol == keysym)
-            .ok_or("that key is not on this keyboard layout")?;
-        let code = first + (at / width) as u8;
-        let event = if pressed {
-            xproto::KEY_PRESS_EVENT
-        } else {
-            xproto::KEY_RELEASE_EVENT
-        };
-        self.connection
-            .xtest_fake_input(event, code, 0, self.root, 0, 0, 0)?
-            .check()?;
-        Ok(())
+        press_key(&self.connection, keysym, pressed)
     }
 
     pub fn button(&self, button: u8, pressed: bool) -> Result<(), Error> {
