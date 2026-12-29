@@ -2,8 +2,9 @@
 //! "a pointer of its own" clicks go straight to the program below, and the user's pointer stays
 //! where it is. A program finds the place of such a click only if the event was made by NSEvent for
 //! the window it is in, and then told both its place on the screen and in the window; without that
-//! it takes the corner of the screen, and the Apple menu opens. The Dock and the menu bar take no
-//! such clicks: for them the pointer is borrowed.
+//! it takes the corner of the screen, and the Apple menu opens. The Dock, the menu bar and open menus
+//! take no such clicks: for them the pointer is borrowed. An open menu follows the real pointer, so a
+//! borrowed one stays until it is closed.
 
 use super::super::access::macos::PERMISSION;
 use super::super::desk::macos::{pointer, windows};
@@ -34,6 +35,9 @@ pub struct Mouse {
     button: Option<Button>,
     /// The program and the window the button went down in.
     into: Option<Into>,
+    /// The last click was in an open menu, or in the menu bar, where it opens one.
+    in_menu: bool,
+    in_bar: bool,
     /// The program the last click went straight to: it gets the keys as well.
     typing: Option<i32>,
     clicks: (i64, Option<Instant>, (f64, f64)),
@@ -57,7 +61,7 @@ pub fn open(pointer: Pointer) -> Result<Box<dyn Hands>, String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("macOS takes no input from this program.")?;
     // Else macOS holds back the user's own mouse for a moment after every event of ours.
     CGEventSource::set_local_events_suppression_interval(Some(&source), 0.0);
-    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, typing: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
+    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, in_menu: false, in_bar: false, typing: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
 }
 
 fn code_of(name: &str) -> Option<(u16, u64)> {
@@ -249,8 +253,22 @@ impl Mouse {
     fn under(&self) -> Option<Into> {
         let all = windows();
         let hit = all.iter().find(|w| w.frame.has(self.at.0, self.at.1) && !w.minimized)?;
-        let window = hit.key.parse().ok().filter(|_| !matches!(hit.kind, Kind::Panel | Kind::Back))?;
+        let window = hit.key.parse().ok().filter(|_| !matches!(hit.kind, Kind::Panel | Kind::Back | Kind::Popup))?;
         Some(Into { pid: hit.pid as i32, window, frame: hit.frame })
+    }
+
+    /// Put the user's pointer back to where it was.
+    fn bring_home(&mut self) {
+        let Some((home, left)) = self.home.take() else { return };
+        // The user took it meanwhile: it is theirs where it is.
+        let moved = pointer().is_some_and(|now| (now.0 - left.0).abs() > 4.0 || (now.1 - left.1).abs() > 4.0);
+        if !moved {
+            CGWarpMouseCursorPosition(CGPoint { x: home.0, y: home.1 });
+            // Programs notice only a movement.
+            let kept = std::mem::replace(&mut self.at, home);
+            let _ = self.mouse(CGEventType::MouseMoved, CGMouseButton::Left);
+            self.at = kept;
+        }
     }
 
     fn code(&mut self, code: u16, flag: u64, down: bool) -> Result<(), String> {
@@ -300,6 +318,8 @@ impl Hands for Mouse {
     fn press(&mut self, button: Button, _plain: bool) -> Result<(), String> {
         self.into = if self.pointer == Pointer::Own { self.under() } else { None };
         self.typing = self.into.map(|into| into.pid);
+        let below = windows().into_iter().find(|w| w.frame.has(self.at.0, self.at.1)).map(|w| w.kind);
+        (self.in_menu, self.in_bar) = (below == Some(Kind::Popup), below == Some(Kind::Panel));
         if self.into.is_none() {
             self.borrow()?;
             std::thread::sleep(Duration::from_millis(16));
@@ -382,16 +402,21 @@ impl Hands for Mouse {
         None
     }
     fn give_back(&mut self) {
-        let Some((home, left)) = self.home.take() else { return };
-        // The user took it meanwhile: it is theirs where it is.
-        let moved = pointer().is_some_and(|now| (now.0 - left.0).abs() > 4.0 || (now.1 - left.1).abs() > 4.0);
-        if !moved {
-            CGWarpMouseCursorPosition(CGPoint { x: home.0, y: home.1 });
-            // Programs notice only a movement.
-            let kept = std::mem::replace(&mut self.at, home);
-            let _ = self.mouse(CGEventType::MouseMoved, CGMouseButton::Left);
-            self.at = kept;
+        let open = || windows().iter().any(|w| w.kind == Kind::Popup);
+        // A menu takes a moment to open.
+        let until = Instant::now() + Duration::from_millis(if self.in_bar && !self.in_menu { 300 } else { 0 });
+        while self.home.is_some() && !open() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(30));
         }
+        // After a click in a menu it takes a moment to close.
+        let until = Instant::now() + Duration::from_millis(if self.in_menu { 600 } else { 0 });
+        while self.home.is_some() && open() {
+            if Instant::now() >= until {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        self.bring_home();
     }
     fn let_go(&mut self) {
         if let Some(button) = self.button {
@@ -400,7 +425,7 @@ impl Hands for Mouse {
         for (code, flag) in self.keys.clone() {
             let _ = self.code(code, flag.0, false);
         }
-        self.give_back();
+        self.bring_home();
     }
 }
 

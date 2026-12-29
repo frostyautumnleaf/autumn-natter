@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::res::{self, ConnectionExt as _};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
@@ -26,6 +27,8 @@ use x11rb::rust_connection::RustConnection;
 /// What the helper is started with, ahead of the number of this process.
 pub const HELPER_FLAG: &str = "--x11-pointer-helper";
 const NAME: &str = "Autumn Natter Agent";
+/// So long Chromium may need until it hears the usual keyboard again.
+const HEARD: Duration = Duration::from_millis(300);
 
 type Problem = Box<dyn std::error::Error>;
 
@@ -149,13 +152,15 @@ struct Shared {
     held: Vec<Button>,
     /// It has to go as soon as it can.
     owed: bool,
+    /// When it went.
+    gone: Option<Instant>,
 }
 
 impl Shared {
     fn retire(&mut self) {
         self.owed = !self.held.is_empty() && self.second.is_some();
-        if !self.owed {
-            self.second = None;
+        if !self.owed && self.second.take().is_some() {
+            self.gone = Some(Instant::now());
         }
     }
 }
@@ -331,6 +336,15 @@ impl Mouse {
         }
     }
 
+    /// It hears the usual keyboard only after it has asked the X server again which ones there are:
+    /// the first letter would be lost.
+    fn wait_until_heard(&mut self) {
+        let left = lock(&self.common).gone.and_then(|gone| HEARD.checked_sub(gone.elapsed()));
+        if let Some(left) = left.filter(|_| self.focus.deaf().is_some()) {
+            std::thread::sleep(left);
+        }
+    }
+
     fn now(&self) -> Option<(f64, f64)> {
         let at = self.link.query_pointer(self.root).ok()?.reply().ok()?;
         Some((f64::from(at.root_x), f64::from(at.root_y)))
@@ -429,6 +443,7 @@ impl Hands for Mouse {
     fn key(&mut self, name: &str, down: bool) -> Result<(), String> {
         let sym = keysym(name).ok_or_else(|| format!("there is no key “{name}”"))?;
         self.clear_the_keyboard();
+        self.wait_until_heard();
         self.press_key(sym, down).map_err(|e| e.to_string())?;
         if let Some(held) = ["ctrl", "alt", "shift", "cmd"].into_iter().find(|one| *one == name) {
             self.keys.retain(|one| *one != held);
@@ -441,6 +456,7 @@ impl Hands for Mouse {
     fn text(&mut self, text: &str) -> Result<(), String> {
         use enigo::Keyboard;
         self.clear_the_keyboard();
+        self.wait_until_heard();
         let mut keyboard = enigo::Enigo::new(&enigo::Settings::default()).map_err(|e| format!("Typing is unavailable: {e}"))?;
         keyboard.text(text).map_err(|e| format!("Typing failed: {e}"))
     }

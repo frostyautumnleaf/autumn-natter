@@ -2,12 +2,14 @@
 //! 6.4) only take key numbers, so the layout they hand out has to be read. It comes as text with
 //! everything written out; only the keys and their first two levels are of interest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// character → (key number of the kernel, with Shift)
 #[derive(Debug, Default)]
 pub struct Layout {
     keys: HashMap<char, (u32, bool)>,
+    /// What lies on a key together with AltGr.
+    third: HashSet<char>,
 }
 
 impl Layout {
@@ -35,8 +37,12 @@ impl Layout {
             // The first list of names that are symbols: skip "type[Group1]".
             let list = body.match_indices('[').map(|(at, _)| &body[at + 1..]).find(|l| !l.starts_with("Group") && !l.starts_with("group"));
             let Some(list) = list.and_then(|l| l.split(']').next()) else { continue };
-            for (level, symbol) in list.split(',').take(2).enumerate() {
+            for (level, symbol) in list.split(',').take(3).enumerate() {
                 let Some(c) = character(symbol.trim()) else { continue };
+                if level == 2 {
+                    layout.third.insert(c);
+                    continue;
+                }
                 let entry = layout.keys.entry(c).or_insert((code, level == 1));
                 if entry.1 && level == 0 {
                     *entry = (code, false);
@@ -48,6 +54,11 @@ impl Layout {
 
     pub fn find(&self, c: char) -> Option<(u32, bool)> {
         self.keys.get(&c).copied()
+    }
+
+    /// Whether some key gives this letter, with Shift or AltGr if need be.
+    pub fn has(&self, c: char) -> bool {
+        self.keys.contains_key(&c) || self.third.contains(&c)
     }
 
     pub fn is_empty(&self) -> bool {

@@ -264,8 +264,39 @@ impl Reader {
         known
     }
 
-    /// The windows as the programs themselves report them, for desktops that tell nobody. Without
-    /// places: those are found in the picture. The desktop's own parts know theirs.
+    /// Where GNOME draws every window, from the bottom up. No program is told, but it stands in the
+    /// list of the desktop itself. Empty: an older GNOME, or another desktop.
+    async fn drawn(&self, stage: &Ref) -> Vec<Drawn> {
+        let named = |things: Vec<Ref>| async move {
+            let names = join_all(things.iter().map(|thing| self.property::<String>(thing, ACCESSIBLE, "Name"))).await;
+            things.into_iter().zip(names.into_iter().map(Option::unwrap_or_default)).collect::<Vec<_>>()
+        };
+        let mut group = None;
+        for part in self.children(stage).await {
+            group = group.or(named(self.children(&part).await).await.into_iter().find(|(_, name)| name == GROUPS[0]));
+        }
+        let Some((group, _)) = group else { return Vec::new() };
+        let windows = named(self.children(&group).await).await.into_iter().filter(|(_, name)| name.ends_with(" window"));
+        join_all(windows.map(|(window, _)| async move {
+            let (states, mut level) = join(self.states(&window), self.children(&window)).await;
+            let mut parts = Vec::new();
+            for _ in 0..3 {
+                let found = named(std::mem::take(&mut level)).await;
+                for (thing, name) in found {
+                    if name.ends_with(" surface") {
+                        parts.push(self.extents(&thing, false).await);
+                    }
+                    level.extend(self.children(&thing).await);
+                }
+            }
+            parts.retain(|part| !part.is_empty());
+            Drawn { key: format!("{}{}", window.0, window.1.as_str()), shown: states.has(state::SHOWING), parts }
+        }))
+        .await
+    }
+
+    /// The windows as the programs themselves report them, for desktops that tell nobody. Their places
+    /// come from GNOME's own list or are found in the picture. The desktop's own parts know theirs.
     pub fn windows(&self) -> Vec<Window> {
         futures::executor::block_on(async {
             let frames = self.frames().await;
@@ -278,14 +309,20 @@ impl Reader {
                     _ => Kind::Normal,
                 };
                 let size = Rect::new(0.0, 0.0, frame.at.w, frame.at.h);
+                // GNOME gives its stage a size that means nothing; what lies on it has the right one.
+                let whole = match self.children(&frame.thing).await.first() {
+                    Some(part) if called == "gnome-shell" => self.extents(part, false).await,
+                    _ => Rect::default(),
+                };
+                let own = if whole.is_empty() { frame.at } else { whole };
                 Window {
                     key: format!("{}{}", frame.thing.0, frame.thing.1.as_str()),
                     app: called.clone(),
                     app_id: called,
                     title: frame.name.clone(),
                     pid: frame.pid,
-                    frame: if shell { frame.at } else { size },
-                    inside: if shell { frame.at } else { size },
+                    frame: if shell { own } else { size },
+                    inside: if shell { own } else { size },
                     kind,
                     front: frame.states.has(state::ACTIVE) && !shell,
                     minimized: !frame.states.has(state::SHOWING) || frame.states.has(state::ICONIFIED),
@@ -297,7 +334,14 @@ impl Reader {
             out.retain(|w| w.app != "mutter-x11-frames" && (w.kind == Kind::Panel || w.frame.area() > 400.0));
             // The one in use first; the desktop's own parts lie behind all.
             out.sort_by_key(|w| (w.kind == Kind::Panel, !w.front, w.kind != Kind::Dialog));
-            out
+            let mut drawn = Vec::new();
+            for window in out.iter().filter(|w| w.app == "gnome-shell") {
+                if let Some(frame) = frames.iter().find(|f| format!("{}{}", f.thing.0, f.thing.1.as_str()) == window.key) {
+                    drawn.extend(self.drawn(&frame.thing).await);
+                }
+            }
+            let popups: Vec<Rect> = frames.iter().filter(|f| f.is_popup() && f.states.has(state::SHOWING)).map(|f| f.at).collect();
+            laid_out(out, &drawn, &popups)
         })
     }
 
@@ -387,7 +431,8 @@ impl Reader {
     /// Everything in sight below a window, level by level.
     async fn walk(&self, window: &Window, frame: &Frame, popups: &[&Frame], until: Instant) -> Told {
         // How the program's own counting of places lies on the desktop.
-        let place = Place::of(window, frame, self.on_screen);
+        let shell = self.kit(&frame.thing.0).await.1 == "gnome-shell";
+        let place = if shell { Place::same() } else { Place::of(window, frame, self.on_screen) };
         let mut told = Told::default();
         // GTK 3 counts what an open menu shows from the corner of the menu, and only its "screen"
         // places from the window.
@@ -447,6 +492,10 @@ impl Reader {
                     continue;
                 }
                 let mut element = found.element;
+                if shell && GROUPS.contains(&element.name.as_str()) {
+                    // The windows themselves.
+                    continue;
+                }
                 element.parent = step.parent;
                 if let Some(word) = step.parent.filter(|_| step.hangs) {
                     // GTK 3 has nothing for the menu itself, only for what is in it.
@@ -776,6 +825,61 @@ fn shadow(larger: (f64, f64)) -> (f64, f64) {
     }
 }
 
+/// What GNOME calls the parts of its stage where windows and what lies over them are drawn.
+const GROUPS: [&str; 3] = ["Window group", "Top window group", "Feedback group"];
+
+/// A window as GNOME draws it, with the parts it is made of.
+struct Drawn {
+    key: String,
+    shown: bool,
+    parts: Vec<Rect>,
+}
+
+/// Gives the windows of the programs the places where the desktop draws them, told by their sizes, and
+/// their order. What no program knows of is a window that tells nothing, a game for example.
+fn laid_out(mut windows: Vec<Window>, drawn: &[Drawn], popups: &[Rect]) -> Vec<Window> {
+    if drawn.is_empty() {
+        return windows;
+    }
+    let same = |a: &Rect, b: &Rect| (a.w - b.w).abs() < 2.5 && (a.h - b.h).abs() < 2.5;
+    let mut ranks: Vec<Option<usize>> = vec![None; windows.len()];
+    // From the top down: the window in use is the first of the list and the topmost of its size.
+    let above: Vec<&Drawn> = drawn.iter().rev().collect();
+    let mut left: Vec<usize> = Vec::new();
+    for (rank, one) in above.iter().enumerate() {
+        let part_of = |w: &Window| one.parts.iter().copied().find(|part| same(part, &w.frame));
+        let fitting: Vec<usize> = (0..windows.len()).filter(|n| windows[*n].lost && ranks[*n].is_none() && part_of(&windows[*n]).is_some()).collect();
+        let Some(first) = fitting.first().copied() else {
+            left.push(rank);
+            continue;
+        };
+        let place = part_of(&windows[first]).unwrap_or_default();
+        // Two of one size at different places: only their words tell which is which.
+        let elsewhere = above.iter().any(|other| other.parts.iter().any(|part| same(part, &place) && (part.x != place.x || part.y != place.y)));
+        if fitting.len() > 1 && elsewhere && !(windows[first].front && one.shown) {
+            continue;
+        }
+        let window = &mut windows[first];
+        (window.frame, window.inside, window.lost, window.minimized) = (place, place, false, !one.shown);
+        ranks[first] = Some(rank);
+    }
+    for rank in left {
+        let Some(whole) = above[rank].parts.iter().copied().reduce(|a, b| if b.area() > a.area() { b } else { a }) else { continue };
+        if !above[rank].shown || whole.w < 60.0 || whole.h < 24.0 || popups.iter().any(|popup| same(popup, &whole)) {
+            continue;
+        }
+        // Something small over the window of a program is its menu; the program may tell of it.
+        let owner = (0..windows.len()).filter(|n| ranks[*n].is_some_and(|r| r > rank) && whole.cut(&windows[*n].frame).is_some()).min_by_key(|n| ranks[*n]);
+        let menu = owner.filter(|_| whole.area() < 160_000.0);
+        let (pid, app) = menu.map_or((0, "a program".to_string()), |n| (windows[n].pid, windows[n].app.clone()));
+        windows.push(Window { key: above[rank].key.clone(), app, pid, frame: whole, inside: whole, kind: if menu.is_some() { Kind::Popup } else { Kind::Normal }, ..Window::default() });
+        ranks.push(Some(rank));
+    }
+    let mut all: Vec<(Option<usize>, Window)> = ranks.into_iter().zip(windows).collect();
+    all.sort_by_key(|(rank, w)| (w.kind == Kind::Panel, rank.is_none(), *rank));
+    all.into_iter().map(|(_, window)| window).collect()
+}
+
 /// A top window as its program reports it.
 struct Frame {
     thing: Ref,
@@ -995,6 +1099,27 @@ fn listen(bus: &Connection, changes: &Arc<Changes>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gnome_lists_where_the_windows_lie() {
+        let window = |title: &str, w: f64, h: f64, front: bool| Window { key: title.into(), title: title.into(), app: title.into(), pid: 7, frame: Rect::new(0.0, 0.0, w, h), inside: Rect::new(0.0, 0.0, w, h), front, lost: true, ..Window::default() };
+        let stage = Window { key: "stage".into(), kind: Kind::Panel, frame: Rect::new(0.0, 0.0, 2880.0, 1024.0), ..Window::default() };
+        let drawn = |key: &str, parts: &[[f64; 4]]| Drawn { key: key.into(), shown: true, parts: parts.iter().map(|p| Rect::new(p[0], p[1], p[2], p[3])).collect() };
+        // From the bottom up: a browser with its shadow, a dialog, a game that tells nothing, a menu of the browser.
+        let all = [drawn("a", &[[134.0, 38.0, 1332.0, 862.0], [160.0, 61.0, 1280.0, 810.0]]), drawn("b", &[[514.0, 182.0, 572.0, 569.0]]), drawn("c", &[[1700.0, 100.0, 800.0, 600.0]]), drawn("d", &[[200.0, 300.0, 120.0, 90.0]])];
+        let out = laid_out(vec![window("dialog", 572.0, 569.0, false), window("browser", 1280.0, 810.0, false), stage.clone()], &all, &[]);
+        let told: Vec<(&str, Kind, f64, f64, bool)> = out.iter().map(|w| (w.key.as_str(), w.kind, w.frame.x, w.frame.y, w.lost)).collect();
+        assert_eq!(told, [("d", Kind::Popup, 200.0, 300.0, false), ("c", Kind::Normal, 1700.0, 100.0, false), ("dialog", Kind::Normal, 514.0, 182.0, false), ("browser", Kind::Normal, 160.0, 61.0, false), ("stage", Kind::Panel, 0.0, 0.0, false)]);
+        assert_eq!(out[0].pid, 7);
+        // Two of the same size at two places: the one in use lies on top, the other is what remains.
+        let twins = [drawn("a", &[[0.0, 0.0, 500.0, 400.0]]), drawn("b", &[[600.0, 0.0, 500.0, 400.0]])];
+        let out = laid_out(vec![window("used", 500.0, 400.0, true), window("other", 500.0, 400.0, false)], &twins, &[]);
+        assert_eq!((out[0].key.as_str(), out[0].frame.x, out[1].frame.x, out[1].lost), ("used", 600.0, 0.0, false));
+        let out = laid_out(vec![window("one", 500.0, 400.0, false), window("other", 500.0, 400.0, false)], &twins, &[]);
+        assert!(out.iter().all(|w| w.lost) && out.len() == 2);
+        // An older GNOME says nothing.
+        assert!(laid_out(vec![window("one", 500.0, 400.0, true)], &[], &[])[0].lost);
+    }
 
     #[test]
     fn the_shadow_of_chromium_is_told_by_its_size() {

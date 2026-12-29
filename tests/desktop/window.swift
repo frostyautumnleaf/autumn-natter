@@ -17,7 +17,7 @@ final class Desk: NSObject, NSApplicationDelegate, NSTableViewDataSource, NSTabl
         if CommandLine.arguments.contains("aside") {
             // The program the user is in, beside the other one.
             window.title = "Front window"; vessel.setAccessibilityLabel("Notes"); put(vessel, 20, 46, 160, 24)
-            window.setFrame(NSRect(x: 620, y: 200, width: 360, height: 300), display: true)
+            window.setFrame(NSRect(x: 620, y: 200, width: 360, height: 472), display: true)
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); window.makeFirstResponder(vessel)
             return
         }

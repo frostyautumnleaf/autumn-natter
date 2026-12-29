@@ -178,7 +178,8 @@ impl Watcher {
             }
             // Which of the others lies over which is unknown: where two are at the same place, only
             // what can be read there is in sight.
-            let places: Vec<Rect> = windows.iter().map(|w| if w.lost || w.minimized { Rect::default() } else { w.frame }).collect();
+            let stage = |w: &Window| w.kind == Kind::Panel && w.frame.area() >= desktop(&screens).area() * 0.9;
+            let places: Vec<Rect> = windows.iter().map(|w| if w.lost || w.minimized || stage(w) { Rect::default() } else { w.frame }).collect();
             for (at, told) in told.iter_mut().enumerate().filter(|(at, _)| !windows[*at].front && !places[*at].is_empty()) {
                 let Some(told) = told else { continue };
                 let others: Vec<Rect> = places.iter().enumerate().filter(|(n, r)| *n != at && !r.is_empty()).map(|(_, r)| *r).collect();
@@ -216,6 +217,8 @@ impl Watcher {
         let mut popups = popups;
         popups.retain(|_| keep.next() == Some(true));
         let covers: Vec<Rect> = windows.iter().map(|w| if w.minimized || w.lost || w.kind == Kind::Panel && w.frame.area() >= desktop(&screens).area() * 0.9 { Rect::default() } else { w.frame }).collect();
+        // Where none has the keyboard, the model is told of the topmost.
+        let foremost = if windows.iter().any(|w| w.front) { None } else { windows.iter().position(|w| !w.minimized && !own(w) && matches!(w.kind, Kind::Normal | Kind::Dialog)) };
         let mut shown: Vec<Shown> = Vec::with_capacity(windows.len());
         for (at, (window, told)) in windows.iter().zip(told).enumerate() {
             let Some(mut told) = told else {
@@ -230,7 +233,7 @@ impl Watcher {
                 continue;
             };
             let over: Vec<Rect> = covers[..at].iter().filter(|r| !r.is_empty()).copied().collect();
-            let deep = window.front || told.silent.is_some() || told.skewed || focus.as_ref().is_some_and(|(key, _)| *key == window.key) || self.scene.knows(&window.key);
+            let deep = window.front || foremost == Some(at) || told.silent.is_some() || told.skewed || focus.as_ref().is_some_and(|(key, _)| *key == window.key) || self.scene.knows(&window.key);
             let mut seen: Vec<Line> = Vec::new();
             let mut bar: Vec<Item> = Vec::new();
             let strip = titlebar::strip(window).filter(|s| !window.lost && over.iter().all(|o| o.cut(s).is_none()));

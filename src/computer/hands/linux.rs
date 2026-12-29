@@ -64,7 +64,7 @@ pub fn open(source: &Source, display: Option<&Path>, screens: &[Screen], pointer
     if link.has("zwlr_virtual_pointer_manager_v1") && link.has("zwp_virtual_keyboard_manager_v1") {
         return Ok(Box::new(Virtual::open(link, desktop(screens))?));
     }
-    Ok(Box::new(Portal { at: (0.0, 0.0), screen: 0 }))
+    Ok(Box::new(Portal { at: (0.0, 0.0), screen: 0, layout: None, awake: false }))
 }
 
 #[derive(Default)]
@@ -114,6 +114,24 @@ impl Link {
     }
     fn flush(&self) {
         let _ = self.connection.flush();
+    }
+    /// The user's keyboard layout, as every program is told it.
+    fn layout(&mut self) -> Layout {
+        let qh = self.queue.handle();
+        let text = self.globals.bind::<wl_seat::WlSeat, _, _>(&qh, 1..=5, ()).ok().and_then(|seat| {
+            // A desktop without a keyboard has nothing to tell, and asking would be an error.
+            self.sync().ok()?;
+            let _keyboard = seat.get_keyboard(&qh, ());
+            self.sync().ok()?;
+            let (file, size) = self.state.keymap.take()?;
+            use std::io::{Read, Seek};
+            let mut file = std::fs::File::from(file);
+            let mut bytes = Vec::new();
+            file.rewind().ok()?;
+            file.take(u64::from(size)).read_to_end(&mut bytes).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        });
+        Layout::read(&text.unwrap_or_default())
     }
 }
 
@@ -169,28 +187,8 @@ impl Kwin {
 
     /// The user's keyboard layout, for versions of KWin that take key numbers only.
     fn layout(&mut self) -> &Layout {
-        if self.layout.is_none() {
-            let qh = self.link.queue.handle();
-            let text = self
-                .link
-                .globals
-                .bind::<wl_seat::WlSeat, _, _>(&qh, 1..=5, ())
-                .ok()
-                .and_then(|seat| {
-                    let _keyboard = seat.get_keyboard(&qh, ());
-                    self.link.sync().ok()?;
-                    let (file, size) = self.link.state.keymap.take()?;
-                    use std::io::{Read, Seek};
-                    let mut file = std::fs::File::from(file);
-                    let mut bytes = Vec::new();
-                    file.rewind().ok()?;
-                    file.take(u64::from(size)).read_to_end(&mut bytes).ok()?;
-                    Some(String::from_utf8_lossy(&bytes).into_owned())
-                })
-                .unwrap_or_default();
-            self.layout = Some(Layout::read(&text));
-        }
-        self.layout.as_ref().expect("read above")
+        let link = &mut self.link;
+        self.layout.get_or_insert_with(|| link.layout())
     }
 
     fn letter(&mut self, c: char) -> Result<(), String> {
@@ -548,9 +546,42 @@ impl Hands for Virtual {
 
 // ---- the portal --------------------------------------------------------------------------------
 
+/// GNOME types only what lies on the user's own keyboard, and leaves out everything else without a
+/// word. Other letters go in by their number, as people do it there: ctrl+shift+u, the number, space.
 struct Portal {
     at: (f64, f64),
     screen: u32,
+    layout: Option<Layout>,
+    /// It has typed before.
+    awake: bool,
+}
+
+impl Portal {
+    fn tap(&mut self, sym: u32) -> Result<(), String> {
+        let screen = self.which()?;
+        crate::desktop::wayland_key(screen, sym, true)?;
+        crate::desktop::wayland_key(screen, sym, false)
+    }
+
+    fn which(&self) -> Result<u32, String> {
+        if self.screen == 0 { crate::desktop::shared_screen_at(self.at.0, self.at.1) } else { Ok(self.screen) }
+    }
+
+    /// The keyboard of the portal comes with its first key, and programs that hear of a new
+    /// keyboard only then miss that one.
+    fn wake(&mut self) -> Result<(), String> {
+        if !std::mem::replace(&mut self.awake, true) {
+            self.tap(0xffe1)?;
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        Ok(())
+    }
+
+    /// Whether a key gives this letter. Where the layout is not known, all of ASCII does.
+    fn has(&mut self, c: char) -> bool {
+        let layout = self.layout.get_or_insert_with(|| Link::open(None).map(|mut link| link.layout()).unwrap_or_default());
+        matches!(c, '\n' | '\t' | '\r' | ' ') || if layout.is_empty() { c.is_ascii() } else { layout.has(c) }
+    }
 }
 
 impl Hands for Portal {
@@ -582,15 +613,36 @@ impl Hands for Portal {
     }
     fn key(&mut self, name: &str, down: bool) -> Result<(), String> {
         let sym = keysym(name).ok_or_else(|| format!("there is no key “{name}”"))?;
-        let screen = if self.screen == 0 { crate::desktop::shared_screen_at(self.at.0, self.at.1)? } else { self.screen };
-        crate::desktop::wayland_key(screen, sym, down)
+        self.wake()?;
+        crate::desktop::wayland_key(self.which()?, sym, down)
     }
     fn text(&mut self, text: &str) -> Result<(), String> {
-        let screen = if self.screen == 0 { crate::desktop::shared_screen_at(self.at.0, self.at.1)? } else { self.screen };
-        for c in text.chars() {
-            crate::desktop::wayland_key(screen, letter(c), true)?;
-            crate::desktop::wayland_key(screen, letter(c), false)?;
+        self.wake()?;
+        for c in text.chars().filter(|c| *c != '\r') {
+            if self.has(c) {
+                self.tap(letter(c))?;
+                continue;
+            }
+            const HELD: [u32; 2] = [0xffe3, 0xffe1];
+            let screen = self.which()?;
+            HELD.iter().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, true))?;
+            let begun = self.tap(letter('u'));
+            HELD.iter().rev().try_for_each(|sym| crate::desktop::wayland_key(screen, *sym, false))?;
+            begun?;
+            for digit in format!("{:x} ", u32::from(c)).chars() {
+                self.tap(letter(digit))?;
+            }
         }
         Ok(())
+    }
+    fn can_type(&mut self, text: &str, pid: u32) -> Result<(), String> {
+        self.wake()?;
+        let foreign: Vec<char> = text.chars().filter(|c| !self.has(*c)).collect();
+        if foreign.is_empty() || !super::super::access::linux::chromium(pid) {
+            return Ok(());
+        }
+        // Chrome and its relatives take ctrl+shift+u for something else.
+        let all: std::collections::BTreeSet<char> = foreign.into_iter().collect();
+        Err(format!("“{}” is not on the user's keyboard, and this desktop lets nothing else be typed into this program.", all.into_iter().take(12).collect::<String>()))
     }
 }

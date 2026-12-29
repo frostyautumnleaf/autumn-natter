@@ -987,6 +987,14 @@ impl Session {
                     return Ok(Answer::done(format!("Brought w{} {} to the front.", window.number, called(&window.window))));
                 }
             }
+            if let Some(spot) = self.harmless_spot(window.number) {
+                self.click(spot, Press::Left, 1, 0, &[])?;
+                self.wait_for_front(Some(window.number), Duration::from_secs(2))?;
+                if self.watcher.scene.window(window.number).is_some_and(|w| w.window.front) {
+                    self.opened = Some(window.number);
+                    return Ok(Answer::done(format!("Clicked w{} {}: it is in front now.", window.number, called(&window.window))));
+                }
+            }
             return Err(format!("This desktop lets no program bring w{} to the front. Click a part of it that is in sight or its entry in the panel, or press super and choose it there.", window.number));
         }
         let before = self.watcher.scene.windows.iter().map(|w| w.number).max();
@@ -995,6 +1003,17 @@ impl Session {
         let new = self.watcher.scene.windows.iter().any(|w| Some(w.number) > before);
         self.opened = self.watcher.scene.front().filter(|w| Some(w.number) > before).map(|w| w.number);
         Ok(Answer::done(if new { format!("Started {started}.") } else { format!("Started {started}; its window is not there yet. Use pc_wait.") }))
+    }
+
+    /// A place in a window where a click does nothing but bring it to the front: a plain text.
+    fn harmless_spot(&self, window: u32) -> Option<(f64, f64)> {
+        let scene = &self.watcher.scene;
+        let plain = |t: &&Thing| t.window == window && !t.under && matches!(t.item.role, Role::Text | Role::Heading | Role::Seen) && t.item.states.open.is_none();
+        let free = |at: &(f64, f64)| {
+            let here = scene.window_at(at.0, at.1).map(|w| w.number) == Some(window);
+            here && !scene.things.iter().any(|t| t.window == window && !t.under && t.item.role.works() && t.item.at.grow(3.0).has(at.0, at.1))
+        };
+        scene.things.iter().filter(plain).map(|t| t.spot).find(free)
     }
 
     /// Until this window, or a new one, is in front.
@@ -1169,7 +1188,7 @@ impl Session {
                     for _ in 0..12 {
                         self.hands.wheel(-right.signum(), -down.signum())?;
                         self.stand_still(window)?;
-                        if self.in_sight(words) {
+                        if self.in_sight(words) && self.drawn_there(words, window)? {
                             return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
                         }
                         now = self.sight(window);
@@ -1203,11 +1222,26 @@ impl Session {
                 self.hands.wheel(-way.0, -way.1)?;
             }
             self.stand_still(window)?;
-            if self.in_sight(words) {
+            if self.in_sight(words) && self.drawn_there(words, window)? {
                 return Ok(true);
             }
         }
         Ok(false)
+    }
+
+    /// A browser can tell its list a good while later than it draws it: wait until the words are where
+    /// the list says they are. False: they went out of sight again.
+    fn drawn_there(&mut self, words: &str, window: Option<u32>) -> Result<bool, String> {
+        for _ in 0..12 {
+            let there = |t: &&Thing| window.is_none_or(|w| t.window == w) && !t.under && t.item.role != Role::Seen && holds(&t.item.name, words);
+            let Some(thing) = self.watcher.scene.things.iter().find(there).cloned() else { return Ok(self.in_sight(words)) };
+            if self.watcher.drift(&thing).is_none() {
+                return Ok(true);
+            }
+            self.pause(Duration::from_millis(150))?;
+            self.look()?;
+        }
+        Ok(self.in_sight(words))
     }
 
     /// Wait until nothing in the window moves. A turn of the wheel may show only after a while, so
@@ -1273,6 +1307,8 @@ impl Session {
                 }
             }
         }
+        let pid = self.watcher.scene.front().map_or(0, |w| w.window.pid);
+        self.hands.can_type(text, pid).map_err(|problem| format!("{problem} Nothing was typed."))?;
         if replace {
             let one_line = keyboard.as_ref().is_some_and(|t| t.item.role.takes_text() && !t.item.states.many_lines);
             if cfg!(target_os = "macos") && one_line {
