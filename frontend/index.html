@@ -1209,6 +1209,9 @@ body.seamless .thead::after { content: ""; flex: 1 1 auto; }
  * The background that remains while the bytes of the image are being read. The size of the
  * image is not known yet, so the background is of a size of its own. */
 .tshot span.pic { width: 168px; height: 116px; }
+/* What Python drew, over the answer. */
+.turn.figures .tshots { margin: 2px 0 6px; }
+.turn.figures .seen { display: none; }
 /*
  * The vision marker of the model. It is above an image, so it keeps a background of its own
  * that no image can swallow: the surface of the page, its hairline, and the short shadow that
@@ -4420,7 +4423,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="markdown.js?v=5"></script>
 <script src="markdown-copy.js?v=2"></script>
 <script src="draft-markdown.js?v=3"></script>
-<script src="corporate.js?v=31"></script>
+<script src="corporate.js?v=32"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=16"></script>
 <script src="files-panel.js?v=4"></script>
@@ -6007,6 +6010,8 @@ function reachOn(s) {
 var TOOL_LINES = [
   ['commands', 'Terminal commands',
    'The model may run a command. A command runs in the sandbox when the sandbox is on, and reaches only the working directory of the chat unless the sandbox badge menu grants more.'],
+  ['python', 'Live Python',
+   'The model may run Python that keeps its variables between the calls, with exact maths and plots that are shown in the chat. It always runs in a sandbox, whatever the Sandbox badge says: it reads and writes the working directory of the chat, sees none of your other files, and has no network. The first call downloads it once (80 MB).'],
   ['files', 'File management',
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
@@ -7627,6 +7632,11 @@ function thinkingBox(m) {
 // form at the left of the header. The marker of the terminal tool is the box it has
 // always had.
 var TOOL_SHAPES = {
+  python: {
+    mark: 'M5.6 4.6 2.6 8l3 3.4M10.4 4.6l3 3.4-3 3.4M9 3.2 7 12.8',
+    head: 'Python: ', word: 'code', end: 'output', code: true,
+    empty: 'no code', begun: 'code, started'
+  },
   terminal_task: {
     mark: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
     head: 'Background task: ', word: 'task', end: 'output',
@@ -8167,7 +8177,17 @@ function headName(one, shape) {
   if (shape && shape.named) { return shape.named; }
   if (one.target && one.target.trim()) { return shape && shape.lines ? listedHead(shape, one.target) : one.target; }
   if (one.name === 'run_terminal') { return commandHead(one.command); }
+  if (shape && shape.code) { return codeHead(one.command); }
   return shape && shape.file ? '' : firstLine(one.command);
+}
+
+// What a piece of code is known by: the comment it begins with, or its first line that does something. The engine reads it
+// the same way, see `headline` in src/python.rs.
+function codeHead(code) {
+  var lines = String(code || '').split('\n').map(function (line) { return line.trim(); }).filter(Boolean);
+  var said = /^#+[\s=-]*(.{3,}?)[\s#=-]*$/.exec(lines[0] || '');
+  if (said) { return said[1]; }
+  return lines.find(function (line) { return !/^([#"@]|import |from )/.test(line); }) || lines[0] || '';
 }
 
 // ------------------------------------------------- a call that is running
@@ -8358,7 +8378,7 @@ function toolBox(m) {
           ? stepsHead(shape, m, !running && !m.failed && !cut)
           : shape.lines
             ? headWords(shape, listedHead(shape, m.body), !running && !m.failed && !cut)
-            : headWords(shape, shape.named || (m.tool_name === 'run_terminal' ? commandHead(m.body) : firstLine(m.body)),
+            : headWords(shape, shape.named || (m.tool_name === 'run_terminal' ? commandHead(m.body) : shape.code ? codeHead(m.body) : firstLine(m.body)),
               !running && !m.failed && !cut);
   head.appendChild(cmd);
   // A change of a file reports how many lines it wrote and how many it removed.
@@ -8416,9 +8436,11 @@ function toolBox(m) {
   // user has else no way of seeing what the model was asked about, for the
   // bytes of an image are sent to the model and never written into the block.
   var shots = viewedPics(m);
-  if (shots) { space.appendChild(shots); }
+  if (shots && !shape.code) { space.appendChild(shots); }
   space.appendChild(labTwo);
   space.appendChild(output);
+  // The figures of a piece of code are what came of it.
+  if (shots && shape.code) { space.appendChild(shots); }
   body.appendChild(space);
 
   panel.appendChild(head);

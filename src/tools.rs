@@ -55,7 +55,7 @@ const JAIL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin
 // chat, is seen by the next command of that chat, and is seen by a command of the chat from
 // outside the sandbox under the name `tmp`. A directory of its own for every command
 // was the old way, and a model could not leave a file for the next command in it.
-const TMP_ROOM: &str = "tmp";
+pub(crate) const TMP_ROOM: &str = "tmp";
 
 // The name the sandbox gives its own computer. The name of the host is not wanted in there, and
 // a command has no business reading it.
@@ -535,7 +535,7 @@ fn java_rules(root: &Path) -> Vec<PathBuf> {
 
 // Build the argument list of the sandbox, up to the two markers that end it. The working
 // directory is the only place a command may write.
-fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
+pub(crate) fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
     let wd = jail_workdir(workdir);
     let mut args: Vec<String> = vec![
         // No other processes, no other users, no other names, no other control groups, and no

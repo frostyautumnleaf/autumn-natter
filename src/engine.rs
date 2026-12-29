@@ -48,6 +48,7 @@ use crate::tasks;
 use crate::tools;
 use crate::viewimage;
 
+mod live_python;
 mod meanwhile;
 pub use meanwhile::TaskRow;
 use meanwhile::TakenIn;
@@ -522,6 +523,8 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(crate::toolload::partial_words(raw), "tools"),
         ),
+        // Python is shown as the code it is, the way a command is.
+        crate::python::NAME => (tools::partial_text(raw.trim_start(), "code"), String::new(), String::new()),
         crate::background::NAME => (
             tools::live_arguments(raw),
             String::new(),
@@ -2380,6 +2383,7 @@ impl State {
     fn live_drop(&mut self, chat: &str) {
         self.live.remove(chat);
         self.drop_tasks(chat, false);
+        crate::python::end(chat);
     }
 
     // Say that one chat is no longer being answered, and that the program is busy only while
@@ -10476,6 +10480,9 @@ impl Engine {
             for running in state.live.values().filter_map(|one| one.running.as_ref()) {
                 running.watch.stop_now();
             }
+            for chat in &state.chats {
+                crate::python::end(&chat.meta.id);
+            }
         }
         crate::background::stop_all(&tasks, meanwhile::TASKS_CLOSE);
         let _ = self.jobs.send(Job::Shutdown);
@@ -16767,6 +16774,11 @@ fn run_turn(
                 meanwhile::run_task_tool(call, &thinking, thought_ms, state, cancel, chat);
                 continue;
             }
+            if call.name == crate::python::NAME {
+                let thinking = std::mem::take(&mut thoughts);
+                live_python::run_python(call, &thinking, thought_ms, state, &workdir, chat);
+                continue;
+            }
             // The two tools of an orchestrator write to its players and wait for what comes back.
             if crate::orchestra::is_tool(&call.name) {
                 let thinking = std::mem::take(&mut thoughts);
@@ -16896,6 +16908,7 @@ fn group_of(name: &str) -> Option<&'static str> {
             Some("goal")
         }
         tools::TOOL_NAME | crate::background::NAME => Some("commands"),
+        crate::python::NAME => Some("python"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME => Some("picture"),
         download::NAME => Some("hand_out"),
@@ -16930,6 +16943,7 @@ fn goal_requires_criteria(name: &str) -> bool {
     matches!(
         name,
         tools::TOOL_NAME
+            | crate::python::NAME
             | editfile::EDIT_NAME
             | editfile::CREATE_NAME
             | download::NAME
@@ -17027,6 +17041,7 @@ fn tool_allowed_in(state: &Arc<Mutex<State>>, chat: &str, name: &str) -> bool {
 fn tool_group_word(part: &str) -> String {
     match part {
         "commands" => String::from("Terminal commands"),
+        "python" => String::from("Live Python"),
         "browser_use" => String::from("Browser use"),
         "computer_use" => String::from("Computer use"),
         "files" => String::from("File management"),
@@ -17181,6 +17196,9 @@ fn offered(
         if switches.commands {
             list.push(tools::definition(sandbox, access));
             list.push(crate::background::definition());
+        }
+        if switches.python {
+            list.push(crate::python::definition());
         }
         if switches.files {
             list.push(editfile::edit_definition(sandbox));

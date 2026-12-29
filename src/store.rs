@@ -302,6 +302,10 @@ pub struct ToolSwitches {
     // A command of the terminal tool may run.
     #[serde(default = "switch_on")]
     pub commands: bool,
+    // The model may run Python with variables that stay between the calls. See `crate::python`. Off
+    // at first, for the first call fetches it.
+    #[serde(default)]
+    pub python: bool,
     // The tools that work on the files of the chat: to change a file, and to make a new one.
     #[serde(default = "switch_on")]
     pub files: bool,
@@ -375,6 +379,7 @@ impl Default for ToolSwitches {
             full_resolution: true,
             subchats: false,
             commands: true,
+            python: false,
             files: true,
             picture: true,
             hand_out: true,
@@ -407,6 +412,7 @@ impl ToolSwitches {
             full_resolution: true,
             subchats: false,
             commands: false,
+            python: false,
             files: false,
             picture: false,
             hand_out: true,
@@ -433,6 +439,7 @@ impl ToolSwitches {
             "full_resolution" => self.full_resolution = on,
             "subchats" => self.subchats = on,
             "commands" => self.commands = on,
+            "python" => self.python = on,
             "files" => self.files = on,
             "picture" => self.picture = on,
             "hand_out" => self.hand_out = on,
@@ -455,6 +462,7 @@ impl ToolSwitches {
     pub fn words(&self) -> Vec<(&'static str, bool)> {
         vec![
             ("commands", self.commands),
+            ("python", self.python),
             ("files", self.files),
             ("picture", self.picture),
             ("ask", self.ask),
@@ -515,11 +523,13 @@ impl ToolSwitches {
             "full_resolution" => self.full_resolution,
             "subchats" => self.subchats,
             "commands" => self.commands,
+            "python" => self.python,
             "files" => self.files,
             "picture" => self.picture,
             "hand_out" => self.hand_out,
             "ask" => self.ask,
             "suggest" => self.suggest,
+            "steps" => self.steps,
             "media" => self.media,
             "mockup" => self.mockup,
             "summarise" => self.summarise,

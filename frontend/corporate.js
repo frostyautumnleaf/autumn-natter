@@ -762,10 +762,13 @@ function turnEntry(messages, key, from, to, active, state) {
       work_head: ''
     });
   }
+  // What Python drew is a result of the answer, so it is seen with the work shut as well.
+  const figures = drawnFigures(messages);
   return [
     { kind: 'working', key, active, messages: work, from,
       to: finalAt >= 0 ? from + finalAt : to,
       ending: finalAt >= 0 ? null : ending },
+    ...(figures.length ? [{ kind: 'figures', key: 'figures:' + key, figures }] : []),
     ...(final ? [{ kind: 'final', key: 'final:' + final.id, message: final,
       source: messages[finalAt], index: from + finalAt, ending,
       sources: answerSources(messages) }] : []),
@@ -774,6 +777,29 @@ function turnEntry(messages, key, from, to, active, state) {
         kind: 'message', message, index: from + finalAt + index + 1
       })) : [])
   ];
+}
+
+// The figures of the newest calls of Python. An answer that drew many keeps the older ones in its work.
+function drawnFigures(messages) {
+  const found = [];
+  for (const one of messages) {
+    if (one.role === 'Tool' && one.tool_name === 'python') { found.push(...(one.attachments || []).filter(held => held.image)); }
+  }
+  return found.slice(-6);
+}
+
+function figuresNode(parent, item) {
+  let node = Array.from(parent.children).find(child => child.dataset.viewKey === item.key);
+  if (!node) {
+    node = make('div', 'turn figures');
+    node.dataset.viewKey = item.key;
+  }
+  const stamp = item.figures.map(one => one.id).join(' ');
+  if (node._figures !== stamp) {
+    node.replaceChildren(viewedPics({ attachments: item.figures }));
+    node._figures = stamp;
+  }
+  return node;
 }
 
 function moveChildren(parent, wanted, keepPlan) {
@@ -1168,6 +1194,8 @@ function drawWorkingThread(state, items) {
       if (item.ending) {
         ordered.push(answerEndNode(box, 'answer-end:' + item.key, item.ending));
       }
+    } else if (item.kind === 'figures') {
+      ordered.push(figuresNode(box, item));
     } else if (item.kind === 'final') {
       if (chatting.corporate) {
         ordered.push(corporateFinalNode(box, item));

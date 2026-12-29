@@ -137,6 +137,16 @@ impl Watch {
         parts.join("\n")
     }
 
+    // Show something as printed by the run, for a call whose output comes by a way of its own.
+    pub fn show(&self, text: &str) {
+        if let Ok(mut held) = self.printed.lock() {
+            if held.is_empty() {
+                held.push(Words::new());
+            }
+            held[0].add(text.as_bytes());
+        }
+    }
+
     // Take the clock away: the run may go on for as long as it takes.
     pub fn no_limit(&self) {
         self.limit.store(NO_LIMIT, Ordering::Relaxed);

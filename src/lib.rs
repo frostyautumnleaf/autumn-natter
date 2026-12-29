@@ -80,6 +80,7 @@ pub mod mcp;
 pub mod proglog;
 pub mod progress_list;
 pub mod prompts;
+pub mod python;
 pub mod rag;
 pub mod remote;
 pub mod search;
