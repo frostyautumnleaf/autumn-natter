@@ -74,6 +74,9 @@ pub fn review_may(name: &str) -> bool {
     if mockup::is_tool(name) {
         return matches!(name, mockup::LOOK_NAME | mockup::READ_NAME);
     }
+    if crate::board::is_tool(name) {
+        return name == crate::board::READ_NAME;
+    }
     if tasks::is_tool(name) {
         return matches!(name, tasks::VIEW_ALL_NAME | tasks::VIEW_ONE_NAME);
     }

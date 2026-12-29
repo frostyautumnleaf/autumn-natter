@@ -339,6 +339,9 @@ pub struct ToolSwitches {
     // with it is a long text at the head of every request.
     #[serde(default)]
     pub mockup: bool,
+    // The model may put cards on the board beside the chat. See `crate::board`. Off at first.
+    #[serde(default)]
+    pub board: bool,
     // The model may put the conversation of the chat into a handoff summary on its own word, or
     // on the word of the user. The tool is nothing without a handoff summary, so it remains
     // only while the settings make the size of the context that way: with compaction off the
@@ -392,6 +395,7 @@ impl Default for ToolSwitches {
             steps: true,
             media: false,
             mockup: false,
+            board: false,
             summarise: true,
             tasks: false,
             title: true,
@@ -426,6 +430,7 @@ impl ToolSwitches {
             steps: true,
             media: false,
             mockup: false,
+            board: false,
             summarise: false,
             tasks: true,
             title: true,
@@ -454,6 +459,7 @@ impl ToolSwitches {
             "steps" => self.steps = on,
             "media" => self.media = on,
             "mockup" => self.mockup = on,
+            "board" => self.board = on,
             "tasks" => self.tasks = on,
             "title" => self.title = on,
             "progress" => self.progress = on,
@@ -475,6 +481,7 @@ impl ToolSwitches {
             ("suggest", self.suggest),
             ("media", self.media),
             ("mockup", self.mockup),
+            ("board", self.board),
             ("summarise", self.summarise),
             // The last section of the drop-down.
             ("tasks", self.tasks),
@@ -540,6 +547,7 @@ impl ToolSwitches {
             "steps" => self.steps,
             "media" => self.media,
             "mockup" => self.mockup,
+            "board" => self.board,
             "summarise" => self.summarise,
             "tasks" => self.tasks,
             "progress" => self.progress,

@@ -364,6 +364,29 @@ function inlineWords(parts) {
   return said;
 }
 
+// A card of the board, named in an answer as [c3]: a press shows it. Only where there is a board.
+var CARD = /\[c\d{1,4}\]/g;
+function namesCards(part) {
+  return !!(part.words && !part.href && !part.code && !part.math && !part.foot && window.autumnBoard && window.autumnBoard.any() && part.words.search(CARD) >= 0);
+}
+function cardsInto(words) {
+  var held = document.createDocumentFragment(), from = 0;
+  words.replace(CARD, function (found, at) {
+    if (at > from) { held.appendChild(document.createTextNode(words.slice(from, at))); }
+    var link = make('a', 'link card');
+    link.dataset.card = found.slice(1, -1);
+    link.setAttribute('role', 'link');
+    link.setAttribute('tabindex', '0');
+    link.setAttribute('title', 'Show this card on the board');
+    link.textContent = found.slice(1, -1);
+    held.appendChild(link);
+    from = at + found.length;
+    return found;
+  });
+  if (from < words.length) { held.appendChild(document.createTextNode(words.slice(from))); }
+  return held;
+}
+
 // The links and the colours of a run of text as one line. A link that arrives
 // changes the appearance of a block as much as a new line of text does, and so does a
 // colour the model requested, so both are in the format of the text.
@@ -378,6 +401,7 @@ function linkShape(text) {
     if (parts[n].strike) { shape += ' s'; }
     if (parts[n].math) { shape += ' math' + parts[n].words; }
     if (parts[n].foot) { shape += ' foot' + parts[n].words; }
+    if (namesCards(parts[n])) { shape += ' cards' + parts[n].words.match(CARD).join(); }
   }
   return shape;
 }
@@ -424,6 +448,7 @@ function inlineInto(node, parts, fade) {
     else if (part.math) { made = mathNode(part.words, part.display); }
     else if (part.foot) { made = make('sup', 'fnref'); made.textContent = part.words; }
     else if (part.href) { made = linkNode(part.words, part.href, fade, part.file); }
+    else if (namesCards(part)) { made = cardsInto(part.words); }
     else if (fade && !reduce) { made = make('span', 'ink'); made.textContent = part.words; }
     else { made = document.createTextNode(part.words); }
     var around = [

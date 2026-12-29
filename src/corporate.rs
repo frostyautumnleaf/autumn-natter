@@ -193,6 +193,9 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         mockup::LOOK_NAME => ["Looking at the boards", "Viewed the boards", "Looking at the boards", "Viewed the boards"],
         mockup::READ_NAME => ["Reading the canvas", "Read the canvas", "Reading the canvas", "Read the canvas"],
         mockup::CANVAS_NAME => ["Arranging the canvas", "Arranged the canvas", "Arranging the canvas", "Arranged the canvas"],
+        crate::board::ADD_NAME => ["Putting cards on the board", "Put cards on the board", "Putting cards on the board", "Put cards on the board"],
+        crate::board::CHANGE_NAME => ["Changing the board", "Changed the board", "Changing the board", "Changed the board"],
+        crate::board::READ_NAME => ["Reading the board", "Read the board", "Reading the board", "Read the board"],
         crate::subchat::CREATE_NAME => ["Handing a task to a subchat", "Handed a task to a subchat", "Handing tasks to subchats", "Handed tasks to subchats"],
         crate::subchat::REVIEW_NAME => ["Getting a second opinion", "Got a second opinion", "Getting second opinions", "Got second opinions"],
         crate::subchat::REPLY_NAME => ["Answering the subchat", "Answered the subchat", "Answering the subchat", "Answered the subchat"],
@@ -265,6 +268,11 @@ fn own_words(name: &str, args: &Value) -> Option<(String, String)> {
     if name == crate::python::NAME {
         let what = crate::python::headline(args.get("code").and_then(Value::as_str)?);
         return (!what.is_empty()).then(|| (format!("Running Python: {what}"), format!("Ran Python: {what}")));
+    }
+    if name == crate::board::ADD_NAME {
+        let many = args.get("cards").and_then(Value::as_array).map_or(0, Vec::len);
+        let cards = if many == 1 { String::from("a card") } else { format!("{many} cards") };
+        return (many > 0).then(|| (format!("Putting {cards} on the board"), format!("Put {cards} on the board")));
     }
     if name == crate::agentic::COMPUTER_NAME {
         return crate::agentic::computer_words(args);
@@ -407,6 +415,7 @@ fn short_of(name: &str, args: &Value) -> String {
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | display::NAME => text("path"),
+        crate::board::ADD_NAME | crate::board::CHANGE_NAME | crate::board::READ_NAME => one_line(crate::board::headline(name, args)),
         mockup::BOARD_NAME | mockup::EDIT_NAME => one_line(mockup::partial_words(name, &args.to_string())),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
         crate::toolload::NAME => after_colon(one_line(crate::toolload::partial_words(&args.to_string()))),

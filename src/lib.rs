@@ -24,6 +24,7 @@ pub mod arguments;
 pub mod askuser;
 pub mod background;
 pub mod blender_mcp;
+pub mod board;
 pub mod changes;
 pub mod chat_search;
 pub mod chat_title;

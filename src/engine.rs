@@ -50,8 +50,10 @@ use crate::viewimage;
 
 mod live_python;
 mod meanwhile;
+mod board;
 mod safe_copy;
 mod second_opinion;
+pub use board::BoardSnap;
 pub use safe_copy::CopySnap;
 pub use meanwhile::TaskRow;
 use meanwhile::TakenIn;
@@ -650,6 +652,12 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             tools::live_arguments(raw),
             String::new(),
             named(mockup::partial_words(name, raw), "the canvas"),
+        ),
+        // A tool of the board is named by the first card it is about.
+        name if crate::board::is_tool(name) => (
+            tools::live_arguments(raw),
+            String::new(),
+            named(serde_json::from_str::<Value>(raw).map(|args| crate::board::headline(name, &args)).unwrap_or_default(), "the board"),
         ),
         // A tool of the media suite is named by the tool and the project.
         name if media::is_tool(name) => (
@@ -1738,6 +1746,7 @@ pub struct Snap {
     // The open chat is a temporary one, or the first screen is there to begin one.
     pub temporary: bool,
     pub safe_copy: CopySnap,
+    pub board: BoardSnap,
     pub context_used: u64,
     pub context_total: u64,
     // Where the summarisation of the handoff begins, in the text of the conversation, for the
@@ -5258,6 +5267,9 @@ impl State {
         if !base.mockup && new.iter().any(|name| mockup::is_tool(name)) {
             texts.push(mockup::system_prompt());
         }
+        if !base.board && new.iter().any(|name| crate::board::is_tool(name)) {
+            texts.push(crate::board::system_prompt(Self::board_is_shared(chat)));
+        }
         if !base.subchats && new.contains(crate::subchat::CREATE_NAME) {
             texts.push(crate::subchat::main_prompt());
         }
@@ -5383,6 +5395,7 @@ impl State {
                 progress: chat.meta.tools.progress && chat.meta.subchat.is_none() && Self::part_at_hand(&chat.meta, "progress"),
                 media: chat.meta.tools.media && Self::part_at_hand(&chat.meta, "media"),
                 mockup: chat.meta.tools.mockup && Self::part_at_hand(&chat.meta, "mockup"),
+                board: chat.meta.tools.board && Self::part_at_hand(&chat.meta, "board"),
                 pictures: self.frames_can_go_in(chat_id) && Self::part_at_hand(&chat.meta, "picture"),
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none() && Self::part_at_hand(&chat.meta, "subchats"),
                 later: self.waiting_now_in(chat_id),
@@ -5494,6 +5507,9 @@ impl State {
         }
         if base.map_or(chat.meta.tools.mockup && at_hand("mockup"), |base| base.mockup) {
             header.push(mockup::system_prompt());
+        }
+        if base.map_or(chat.meta.tools.board && at_hand("board"), |base| base.board) {
+            header.push(crate::board::system_prompt(Self::board_is_shared(chat)));
         }
         if base.map_or(chat.meta.tools.subchats && chat.meta.orchestra.is_none() && at_hand("subchats"), |base| base.subchats) {
             header.push(crate::subchat::main_prompt());
@@ -6660,6 +6676,7 @@ impl State {
             repository_name,
             temporary: chat.map_or(self.new_temporary, |one| one.meta.temporary),
             safe_copy: self.copy_snap(),
+            board: self.board_snap(),
             chat_title: chat
                 .map(|c| c.meta.title.clone())
                 .unwrap_or_else(|| String::from("No chat")),
@@ -10720,6 +10737,7 @@ impl Snap {
             chat_title: String::new(),
             temporary: false,
             safe_copy: CopySnap::default(),
+            board: BoardSnap::default(),
             context_used: 0,
             context_total: 0,
             context_cut: 0,
@@ -15252,9 +15270,9 @@ fn run_turn(
             .chat_of(chat)
             .map(|c| c.messages.is_empty())
             .unwrap_or(false);
+        let news = if adding { state.news_for(chat) } else { String::new() };
         if let Some(chat) = state.chat_of_mut(chat) {
             if adding {
-                let news = crate::news::take(&mut chat.meta.news);
                 chat.messages.push(Message {
                     id: store::new_id(),
                     role: "You".to_string(),
@@ -16995,6 +17013,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         name if crate::subchat::is_tool(name) => Some("subchats"),
         name if media::is_tool(name) => Some("media"),
         name if mockup::is_tool(name) => Some("mockup"),
+        name if crate::board::is_tool(name) => Some("board"),
         name if tasks::is_tool(name) => Some("tasks"),
         crate::chat_title::NAME => Some("title"),
         name if progress_list::is_tool(name) => Some("progress"),
@@ -17137,6 +17156,7 @@ fn tool_group_word(part: &str) -> String {
         "suggest" => String::from("Suggest next steps"),
         "media" => String::from("Media management"),
         "mockup" => String::from("Mock-up designing"),
+        "board" => String::from("Thinking board"),
         "tasks" => String::from("Track tasks"),
         "progress" => String::from("Show progress"),
         "title" => String::from("Name the chat"),
@@ -17324,6 +17344,10 @@ fn offered(
         // The five tools of the mock-up suite are one line as well: they all work on one canvas.
         if switches.mockup {
             list.extend(mockup::definitions());
+        }
+        // The three tools of the board: cards nobody can read again are of no use.
+        if switches.board {
+            list.extend(crate::board::definitions());
         }
         // The eight tools of the tasks suite remain or fall as one line of the badge: a list of
         // tasks with no way of reading it is a list nobody works through.
@@ -17768,6 +17792,7 @@ fn run_program_tool(
         media::EDIT_NAME => "Editing the timeline",
         media::CAPTIONS_NAME => "Laying captions",
         media::CONVERT_NAME => "Converting a file",
+        name if crate::board::is_tool(name) => "Using the board",
         mockup::BOARD_NAME => "Designing a board",
         mockup::EDIT_NAME => "Changing a board",
         mockup::LOOK_NAME => "Looking at the boards",
@@ -18411,6 +18436,12 @@ fn run_program_tool(
     // one list, and a task outlives the chat that made it. Nothing is written into the work
     // directory - the rows are in `tasks.db` under the data folder of the program. See
     // `crate::tasks`.
+    if crate::board::is_tool(&call.name) {
+        let (made, pictures) = board::run_tool(state, chat, call);
+        let Ok(mut guard) = state.lock() else { return };
+        guard.finish_screenshots_tool_in(chat, &message_id, tools::Report { ok: made.ok, output: made.output }, pictures);
+        return;
+    }
     if tasks::is_tool(&call.name) {
         let work = tasks::key_of(workdir);
         let made = tasks::run(&call.name, &work, &call.arguments);
@@ -18434,13 +18465,8 @@ fn run_program_tool(
     // allows writing in. With the sandbox off they run on the computer as a command of the
     // terminal
     // tool does, and a name outside the working directory of the chat is a name like any other.
-    let jailed = match state.lock() {
-        Ok(guard) => guard
-            .chat()
-            .map(|one| one.meta.sandbox_enabled)
-            .unwrap_or(false),
-        Err(_) => false,
-    };
+    // It is asked of the chat that makes the call, which may not be the one that is open.
+    let jailed = state.lock().ok().and_then(|guard| guard.chat_of(chat).map(|one| one.meta.sandbox_enabled)).unwrap_or(true);
     let report = match call.name.as_str() {
         editfile::EDIT_NAME => editfile::edit_room(workdir, &call.arguments, jailed),
         editfile::CREATE_NAME => editfile::create_room(workdir, &call.arguments, jailed),
@@ -26353,6 +26379,10 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             steps: true,
             media: true,
             mockup: true,
+            board: true,
+            python: true,
+            review: true,
+            subchats: true,
             tasks: true,
             summarise: true,
             browser_use: true,
@@ -30858,6 +30888,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, 'asked.jsonl')
 SLOW = os.path.exists(os.path.join(HERE, 'slow'))
 EARLY = os.path.exists(os.path.join(HERE, 'early'))
+BOARD = os.path.exists(os.path.join(HERE, 'board'))
 SPEEDS = {'Ada': (801.26, 41.37), 'Ben': (802, 5.77), 'Cleo': (803, 43)}
 lock = threading.Lock()
 def arg(name):
@@ -30920,6 +30951,8 @@ class Handler(BaseHTTPRequestHandler):
                 call = ('message_players', {'messages': [{'to': one, 'message': 'REVISE it'} for one in drafts]})
         else:
             words = ('FINAL-' if 'REVISE' in text else 'DRAFT-') + who
+            if BOARD and 'REVISE' not in text and last.get('role') != 'tool':
+                call, words = ('board_add', {'cards': [{'kind': 'idea', 'text': 'A thought of ' + who, 'group': 'Ways'}]}), ''
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
         self.end_headers()
@@ -30994,6 +31027,43 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .collect()
+    }
+
+    // All players and the orchestrator write on one board, each under its own name, and the user reads it
+    // in the chat of the orchestrator.
+    #[cfg(unix)]
+    #[test]
+    fn the_players_of_an_orchestra_share_one_board() {
+        let _guard = config::test_turn();
+        setup();
+        let Some((engine, room)) = players_engine("board", false) else { return };
+        std::fs::write(room.join("board"), b"").unwrap();
+        engine.set_tool_switch("board", true);
+        let first = engine.board(&json!({ "do": "add", "cards": [{ "text": "A thought of the user", "kind": "question" }] })).unwrap();
+        assert_eq!(first["cards"], json!(["c1"]));
+        engine.prompt(String::from("/orchestrate 3 32768 Think about it"), Vec::new());
+        let ended = wait_until(60, || {
+            let snap = engine.snapshot();
+            !snap.generating && snap.messages.last().is_some_and(|one| one.body.contains("RESULT"))
+        });
+        assert!(ended, "{}", engine.snapshot().status);
+        let board = engine.board(&json!({ "do": "look" })).unwrap();
+        let mut by: Vec<&str> = board["board"]["cards"].as_array().unwrap().iter().map(|card| card["by"].as_str().unwrap()).collect();
+        by.sort_unstable();
+        assert_eq!(by, ["Ada", "Ben", "Cleo", "you"]);
+        assert_eq!(engine.snapshot().board.cards, 4);
+        let asked = lines_of(&room.join("asked.jsonl"));
+        let player = asked.iter().find(|one| one["who"] == "Ada").unwrap();
+        assert!(player["system"].as_str().unwrap().contains("The board is shared by the orchestrator"));
+        assert!(player["tools"].as_array().unwrap().contains(&json!("board_add")));
+        // The next message of the user tells the orchestrator what the players put up.
+        let chat = engine.snapshot().chat_id;
+        let told = engine.state.lock().unwrap().news_for(&chat);
+        assert!(told.contains("Ada added") && told.contains("A thought of Cleo"), "{told}");
+        assert!(engine.state.lock().unwrap().news_for(&chat).is_empty(), "told once");
+        // The board goes with the chat.
+        engine.remove_chat(chat.clone());
+        assert!(!crate::board::kept().contains(&chat));
     }
 
     // The whole of an orchestration: the orchestrator is held to its first step, three players work at

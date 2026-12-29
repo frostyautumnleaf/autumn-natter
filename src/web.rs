@@ -35,6 +35,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/mockup-canvas.js"),
             include_str!("../frontend/tasks-panel.js"),
             include_str!("../frontend/safe-copy.js"),
+            include_str!("../frontend/board.js"),
             include_str!("../frontend/progress-list.js"),
             include_str!("../frontend/changed-files.js"),
             include_str!("../frontend/reading-status.js"),
@@ -452,6 +453,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             "title": snap.chat_title,
             // True of a chat that is never saved, and of the first screen when it is there to begin one.
             "temporary": snap.temporary,
+            // The cards on the board beside the chat, and a number that goes up when it changed.
+            "board": { "cards": snap.board.cards, "rev": snap.board.rev },
             "safe_copy": {
                 "on": snap.safe_copy.on,
                 "can": snap.safe_copy.can,
@@ -2008,6 +2011,8 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             done()
         }
         // A chat that is never saved: the first screen for one, closing it, and how many files go with it.
+        // The board beside the chat: see `crate::board`.
+        "/api/board" | "board" => engine.board(&value).unwrap_or_else(|why| refused(&why)),
         // The copy of the project the chat works in: see `crate::safecopy`.
         "/api/safe_copy" | "safe_copy" => engine.safe_copy(&value).unwrap_or_else(|why| refused(&why)),
         "/api/second_opinion" | "second_opinion" => {

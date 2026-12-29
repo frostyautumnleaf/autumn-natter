@@ -212,7 +212,12 @@
     });
     copy.textContent = 'Safe copy';
     copy.style.padding = '0 14px';
-    ways.append(tasks, designs, copy);
+    var board = press('fp-act', '', null, function () {
+      if (window.autumnBoard) { window.autumnBoard.open(record.id); }
+    });
+    board.textContent = 'Board';
+    board.style.padding = '0 14px';
+    ways.append(tasks, designs, board, copy);
     page.append(box, results, said, ways);
     var record = sidebar.add({ label: 'New tab', icon: '', fresh: true, closable: false, input: input });
     record.pane.appendChild(page);

@@ -291,8 +291,8 @@ pub(super) fn take_in(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path) -> 
         let kept = shelf.as_deref().map(|place| attach::save_at(place, &item.files)).unwrap_or_default();
         let lost = item.files.len().saturating_sub(kept.len());
         let Ok(mut guard) = state.lock() else { break };
+        let news = guard.news_for(chat);
         if let Some(one) = guard.chat_of_mut(chat) {
-            let news = crate::news::take(&mut one.meta.news);
             let progress_list = progress_after_user(one);
             one.messages.push(Message {
                 id: store::new_id(),

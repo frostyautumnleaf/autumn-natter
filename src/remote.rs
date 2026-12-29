@@ -399,6 +399,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
+        ("GET", "/board.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/board.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-cache")));
+        }
         ("GET", "/image-tools.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/image-tools.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))

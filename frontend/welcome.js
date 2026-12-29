@@ -38,6 +38,7 @@
     ['ask', 'Ask questions', 'It may stop and ask you, with answers to choose from'],
     ['picture', 'View images', 'Look at images, videos and GIFs in the work folder, many at once on one sheet'],
     ['media', 'Media management', 'Cut and join videos, make infographics'],
+    ['board', 'Thinking board', 'Ideas, facts and questions as cards you both work on'],
     ['python', 'Live Python', 'Exact maths and plots in a sandbox, 80 MB on first use']];
   var FALLS = [['leaves', 'Leaves'], ['rain', 'Rain'], ['none', 'Nothing']];
   var CONTEXTS = [[8192, '8K'], [16384, '16K'], [32768, '32K'], [65536, '64K'], [131072, '128K']];

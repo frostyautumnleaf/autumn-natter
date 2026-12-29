@@ -39,6 +39,8 @@ pub struct Base {
     pub media: bool,
     #[serde(default)]
     pub mockup: bool,
+    #[serde(default)]
+    pub board: bool,
     // Whether it says how the tools that show an image are used.
     #[serde(default)]
     pub pictures: bool,

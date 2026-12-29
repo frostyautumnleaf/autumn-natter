@@ -4420,16 +4420,17 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     </div>
   </div>
 </div>
-<script src="markdown.js?v=5"></script>
+<script src="markdown.js?v=6"></script>
 <script src="markdown-copy.js?v=2"></script>
 <script src="draft-markdown.js?v=3"></script>
 <script src="corporate.js?v=32"></script>
 <script src="agent-pointer.js"></script>
-<script src="agentic-browser.js?v=17"></script>
-<script src="files-panel.js?v=5"></script>
+<script src="agentic-browser.js?v=18"></script>
+<script src="files-panel.js?v=6"></script>
 <script src="mockup-canvas.js?v=1"></script>
 <script src="tasks-panel.js?v=3"></script>
 <script src="safe-copy.js?v=1"></script>
+<script src="board.js?v=1"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
@@ -4440,7 +4441,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="message-heading.js?v=4"></script>
 <script src="chat-search.js?v=1"></script>
 <script src="commands.js?v=6"></script>
-<script src="welcome.js?v=4"></script>
+<script src="welcome.js?v=5"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="viewed-images.js?v=2"></script>
 <script src="link-panel.js?v=1"></script>
@@ -6035,6 +6036,8 @@ var TOOL_LINES = [
    'The model may inspect, edit and make media: join, trim, cut and layer video clips with transitions, add captions, overlay logos and titles, convert files (GIF, audio, resize, speed), and build animated infographics from text, tables, charts and shapes. Videos render to MP4, WebM, MOV (with transparency), GIF, a sequence of PNG frames, or sound alone. Needs ffmpeg for video and sound; the work is saved in the media folder of the chat and the status line reports how far a render has got.'],
   ['mockup', 'Mock-up designing',
    'The model may design screens, pages and prototypes on a canvas in a tab beside the chat. Every board on the canvas is a real page you can click and type in; you can move around the canvas, zoom, point at what should change, set the colours and sizes the model left open, present a board over the whole window, and save it as a web page or a picture. The designs are kept as HTML files in the designs folder of the working directory. A board loads nothing from the web but Google Fonts. The model looks at its boards with Firefox and Python.'],
+  ['board', 'Thinking board',
+   'A board in a tab beside the chat, for brainstorming, for finding the cause of a problem and for decisions. You and the model both put up cards with ideas, facts and questions, move them and join them. A fact needs a source you can open. Press a card to ask for more like it, for arguments against it or for evidence. In an orchestra all players share the board.'],
   ['summarise', 'Manually summarise',
    'The model may put the conversation of this chat into a handoff summary, when it requests it or when you ask it to. The program writes the summary where the conversation was cut, and the text it represents go back to the model no more: the work goes on in the space that is created. Nothing you have read is removed, and the files the model wrote remain where they were written. The line remains only while the handoff summary is chosen in the Chatting settings.',
    'compaction'],
@@ -7876,6 +7879,22 @@ var TOOL_SHAPES = {
     mark: 'M2.5 3h4.5v4H2.5zM9 3h4.5v4H9zM2.5 9h4.5v4H2.5zM9 9h4.5v4H9z',
     head: 'Arranging ', done: 'Arranged ', word: 'parts', end: 'result',
     empty: 'the canvas', begun: 'the canvas'
+  },
+  // The tools of the board. Their cards stand on it in the general sidebar, so the block names the first one.
+  board_add: {
+    mark: 'M2.4 3h11.2v10H2.4zM5 6h2.6v2.6H5zM9.4 8.4h2v2h-2z',
+    head: 'Putting up ', done: 'Put up ', word: 'cards', end: 'result',
+    empty: 'a card', begun: 'a card'
+  },
+  board_change: {
+    mark: 'M10.9 2.7 13.3 5.1 6.1 12.3l-3.7 1 1-3.7zM9.3 4.3l2.2 2.2',
+    head: 'Changing the board: ', done: 'Changed the board: ', word: 'changes', end: 'result',
+    empty: 'a card', begun: 'a card'
+  },
+  board_read: {
+    mark: 'M4.2 2.4h5l3.6 3.6v7.6H4.2zM6.5 7.1h4.2M6.5 9.1h4.2M6.5 11.1h2.4',
+    head: 'Reading ', done: 'Read ', word: 'parts', end: 'result',
+    empty: 'the board', begun: 'the board'
   },
   media_probe: {
     mark: 'M2.4 3h11.2v10H2.4zM8 5.4a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2M10 10.4l2.2 2.2',

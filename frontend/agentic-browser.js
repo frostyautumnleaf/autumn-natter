@@ -197,6 +197,8 @@
     plus: 'M8 3v10M3 8h10',
     // Two terminal windows, one at work behind the other.
     tasks: 'M5 4.5v-2h9v8h-2M2 5.5h10v8H2zM4.5 8 6.3 9.6 4.5 11.2M7.5 11.2h2.4',
+    // Two cards on a board, joined by a thread.
+    board: 'M2.4 3h4.6v3.6H2.4zM9 9.4h4.6V13H9zM4.7 6.8v2.6c0 1 .6 1.8 1.8 1.8h2.2',
     // A sheet, and the copy in front of it.
     copy: 'M5.6 5.6h7.6v7.6H5.6zM3.6 10.4H2.8V2.8h7.6v.8',
     // Two speech bubbles, one inside the reach of the other.

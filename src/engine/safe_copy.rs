@@ -31,7 +31,7 @@ fn named(files: &[String]) -> String {
 
 impl State {
     // The chat whose folder a chat works in: a subchat and a player work in that of the chat they belong to.
-    fn folder_owner<'a>(&'a self, chat: &'a Chat) -> &'a Chat {
+    pub(super) fn folder_owner<'a>(&'a self, chat: &'a Chat) -> &'a Chat {
         let parent = match (&chat.meta.subchat, &chat.meta.player) {
             (Some(link), _) => link.parent.as_str(),
             (None, Some(player)) => player.parent.as_str(),
@@ -68,9 +68,10 @@ impl State {
         self.persist_in(chat);
     }
 
-    // The end of a chat takes its copy along. The files go on a thread of their own.
+    // The end of a chat takes its copy and its board along. The files of the copy go on a thread of their own.
     pub(super) fn forget_copy(&mut self, chat: &str) {
         self.copies.remove(chat);
+        crate::board::forget(chat);
         let chat = chat.to_string();
         std::thread::spawn(move || safecopy::forget(&chat));
     }
