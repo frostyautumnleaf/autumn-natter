@@ -683,6 +683,9 @@ pub struct ChatMeta {
     // Set on a player: whose it is, its part, and where it is. A chat of the user's never has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player: Option<crate::orchestra::Player>,
+    // True of a chat that is never saved, and is gone when it is closed. See `crate::temporary`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary: bool,
     // The parts of the tools on demand that the model has loaded in this chat.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub tools_loaded: std::collections::BTreeSet<String>,
@@ -742,6 +745,7 @@ impl Default for ChatMeta {
             evaluation: None,
             orchestra: None,
             player: None,
+            temporary: false,
             tools_loaded: Default::default(),
             news: Vec::new(),
             context_used: 0,
@@ -1367,6 +1371,27 @@ impl Store {
         out
     }
 
+    /// The text of every chat of the user, one after another. The players of an orchestration, which
+    /// are kept in the same table, are left out.
+    pub fn each_chat(&self, mut look: impl FnMut(&str)) {
+        let Some(database) = self.database_or_silence() else { return };
+        let read = database.read(|conn| {
+            let mut said = conn
+                .prepare("SELECT data FROM chats WHERE repo_id NOT LIKE 'players:%'")
+                .map_err(db::fault)?;
+            let mut rows = said.query([]).map_err(db::fault)?;
+            while let Some(row) = rows.next().map_err(db::fault)? {
+                if let Ok(text) = row.get_ref(0).map_err(db::fault)?.as_str() {
+                    look(text);
+                }
+            }
+            Ok(())
+        });
+        if let Err(problem) = read {
+            proglog::note(proglog::STORE, &format!("the chats cannot be searched: {problem}"));
+        }
+    }
+
     // Write a chat. The reason for a write that could not be finished returns.
     //
     // The text of a chat go into one row of one table, and the row is put down by a write of
@@ -1410,6 +1435,9 @@ impl Store {
     fn save_chat_at(&self, chat: &Chat, place: &str) -> Result<(), String> {
         if chat.meta.id.is_empty() {
             return Err(String::from("a chat with no id is not written"));
+        }
+        if chat.meta.temporary {
+            return Ok(());
         }
         let database = self.database()?;
         let wrote = database.write(|conn| {

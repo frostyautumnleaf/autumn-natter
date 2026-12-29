@@ -464,6 +464,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
+        ("GET", "/chat-search.js") => {
+            let _ = request.respond(Response::from_string(include_str!("../frontend/chat-search.js"))
+                .with_header(content_type("text/javascript; charset=utf-8"))
+                .with_header(header("cache-control", "no-store")));
+        }
         ("GET", "/message-heading.js") => {
             let _ = request.respond(Response::from_string(include_str!("../frontend/message-heading.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))

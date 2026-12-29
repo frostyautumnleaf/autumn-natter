@@ -3272,9 +3272,15 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
   and the top bar is removed when the user wants the whole window for the conversation. -->
 <aside class="side" id="side">
   <div class="side-top">
+    <!-- The search over every chat, and the chats that are never saved: `chat-search.js`. -->
+    <div class="side-find" id="sideFind"></div>
     <button class="side-new" id="sideNew" title="Create new chat">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       <span>Create new chat</span>
+    </button>
+    <button class="side-new" id="sideTemp" title="A chat that is never saved, and gone when you close it">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path stroke-dasharray="3.4 3" d="M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 1 0 0-17z"/><path d="M12 7.6V12l3 2"/></svg>
+      <span>Temporary chat</span>
     </button>
     <button class="side-arch" id="sideArch" title="Archived chats" aria-pressed="false">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18v4H3zM5 10v9h14v-9M10 14h4"/></svg>
@@ -3287,6 +3293,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
     </button>
   </div>
   <div class="side-body" id="sideBody"></div>
+  <div class="side-found" id="sideFound"></div>
   <div class="side-foot" id="sideFoot"></div>
   <div class="side-grip" id="sideGrip" title="Drag to make the top bar wider or narrower"></div>
 </aside>
@@ -4420,6 +4427,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="players-panel.js?v=2"></script>
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
+<script src="chat-search.js?v=1"></script>
 <script src="commands.js?v=3"></script>
 <script src="welcome.js?v=4"></script>
 <script src="image-tools.js?v=1"></script>
@@ -7404,6 +7412,7 @@ function drawHomeNote(s) {
   addNoteBit(el.homenote, s.model.kind, false);
   addNoteBit(el.homenote, s.context.total + ' tokens of context', false);
   addNoteBit(el.homenote, s.repository.id ? s.repository.name : 'loose chats', false);
+  if (s.chat.temporary) { addNoteBit(el.homenote, 'this chat is never saved', false); }
 }
 function addNoteBit(box, text, first) {
   if (!text) { return; }
@@ -18074,6 +18083,7 @@ function sideHeadMark(key) {
 // own menu, where the user reports which repository to use.
 function sideRepoGroup(repo, chats, where) {
   var group = sideNode('div', 'sgroup');
+  group.dataset.repo = repo.id;
   var head = sideNode('div', 'shead');
   if (side.fold[repo.id]) { group.classList.add('fold'); }
   head.title = side.fold[repo.id] ? 'Show the chats of this repository' : 'Hide the chats of this repository';
@@ -18174,6 +18184,17 @@ function drawSide(s) {
     agroup.appendChild(abody);
     body.appendChild(agroup);
   } else {
+    if ((lists.temporary || []).length && window.autumnChatSearch) {
+      var tgroup = sideNode('div', 'sgroup');
+      var thead = sideNode('div', 'shead');
+      thead.appendChild(sideNode('span', 'sname', 'Temporary'));
+      thead.appendChild(sideNode('span', 'snum', String(lists.temporary.length)));
+      tgroup.appendChild(thead);
+      var tbody = sideNode('div', 'sbody');
+      lists.temporary.forEach(function (c) { tbody.appendChild(window.autumnChatSearch.row(c)); });
+      tgroup.appendChild(tbody);
+      body.appendChild(tgroup);
+    }
     if (pinnedChats.length || pinnedRepos.length) {
       var pgroup = sideNode('div', 'sgroup');
       if (side.fold.__pinned) { pgroup.classList.add('fold'); }

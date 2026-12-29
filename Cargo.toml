@@ -45,6 +45,8 @@ serde = { version = "1", features = ["derive"] }
 # The order of the keys is kept as written: the parameters of a tool are sent to the model in
 # that order, and a model writes a call in the order it is shown.
 serde_json = { version = "1", features = ["preserve_order"] }
+# The words of a search over the chats, whatever their case.
+regex = "1"
 sha2 = "0.10"
 dirs = "6"
 getrandom = "0.3"

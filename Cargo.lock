@@ -382,6 +382,7 @@ dependencies = [
  "png 0.18.1",
  "pulldown-cmark",
  "rcgen",
+ "regex",
  "resvg",
  "rusqlite",
  "rustls",

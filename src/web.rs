@@ -47,6 +47,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/viewed-images.js"),
             include_str!("../frontend/engines-panel.js"),
             include_str!("../frontend/message-heading.js"),
+            include_str!("../frontend/chat-search.js"),
             include_str!("../frontend/commands.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
@@ -447,6 +448,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         "chat": {
             "id": snap.chat_id,
             "title": snap.chat_title,
+            // True of a chat that is never saved, and of the first screen when it is there to begin one.
+            "temporary": snap.temporary,
             // Planning mode. The heading over the conversation and the border of the chat
             // composer come from these two: one reports the chat is planning now, and the other
             // that a plan was let go and may still be read.
@@ -917,6 +920,7 @@ pub fn lists_value(engine: &crate::engine::Engine) -> Value {
             .collect::<Vec<_>>(),
         "loose": Value::Array(lists.loose.iter().map(line).collect()),
         "archived": Value::Array(lists.archived.iter().map(line).collect()),
+        "temporary": Value::Array(lists.temporary.iter().map(line).collect()),
     })
 }
 
@@ -1978,6 +1982,17 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             engine.new_chat();
             done()
         }
+        // A chat that is never saved: the first screen for one, closing it, and how many files go with it.
+        "/api/temporary_chat" | "temporary_chat" => {
+            let id = text_field(&value, "id");
+            match text_field(&value, "do").as_str() {
+                "close" => engine.close_temporary(&id),
+                "files" => return json!({ "ok": true, "files": engine.temporary_files(&id) }),
+                _ => engine.new_temporary_chat(),
+            }
+            done()
+        }
+        "/api/search_chats" | "search_chats" => engine.search_chats(&text_field(&value, "words")),
         "/api/open_chat" | "open_chat" => {
             engine.open_chat(text_field(&value, "id"));
             done()

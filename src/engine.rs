@@ -1709,6 +1709,8 @@ pub struct Snap {
     pub repository_id: String,
     pub repository_name: String,
     pub chat_title: String,
+    // The open chat is a temporary one, or the first screen is there to begin one.
+    pub temporary: bool,
     pub context_used: u64,
     pub context_total: u64,
     // Where the summarisation of the handoff begins, in the text of the conversation, for the
@@ -2201,6 +2203,8 @@ pub struct State {
     pub new_sandbox_access: tools::Access,
     pub new_thinking: String,
     pub new_preserve: bool,
+    // The chat that is begun from the first screen is a temporary one.
+    pub new_temporary: bool,
     // Where the badges of a new chat are kept between runs. None keeps nothing, which is what
     // the tests want: they share one data folder and must not hand each other their choices.
     pub new_chat_file: Option<PathBuf>,
@@ -3671,6 +3675,7 @@ impl State {
         let now = store::now_secs();
         let stamp = if now > self.live_mut(chat_id).last_opened { now } else { self.live_mut(chat_id).last_opened + 1 };
         self.live_mut(chat_id).last_opened = stamp;
+        self.new_temporary = false;
         self.chats[place].meta.opened = stamp;
         let snapshot = self.chats[place].clone();
         // Older screenshot tools wrote their records beside the attachment folder.
@@ -3755,6 +3760,7 @@ impl State {
             repositories,
             loose,
             archived,
+            temporary: self.chats.iter().filter(|one| one.meta.temporary).cloned().collect(),
         }
     }
 
@@ -3775,7 +3781,7 @@ impl State {
             return;
         }
         let Some(chat) = self.chat_of(&id) else { return };
-        if chat.messages.is_empty() {
+        if chat.messages.is_empty() || chat.meta.temporary {
             return;
         }
         let first = chat.messages.len() == 1;
@@ -5792,7 +5798,10 @@ impl State {
 
     // Read the chats of the current scope from disk.
     fn reload_chats(&mut self) {
+        // A temporary chat is in the memory alone, so it stays there.
+        let kept: Vec<Chat> = std::mem::take(&mut self.chats).into_iter().filter(|one| one.meta.temporary).collect();
         self.chats = self.store.list_chats(&self.scope_repo);
+        self.chats.extend(kept);
         // The badge no longer proposes "auto": the user chooses, and thinking is off unless it
         // is requested. A chat left with the old mode starts with thinking off, which is what
         // the badge then shows.
@@ -5885,11 +5894,29 @@ impl State {
         chat.meta.preserve_thinking = self.new_preserve;
         chat.meta.mcp = self.new_mcp.clone();
         chat.meta.opened = store::now_secs();
+        chat.meta.temporary = std::mem::take(&mut self.new_temporary);
         self.chats.insert(0, chat);
+        self.note_temporary();
         self.current = Some(self.chats[0].meta.id.clone());
         self.live_write().ctx_used = 0;
         self.set_status("A new chat. Write in it below");
         self.touch_structure();
+    }
+
+    // The temporary chats that are open, for the next start should this run be ended by force.
+    fn note_temporary(&self) {
+        let open: Vec<String> = self.chats.iter().filter(|one| one.meta.temporary).map(|one| one.meta.id.clone()).collect();
+        crate::temporary::note(&open);
+    }
+
+    // What a temporary chat has on the disk goes with it.
+    fn clear_temporary(&self, chat: &Chat) {
+        if !chat.meta.temporary {
+            return;
+        }
+        let shelf = attach::shelf(&self.workdir_for(chat));
+        crate::temporary::clear(chat, &shelf);
+        contexts::drop_of_chat(&config::contexts_dir(&self.cfg), &context_prefix(&chat.meta.id));
     }
 
     // The badges of a new chat as the file has them, so a program that is started again opens its
@@ -5927,6 +5954,7 @@ impl State {
     // when it starts, and what `Create new chat` in the side bar goes back to.
     fn open_home(&mut self) {
         self.current = None;
+        self.new_temporary = false;
         self.live_write().ctx_used = 0;
         self.touch_structure();
     }
@@ -6564,6 +6592,7 @@ impl State {
             in_repository: !self.scope_repo.is_empty(),
             repository_id: self.scope_repo.clone(),
             repository_name,
+            temporary: chat.map_or(self.new_temporary, |one| one.meta.temporary),
             chat_title: chat
                 .map(|c| c.meta.title.clone())
                 .unwrap_or_else(|| String::from("No chat")),
@@ -6935,6 +6964,8 @@ pub struct Lists {
     pub loose: Vec<Chat>,
     // The chats the user put away, newest first, of every place.
     pub archived: Vec<Chat>,
+    // The chats that are never saved, while they are open.
+    pub temporary: Vec<Chat>,
 }
 
 // Put the chats of one group in the order the side bar shows them: the chat that was opened
@@ -6981,6 +7012,7 @@ impl Engine {
         proglog::start();
         adblock::begin(config::paths().data, cfg.browser_adblock);
         crate::live::want(cfg.live_weights);
+        crate::temporary::clear_leftovers();
         let store = store::Store::new(config::repositories_dir(&cfg));
         // The badge is on only when the sandbox has been tried and kept what it promises, so a
         // computer with bubblewrap installed and user namespaces switched off records it
@@ -7056,6 +7088,7 @@ impl Engine {
             // requests the same and lets the user turn it off for a model that proposes the
             // choice.
             new_preserve: true,
+            new_temporary: false,
             new_chat_file: memory_file,
             thinking_kept: String::from("off"),
         };
@@ -9048,6 +9081,64 @@ impl Engine {
         state.set_status("A new chat. Write in it below");
     }
 
+    /// The first screen, for a chat that is never saved.
+    pub fn new_temporary_chat(&self) {
+        let Ok(mut state) = self.state.lock() else { return };
+        state.open_home();
+        state.new_temporary = true;
+        state.set_status("A temporary chat. It is never saved, and gone when you close it");
+    }
+
+    /// Close a temporary chat, or the first screen of one. An answer that is on the way is stopped.
+    pub fn close_temporary(&self, id: &str) {
+        let answering = {
+            let Ok(mut state) = self.state.lock() else { return };
+            if !state.chats.iter().any(|one| one.meta.id == id && one.meta.temporary) {
+                if state.new_temporary {
+                    state.open_home();
+                }
+                return;
+            }
+            state.live_of(id).is_some_and(|one| one.generating || one.summarising)
+        };
+        if !answering {
+            return self.remove_chat(String::from(id));
+        }
+        self.cancel_chat(id);
+        let (state, id) = (self.state.clone(), String::from(id));
+        std::thread::spawn(move || {
+            for _ in 0..600 {
+                std::thread::sleep(Duration::from_millis(50));
+                let Ok(guard) = state.lock() else { return };
+                if !guard.live_of(&id).is_some_and(|one| one.generating || one.summarising) {
+                    drop(guard);
+                    return Self::remove_chat_from(&state, id);
+                }
+            }
+        });
+    }
+
+    /// The files in the folder of a temporary chat that is of no repository: they go with it.
+    pub fn temporary_files(&self, id: &str) -> usize {
+        let Ok(state) = self.state.lock() else { return 0 };
+        let chat = state.chats.iter().find(|one| one.meta.id == id && one.meta.temporary && one.meta.repo_id.is_empty());
+        let Some(place) = chat.map(|one| state.workdir_for(one)) else { return 0 };
+        drop(state);
+        let shown = |one: &std::fs::DirEntry| !one.file_name().to_string_lossy().starts_with('.');
+        std::fs::read_dir(place).map(|all| all.flatten().filter(shown).count()).unwrap_or(0)
+    }
+
+    /// Look for words in every chat of every repository. See `crate::chat_search`.
+    pub fn search_chats(&self, asked: &str) -> Value {
+        // The search reads the database on its own, so the chats that are being answered do not wait.
+        let (repos, open, folder) = {
+            let Ok(state) = self.state.lock() else { return json!({}) };
+            let open: Vec<Chat> = state.chats.iter().filter(|one| one.meta.temporary).cloned().collect();
+            (state.repositories.clone(), open, config::repositories_dir(&state.cfg))
+        };
+        crate::chat_search::search(&store::Store::new(folder), &repos, &open, asked)
+    }
+
     // Open one chat of the side bar, of any place. The place of that chat becomes the place
     // that is open, so the top bar, a command of the tool and the next chat all follow the chat
     // the user went to. The chat that was opened last is at the header of its group in the side
@@ -9270,7 +9361,11 @@ impl Engine {
     // Take one chat away for good. The window goes to the first screen when it was the chat
     // that was open.
     pub fn remove_chat(&self, id: String) {
-        let Ok(mut state) = self.state.lock() else {
+        Self::remove_chat_from(&self.state, id);
+    }
+
+    fn remove_chat_from(state: &Arc<Mutex<State>>, id: String) {
+        let Ok(mut state) = state.lock() else {
             return;
         };
         let mut found = state.chats.iter().find(|c| c.meta.id == id).cloned();
@@ -9306,8 +9401,10 @@ impl Engine {
         if state.current.as_deref() == Some(id.as_str()) {
             state.open_home();
         }
+        state.clear_temporary(&chat);
+        state.note_temporary();
         state.touch_structure();
-        state.set_status("The chat was removed");
+        state.set_status(if chat.meta.temporary { "The temporary chat is gone" } else { "The chat was removed" });
     }
 
     // Take away every chat listed under "Loose chats" in the side bar: those of no repository
@@ -10365,6 +10462,12 @@ impl Engine {
         }
         // The turns that waited for the server end with it, and put down what they have.
         self.worker_over(Instant::now() + LAST_WORDS);
+        if let Ok(state) = self.state.lock() {
+            for chat in state.chats.iter().filter(|one| one.meta.temporary) {
+                state.clear_temporary(chat);
+            }
+            crate::temporary::note(&[]);
+        }
     }
 
     // Wait for the worker to come to its end, which is after it stopped the server.
@@ -10522,6 +10625,7 @@ impl Snap {
             repository_id: String::new(),
             repository_name: String::new(),
             chat_title: String::new(),
+            temporary: false,
             context_used: 0,
             context_total: 0,
             context_cut: 0,
@@ -11767,7 +11871,7 @@ fn context_claim(
     // The chat that was in this slot has its conversation written out here. This is the moment the
     // keeping earns its keep: the slot of that chat is taken, and what the model made of its
     // conversation remains nowhere else.
-    if let Some(other) = other {
+    if let Some(other) = other.filter(|one| !is_temporary(state, one)) {
         let name = context_name(&other, model_id);
         write_talk(base_url, slot, &name, shorten, &contexts);
     }
@@ -11801,6 +11905,11 @@ fn context_claim(
     Some(slot)
 }
 
+// Whether a chat is one that is never saved: what the server holds of it is not written out either.
+fn is_temporary(state: &Arc<Mutex<State>>, chat: &str) -> bool {
+    state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.meta.temporary))
+}
+
 // Write out every conversation that remains worked-through in the running server, each to its
 // own file. The server is running when this is called, and dead directly after it, so this is
 // the last moment there is to write them at. Nothing is reported when one of them cannot be
@@ -11821,6 +11930,9 @@ fn save_all_contexts(state: &Arc<Mutex<State>>, base_url: &str, model_id: &str) 
         })
         .unwrap_or_else(|_| (false, config::paths().contexts));
     for (slot, chat_id) in holds {
+        if is_temporary(state, &chat_id) {
+            continue;
+        }
         let name = context_name(&chat_id, model_id);
         write_talk(base_url, slot, &name, shorten, &contexts);
     }
@@ -11852,7 +11964,7 @@ fn save_chat_context(state: &Arc<Mutex<State>>, base_url: &str, model_id: &str) 
         let chat_id = guard.current.clone()?;
         let slot = guard.context_slot.get(&chat_id).copied()?;
         let held = guard.context_holds.get(&slot).cloned()?;
-        if held != chat_id {
+        if held != chat_id || guard.chat_of(&chat_id).is_some_and(|one| one.meta.temporary) {
             return None;
         }
         (chat_id, slot)
@@ -24725,6 +24837,72 @@ mod tests {
         // The choice opens the next chat.
         state.start_chat();
         assert!(state.chat().unwrap().meta.tools.later.contains("search") && state.chat().unwrap().meta.tools_loaded.is_empty());
+    }
+
+    // A temporary chat is in the lists while it is open, is not in the database, and leaves nothing on the disk.
+    #[test]
+    fn a_temporary_chat_is_never_saved_and_takes_its_folder_along() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        engine.new_temporary_chat();
+        assert!(engine.snapshot().temporary, "the first screen says so");
+        let (id, folder) = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let id = state.open_id();
+            add_message(&mut state, "You", "a secret garden");
+            state.persist();
+            state.persist_async();
+            let folder = state.workdir_for(state.chat().unwrap());
+            std::fs::write(folder.join("note.md"), "x").unwrap();
+            assert!(state.store.load_chat(&id).is_none(), "it is not in the database");
+            state.reload_chats();
+            assert_eq!(state.lists().temporary.len(), 1, "it stays when the list is read again");
+            assert!(state.lists().loose.is_empty());
+            (id, folder)
+        };
+        assert_eq!(engine.temporary_files(&id), 1);
+        assert_eq!(engine.search_chats("secret garden")["chats"][0]["place"], "Temporary");
+        assert!(engine.snapshot().temporary);
+        // Another chat is opened meanwhile: the temporary one waits.
+        engine.new_chat();
+        assert!(!engine.snapshot().temporary);
+        engine.open_chat(id.clone());
+        assert_eq!(engine.snapshot().chat_id, id);
+        engine.close_temporary(&id);
+        assert!(!folder.exists() && engine.lists().temporary.is_empty());
+        assert!(engine.snapshot().chat_id.is_empty());
+        assert_eq!(engine.search_chats("secret garden")["chats"], json!([]));
+        // The next chat is an ordinary one.
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        assert!(!state.chat().unwrap().meta.temporary);
+    }
+
+    // The search finds a saved chat of a repository and one of none, the title before the text.
+    #[test]
+    fn the_search_goes_over_every_place() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let mut state = engine.state.lock().unwrap();
+        let repo = state.store.create_repo("Orchard").unwrap();
+        state.repositories = state.store.scan_repos();
+        for (place, title, body) in [("", "Plain", "an \"apple\" a day"), (repo.id.as_str(), "Apple pie", "bake it"), ("", "Other", "pears")] {
+            let mut chat = Chat::new(place, "m");
+            chat.meta.title = title.into();
+            chat.messages.push(Message { id: store::new_id(), role: "You".into(), body: body.into(), ..Default::default() });
+            state.store.save_chat(&chat).unwrap();
+        }
+        drop(state);
+        let found = engine.search_chats("APPLE");
+        let chats = found["chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 2);
+        assert_eq!((chats[0]["title"][1].as_str(), chats[0]["place"].as_str()), (Some("Apple"), Some("Orchard")));
+        assert_eq!(chats[1]["places"][0]["line"], json!(["an \"", "apple", "\" a day"]));
+        assert_eq!(engine.search_chats("orch")["repositories"][0]["id"], json!(repo.id));
+        assert_eq!(engine.search_chats("apple \"day an\"")["chats"], json!([]));
     }
 
     // The end of the conversation before a summary goes through it, above the summary, within the budget; a tool call in it
