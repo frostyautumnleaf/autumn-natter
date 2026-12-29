@@ -72,6 +72,9 @@ pub struct Scene {
     /// Windows the model has read.
     known: HashSet<u32>,
     said: HashMap<u32, Said>,
+    /// What went out of sight, and in which step: scrolled back to, it need not be told again.
+    left: HashMap<u32, (Said, u32)>,
+    step: u32,
     said_windows: HashMap<u32, String>,
     front: Option<u32>,
     focus: Option<u32>,
@@ -79,6 +82,8 @@ pub struct Scene {
 
 const MOST_LETTERS: usize = 9000;
 const LONGEST_VALUE: usize = 260;
+/// For so many steps the model is trusted to remember what it was told.
+const REMEMBERED: u32 = 30;
 
 impl Scene {
     pub fn focus(&self) -> Option<u32> {
@@ -233,6 +238,14 @@ impl Scene {
         })
     }
 
+    /// Whether these words are in sight in a window.
+    pub fn has(&self, window: u32, words: &str) -> bool {
+        let asked = plain(words);
+        !asked.is_empty()
+            && (self.window(window).is_some_and(|w| plain(&w.window.title).contains(&asked))
+                || self.things.iter().any(|t| t.window == window && !t.under && [&t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().any(|part| plain(part).contains(&asked))))
+    }
+
     pub fn window_at(&self, x: f64, y: f64) -> Option<&Placed> {
         self.windows.iter().find(|w| !w.window.minimized && w.window.frame.has(x, y))
     }
@@ -327,8 +340,10 @@ impl Scene {
             .filter(|t| t.window == number && !t.under)
             .filter(|t| {
                 asked.as_ref().is_none_or(|asked| {
-                    let all = plain(&format!("{} {} {} {} {}", t.item.role.word(), t.item.name, t.item.value.as_deref().unwrap_or(""), t.item.hint, t.item.group.join(" ")));
-                    all.contains(asked) || find.unwrap_or("").split_whitespace().map(plain).filter(|w| w.len() > 1).all(|w| all.contains(&w))
+                    // Each part by itself: "Back" and "Navigation" have no "kn" in them.
+                    let all: Vec<String> = [t.item.role.word(), &t.item.name, t.item.value.as_deref().unwrap_or(""), &t.item.hint].into_iter().chain(t.item.group.iter().map(String::as_str)).map(plain).collect();
+                    let has = |words: &str| all.iter().any(|part| part.contains(words));
+                    has(asked) || find.unwrap_or("").split_whitespace().map(plain).filter(|w| !w.is_empty()).all(|w| has(&w))
                 })
             })
             .cloned()
@@ -453,6 +468,9 @@ impl Scene {
                 None => new.push(thing),
                 Some(before) => {
                     let now = said(thing, 0);
+                    if self.half_hidden(thing, before) {
+                        continue;
+                    }
                     if (now.words != before.words || now.value != before.value) && before.restless < 4 {
                         let part = (now.value != before.value).then(|| changed_part(&before.value, &now.value));
                         changed.push((thing, part));
@@ -465,6 +483,20 @@ impl Scene {
         let mut gone: Vec<u32> = self.said.iter().filter(|(n, s)| s.window == w.number && !there.contains(n) && !self.is_under(w.number, &s.at)).map(|(n, _)| *n).collect();
         gone.sort_unstable();
         let mut out = String::new();
+        // What the model has read a few steps ago and is as it was needs no second telling.
+        let same = |t: &&Thing| {
+            self.left.get(&t.number).is_some_and(|(before, step)| {
+                let now = said(t, 0);
+                self.step - step <= REMEMBERED && before.words == now.words && before.value == now.value
+            })
+        };
+        let back: Vec<u32> = new.iter().filter(|t| same(t)).map(|t| t.number).collect();
+        if back.len() > 6 {
+            new.retain(|t| !back.contains(&t.number));
+            let mut back = back;
+            back.sort_unstable();
+            let _ = writeln!(out, "+ in sight again, as before: {}", ranges(&back));
+        }
         if !new.is_empty() {
             for line in lines_of(&new).lines() {
                 let _ = writeln!(out, "+ {line}");
@@ -477,6 +509,14 @@ impl Scene {
             let _ = writeln!(out, "- gone: {}", ranges(&gone));
         }
         out
+    }
+
+    /// A text in the picture of which a menu covers a part has not become shorter.
+    fn half_hidden(&self, thing: &Thing, before: &Said) -> bool {
+        let over = |r: &Rect| before.at.share_in(r) > 0.03;
+        thing.item.role == Role::Seen
+            && thing.item.at.w < before.at.w - 4.0
+            && (self.popups.iter().any(|(_, r)| over(r)) || self.windows.iter().take_while(|w| w.number != thing.window).any(|w| !w.window.minimized && over(&w.window.frame)))
     }
 
     /// Whether a place of a window is covered by its own open menu or by a window in front of it.
@@ -498,8 +538,17 @@ impl Scene {
             .collect();
         let open: HashSet<u32> = self.windows.iter().map(|w| w.number).collect();
         let covered: HashSet<u32> = self.said.iter().filter(|(_, s)| self.is_under(s.window, &s.at)).map(|(n, _)| *n).collect();
-        self.said.retain(|n, s| there.contains(n) || (open.contains(&s.window) && (!reported.contains(&s.window) || covered.contains(n))));
+        self.step += 1;
+        let step = self.step;
+        let stays = |n: &u32, s: &Said| there.contains(n) || (open.contains(&s.window) && (!reported.contains(&s.window) || covered.contains(n)));
+        let left: Vec<(u32, Said)> = self.said.iter().filter(|(n, s)| !stays(n, s) && open.contains(&s.window)).map(|(n, s)| (*n, s.clone())).collect();
+        self.said.retain(|n, s| stays(n, s));
+        self.left.extend(left.into_iter().map(|(n, s)| (n, (s, step))));
+        self.left.retain(|n, (s, at)| step - *at <= REMEMBERED && open.contains(&s.window) && !there.contains(n));
         for thing in self.things.iter().filter(|t| reported.contains(&t.window) && !t.under) {
+            if self.said.get(&thing.number).is_some_and(|before| self.half_hidden(thing, before)) {
+                continue;
+            }
             let now = said(thing, 0);
             let restless = match self.said.get(&thing.number) {
                 Some(before) if before.words != now.words || before.value != now.value => {
@@ -935,6 +984,24 @@ mod tests {
         // Without it, what was missed is told.
         scene.set_focus(None);
         assert!(scene.changes().contains("two"));
+    }
+
+    #[test]
+    fn what_was_scrolled_away_and_back_is_not_told_twice() {
+        let rows = |from: u32, word: &str| -> Vec<Item> { (from..from + 10).map(|n| item(&format!("r{n}"), Role::Button, &format!("{word} {n}"), [0.0, f64::from(n - from) * 30.0, 300.0, 28.0])).collect() };
+        let page = |items: Vec<Item>| vec![shown(window("w", "Files", "Files", [0.0, 0.0, 800.0, 600.0], true), items)];
+        let mut scene = Scene::default();
+        scene.update(screen(), page(rows(0, "File")));
+        scene.overview();
+        scene.update(screen(), page(rows(20, "File")));
+        assert!(scene.changes().contains("- gone: 1–10"));
+        scene.update(screen(), page(rows(0, "File")));
+        let told = scene.changes();
+        assert!(told.contains("+ in sight again, as before: 1–10") && !told.contains("File 3"), "{told}");
+        // Changed ones are told, of course.
+        scene.update(screen(), page(rows(20, "Other")));
+        let told = scene.changes();
+        assert!(told.contains("Other 22") && !told.contains("as before"), "{told}");
     }
 
     #[test]

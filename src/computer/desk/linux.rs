@@ -47,12 +47,52 @@ pub fn source() -> Source {
 /// The windows, topmost first; minimized ones too. None: this desktop does not tell.
 pub fn windows(source: &Source) -> Option<Vec<Window>> {
     let mut all = windows_of(source)?;
+    // The pictures this program lays over the desktop are no windows for anybody.
+    all.retain(|w| !(w.pid == std::process::id() && w.title.is_empty()));
     for window in &mut all {
         if let Some(name) = super::super::programs::called(&window.app_id).or_else(|| super::super::programs::called(&window.app)) {
             window.app = name;
         }
     }
     Some(all)
+}
+
+/// Brings a window to the front, as a click on it in the taskbar would. False: this desktop has no
+/// way for a program to ask for that.
+pub fn raise(source: &Source, window: &Window) -> bool {
+    match source {
+        Source::Kde => {
+            let key = serde_json::Value::from(window.key.as_str());
+            let body = format!(
+                "var all = workspace.windowList ? workspace.windowList() : workspace.clientList(); var done = false;
+  for (var i = 0; i < all.length; i++) {{ var w = all[i]; if (String(w.internalId !== undefined ? w.internalId : w.windowId) !== {key}) continue;
+    if (w.minimized) w.minimized = false; if (workspace.activeWindow !== undefined) workspace.activeWindow = w; else workspace.activeClient = w; if (workspace.raiseWindow) workspace.raiseWindow(w); done = true; }}
+  answer({{ done: done }});"
+            );
+            kwin::run(&body).is_ok_and(|v| v["done"] == true)
+        }
+        Source::Sway(socket) => {
+            window.key.parse::<u64>().is_ok_and(|id| sway_request(socket, 0, &format!("[con_id={id}] focus")).is_some_and(|v| v[0]["success"] == true))
+        }
+        Source::Hyprland(socket) => window.key.starts_with("0x") && window.key[2..].chars().all(|c| c.is_ascii_hexdigit()) && {
+            let mut answer = String::new();
+            UnixStream::connect(socket).is_ok_and(|mut s| {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                s.write_all(format!("dispatch focuswindow address:{}", window.key).as_bytes()).is_ok() && s.read_to_string(&mut answer).is_ok() && answer.trim() == "ok"
+            })
+        },
+        Source::X11 => x11::raise(&window.key),
+        Source::Closed => false,
+    }
+}
+
+/// Where the user's pointer is, where the desktop tells.
+pub fn pointer(source: &Source) -> Option<(f64, f64)> {
+    match source {
+        Source::Kde => kwin::pointer(),
+        Source::X11 => x11::pointer(),
+        _ => None,
+    }
 }
 
 fn windows_of(source: &Source) -> Option<Vec<Window>> {
@@ -124,7 +164,8 @@ pub fn sway_request(socket: &Path, kind: u32, payload: &str) -> Option<Value> {
     serde_json::from_slice(&body).ok()
 }
 
-fn sway_collect(node: &Value, floating: bool, found: &mut Vec<(bool, Window)>) {
+/// `tabbed`: lies in tabs or a stack, of which only one is seen.
+fn sway_collect(node: &Value, floating: bool, tabbed: bool, found: &mut Vec<(bool, Window)>) {
     let list = |name: &str| node[name].as_array().cloned().unwrap_or_default();
     let (nodes, floats) = (list("nodes"), list("floating_nodes"));
     let is_window = matches!(node["type"].as_str(), Some("con" | "floating_con"))
@@ -132,7 +173,8 @@ fn sway_collect(node: &Value, floating: bool, found: &mut Vec<(bool, Window)>) {
         && floats.is_empty()
         && (node["app_id"].is_string() || node["window_properties"].is_object());
     if is_window {
-        if node["visible"] == false {
+        let hidden = node["visible"] == false;
+        if hidden && !tabbed {
             return;
         }
         let class = node["window_properties"]["class"].as_str().unwrap_or("");
@@ -151,23 +193,26 @@ fn sway_collect(node: &Value, floating: bool, found: &mut Vec<(bool, Window)>) {
             inside,
             kind: Kind::Normal,
             front: node["focused"] == true,
-            minimized: false,
+            minimized: hidden,
             lost: false,
         };
         found.push((floating, window));
         return;
     }
+    // A workspace that is not shown has no window that is.
+    let shown = |n: &Value| n.to_string().contains("\"visible\":true");
+    let tabbed = (tabbed || matches!(node["layout"].as_str(), Some("tabbed" | "stacked"))) && shown(node);
     for child in &nodes {
-        sway_collect(child, floating, found);
+        sway_collect(child, floating, tabbed, found);
     }
     for child in &floats {
-        sway_collect(child, true, found);
+        sway_collect(child, true, false, found);
     }
 }
 
 fn sway(socket: &Path) -> Option<Vec<Window>> {
     let mut found = Vec::new();
-    sway_collect(&sway_request(socket, 4, "")?, false, &mut found);
+    sway_collect(&sway_request(socket, 4, "")?, false, false, &mut found);
     let mut panels = Vec::new();
     // Newer versions tell about bars and menus that are no windows.
     for output in sway_request(socket, 3, "").and_then(|v| v.as_array().cloned()).unwrap_or_default() {
@@ -670,6 +715,20 @@ pub mod x11 {
         }
     }
 
+    pub fn raise(key: &str) -> bool {
+        let (Some(server), Ok(window)) = (Server::open(), key.parse::<Id>()) else { return false };
+        // The window manager does it, as when the taskbar asks (source 2).
+        let ask = x11rb::protocol::xproto::ClientMessageEvent::new(32, window, server.atom("_NET_ACTIVE_WINDOW"), [2, 0, 0, 0, 0]);
+        let mask = x11rb::protocol::xproto::EventMask::SUBSTRUCTURE_REDIRECT | x11rb::protocol::xproto::EventMask::SUBSTRUCTURE_NOTIFY;
+        server.link.send_event(false, server.root, mask, ask).is_ok_and(|c| c.check().is_ok())
+    }
+
+    pub fn pointer() -> Option<(f64, f64)> {
+        let server = Server::open()?;
+        let at = server.link.query_pointer(server.root).ok()?.reply().ok()?;
+        Some((f64::from(at.root_x), f64::from(at.root_y)))
+    }
+
     pub fn windows() -> Option<Vec<Window>> {
         let server = Server::open()?;
         let mut managed = server.numbers(server.root, "_NET_CLIENT_LIST_STACKING");
@@ -748,7 +807,7 @@ mod tests {
             "nodes": [window(3, "foot", false, true, 0), window(4, "gimp", true, true, 640), window(5, "gone", false, false, 0)],
             "floating_nodes": [float]}], "floating_nodes": []}], "floating_nodes": []});
         let mut found = Vec::new();
-        sway_collect(&tree, false, &mut found);
+        sway_collect(&tree, false, false, &mut found);
         assert_eq!(found.iter().map(|(f, w)| (*f, w.app.as_str())).collect::<Vec<_>>(), [(false, "foot"), (false, "gimp"), (true, "pop")]);
         let gimp = &found[1].1;
         assert!(gimp.front);

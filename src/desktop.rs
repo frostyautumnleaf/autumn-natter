@@ -214,6 +214,15 @@ mod platform {
             return Err(String::from("The X11 screenshot data was incomplete."));
         }
         let mut rgba = vec![0; usize::from(width) * usize::from(height) * 4];
+        // How nearly every screen has it: blue, green, red and a byte for nothing.
+        if bytes_per_pixel == 4 && connection.setup().image_byte_order == ImageOrder::LSB_FIRST && (visual.red_mask, visual.green_mask, visual.blue_mask) == (0xFF_0000, 0xFF00, 0xFF) {
+            for (from, to) in reply.data.chunks_exact(stride).zip(rgba.chunks_exact_mut(usize::from(width) * 4)) {
+                for (from, to) in from.chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+                    to.copy_from_slice(&[from[2], from[1], from[0], 255]);
+                }
+            }
+            return RgbaImage::from_raw(u32::from(width), u32::from(height), rgba).ok_or_else(|| String::from("The X11 screenshot pixels could not be decoded."));
+        }
         for row in 0..usize::from(height) {
             for column in 0..usize::from(width) {
                 let start = row * stride + column * bytes_per_pixel;

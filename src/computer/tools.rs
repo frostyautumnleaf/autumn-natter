@@ -1,0 +1,479 @@
+//! The tools of computer use: what the model is told about them, and how a call is read. They are
+//! the tools of Autumn Air, changed for a model that reads lists instead of watching a film: a
+//! place is normally the number of a thing.
+
+use super::keys::{parse_keys, Chord};
+use super::stage::marks::{color, Color};
+use serde_json::{json, Value};
+
+/// What a call points at.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Place {
+    /// A number from the list.
+    Thing(u32),
+    /// 0 to 1000 across and down the picture looked at last, else the screen.
+    At(f64, f64),
+    /// The words on a thing, when the model has no number.
+    Named(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Screen,
+    Window(String),
+    Place(Place),
+    Area([f64; 4]),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Objective(String),
+    List { window: Option<String>, find: Option<String>, part: usize },
+    Read(u32),
+    Focus(Option<String>),
+    Look { what: View, why: String },
+    Open(String),
+    Screen(String),
+    Move(Place),
+    Click { at: Place, button: Press, count: u32, hold: u64, with: Vec<&'static str> },
+    /// Press at the first place, through the others (each with its milliseconds), let go at the last.
+    Drag { way: Vec<(Place, u64)>, button: Press, with: Vec<&'static str> },
+    Scroll { at: Option<Place>, right: i32, down: i32, until: Option<String> },
+    Type { text: String, replace: bool, submit: bool },
+    Key { chords: Vec<Chord>, times: u32 },
+    Wait { ms: u64, until: Option<String>, gone: bool },
+    Highlight { drawing: String, what: Vec<Place>, areas: Vec<[f64; 4]>, color: Option<Color> },
+    Draw { drawing: String, points: Vec<Place>, color: Option<Color>, width: f32, ms: u64, closed: bool, fill: Option<Color> },
+    Erase { drawing: Option<String>, line: Option<u32> },
+    MoveDrawing { drawing: String, right: f64, down: f64 },
+    Note { name: String, text: String, at: Option<Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool },
+    MoveNote { name: String, at: Place },
+    ClearNote(Option<String>),
+    Screenshot { what: View, name: Option<String> },
+}
+
+impl Op {
+    /// It uses the pointer or the keyboard.
+    pub fn acts(&self) -> bool {
+        matches!(self, Op::Move(_) | Op::Click { .. } | Op::Drag { .. } | Op::Scroll { .. } | Op::Type { .. } | Op::Key { .. })
+    }
+    /// It only shows the user something; the desktop does not change.
+    pub fn shows(&self) -> bool {
+        matches!(self, Op::Highlight { .. } | Op::Draw { .. } | Op::Erase { .. } | Op::MoveDrawing { .. } | Op::Note { .. } | Op::MoveNote { .. } | Op::ClearNote(_))
+    }
+}
+
+/// Every tool, in the order the model is told of them; true for those that need the user's real
+/// desktop, where somebody watches.
+pub const NAMES: [(&str, bool); 21] = [
+    ("pc_objective", false),
+    ("pc_list", false),
+    ("pc_read", false),
+    ("pc_focus", false),
+    ("pc_look", false),
+    ("pc_open", false),
+    ("pc_click", false),
+    ("pc_move", false),
+    ("pc_drag", false),
+    ("pc_scroll", false),
+    ("pc_type", false),
+    ("pc_key", false),
+    ("pc_wait", false),
+    ("pc_screen", true),
+    ("pc_highlight", true),
+    ("pc_draw", true),
+    ("pc_draw_erase", true),
+    ("pc_draw_move", true),
+    ("pc_note", true),
+    ("pc_note_clear", true),
+    ("pc_screenshot", true),
+];
+
+pub fn is_tool(name: &str) -> bool {
+    NAMES.iter().any(|(n, _)| *n == name)
+}
+
+const MOST_POINTS: usize = 160;
+const MOST_TEXT: usize = 8000;
+
+fn number(v: &Value) -> Option<f64> {
+    v.as_f64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).filter(|n: &f64| n.is_finite())
+}
+
+fn words<'a>(a: &'a Value, names: &[&str]) -> Option<&'a str> {
+    names.iter().find_map(|n| a.get(*n)).and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn yes(a: &Value, name: &str) -> Option<bool> {
+    a.get(name).and_then(|v| v.as_bool().or_else(|| match v.as_str()?.to_lowercase().as_str() { "true" | "yes" => Some(true), "false" | "no" => Some(false), _ => None }))
+}
+
+fn within(a: &Value, name: &str, normal: f64, least: f64, most: f64) -> f64 {
+    a.get(name).and_then(number).unwrap_or(normal).clamp(least, most)
+}
+
+/// The number of a thing: 12, "12", "[12]", "#12".
+fn thing(v: &Value) -> Option<u32> {
+    if let Some(n) = v.as_u64() {
+        return u32::try_from(n).ok();
+    }
+    if let Some(n) = v.as_f64().filter(|n| n.fract() == 0.0 && *n >= 0.0) {
+        return Some(n as u32);
+    }
+    v.as_str()?.trim().trim_start_matches(['[', '#']).trim_end_matches(']').trim().parse().ok()
+}
+
+/// How far outside a picture a place may be and still mean its edge.
+const EDGE: f64 = 15.0;
+
+fn at(x: &Value, y: &Value) -> Result<Place, String> {
+    let (Some(x), Some(y)) = (number(x), number(y)) else { return Err(String::from("x and y have to be numbers from 0 to 1000.")) };
+    for (name, n) in [("x", x), ("y", y)] {
+        if !(-EDGE..=1000.0 + EDGE).contains(&n) {
+            return Err(format!("{name} is {n}, but places go from 0 to 1000 across and down, whatever the size of the screen. Nothing was done."));
+        }
+    }
+    Ok(Place::At(x.clamp(0.0, 1000.0), y.clamp(0.0, 1000.0)))
+}
+
+/// A place in any of the ways models write one.
+fn place(v: &Value) -> Result<Option<Place>, String> {
+    match v {
+        Value::Object(o) => {
+            if let Some(target) = ["target", "number", "id", "thing"].iter().find_map(|k| o.get(*k)).filter(|t| !t.is_null()) {
+                return match (thing(target), target) {
+                    (Some(n), _) => Ok(Some(Place::Thing(n))),
+                    (None, Value::String(name)) if !name.trim().is_empty() => Ok(Some(Place::Named(name.trim().to_string()))),
+                    (None, Value::Object(_) | Value::Array(_)) => place(target),
+                    _ => Err(String::from("target is the number of a thing in the list, like 12.")),
+                };
+            }
+            match (o.get("x"), o.get("y")) {
+                (Some(x), Some(y)) if !x.is_null() && !y.is_null() => at(x, y).map(Some),
+                (None | Some(Value::Null), None | Some(Value::Null)) => Ok(None),
+                _ => Err(String::from("A place needs both x and y.")),
+            }
+        }
+        Value::Array(two) if two.len() == 2 => at(&two[0], &two[1]).map(Some),
+        Value::Null => Ok(None),
+        Value::String(name) if thing(v).is_none() && !name.trim().is_empty() => Ok(Some(Place::Named(name.trim().to_string()))),
+        other => thing(other).map(|n| Some(Place::Thing(n))).ok_or_else(|| String::from("A place is the number of a thing in the list, or x and y.")),
+    }
+}
+
+fn needed(a: &Value) -> Result<Place, String> {
+    place(a)?.ok_or_else(|| String::from("Say where: target (a number from the list), or x and y."))
+}
+
+fn places(v: Option<&Value>, what: &str) -> Result<Vec<Value>, String> {
+    let list = match v {
+        Some(Value::Array(list)) => list.clone(),
+        Some(one @ (Value::Object(_) | Value::Number(_))) => vec![one.clone()],
+        Some(Value::String(text)) => serde_json::from_str::<Vec<Value>>(text).or_else(|_| text.split([',', ' ']).filter(|t| !t.is_empty()).map(|t| thing(&json!(t)).map(Value::from).ok_or(())).collect::<Result<_, _>>()).map_err(|()| format!("{what} is a list."))?,
+        _ => return Err(format!("{what} is missing: a list.")),
+    };
+    if list.is_empty() || list.len() > MOST_POINTS {
+        return Err(format!("{what} needs 1 to {MOST_POINTS} entries."));
+    }
+    Ok(list)
+}
+
+fn button(a: &Value) -> Press {
+    match words(a, &["button"]).map(str::to_lowercase).as_deref() {
+        Some("right") => Press::Right,
+        Some("middle") => Press::Middle,
+        _ => Press::Left,
+    }
+}
+
+fn held(a: &Value) -> Result<Vec<&'static str>, String> {
+    let Some(v) = a.get("with").or_else(|| a.get("modifiers")).filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let empty = v.as_str().is_some_and(|t| t.trim().is_empty()) || v.as_array().is_some_and(Vec::is_empty);
+    if empty {
+        return Ok(Vec::new());
+    }
+    let chords = parse_keys(v)?;
+    match &chords[..] {
+        [one] if one.key.is_none() => Ok(one.mods.clone()),
+        _ => Err(String::from("with takes only keys to hold: ctrl, shift, alt or super.")),
+    }
+}
+
+fn hue(a: &Value, name: &str) -> Result<Option<Color>, String> {
+    match words(a, &[name]) {
+        None => Ok(None),
+        Some(c) => color(c).map(Some).ok_or_else(|| format!("“{c}” is no colour: use a name like red or green, or #ff8800.")),
+    }
+}
+
+fn area(v: &Value) -> Option<[f64; 4]> {
+    let side = |names: [&str; 2], n: usize| names.iter().find_map(|k| v.get(*k)).or_else(|| v.get(n)).and_then(number);
+    let all = [side(["x", "left"], 0)?, side(["y", "top"], 1)?, side(["w", "width"], 2)?, side(["h", "height"], 3)?];
+    (all[2] > 0.0 && all[3] > 0.0 && all.iter().all(|n| (-EDGE..=1000.0 + EDGE).contains(n))).then_some(all)
+}
+
+fn view(a: &Value) -> Result<View, String> {
+    if let Some(area) = area(a) {
+        return Ok(View::Area(area));
+    }
+    if let Some(window) = a.get("window").filter(|v| !v.is_null()) {
+        return Ok(View::Window(window.as_str().map(str::to_string).unwrap_or_else(|| window.to_string())));
+    }
+    if let Some(at) = place(a)? {
+        return match at {
+            Place::At(x, y) => Ok(View::Area([(x - 100.0).max(0.0), (y - 100.0).max(0.0), 200.0, 200.0])),
+            at => Ok(View::Place(at)),
+        };
+    }
+    match a.get("what") {
+        Some(v) if thing(v).is_some() => Ok(View::Place(Place::Thing(thing(v).expect("asked above")))),
+        Some(Value::String(t)) if matches!(t.trim().to_lowercase().as_str(), "screen" | "desktop" | "everything") => Ok(View::Screen),
+        Some(Value::String(t)) if !t.trim().is_empty() => Ok(View::Window(t.trim().to_string())),
+        _ => Err(String::from("Say what to look at: target (a number), window, an area with x, y, w, h, or what: \"screen\".")),
+    }
+}
+
+fn name_of(a: &Value) -> Result<String, String> {
+    words(a, &["drawing", "name"]).map(str::to_string).ok_or_else(|| String::from("Give it a name."))
+}
+
+/// Reads one call.
+pub fn read(name: &str, args: &Value) -> Result<Op, String> {
+    let empty = json!({});
+    let a = if args.is_object() { args } else { &empty };
+    let ms = |name: &str, normal: f64, most: f64| within(a, name, normal, 0.0, most) as u64;
+    Ok(match name {
+        "pc_objective" => Op::Objective(words(a, &["text", "objective"]).ok_or("text is missing: what you are doing now, in a few words.")?.chars().take(120).collect()),
+        "pc_list" => Op::List { window: words(a, &["window"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())), find: words(a, &["find"]).map(str::to_string), part: within(a, "part", 1.0, 1.0, 99.0) as usize },
+        "pc_read" => Op::Read(a.get("target").and_then(thing).ok_or("target is missing: the number of the thing to read.")?),
+        "pc_focus" => {
+            let window = words(a, &["window", "program", "target"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())).ok_or("window is missing: a window, or \"desktop\".")?;
+            Op::Focus((!matches!(window.to_lowercase().as_str(), "desktop" | "none" | "all" | "screen")).then_some(window))
+        }
+        "pc_look" => Op::Look { what: view(a)?, why: words(a, &["why", "reason"]).ok_or("why is missing: what the list does not tell you.")?.to_string() },
+        "pc_open" => Op::Open(words(a, &["program", "name", "window"]).ok_or("program is missing.")?.to_string()),
+        "pc_screen" => Op::Screen(a.get("screen").or_else(|| a.get("monitor")).and_then(|v| v.as_str().map(|t| t.trim().to_string()).or_else(|| number(v).map(|n| format!("{n}")))).filter(|t| !t.is_empty()).ok_or("screen is missing: its number.")?),
+        "pc_move" => Op::Move(needed(a)?),
+        "pc_click" => Op::Click { at: needed(a)?, button: button(a), count: within(a, "count", 1.0, 1.0, 3.0) as u32, hold: ms("hold_ms", 0.0, 30_000.0), with: held(a)? },
+        "pc_drag" => {
+            let mut way: Vec<(Place, u64)> = Vec::new();
+            if let (Some(from), Some(to)) = (a.get("from"), a.get("to")) {
+                way.push((place(from)?.ok_or("from is no place.")?, 0));
+                way.push((place(to)?.ok_or("to is no place.")?, ms("ms", 500.0, 20_000.0)));
+            } else {
+                for p in places(a.get("points"), "points")? {
+                    let long = p.get("ms").or_else(|| p.get(2)).and_then(number).unwrap_or(400.0).clamp(20.0, 20_000.0) as u64;
+                    let p = if let Value::Array(three) = &p { if three.len() == 3 { json!([three[0], three[1]]) } else { p } } else { p };
+                    way.push((place(&p)?.ok_or("A point needs target, or x and y.")?, long));
+                }
+            }
+            if way.len() < 2 {
+                return Err(String::from("A drag needs from and to."));
+            }
+            Op::Drag { way, button: button(a), with: held(a)? }
+        }
+        "pc_scroll" => {
+            let steps = within(a, "steps", 5.0, 1.0, 60.0) as i32;
+            let (right, down) = match words(a, &["direction"]).map(str::to_lowercase).as_deref() {
+                Some("down") | None => (0, steps),
+                Some("up") => (0, -steps),
+                Some("right") => (steps, 0),
+                Some("left") => (-steps, 0),
+                _ => return Err(String::from("direction is up, down, left or right.")),
+            };
+            Op::Scroll { at: place(a)?, right, down, until: words(a, &["until"]).map(str::to_string) }
+        }
+        "pc_type" => {
+            let text = a.get("text").and_then(Value::as_str).ok_or("text is missing.")?.to_string();
+            if text.chars().count() > MOST_TEXT {
+                return Err(format!("At most {MOST_TEXT} letters at once."));
+            }
+            if let Some(problem) = super::keys::typed_text_problem(&text) {
+                return Err(problem.replace("the key action", "pc_key"));
+            }
+            Op::Type { text, replace: yes(a, "replace").unwrap_or(false), submit: yes(a, "submit").unwrap_or(false) }
+        }
+        "pc_key" => Op::Key { chords: parse_keys(a.get("keys").or_else(|| a.get("key")).unwrap_or(&Value::Null))?, times: within(a, "times", 1.0, 1.0, 50.0) as u32 },
+        "pc_wait" => {
+            let until = words(a, &["until"]).map(str::to_string);
+            Op::Wait { ms: ms("ms", if until.is_some() { 15_000.0 } else { 1000.0 }, 120_000.0), until, gone: yes(a, "gone").unwrap_or(false) }
+        }
+        "pc_highlight" => {
+            let (mut what, mut areas) = (Vec::new(), Vec::new());
+            for one in places(a.get("what").or_else(|| a.get("targets")).or_else(|| a.get("boxes")).or_else(|| a.get("target")), "what")? {
+                match area(&one) {
+                    Some(area) => areas.push(area),
+                    None => what.push(place(&one)?.ok_or("Every entry is a number from the list, or x, y, w and h.")?),
+                }
+            }
+            Op::Highlight { drawing: words(a, &["drawing", "name"]).unwrap_or("highlight").to_string(), what, areas, color: hue(a, "color")? }
+        }
+        "pc_draw" => Op::Draw {
+            drawing: name_of(a)?,
+            points: {
+                let list = places(a.get("points"), "points")?;
+                // x, y, x, y, … is read as points too.
+                let flat = list.len() >= 4 && list.len() % 2 == 0 && list.iter().all(Value::is_number);
+                let list = if flat { list.chunks(2).map(|c| json!(c)).collect() } else { list };
+                list.iter().map(|p| place(p)?.ok_or_else(|| String::from("A point needs x and y."))).collect::<Result<_, _>>()?
+            },
+            color: hue(a, "color")?,
+            width: within(a, "thickness", 5.0, 1.0, 60.0) as f32,
+            ms: ms("ms", 600.0, 20_000.0),
+            closed: yes(a, "closed").unwrap_or(false),
+            fill: hue(a, "fill")?,
+        },
+        "pc_draw_erase" => Op::Erase { drawing: words(a, &["drawing", "name"]).filter(|d| !d.eq_ignore_ascii_case("all")).map(str::to_string), line: a.get("line").or_else(|| a.get("stroke")).and_then(thing) },
+        "pc_draw_move" => Op::MoveDrawing { drawing: name_of(a)?, right: within(a, "dx", 0.0, -1000.0, 1000.0), down: within(a, "dy", 0.0, -1000.0, 1000.0) },
+        "pc_note" => {
+            let name = words(a, &["name"]).unwrap_or("main").to_string();
+            let at = place(a)?;
+            match (a.get("text").and_then(Value::as_str), at) {
+                (Some(text), at) => {
+                    if text.chars().count() > 2400 {
+                        return Err(String::from("A note has at most 2400 letters."));
+                    }
+                    Op::Note { name, text: text.to_string(), at, color: hue(a, "color")?, size: a.get("size").and_then(number).map(|n| n.clamp(10.0, 120.0) as f32), bold: yes(a, "bold"), append: yes(a, "append").unwrap_or(false) }
+                }
+                (None, Some(at)) => Op::MoveNote { name, at },
+                (None, None) => return Err(String::from("text is missing; to move a note give its name and a place.")),
+            }
+        }
+        "pc_note_clear" => Op::ClearNote(words(a, &["name"]).filter(|n| !n.eq_ignore_ascii_case("all")).map(str::to_string)),
+        "pc_screenshot" => Op::Screenshot { what: view(a)?, name: words(a, &["name"]).map(str::to_string) },
+        other => return Err(format!("There is no tool {other}.")),
+    })
+}
+
+/// The tools as the model is told of them. `real`: the user's own desktop; `screens`: how many it
+/// has; `sees`: the model can look at pictures.
+pub fn definitions(real: bool, screens: usize, sees: bool) -> Vec<Value> {
+    let text = |d: &str| json!({"type": "string", "description": d});
+    let whole = |d: &str| json!({"type": "integer", "description": d});
+    let flag = |d: &str| json!({"type": "boolean", "description": d});
+    let target = || json!({"type": "integer", "description": "number of a thing in the list"});
+    // Places in pictures only help a model that sees them.
+    let spot = |mut more: Value| {
+        let all = more.as_object_mut().expect("made here");
+        all.insert("target".into(), target());
+        all.insert("x".into(), json!({"type": "number", "description": "only without target: 0-1000 across the picture you looked at last, else the screen"}));
+        all.insert("y".into(), json!({"type": "number", "description": "0-1000 down"}));
+        more
+    };
+    let buttons = json!({"type": "string", "enum": ["left", "right", "middle"]});
+    let tool = |name: &str, about: &str, props: Value, needed: &[&str]| json!({"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": needed}}});
+    let point = json!({"type": "object", "properties": {"target": {"type": "integer"}, "x": {"type": "number"}, "y": {"type": "number"}}});
+    let mut all = vec![
+        tool("pc_objective", "Say what you are doing now, in 2 to 5 words; the user reads it on the screen. Call it when you begin and whenever that changes.", json!({"text": text("like: Verify plan status")}), &["text"]),
+        tool("pc_list", "List what is on the desktop now: the windows, and everything in the front window (or another one) with its number. Every action already answers with what changed, so use this only to begin, to see another window, or to search.", json!({"window": text("w2 or part of its title; default: the front one"), "find": text("only things with these words"), "part": whole("next part of a long list")}), &[]),
+        tool("pc_read", "The whole content of one thing: long texts, explanations, shortcuts.", json!({"target": target()}), &["target"]),
+        tool("pc_focus", "Report only what happens in one program from now on; \"desktop\" for everything again.", json!({"window": text("w2, part of its title, or desktop")}), &["window"]),
+        tool("pc_open", "Start a program, or bring its window to the front if it is open.", json!({"program": text("its name, or w2")}), &["program"]),
+        tool("pc_click", "Move the pointer to a thing and click it.", spot(json!({"button": buttons, "count": whole("2 for a double click"), "hold_ms": whole("keep it pressed so long"), "with": text("keys to hold, like ctrl")})), &[]),
+        tool("pc_move", "Rest the pointer on a thing without clicking, for hints and menus that open under it.", spot(json!({})), &[]),
+        tool("pc_drag", "Press at one place, move, let go at another.", json!({"from": point, "to": point, "points": {"type": "array", "items": point, "description": "instead of from and to: every point of the way, each may have ms"}, "ms": whole("how long the way takes, default 500"), "button": buttons, "with": text("keys to hold")}), &[]),
+        tool("pc_scroll", "Turn the wheel over a list or page.", spot(json!({"direction": {"type": "string", "enum": ["down", "up", "left", "right"]}, "steps": whole("default 5; 10 is about a page"), "until": text("stop as soon as these words are in sight")})), &["direction"]),
+        tool("pc_type", "Type text where the keyboard is. Click the text box first.", json!({"text": text(""), "replace": flag("replace what is in the box"), "submit": flag("press enter afterwards")}), &["text"]),
+        tool("pc_key", "Press keys in the front window.", json!({"keys": text("like enter, ctrl+s, alt+left; several one after the other with spaces"), "times": whole("")}), &["keys"]),
+        tool("pc_wait", "Wait until something appears (or is gone), or for a time.", json!({"until": text("words that have to appear"), "gone": flag("wait until these words are gone"), "ms": whole("longest time")}), &[]),
+    ];
+    if sees {
+        all.insert(4, tool("pc_look", "See a picture. Expensive: only when the list cannot tell you what you need, for drawings, photos, games, or something you cannot find. Look at one thing or window; the whole screen is the last resort.", json!({"target": target(), "window": text("w2 or part of its title"), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number", "description": "with x, y, w: a part of the last picture, 0-1000"}, "why": text("what the list does not tell")}), &["why"]));
+    }
+    if !real {
+        return all;
+    }
+    if screens > 1 {
+        all.push(tool("pc_screen", "Work on another screen: x and y, looks and your notes are about that one from now on.", json!({"screen": text("its number or name")}), &["screen"]));
+    }
+    all.extend([
+        tool("pc_highlight", "Draw boxes around things to show the user where they are.", json!({"what": {"type": "array", "items": {}, "description": "numbers from the list, or {x,y,w,h} from the left upper corner"}, "drawing": text("its name, default highlight"), "color": text("")}), &["what"]),
+        tool("pc_draw", "Draw a line over the desktop for the user. Lines of the same name are one drawing. It clicks nothing.", json!({"drawing": text("its name"), "points": {"type": "array", "items": point}, "color": text("name or #ff8800"), "thickness": whole("default 5"), "ms": whole("how long drawing it takes"), "closed": flag("join the ends"), "fill": text("colour inside a closed line")}), &["drawing", "points"]),
+        tool("pc_draw_erase", "Erase one line of a drawing, a drawing, or all of them.", json!({"drawing": text("its name, or all"), "line": whole("only this line")}), &["drawing"]),
+        tool("pc_draw_move", "Move a drawing.", json!({"drawing": text(""), "dx": {"type": "number", "description": "0-1000 of the screen, to the right"}, "dy": {"type": "number"}}), &["drawing", "dx", "dy"]),
+        tool("pc_note", "Write a note on the screen for the user; the same name again replaces it. Without text it moves the note.", spot(json!({"name": text("default main"), "text": text(""), "color": text(""), "size": whole("letter height, default 22"), "bold": flag(""), "append": flag("add to what is there")})), &[]),
+        tool("pc_note_clear", "Remove a note, or all.", json!({"name": text("its name, or all")}), &["name"]),
+        tool("pc_screenshot", "Save a picture as a file for the user. You do not see it.", json!({"target": target(), "window": text(""), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}, "name": text("file name")}), &[]),
+    ]);
+    // Empty explanations only cost tokens.
+    for tool in &mut all {
+        if let Some(props) = tool["function"]["parameters"]["properties"].as_object_mut() {
+            for prop in props.values_mut().filter_map(Value::as_object_mut) {
+                if prop.get("description").and_then(Value::as_str) == Some("") {
+                    prop.remove("description");
+                }
+            }
+        }
+    }
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_are_read_in_every_way_models_write_them() {
+        let at = |v: Value| match read("pc_click", &v) { Ok(Op::Click { at, .. }) => Ok(at), Ok(_) => panic!(), Err(e) => Err(e) };
+        for v in [json!({"target": 12}), json!({"target": "12"}), json!({"target": "[12]"}), json!({"target": 12.0}), json!({"target": {"target": 12}})] {
+            assert_eq!(at(v), Ok(Place::Thing(12)));
+        }
+        assert_eq!(at(json!({"x": "500", "y": 250})), Ok(Place::At(500.0, 250.0)));
+        assert_eq!(at(json!({"target": "Save as"})), Ok(Place::Named("Save as".into())));
+        assert!(at(json!({"x": 1600, "y": 300})).unwrap_err().contains("0 to 1000"));
+        assert!(at(json!({"x": 5})).is_err() && at(json!({})).is_err() && read("pc_click", &Value::Null).is_err());
+        // A null beside the used way is what strict formats send.
+        assert_eq!(at(json!({"target": null, "x": 1, "y": 2})), Ok(Place::At(1.0, 2.0)));
+        assert_eq!(at(json!({"target": 3, "x": null, "y": null})), Ok(Place::Thing(3)));
+    }
+
+    #[test]
+    fn calls_are_read_with_their_details() {
+        let click = read("pc_click", &json!({"target": 4, "button": "Right", "count": 9, "with": "ctrl+shift"})).unwrap();
+        assert_eq!(click, Op::Click { at: Place::Thing(4), button: Press::Right, count: 3, hold: 0, with: vec!["ctrl", "shift"] });
+        assert!(read("pc_click", &json!({"target": 4, "with": "ctrl+a"})).is_err());
+        assert_eq!(read("pc_drag", &json!({"from": 3, "to": {"x": 10, "y": 20}, "ms": 700})).unwrap(), Op::Drag { way: vec![(Place::Thing(3), 0), (Place::At(10.0, 20.0), 700)], button: Press::Left, with: vec![] });
+        assert!(matches!(read("pc_drag", &json!({"points": [[1, 2], [3, 4, 100], {"target": 5}]})).unwrap(), Op::Drag { way, .. } if way.len() == 3 && way[1].1 == 100));
+        assert!(matches!(read("pc_scroll", &json!({"direction": "up", "steps": 3})).unwrap(), Op::Scroll { at: None, right: 0, down: -3, .. }));
+        assert!(matches!(read("pc_focus", &json!({"window": "Desktop"})).unwrap(), Op::Focus(None)));
+        assert!(matches!(read("pc_wait", &json!({"until": "Saved"})).unwrap(), Op::Wait { ms: 15_000, .. }));
+        assert!(read("pc_type", &json!({"text": "a\u{1b}"})).unwrap_err().contains("pc_key"));
+    }
+
+    #[test]
+    fn a_look_needs_a_reason_and_a_thing() {
+        assert!(read("pc_look", &json!({"target": 3})).unwrap_err().contains("why"));
+        assert_eq!(read("pc_look", &json!({"what": "screen", "why": "x"})).unwrap(), Op::Look { what: View::Screen, why: "x".into() });
+        assert!(matches!(read("pc_look", &json!({"window": "KCalc", "why": "x"})).unwrap(), Op::Look { what: View::Window(w), .. } if w == "KCalc"));
+        assert!(matches!(read("pc_look", &json!({"x": 1, "y": 2, "w": 30, "h": 40, "why": "x"})).unwrap(), Op::Look { what: View::Area([_, _, w, _]), .. } if w == 30.0));
+        assert!(read("pc_look", &json!({"why": "x"})).is_err());
+    }
+
+    #[test]
+    fn boxes_and_lines_are_read() {
+        assert!(matches!(read("pc_highlight", &json!({"what": [3, "[4]", {"x": 1, "y": 2, "w": 3, "h": 4}]})).unwrap(), Op::Highlight { what, areas, .. } if what.len() == 2 && areas.len() == 1));
+        assert!(matches!(read("pc_highlight", &json!({"what": "3, 4"})).unwrap(), Op::Highlight { what, .. } if what.len() == 2));
+        assert!(matches!(read("pc_draw", &json!({"drawing": "d", "points": [1, 2, 3, 4, 5, 6], "color": "red"})).unwrap(), Op::Draw { points, color: Some([0xE0, ..]), .. } if points.len() == 3));
+        assert!(read("pc_draw", &json!({"drawing": "d", "points": [[1, 2]], "color": "beautiful"})).is_err());
+        assert!(matches!(read("pc_note", &json!({"text": "Hello"})).unwrap(), Op::Note { name, .. } if name == "main"));
+        assert!(matches!(read("pc_note", &json!({"name": "a", "x": 5, "y": 6})).unwrap(), Op::MoveNote { .. }));
+    }
+
+    #[test]
+    fn every_tool_is_defined_and_the_whole_stays_short() {
+        let named = |real, screens, sees| definitions(real, screens, sees).iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(named(true, 2, true), NAMES.iter().map(|(n, _)| n.to_string()).collect::<Vec<_>>());
+        assert!(!named(true, 1, true).contains(&"pc_screen".to_string()) && !named(true, 1, false).contains(&"pc_look".to_string()));
+        assert!(named(false, 3, true).iter().all(|n| NAMES.iter().any(|(m, real)| m == n && !real)));
+        // About four letters are a token.
+        let long = |real, screens| serde_json::to_string(&definitions(real, screens, true)).unwrap().len();
+        assert!(long(true, 2) < 11_500 && long(false, 1) < 7_000, "{} {}", long(true, 2), long(false, 1));
+    }
+}

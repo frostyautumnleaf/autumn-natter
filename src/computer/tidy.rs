@@ -2,7 +2,7 @@
 //! under the heading of the part it lies in.
 
 use super::align::plain;
-use super::element::{one_line, Element, Role, States};
+use super::element::{one_line, says, Element, Role, States};
 use super::geometry::Rect;
 
 /// One thing the model is told about.
@@ -328,6 +328,9 @@ impl Work<'_> {
     /// A large part with nothing in it is most likely drawn by the program itself.
     fn empty_area(&self, at: usize) -> bool {
         let element = &self.elements[at];
+        if element.partly {
+            return false;
+        }
         element.role != Role::Plain && element.at.w >= 160.0 && element.at.h >= 90.0 && element.role != Role::StatusBar && element.role != Role::Toolbar
             || (element.role == Role::Plain && element.at.w >= 220.0 && element.at.h >= 140.0)
     }
@@ -370,12 +373,14 @@ pub fn known_places(elements: &[Element]) -> Vec<Rect> {
         .iter()
         .filter(|e| !e.at.is_empty() && !e.hidden)
         .filter(|e| {
-            let written = !e.name.trim().is_empty() || e.value.as_ref().is_some_and(|v| !v.trim().is_empty());
+            let written = says(&e.name) || e.value.as_ref().is_some_and(|v| says(v));
             if !written || e.role.drawn() {
                 return false;
             }
             match e.role {
-                Role::TextBox | Role::Document => e.value.is_some(),
+                Role::TextBox => e.value.is_some(),
+                // A page is made of parts; only a program that hands out its whole text has said it all.
+                Role::Document => e.value.as_ref().is_some_and(|v| says(v)),
                 role if role.holds() => false,
                 // A name of three words does not fill a square of 600: something else is drawn there.
                 _ => e.at.h <= 60.0 || e.at.area() <= 1600.0 * (e.name.chars().count() as f64 + 12.0),
@@ -512,5 +517,8 @@ mod tests {
         assert_eq!(known_places(&all).len(), 1);
         all[3].value = Some("Buy milk".into());
         assert_eq!(known_places(&all).len(), 2);
+        let mut page = element(None, Role::Document, "Harbour office", [0.0, 0.0, 900.0, 900.0]);
+        page.value = Some("\u{fffc}\u{fffc}\n".into());
+        assert!(known_places(&[page]).is_empty());
     }
 }

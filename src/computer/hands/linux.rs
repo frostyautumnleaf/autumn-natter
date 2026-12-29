@@ -564,6 +564,9 @@ impl Hands for SecondPointer {
     fn own_pointer(&self) -> bool {
         !self.shared
     }
+    fn travels(&self) -> bool {
+        true
+    }
     fn go(&mut self, x: f64, y: f64) -> Result<(), String> {
         self.at = (x, y);
         crate::agent_pointer::with_pointer(|p| p.move_to(x.round() as i32, y.round() as i32))

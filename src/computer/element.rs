@@ -210,6 +210,8 @@ pub struct Element {
     pub popup: bool,
     /// Lies in the window but is scrolled out of view, or in a part that is folded.
     pub hidden: bool,
+    /// Some of what lies in it is scrolled out of sight.
+    pub partly: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -268,6 +270,11 @@ pub enum Silent {
     NeedsRestart,
     /// It is busy.
     NoAnswer,
+}
+
+/// Whether there is anything to read: marks for things inside a text are not.
+pub fn says(text: &str) -> bool {
+    text.chars().any(|c| !c.is_whitespace() && !c.is_control() && c != '\u{fffc}' && c != '\u{200b}' && c != '\u{feff}')
 }
 
 /// Text that fits a line: no line breaks, no runs of blanks, not longer than `most`.

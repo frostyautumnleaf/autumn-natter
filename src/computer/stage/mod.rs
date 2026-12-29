@@ -1,0 +1,796 @@
+//! Everything the user sees of the model on the desktop: its pointer, the companion with the
+//! status bar, and what the model draws or writes. A thread of its own keeps it moving.
+
+pub mod companion;
+pub mod marks;
+pub mod shape;
+pub mod text;
+
+use super::geometry::{screen_at, screen_of, Rect, Screen};
+use super::overlay::{Overlay, Sheet};
+use companion::{Companion, Mood};
+use marks::Marks;
+use resvg::tiny_skia::{Path, PathBuilder, Pixmap, Transform};
+use shape::{design, outline, room, Morph, Pose};
+use std::collections::{HashMap, HashSet};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use text::Fonts;
+
+pub type P = (f32, f32);
+
+/// Slow at both ends, never over the aim.
+pub fn ease(u: f32) -> f32 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+
+/// How long the pointer takes for a way: quick, but never at once.
+pub fn flight(far: f64) -> Duration {
+    Duration::from_millis((120.0 + far * 0.2).clamp(120.0, 480.0) as u64)
+}
+
+pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<Path> {
+    // The share of a corner that makes a curve look like a circle.
+    const ROUND: f32 = 0.5523;
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let c = r * (1.0 - ROUND);
+    let mut p = PathBuilder::new();
+    p.move_to(x + r, y);
+    p.line_to(x + w - r, y);
+    p.cubic_to(x + w - c, y, x + w, y + c, x + w, y + r);
+    p.line_to(x + w, y + h - r);
+    p.cubic_to(x + w, y + h - c, x + w - c, y + h, x + w - r, y + h);
+    p.line_to(x + r, y + h);
+    p.cubic_to(x + c, y + h, x, y + h - c, x, y + h - r);
+    p.line_to(x, y + r);
+    p.cubic_to(x, y + c, x + c, y, x + r, y);
+    p.close();
+    p.finish()
+}
+
+/// A way the pointer goes. The stage and the hand both follow it by the clock, so what is seen and
+/// what is pressed are at the same place.
+#[derive(Clone, Debug)]
+pub struct Way {
+    /// The places, each with the seconds at which it is reached.
+    points: Vec<((f64, f64), f64)>,
+    since: Instant,
+    smooth: bool,
+}
+
+impl Way {
+    pub fn glide(from: (f64, f64), to: (f64, f64), long: Duration) -> Way {
+        Way { points: vec![(from, 0.0), (to, long.as_secs_f64())], since: Instant::now(), smooth: true }
+    }
+    /// Through several places, each with the time it takes to get there.
+    pub fn through(from: (f64, f64), others: &[((f64, f64), Duration)]) -> Way {
+        let mut points = vec![(from, 0.0)];
+        let mut at = 0.0;
+        for (place, long) in others {
+            at += long.as_secs_f64().max(0.001);
+            points.push((*place, at));
+        }
+        Way { points, since: Instant::now(), smooth: others.len() == 1 }
+    }
+    pub fn long(&self) -> Duration {
+        Duration::from_secs_f64(self.points.last().map_or(0.0, |p| p.1))
+    }
+    pub fn over(&self) -> bool {
+        self.since.elapsed() >= self.long()
+    }
+    pub fn end(&self) -> (f64, f64) {
+        self.points.last().map_or((0.0, 0.0), |p| p.0)
+    }
+    pub fn now(&self) -> (f64, f64) {
+        self.at(self.since.elapsed().as_secs_f64())
+    }
+    fn at(&self, seconds: f64) -> (f64, f64) {
+        let all = self.points.last().map_or(0.0, |p| p.1);
+        let t = if self.smooth && all > 0.0 { f64::from(ease((seconds / all) as f32)) * all } else { seconds };
+        for pair in self.points.windows(2) {
+            let ((a, from), (b, to)) = (pair[0], pair[1]);
+            if t < to {
+                let u = ((t - from) / (to - from)).clamp(0.0, 1.0);
+                return (a.0 + (b.0 - a.0) * u, a.1 + (b.1 - a.1) * u);
+            }
+        }
+        self.end()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+impl Corner {
+    pub fn named(name: &str) -> Corner {
+        match name {
+            "top_left" => Corner::TopLeft,
+            "top_right" => Corner::TopRight,
+            "bottom_left" => Corner::BottomLeft,
+            _ => Corner::BottomRight,
+        }
+    }
+    fn next(self) -> Corner {
+        match self {
+            Corner::BottomRight => Corner::BottomLeft,
+            Corner::BottomLeft => Corner::TopLeft,
+            Corner::TopLeft => Corner::TopRight,
+            Corner::TopRight => Corner::BottomRight,
+        }
+    }
+}
+
+/// How the user wants it to look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Taste {
+    pub pointer: String,
+    /// 1 is the normal size.
+    pub size: f32,
+    /// Nothing for no companion.
+    pub companion: Option<String>,
+    pub corner: Corner,
+}
+
+impl Default for Taste {
+    fn default() -> Taste {
+        Taste { pointer: "autumn".into(), size: 1.0, companion: Some("mistral".into()), corner: Corner::default() }
+    }
+}
+
+enum Do {
+    Taste(Taste),
+    Screens(Vec<Screen>),
+    Go(Way),
+    /// The pen or the writing leads the pointer: it stays a dot.
+    Dot(bool),
+    Down(bool),
+    Pointer(bool),
+    Status { mood: Mood, words: String, stop: bool },
+    Marks(Box<Marks>),
+    /// The rectangle of a picture that is taken for the user, and whether it flashes.
+    Frame(Option<(Rect, bool)>),
+    /// Nothing is drawn while a picture of the screen is taken; answers when it is gone.
+    Away(bool, Sender<()>),
+}
+
+/// The handle the rest of the program holds. The thread ends with it.
+pub struct Stage {
+    to: Sender<Do>,
+    seen: Arc<Mutex<Seen>>,
+    /// Seconds on this clock are what the marks count in.
+    pub since: Instant,
+}
+
+/// What the thread tells back.
+#[derive(Default)]
+struct Seen {
+    /// The rooms on the desktop its pictures take now.
+    taken: Vec<Rect>,
+    /// Where they were a moment ago: a picture may still show them there.
+    before: Vec<(Rect, Instant)>,
+    problem: Option<String>,
+}
+
+impl Stage {
+    /// `overlay` is made on the thread that draws. `stopped` is called when the user presses the
+    /// stop button below the companion.
+    pub fn open(
+        overlay: impl FnOnce() -> Result<Box<dyn Overlay>, String> + Send + 'static,
+        taste: Taste,
+        screens: Vec<Screen>,
+        stopped: impl Fn() + Send + 'static,
+    ) -> Result<Stage, String> {
+        let (to, from) = channel();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let since = Instant::now();
+        let (ready, opened) = channel();
+        let told = seen.clone();
+        std::thread::Builder::new()
+            .name("computer use stage".into())
+            .spawn(move || match overlay() {
+                Ok(overlay) => {
+                    let mut play = Play::new(overlay, taste, screens, since, told);
+                    let first = play.draw();
+                    let go = first.is_ok();
+                    let _ = ready.send(first);
+                    if go {
+                        play.run(&from, &stopped);
+                    }
+                }
+                Err(problem) => {
+                    let _ = ready.send(Err(problem));
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        opened.recv_timeout(Duration::from_secs(6)).map_err(|_| String::from("the pictures over the desktop did not open in time"))??;
+        Ok(Stage { to, seen, since })
+    }
+
+    fn tell(&self, what: Do) {
+        let _ = self.to.send(what);
+    }
+    pub fn now(&self) -> f64 {
+        self.since.elapsed().as_secs_f64()
+    }
+    pub fn taste(&self, taste: Taste) {
+        self.tell(Do::Taste(taste));
+    }
+    pub fn screens(&self, screens: Vec<Screen>) {
+        self.tell(Do::Screens(screens));
+    }
+    pub fn go(&self, way: Way) {
+        self.tell(Do::Go(way));
+    }
+    pub fn dot(&self, on: bool) {
+        self.tell(Do::Dot(on));
+    }
+    pub fn down(&self, down: bool) {
+        self.tell(Do::Down(down));
+    }
+    pub fn pointer(&self, shown: bool) {
+        self.tell(Do::Pointer(shown));
+    }
+    pub fn status(&self, mood: Mood, words: &str, stop: bool) {
+        self.tell(Do::Status { mood, words: words.to_string(), stop });
+    }
+    pub fn marks(&self, marks: &Marks) {
+        self.tell(Do::Marks(Box::new(marks.clone())));
+    }
+    pub fn frame(&self, frame: Option<(Rect, bool)>) {
+        self.tell(Do::Frame(frame));
+    }
+    /// Takes everything off the screen for a moment and waits until it is gone.
+    pub fn away(&self, away: bool) {
+        let (done, wait) = channel();
+        self.tell(Do::Away(away, done));
+        let _ = wait.recv_timeout(Duration::from_millis(400));
+        if away {
+            // The desktop shows its next picture without them.
+            std::thread::sleep(Duration::from_millis(45));
+        }
+    }
+    /// The places its pictures cover, so nobody reads the model's own words there.
+    pub fn taken(&self) -> Vec<Rect> {
+        let recent = |s: &Seen| s.before.iter().filter(|(_, at)| at.elapsed() < Duration::from_millis(300)).map(|(r, _)| *r).collect::<Vec<_>>();
+        self.seen.lock().map(|s| s.taken.iter().copied().chain(recent(&s)).map(|r| r.grow(6.0)).collect()).unwrap_or_default()
+    }
+    pub fn problem(&self) -> Option<String> {
+        self.seen.lock().ok().and_then(|s| s.problem.clone())
+    }
+}
+
+const POINTER: u64 = 1;
+const COMPANION: u64 = 2;
+const FRAME: u64 = 3;
+/// Lines and notes have their own numbers after this.
+const MARKS: u64 = 100;
+
+struct Play {
+    overlay: Box<dyn Overlay>,
+    fonts: Fonts,
+    taste: Taste,
+    screens: Vec<Screen>,
+    since: Instant,
+    seen: Arc<Mutex<Seen>>,
+    way: Option<Way>,
+    at: (f64, f64),
+    morph: Morph,
+    dot: bool,
+    down: bool,
+    shown: bool,
+    pose: Option<(Pose, (f64, f64))>,
+    companion: Option<Companion>,
+    corner: Corner,
+    marks: Marks,
+    frame: Option<(Rect, bool)>,
+    flash: f32,
+    away: bool,
+    /// What lies on the screens now, and where.
+    sheets: HashMap<u64, Rect>,
+    /// Marks whose picture is finished and need not be made again, with their screen.
+    finished: HashSet<u64>,
+    drawn: Instant,
+    companion_drawn: Instant,
+}
+
+impl Play {
+    fn new(overlay: Box<dyn Overlay>, taste: Taste, screens: Vec<Screen>, since: Instant, seen: Arc<Mutex<Seen>>) -> Play {
+        let main = screens.iter().find(|s| s.main).or(screens.first()).map_or(Rect::default(), |s| s.area);
+        let now = Instant::now();
+        let mut play = Play {
+            overlay,
+            fonts: Fonts::default(),
+            corner: taste.corner,
+            taste: Taste { companion: None, ..taste.clone() },
+            screens,
+            since,
+            seen,
+            way: None,
+            at: (main.right() - 90.0, main.bottom() - 170.0),
+            morph: Morph::default(),
+            dot: false,
+            down: false,
+            shown: false,
+            pose: None,
+            companion: None,
+            marks: Marks::default(),
+            frame: None,
+            flash: 0.0,
+            away: false,
+            sheets: HashMap::new(),
+            finished: HashSet::new(),
+            drawn: now,
+            companion_drawn: now,
+        };
+        play.dress(taste);
+        play
+    }
+
+    fn run(mut self, from: &Receiver<Do>, stopped: &dyn Fn()) {
+        let mut acks: Vec<Sender<()>> = Vec::new();
+        loop {
+            let wait = self.next_picture();
+            let mut next = match from.recv_timeout(wait) {
+                Ok(what) => Some(what),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            };
+            while let Some(what) = next {
+                self.take(what, &mut acks);
+                next = from.try_recv().ok();
+            }
+            if let Err(problem) = self.draw() {
+                if let Ok(mut seen) = self.seen.lock() {
+                    seen.problem = Some(problem);
+                    seen.taken.clear();
+                }
+                // Without its pictures the model still works; the program goes on.
+                break;
+            }
+            for done in acks.drain(..) {
+                let _ = done.send(());
+            }
+            if self.overlay.pressed().contains(&COMPANION) {
+                stopped();
+            }
+        }
+        for key in self.sheets.keys() {
+            self.overlay.remove(*key);
+        }
+        let _ = self.overlay.flush();
+    }
+
+    /// How long nothing changes by itself.
+    fn next_picture(&self) -> Duration {
+        let now = self.since.elapsed().as_secs_f64();
+        let since = self.drawn.elapsed();
+        let every = |ms: u64| Duration::from_millis(ms).saturating_sub(since).max(Duration::from_millis(1));
+        if self.away {
+            return Duration::from_millis(200);
+        }
+        if self.shown && (self.way.is_some() || !self.morph.at_rest()) {
+            return Duration::from_micros(8_300).saturating_sub(since).max(Duration::from_micros(500));
+        }
+        let drawing = self.marks.drawings.values().any(|d| d.lines.iter().any(|l| l.done(now) < 1.0 || now - d.shift.since < 0.5));
+        let writing = self.marks.notes.values().any(|n| n.letters(now) < n.text.chars().count() || now - n.at.since < 0.5);
+        if drawing || writing || self.flash > 0.0 {
+            return every(16);
+        }
+        match &self.companion {
+            Some(c) if c.restless(&self.fonts) => every(25),
+            Some(c) if c.mood == Mood::Idle => every(66),
+            Some(_) => every(40),
+            None => Duration::from_millis(500),
+        }
+    }
+
+    fn dress(&mut self, taste: Taste) {
+        match &taste.companion {
+            Some(name) => {
+                if !self.companion.as_ref().is_some_and(|c| c.is(name)) {
+                    let mut new = Companion::new(name);
+                    if let Some(old) = self.companion.take() {
+                        (new.mood, new.words, new.stop) = (old.mood, old.words, old.stop);
+                    }
+                    self.companion = Some(new);
+                }
+                if let Some(c) = &mut self.companion {
+                    c.wear(&design(&taste.pointer));
+                }
+            }
+            None => self.companion = None,
+        }
+        self.corner = taste.corner;
+        self.pose = None;
+        self.taste = taste;
+    }
+
+    fn take(&mut self, what: Do, acks: &mut Vec<Sender<()>>) {
+        match what {
+            Do::Taste(taste) => self.dress(taste),
+            Do::Screens(screens) => {
+                if screens != self.screens {
+                    self.screens = screens;
+                    self.forget();
+                }
+            }
+            Do::Go(way) => {
+                self.shown = true;
+                self.make_room(way.end());
+                self.way = Some(way);
+            }
+            Do::Dot(on) => self.dot = on,
+            Do::Down(down) => self.down = down,
+            Do::Pointer(shown) => self.shown = shown,
+            Do::Status { mood, words, stop } => {
+                if let Some(c) = &mut self.companion {
+                    (c.mood, c.words, c.stop) = (mood, words, stop);
+                }
+            }
+            Do::Marks(marks) => self.marks = *marks,
+            Do::Frame(frame) => {
+                self.flash = if frame.is_some_and(|f| f.1) { 1.0 } else { 0.0 };
+                self.frame = frame;
+            }
+            Do::Away(away, done) => {
+                self.away = away;
+                if away {
+                    self.forget();
+                }
+                acks.push(done);
+            }
+        }
+    }
+
+    /// Takes everything off the screens; the next picture brings it back.
+    fn forget(&mut self) {
+        for key in std::mem::take(&mut self.sheets).into_keys() {
+            self.overlay.remove(key);
+        }
+        self.finished.clear();
+        self.pose = None;
+    }
+
+    /// The companion steps aside when the model wants to work below it.
+    fn make_room(&mut self, to: (f64, f64)) {
+        for _ in 0..3 {
+            let Some(area) = self.companion_area(to) else { return };
+            if !area.grow(14.0).has(to.0, to.1) {
+                return;
+            }
+            self.corner = self.corner.next();
+        }
+    }
+
+    fn companion_area(&self, pointer: (f64, f64)) -> Option<Rect> {
+        let size = self.companion.as_ref()?.size();
+        let screen = screen_at(&self.screens, pointer.0, pointer.1)?.area;
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        // Room for a panel at the lower and the upper edge.
+        let (left, right) = (screen.x + 16.0, screen.right() - w - 16.0);
+        let (top, bottom) = (screen.y + 44.0, screen.bottom() - h - 56.0);
+        let (x, y) = match self.corner {
+            Corner::TopLeft => (left, top),
+            Corner::TopRight => (right, top),
+            Corner::BottomLeft => (left, bottom),
+            Corner::BottomRight => (right, bottom),
+        };
+        Some(Rect::new(x, y, w, h))
+    }
+
+    fn show(&mut self, key: u64, layer: u8, place: Rect, picture: Option<&Pixmap>, button: Option<Rect>, at: Option<(f64, f64)>) -> Result<(), String> {
+        let screen = match at {
+            Some((x, y)) => screen_at(&self.screens, x, y),
+            None => screen_of(&self.screens, &place),
+        };
+        let Some(screen) = screen else { return Ok(()) };
+        self.overlay.show(&Sheet { key, layer, screen, place, picture, button })?;
+        self.sheets.insert(key, place);
+        Ok(())
+    }
+
+    fn draw(&mut self) -> Result<(), String> {
+        let dt = self.drawn.elapsed().as_secs_f32().min(0.1);
+        self.drawn = Instant::now();
+        if self.away {
+            return self.overlay.flush();
+        }
+        let now = self.since.elapsed().as_secs_f64();
+        self.draw_marks(now)?;
+        self.draw_frame(dt)?;
+        self.draw_companion()?;
+        self.draw_pointer(now, dt)?;
+        self.overlay.flush()?;
+        if let Ok(mut seen) = self.seen.lock() {
+            let now: Vec<Rect> = self.sheets.values().copied().collect();
+            let gone: Vec<(Rect, Instant)> = seen.taken.iter().filter(|r| !now.contains(r)).map(|r| (*r, Instant::now())).collect();
+            seen.before.retain(|(_, at)| at.elapsed() < Duration::from_millis(300));
+            seen.before.extend(gone);
+            seen.taken = now;
+        }
+        Ok(())
+    }
+
+    fn draw_pointer(&mut self, now: f64, dt: f32) -> Result<(), String> {
+        if !self.shown {
+            if self.sheets.remove(&POINTER).is_some() {
+                self.overlay.remove(POINTER);
+                self.pose = None;
+            }
+            return Ok(());
+        }
+        let mut flying = false;
+        if let Some(way) = &self.way {
+            self.at = way.now();
+            flying = !way.over();
+            if !flying {
+                self.way = None;
+            }
+        } else if self.dot {
+            // The pen leads: the end of the line that grows, or the next letter.
+            let line = self.marks.drawings.values().flat_map(|d| d.lines.iter().map(move |l| (l, d.shift.at(now)))).filter(|(l, _)| now >= l.from && l.done(now) < 1.0).last();
+            let note = self.marks.notes.values().find(|n| now >= n.from && n.letters(now) < n.text.chars().count());
+            if let Some((line, shift)) = line {
+                let p = tip(line, now);
+                self.at = (f64::from(p.0 + shift.0), f64::from(p.1 + shift.1));
+            } else if let Some(note) = note {
+                let (corner, caret) = (note.at.at(now), note.caret(now, &self.fonts));
+                let aim = (f64::from(corner.0 + caret.0), f64::from(corner.1 + caret.1));
+                let u = f64::from(1.0 - (-dt * 30.0).exp());
+                self.at = (self.at.0 + (aim.0 - self.at.0) * u, self.at.1 + (aim.1 - self.at.1) * u);
+            }
+        }
+        let pose = self.morph.step((self.at.0 as f32, self.at.1 as f32), flying, self.dot, self.down, dt);
+        if self.pose.is_some_and(|(p, at)| at == self.at && (p.arrow - pose.arrow).abs() < 0.002 && (p.reach - pose.reach).abs() < 0.1 && (p.size - pose.size).abs() < 0.002) {
+            return Ok(());
+        }
+        self.pose = Some((pose, self.at));
+        let line = outline(&Pose { size: pose.size * self.taste.size, ..pose });
+        let Some(screen) = screen_at(&self.screens, self.at.0, self.at.1) else { return Ok(()) };
+        let (l, t, r, b) = room(&line);
+        // The sheet lies on whole pixels of its screen, the pointer on it at its exact place.
+        let corner = (((self.at.0 - screen.area.x) as f32 + l).floor(), ((self.at.1 - screen.area.y) as f32 + t).floor());
+        let inside = ((self.at.0 - screen.area.x) as f32 - corner.0, (self.at.1 - screen.area.y) as f32 - corner.1);
+        let (w, h) = ((r - l + 2.0).ceil(), (b - t + 2.0).ceil());
+        let scale = self.overlay.scale(screen) as f32;
+        let place = Rect::new(screen.area.x + f64::from(corner.0), screen.area.y + f64::from(corner.1), f64::from(w), f64::from(h));
+        let mut picture = Pixmap::new((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32).ok_or("no room for the pointer")?;
+        shape::paint(&mut picture, &line, &design(&self.taste.pointer), Transform::from_translate(inside.0, inside.1).post_scale(scale, scale));
+        self.show(POINTER, 9, place, Some(&picture), None, Some(self.at))
+    }
+
+    fn draw_companion(&mut self) -> Result<(), String> {
+        let since = self.companion_drawn.elapsed();
+        let Some(companion) = &mut self.companion else {
+            if self.sheets.remove(&COMPANION).is_some() {
+                self.overlay.remove(COMPANION);
+            }
+            return Ok(());
+        };
+        // While the pointer flies the companion need not move at every one of its pictures.
+        if self.sheets.contains_key(&COMPANION) && since < Duration::from_millis(30) {
+            return Ok(());
+        }
+        self.companion_drawn = Instant::now();
+        companion.step(since.as_secs_f32().min(0.1), &self.fonts);
+        let Some(place) = self.companion_area(self.at) else { return Ok(()) };
+        let companion = self.companion.as_ref().expect("looked at above");
+        let scale = screen_at(&self.screens, self.at.0, self.at.1).map_or(1.0, |s| self.overlay.scale(s) as f32);
+        let Some(picture) = companion.picture(scale, &self.fonts) else { return Ok(()) };
+        let button = companion.button().map(|((x, y), r)| Rect::new(f64::from(x - r), f64::from(y - r), f64::from(2.0 * r), f64::from(2.0 * r)));
+        self.show(COMPANION, 8, place, Some(&picture), button, Some(self.at))
+    }
+
+    fn draw_marks(&mut self, now: f64) -> Result<(), String> {
+        let mut wanted: HashSet<u64> = HashSet::new();
+        let mut todo: Vec<(u64, u8, Rect, Option<Pixmap>, bool)> = Vec::new();
+        for drawing in self.marks.drawings.values() {
+            let shift = drawing.shift.at(now);
+            for line in &drawing.lines {
+                let key = MARKS + u64::from(line.number);
+                wanted.insert(key);
+                let (l, t, r, b) = line.room();
+                let place = Rect::new(f64::from((l + shift.0).floor()), f64::from((t + shift.1).floor()), f64::from((r - l).ceil() + 1.0), f64::from((b - t).ceil() + 1.0));
+                let ready = self.finished.contains(&key);
+                if ready && self.sheets.get(&key) == Some(&place) {
+                    continue;
+                }
+                let picture = if ready {
+                    None
+                } else {
+                    let scale = screen_of(&self.screens, &place).map_or(1.0, |s| self.overlay.scale(s) as f32);
+                    let Some(mut picture) = Pixmap::new((place.w as f32 * scale).round() as u32, (place.h as f32 * scale).round() as u32) else { continue };
+                    let moved = Transform::from_translate(shift.0 - place.x as f32, shift.1 - place.y as f32);
+                    line.paint(&mut picture, now, moved.post_scale(scale, scale));
+                    Some(picture)
+                };
+                todo.push((key, 2, place, picture, line.done(now) >= 1.0));
+            }
+        }
+        for note in self.marks.notes.values() {
+            let key = MARKS + u64::from(note.number);
+            wanted.insert(key);
+            let (at, room) = (note.at.at(now), note.room(&self.fonts));
+            let place = Rect::new(f64::from(at.0.round()), f64::from(at.1.round()), f64::from(room.0.ceil()), f64::from(room.1.ceil()));
+            let ready = self.finished.contains(&key);
+            if ready && self.sheets.get(&key) == Some(&place) {
+                continue;
+            }
+            let picture = if ready {
+                None
+            } else {
+                let scale = screen_of(&self.screens, &place).map_or(1.0, |s| self.overlay.scale(s) as f32);
+                let Some(mut picture) = Pixmap::new((place.w as f32 * scale).round() as u32, (place.h as f32 * scale).round() as u32) else { continue };
+                note.paint(&mut picture, now, &self.fonts, Transform::from_scale(scale, scale));
+                Some(picture)
+            };
+            todo.push((key, 3, place, picture, note.letters(now) >= note.text.chars().count()));
+        }
+        let gone: Vec<u64> = self.sheets.keys().filter(|k| **k >= MARKS && !wanted.contains(k)).copied().collect();
+        for key in gone {
+            self.overlay.remove(key);
+            self.sheets.remove(&key);
+            self.finished.remove(&key);
+        }
+        for (key, layer, place, picture, done) in todo {
+            self.show(key, layer, place, picture.as_ref(), None, None)?;
+            if done {
+                self.finished.insert(key);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_frame(&mut self, dt: f32) -> Result<(), String> {
+        let Some((area, _)) = self.frame else {
+            if self.sheets.remove(&FRAME).is_some() {
+                self.overlay.remove(FRAME);
+            }
+            return Ok(());
+        };
+        let place = Rect::new((area.x - 4.0).floor(), (area.y - 4.0).floor(), area.w.ceil() + 8.0, area.h.ceil() + 8.0);
+        if self.sheets.get(&FRAME) == Some(&place) && self.flash <= 0.0 {
+            return Ok(());
+        }
+        self.flash = (self.flash - dt * 4.0).max(0.0);
+        let scale = screen_of(&self.screens, &place).map_or(1.0, |s| self.overlay.scale(s) as f32);
+        let Some(mut picture) = Pixmap::new((place.w as f32 * scale).round() as u32, (place.h as f32 * scale).round() as u32) else { return Ok(()) };
+        use resvg::tiny_skia::{FillRule, Paint, Stroke, StrokeDash};
+        let accent = design(&self.taste.pointer).accent;
+        let mut paint = Paint { anti_alias: true, ..Paint::default() };
+        let to = Transform::from_scale(scale, scale);
+        if let Some(shape) = rounded(3.0, 3.0, place.w as f32 - 6.0, place.h as f32 - 6.0, 6.0) {
+            paint.set_color_rgba8(accent[0], accent[1], accent[2], 40);
+            picture.fill_path(&shape, &paint, FillRule::Winding, to, None);
+            if self.flash > 0.0 {
+                paint.set_color_rgba8(255, 246, 226, (self.flash * 150.0) as u8);
+                picture.fill_path(&shape, &paint, FillRule::Winding, to, None);
+            }
+            paint.set_color_rgba8(accent[0], accent[1], accent[2], 235);
+            picture.stroke_path(&shape, &paint, &Stroke { width: 2.0, dash: StrokeDash::new(vec![9.0, 6.0], 0.0), ..Stroke::default() }, to, None);
+        }
+        self.show(FRAME, 4, place, Some(&picture), None, None)
+    }
+}
+
+/// Where the pen is on a line that grows.
+fn tip(line: &marks::Line, now: f64) -> P {
+    let way = line.way();
+    let mut left = line.long() * line.done(now);
+    for w in way.windows(2) {
+        let step = ((w[0].0 - w[1].0).powi(2) + (w[0].1 - w[1].1).powi(2)).sqrt();
+        if step >= left && step > 0.0 {
+            let u = left / step;
+            return (w[0].0 + (w[1].0 - w[0].0) * u, w[0].1 + (w[1].1 - w[0].1) * u);
+        }
+        left -= step;
+    }
+    way.last().copied().unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Fake(Arc<Mutex<Vec<(u64, usize, Rect, bool)>>>, Arc<Mutex<Vec<u64>>>);
+
+    impl Overlay for Fake {
+        fn show(&mut self, s: &Sheet) -> Result<(), String> {
+            if let Some(p) = s.picture {
+                assert_eq!((p.width(), p.height()), ((s.place.w * s.screen.scale).round() as u32, (s.place.h * s.screen.scale).round() as u32));
+            }
+            self.0.lock().unwrap().push((s.key, s.screen.number, s.place, s.picture.is_some()));
+            Ok(())
+        }
+        fn remove(&mut self, key: u64) {
+            self.1.lock().unwrap().push(key);
+        }
+        fn flush(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn pressed(&mut self) -> Vec<u64> {
+            Vec::new()
+        }
+    }
+
+    fn screens() -> Vec<Screen> {
+        vec![
+            Screen { number: 1, name: "a".into(), area: Rect::new(-1000.0, 0.0, 1000.0, 800.0), scale: 1.5, main: false },
+            Screen { number: 2, name: "b".into(), area: Rect::new(0.0, 0.0, 1920.0, 1080.0), scale: 1.0, main: true },
+        ]
+    }
+
+    #[test]
+    fn a_way_is_the_same_for_the_eye_and_the_hand() {
+        let way = Way::glide((0.0, 0.0), (100.0, 0.0), Duration::from_millis(200));
+        assert_eq!((way.at(0.0), way.at(0.1), way.at(0.5)), ((0.0, 0.0), (50.0, 0.0), (100.0, 0.0)));
+        let bent = Way::through((0.0, 0.0), &[((10.0, 0.0), Duration::from_millis(100)), ((10.0, 20.0), Duration::from_millis(200))]);
+        assert_eq!((bent.at(0.05), bent.at(9.0)), ((5.0, 0.0), (10.0, 20.0)));
+        assert!((bent.at(0.2).1 - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_pointer_flies_over_two_screens_and_the_companion_steps_aside() {
+        let fake = Fake::default();
+        let to = fake.clone();
+        let stage = Stage::open(move || Ok(Box::new(to)), Taste::default(), screens(), || {}).unwrap();
+        stage.status(Mood::Working, "Opening the map", true);
+        std::thread::sleep(Duration::from_millis(80));
+        let first = fake.0.lock().unwrap().iter().rfind(|s| s.0 == COMPANION).unwrap().2;
+        assert!(first.x > 1500.0 && first.y > 800.0, "{first:?}");
+        // Right below the companion: it goes to another corner of the same screen.
+        let (x, y) = first.middle();
+        stage.go(Way::glide((1200.0, 300.0), (x, y), Duration::from_millis(100)));
+        std::thread::sleep(Duration::from_millis(260));
+        assert!(fake.0.lock().unwrap().iter().rfind(|s| s.0 == COMPANION).unwrap().2.x < 100.0);
+        // To the screen on the left, and the companion goes with it.
+        stage.go(Way::glide((x, y), (-500.0, 400.0), Duration::from_millis(150)));
+        std::thread::sleep(Duration::from_millis(420));
+        let seen = fake.0.lock().unwrap().clone();
+        let pointer: Vec<_> = seen.iter().filter(|s| s.0 == POINTER).collect();
+        assert!(pointer.len() > 15 && pointer.last().unwrap().1 == 1);
+        assert!(pointer.last().unwrap().2.has(-500.0, 400.0) && pointer.last().unwrap().2.w < 60.0);
+        assert!(pointer.iter().any(|s| s.2.w > 100.0), "it never stretched");
+        assert_eq!(seen.iter().rfind(|s| s.0 == COMPANION).unwrap().1, 1);
+        assert_eq!(stage.seen.lock().unwrap().taken.len(), 2);
+        stage.away(true);
+        let gone = fake.1.lock().unwrap().clone();
+        assert!(gone.contains(&POINTER) && gone.contains(&COMPANION));
+        stage.away(false);
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(fake.0.lock().unwrap().len() > seen.len());
+    }
+
+    #[test]
+    fn a_finished_mark_is_only_moved_not_drawn_again() {
+        let fake = Fake::default();
+        let to = fake.clone();
+        let stage = Stage::open(move || Ok(Box::new(to)), Taste { companion: None, ..Taste::default() }, screens(), || {}).unwrap();
+        let mut marks = Marks::default();
+        let line = marks::Line { number: 0, points: vec![(100.0, 100.0), (300.0, 100.0)], color: [255; 4], width: 4.0, closed: false, fill: None, from: stage.now(), seconds: 0.06 };
+        let key = MARKS + u64::from(marks.add_line("way", line));
+        stage.marks(&marks);
+        std::thread::sleep(Duration::from_millis(200));
+        let drawn = fake.0.lock().unwrap().len();
+        assert!(drawn > 2 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
+        marks.drawings.get_mut("way").unwrap().shift.go((0.0, 60.0), stage.now());
+        stage.marks(&marks);
+        std::thread::sleep(Duration::from_millis(600));
+        let seen = fake.0.lock().unwrap().clone();
+        assert!(seen.len() > drawn + 5 && seen[drawn..].iter().all(|s| !s.3));
+        assert_eq!(seen.last().unwrap().2.y - seen[0].2.y, 60.0);
+        marks.drawings.clear();
+        stage.marks(&marks);
+        std::thread::sleep(Duration::from_millis(60));
+        assert_eq!(*fake.1.lock().unwrap(), vec![key]);
+    }
+}

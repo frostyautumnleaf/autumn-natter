@@ -9,6 +9,7 @@ use super::ocr::{Line, Reader};
 use super::picture::{join, Picture};
 use super::scene::{Scene, Shown};
 use super::tidy::{known_places, tidy, Item};
+use super::titlebar::{self, Order};
 use image::RgbaImage;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -21,6 +22,10 @@ pub trait Eyes: Send {
     fn windows(&mut self) -> Result<Vec<Window>, String>;
     fn read(&mut self, windows: &[Window]) -> Vec<Told>;
     fn picture(&mut self, screen: &Screen) -> Result<RgbaImage, String>;
+    /// The model's own pointer and notes are not in the pictures.
+    fn without_own(&self) -> bool {
+        false
+    }
     /// How long the programs have been still. None: they do not say.
     fn still(&self) -> Option<Duration> {
         None
@@ -39,6 +44,8 @@ pub struct Watcher {
     own: fn(&Window) -> bool,
     /// Why no picture could be taken, told once.
     pub blinded: Option<String>,
+    /// Which buttons the desktop's title bars have.
+    order: Order,
     /// The last reading of every window, for those that are not read this time.
     kept: HashMap<String, Shown>,
     /// How long the last look took, and how much of it was reading pictures.
@@ -74,7 +81,7 @@ impl Shots<'_> {
 
 impl Watcher {
     pub fn new(eyes: Box<dyn Eyes>, reader: Option<Arc<Reader>>, own: fn(&Window) -> bool) -> Watcher {
-        Watcher { eyes, reader, gaps: Gaps::default(), scene: Scene::default(), blind: Vec::new(), own, blinded: None, kept: HashMap::new(), took: Default::default() }
+        Watcher { eyes, reader, gaps: Gaps::default(), scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
     }
 
     /// Look at the desktop as it is now. `films`: also read places that keep moving.
@@ -177,12 +184,18 @@ impl Watcher {
             let over: Vec<Rect> = covers[..at].iter().filter(|r| !r.is_empty()).copied().collect();
             let deep = window.front || told.silent.is_some() || told.skewed || focus.as_ref().is_some_and(|(key, _)| *key == window.key) || self.scene.knows(&window.key);
             let mut seen: Vec<Line> = Vec::new();
+            let mut bar: Vec<Item> = Vec::new();
+            let strip = titlebar::strip(window).filter(|s| !window.lost && over.iter().all(|o| o.cut(s).is_none()));
             if let Some(reader) = self.reader.clone().filter(|_| deep && !window.lost && window.kind != Kind::Back) {
                 let since = Instant::now();
                 if let Some(picture) = shots.of(self.eyes.as_mut(), &window.frame) {
                     // Menus of other programs lie over everything.
                     let others = popups.iter().enumerate().filter(|(n, _)| *n != at).flat_map(|(_, p)| p);
-                    let mut skip: Vec<Rect> = over.iter().chain(others).chain(&self.blind).copied().collect();
+                    // The title is known already, and its buttons are no text.
+                    let mut skip: Vec<Rect> = over.iter().chain(others).chain(&self.blind).chain(&titlebar::strip(window)).copied().collect();
+                    if strip.is_some() {
+                        bar = titlebar::buttons(&picture, window, &self.order);
+                    }
                     let lines = if told.skewed {
                         let lines = self.gaps.read(&reader, &window.key, &picture, &skip, films)?;
                         straighten(&mut told.elements, &lines);
@@ -198,6 +211,7 @@ impl Watcher {
                 straighten(&mut told.elements, &[]);
             }
             let (mut items, popups) = tidy(&window.title, &window.app, &told.elements);
+            items.extend(bar);
             place_seen(&mut items, seen);
             let this = Shown { window: window.clone(), items, popups, silent: told.silent, beyond: told.beyond, own: false };
             self.kept.insert(window.key.clone(), this.clone());

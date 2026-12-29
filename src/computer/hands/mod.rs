@@ -43,6 +43,10 @@ pub trait Hands: Send {
     fn name(&self) -> &'static str;
     /// The user can go on using their pointer while the model works.
     fn own_pointer(&self) -> bool;
+    /// A real pointer has to go the whole way, not only arrive.
+    fn travels(&self) -> bool {
+        !self.own_pointer()
+    }
     /// The way to a place. A pointer of the model's own is only drawn on the way.
     fn go(&mut self, x: f64, y: f64) -> Result<(), String>;
     /// Rest a real pointer here: menus and hints that open under it.

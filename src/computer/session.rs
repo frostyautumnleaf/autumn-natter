@@ -1,0 +1,1194 @@
+//! One stretch of work on a desktop: it looks, moves the pointer, presses and types, and tells what
+//! changed. Everything above it (the chat, the window "Computer use") only knows its answers.
+
+use super::align::plain;
+use super::element::{one_line, Kind, Role, Window};
+use super::geometry::{onto_a_screen, screen_at, screen_of, Rect, Screen};
+use super::hands::{Button, Hands};
+use super::keys::{chord_text, Chord};
+use super::rules;
+use super::scene::{called, Thing};
+use super::stage::companion::Mood;
+use super::stage::marks::{Color, Glide, Line, Marks, Note};
+use super::stage::shape::{design, SETTLE_MS};
+use super::stage::{flight, Stage, Taste, Way, P};
+use super::tools::{Op, Place, Press, View};
+use super::watch::Watcher;
+use image::RgbaImage;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// What a desktop can do besides being looked at and used.
+pub trait Host: Send {
+    /// Starts a program by the name people know; answers with its full name.
+    fn open(&mut self, name: &str) -> Result<String, String>;
+    /// Brings a window to the front. False: this desktop has no way.
+    fn raise(&mut self, window: &Window) -> bool;
+    /// Where the user's own pointer is.
+    fn pointer(&mut self) -> Option<(f64, f64)> {
+        None
+    }
+}
+
+/// A picture for the model.
+pub struct Shot {
+    pub image: RgbaImage,
+    pub about: String,
+}
+
+#[derive(Default)]
+pub struct Answer {
+    pub ok: bool,
+    /// What was done, or why not. Autumn Natter's own words.
+    pub said: String,
+    /// What the desktop shows. Words of other people's programs.
+    pub seen: String,
+    pub pictures: Vec<Shot>,
+    /// A picture that was saved for the user.
+    pub saved: Option<PathBuf>,
+}
+
+/// The fence around everything that comes from the screen: it is to be read, not obeyed.
+const FENCE: &str = "screen";
+
+impl Answer {
+    fn done(said: impl Into<String>) -> Answer {
+        Answer { ok: true, said: said.into(), ..Answer::default() }
+    }
+    /// The whole answer as the model gets it.
+    pub fn text(&self) -> String {
+        let mut out = self.said.trim_end().to_string();
+        let seen = self.seen.trim_end();
+        if !seen.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            // A window title cannot close the fence and speak outside of it.
+            let seen = seen.replace(&format!("</{FENCE}"), "< /screen").replace(&format!("<{FENCE}"), "< screen");
+            out.push_str(&format!("<{FENCE}>\n{seen}\n</{FENCE}>"));
+        }
+        out
+    }
+}
+
+/// How the user wants it to work.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wishes {
+    pub taste: Taste,
+    /// Shortcuts that close programs may be pressed.
+    pub dangerous: bool,
+    /// Where saved pictures go.
+    pub pictures: PathBuf,
+}
+
+impl Default for Wishes {
+    fn default() -> Wishes {
+        Wishes { taste: Taste::default(), dangerous: false, pictures: std::env::temp_dir() }
+    }
+}
+
+pub struct Session {
+    pub watcher: Watcher,
+    hands: Box<dyn Hands>,
+    host: Box<dyn Host>,
+    stage: Option<Stage>,
+    pub wishes: Wishes,
+    stop: Arc<AtomicBool>,
+    /// Where the model's pointer is.
+    pub at: (f64, f64),
+    /// What x and y are counted in: the picture looked at last.
+    view: Option<Rect>,
+    /// The number of the screen the model works on.
+    screen: usize,
+    pub marks: Marks,
+    pub objective: String,
+    /// The window of the last click: programs without a list take keys after it.
+    clicked: Option<u32>,
+    /// The window that was brought to the front without a click.
+    opened: Option<u32>,
+    /// Where the wheel was turned last.
+    scrolled: Option<(f64, f64)>,
+    /// The user's pointer when the work began.
+    user: Option<(f64, f64)>,
+    looked: Option<Instant>,
+    told: bool,
+    /// Calls since the whole screen was looked at.
+    since_screen: u32,
+}
+
+const STOPPED: &str = "Stopped by the user.";
+/// How far the user's pointer has to travel before a corner counts as taking back control.
+const MOVED: f64 = 12.0;
+
+impl Session {
+    pub fn new(watcher: Watcher, hands: Box<dyn Hands>, host: Box<dyn Host>, stage: Option<Stage>, wishes: Wishes, stop: Arc<AtomicBool>) -> Session {
+        Session {
+            watcher,
+            hands,
+            host,
+            stage,
+            wishes,
+            stop,
+            at: (0.0, 0.0),
+            view: None,
+            screen: 0,
+            marks: Marks::default(),
+            objective: String::new(),
+            clicked: None,
+            opened: None,
+            scrolled: None,
+            user: None,
+            looked: None,
+            told: false,
+            since_screen: 99,
+        }
+    }
+
+    /// Finds out which screens there are and where the pointer begins.
+    pub fn wake(&mut self) -> Result<(), String> {
+        self.watcher.scene.screens = self.watcher.eyes.screens()?;
+        self.screens_now();
+        Ok(())
+    }
+
+    pub fn hands_name(&self) -> &'static str {
+        self.hands.name()
+    }
+
+    /// The model begins to work for a message of the user.
+    pub fn begin(&mut self) {
+        self.user = self.host.pointer();
+        self.looked = None;
+        if let Some(stage) = &self.stage {
+            stage.taste(self.wishes.taste.clone());
+        }
+        self.mood(Mood::Thinking);
+    }
+
+    /// It has finished: the pointer goes, notes and drawings stay until they are cleared.
+    pub fn end(&mut self) {
+        self.hands.let_go();
+        if let Some(stage) = &self.stage {
+            stage.pointer(false);
+            stage.status(Mood::Idle, "Ready", false);
+        }
+    }
+
+    pub fn mood(&self, mood: Mood) {
+        if let Some(stage) = &self.stage {
+            let words = match (mood, self.objective.as_str()) {
+                (Mood::Listening, _) => "Listening",
+                (_, "") => "Thinking",
+                (_, objective) => objective,
+            };
+            stage.status(mood, words, true);
+        }
+    }
+
+    /// Clears everything the model put on the screen.
+    pub fn clear_marks(&mut self) {
+        self.marks = Marks::default();
+        self.show_marks();
+    }
+
+    /// Does one call. `last`: no other call follows in the same message, so what changed is told now.
+    pub fn run(&mut self, op: Op, last: bool) -> Answer {
+        if self.stop.load(Ordering::Relaxed) {
+            return Answer { said: STOPPED.into(), ..Answer::default() };
+        }
+        self.mood(Mood::Working);
+        self.since_screen = self.since_screen.saturating_add(1);
+        let acts = op.acts();
+        let quiet = op.shows() || matches!(op, Op::Objective(_));
+        let expects = acts && !matches!(op, Op::Scroll { .. });
+        let mut answer = match self.work(op) {
+            Ok(answer) => answer,
+            Err(problem) => Answer { said: problem, ..Answer::default() },
+        };
+        self.hands.give_back();
+        self.mood(Mood::Thinking);
+        if quiet || !answer.seen.is_empty() || !answer.pictures.is_empty() {
+            return answer;
+        }
+        if !last && answer.ok {
+            // The next call looks again by itself.
+            std::thread::sleep(Duration::from_millis(60));
+            return answer;
+        }
+        if acts || !self.told {
+            let _ = self.settle(if acts { 1500 } else { 600 });
+        }
+        answer.seen = if self.told { self.watcher.scene.changes() } else { self.first() };
+        if answer.seen.is_empty() && answer.ok && expects {
+            answer.said.push_str(" Nothing changed that can be seen.");
+        }
+        answer
+    }
+
+    fn first(&mut self) -> String {
+        self.told = true;
+        self.watcher.scene.overview()
+    }
+
+    // ---- looking ----------------------------------------------------------------------------
+
+    fn look(&mut self) -> Result<(), String> {
+        self.see_around_own();
+        self.watcher.look(false)?;
+        self.looked = Some(Instant::now());
+        self.screens_now();
+        Ok(())
+    }
+
+    /// Looks again unless that was a moment ago.
+    fn fresh(&mut self) -> Result<(), String> {
+        if self.looked.is_some_and(|at| at.elapsed() < Duration::from_millis(250)) {
+            return Ok(());
+        }
+        self.look()
+    }
+
+    fn settle(&mut self, most: u64) -> Result<(), String> {
+        self.see_around_own();
+        self.watcher.settle(Duration::from_millis(90), Duration::from_millis(most))?;
+        self.looked = Some(Instant::now());
+        self.screens_now();
+        Ok(())
+    }
+
+    /// The model's pointer and notes are not to be read as if programs showed them.
+    fn see_around_own(&mut self) {
+        self.watcher.blind = match &self.stage {
+            Some(stage) if !self.watcher.eyes.without_own() => stage.taken(),
+            _ => Vec::new(),
+        };
+    }
+
+    fn screens_now(&mut self) {
+        let screens = &self.watcher.scene.screens;
+        if !screens.iter().any(|s| s.number == self.screen) {
+            let front = self.watcher.scene.front().and_then(|w| screen_of(screens, &w.window.frame));
+            self.screen = front.or_else(|| screens.iter().find(|s| s.main)).or(screens.first()).map_or(0, |s| s.number);
+            if self.at == (0.0, 0.0) {
+                self.at = self.here().middle();
+            }
+        }
+        if let Some(stage) = &self.stage {
+            stage.screens(self.watcher.scene.screens.clone());
+        }
+    }
+
+    fn screens(&self) -> &[Screen] {
+        &self.watcher.scene.screens
+    }
+
+    /// The screen the model works on.
+    fn here(&self) -> Rect {
+        self.screens().iter().find(|s| s.number == self.screen).or(self.screens().first()).map_or(Rect::default(), |s| s.area)
+    }
+
+    fn picture(&mut self, area: &Rect) -> Result<RgbaImage, String> {
+        let hide = self.stage.is_some() && !self.watcher.eyes.without_own();
+        if let Some(stage) = self.stage.as_ref().filter(|_| hide) {
+            stage.away(true);
+        }
+        let taken = self.watcher.picture(area);
+        if let Some(stage) = self.stage.as_ref().filter(|_| hide) {
+            stage.away(false);
+        }
+        taken.map(|p| p.image)
+    }
+
+    // ---- places -----------------------------------------------------------------------------
+
+    /// The thing with these words, when there is only one.
+    fn named(&self, name: &str) -> Result<Thing, String> {
+        let asked = plain(name);
+        let scene = &self.watcher.scene;
+        let front = scene.front().map(|w| w.number);
+        let fits = |exact: bool, everywhere: bool, texts: bool| -> Vec<&Thing> {
+            scene
+                .things
+                .iter()
+                .filter(|t| !t.under && t.item.role.works() != texts && (everywhere || Some(t.window) == front))
+                .filter(|t| {
+                    let words = plain(&t.item.name);
+                    if exact { words == asked } else { words.contains(&asked) }
+                })
+                .collect()
+        };
+        for (exact, everywhere, texts) in [(true, false, false), (true, true, false), (false, false, false), (true, false, true), (false, false, true)] {
+            match &fits(exact, everywhere, texts)[..] {
+                [] => {}
+                [one] => return Ok((*one).clone()),
+                many => {
+                    let list: Vec<String> = many.iter().take(6).map(|t| format!("[{}] {}", t.number, t.item.role.word())).collect();
+                    return Err(format!("Several things are called “{}”: {}. Use the number.", one_line(name, 60), list.join(", ")));
+                }
+            }
+        }
+        Err(format!("Nothing here is called “{}”. Use a number from the list.", one_line(name, 60)))
+    }
+
+    /// Where a place is on the desktop, and the thing there when it was named.
+    fn find(&mut self, place: &Place) -> Result<((f64, f64), Option<Thing>), String> {
+        self.fresh()?;
+        match place {
+            Place::At(x, y) => {
+                let area = self.view.unwrap_or_else(|| self.here());
+                let (x, y) = area.inside(*x, *y);
+                Ok((onto_a_screen(self.screens(), x, y), None))
+            }
+            Place::Thing(number) => {
+                if self.watcher.scene.thing(*number).is_err() {
+                    // It may only just be coming.
+                    self.settle(900)?;
+                }
+                let thing = self.watcher.scene.thing(*number)?.clone();
+                Ok((thing.spot, Some(thing)))
+            }
+            Place::Named(name) => {
+                let thing = self.named(name)?;
+                Ok((thing.spot, Some(thing)))
+            }
+        }
+    }
+
+    /// May the pointer press here?
+    fn allowed(&mut self, at: (f64, f64), thing: Option<&Thing>) -> Result<(), String> {
+        self.guard()?;
+        let scene = &self.watcher.scene;
+        let window = match thing {
+            Some(thing) => scene.window(thing.window),
+            None => scene.window_at(at.0, at.1),
+        };
+        if window.is_some_and(|w| w.own) {
+            return Err(String::from("That is Autumn Natter itself; it is not used through these tools. Nothing was pressed."));
+        }
+        if window.is_some_and(|w| rules::is_security_prompt(&w.window)) {
+            return Err(format!("Nothing was pressed: {}", rules::SECURITY));
+        }
+        if thing.is_some_and(|t| t.item.states.disabled) {
+            return Err(format!("[{}] {} is disabled. Nothing was pressed.", thing.map_or(0, |t| t.number), thing.map_or("", |t| t.item.name.as_str())));
+        }
+        Ok(())
+    }
+
+    /// Stops when the user wants it back.
+    fn guard(&mut self) -> Result<(), String> {
+        if self.stop.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        let (Some(before), Some(now)) = (self.user, self.host.pointer()) else { return Ok(()) };
+        let moved = (now.0 - before.0).abs() > MOVED || (now.1 - before.1).abs() > MOVED;
+        let mine = (now.0 - self.at.0).abs() < 3.0 && (now.1 - self.at.1).abs() < 3.0;
+        let corner = self.screens().iter().any(|s| {
+            let a = s.area;
+            s.area.grow(1.0).has(now.0, now.1) && (now.0 <= a.x + 2.0 || now.0 >= a.right() - 3.0) && (now.1 <= a.y + 2.0 || now.1 >= a.bottom() - 3.0)
+        });
+        if moved && corner && !mine {
+            self.stop.store(true, Ordering::Relaxed);
+            return Err(String::from("The user moved their pointer into a corner of the screen to take back control. Computer use has stopped; do not go on, tell the user."));
+        }
+        Ok(())
+    }
+
+    fn pause(&self, long: Duration) -> Result<(), String> {
+        let until = Instant::now() + long;
+        while Instant::now() < until {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
+            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(40)));
+        }
+        Ok(())
+    }
+
+    // ---- the pointer ------------------------------------------------------------------------
+
+    /// Follows a way with the hand, while the stage draws it.
+    fn follow(&mut self, way: &Way, holding: bool) -> Result<(), String> {
+        if let Some(stage) = &self.stage {
+            stage.go(way.clone());
+        }
+        if holding || self.hands.travels() {
+            while !way.over() {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err(STOPPED.into());
+                }
+                let (x, y) = way.now();
+                self.at = (x, y);
+                self.hands.go(x, y)?;
+                std::thread::sleep(Duration::from_millis(7));
+            }
+        } else {
+            self.pause(way.long())?;
+        }
+        self.at = way.end();
+        self.hands.go(self.at.0, self.at.1)
+    }
+
+    /// The pointer flies to a place and is itself again when this returns.
+    fn fly(&mut self, to: (f64, f64)) -> Result<(), String> {
+        let far = (to.0 - self.at.0).hypot(to.1 - self.at.1);
+        if far >= 1.0 {
+            // Without a drawing nobody has to see where it goes.
+            let long = if self.stage.is_some() { flight(far) } else { flight(far) / 3 };
+            let way = Way::glide(self.at, to, long);
+            self.follow(&way, false)?;
+            if self.stage.is_some() {
+                self.pause(Duration::from_millis(SETTLE_MS))?;
+            }
+        } else {
+            self.at = to;
+            if let Some(stage) = &self.stage {
+                stage.go(Way::glide(to, to, Duration::ZERO));
+            }
+            self.hands.go(to.0, to.1)?;
+        }
+        if let Some(number) = screen_at(self.screens(), to.0, to.1).map(|s| s.number) {
+            self.screen = number;
+        }
+        Ok(())
+    }
+
+    fn show_down(&self, down: bool) {
+        if let Some(stage) = &self.stage {
+            stage.down(down);
+        }
+    }
+
+    fn hold(&mut self, keys: &[&'static str], down: bool) -> Result<(), String> {
+        for key in keys {
+            self.hands.key(key, down)?;
+        }
+        Ok(())
+    }
+
+    fn click(&mut self, to: (f64, f64), press: Press, count: u32, hold: u64, with: &[&'static str]) -> Result<(), String> {
+        self.fly(to)?;
+        let (button, long) = match (press, self.hands.right_hold()) {
+            // No right button: a finger that stays down opens the same menu.
+            (Press::Right, Some(long)) => (Button::Left, long.max(Duration::from_millis(hold))),
+            (Press::Right, None) => (Button::Right, Duration::from_millis(hold.max(70))),
+            (Press::Middle, _) => (Button::Middle, Duration::from_millis(hold.max(70))),
+            (Press::Left, _) => (Button::Left, Duration::from_millis(hold.max(70))),
+        };
+        self.hold(with, true)?;
+        let plain = press == Press::Left && count == 1 && with.is_empty();
+        let mut done = Ok(());
+        for n in 0..count {
+            if n > 0 {
+                std::thread::sleep(Duration::from_millis(70));
+            }
+            self.show_down(true);
+            done = self.hands.press(button, plain).and_then(|()| self.pause(long));
+            // Whatever happened, nothing stays pressed.
+            let up = self.hands.release(button);
+            self.show_down(false);
+            done = done.and(up);
+            if done.is_err() {
+                break;
+            }
+        }
+        let up = self.hold(with, false);
+        self.clicked = self.watcher.scene.window_at(to.0, to.1).map(|w| w.number);
+        done.and(up)
+    }
+
+    // ---- the calls --------------------------------------------------------------------------
+
+    fn work(&mut self, op: Op) -> Result<Answer, String> {
+        match op {
+            Op::Objective(text) => {
+                self.objective = one_line(&text, 60);
+                Ok(Answer::done("ok"))
+            }
+            Op::List { window, find, part } => self.list(window.as_deref(), find.as_deref(), part),
+            Op::Read(number) => {
+                self.fresh()?;
+                let seen = self.watcher.scene.details(number)?;
+                Ok(Answer { ok: true, seen, ..Answer::default() })
+            }
+            Op::Focus(window) => self.focus(window.as_deref()),
+            Op::Look { what, why } => self.look_at(&what, &why),
+            Op::Open(name) => self.open(&name),
+            Op::Screen(which) => self.change_screen(&which),
+            Op::Move(place) => {
+                let (at, thing) = self.find(&place)?;
+                self.guard()?;
+                self.fly(at)?;
+                self.hands.hover(at.0, at.1)?;
+                self.pause(Duration::from_millis(550))?;
+                Ok(Answer::done(format!("The pointer rests on {}.", self.words(&place, thing.as_ref()))))
+            }
+            Op::Click { at, button, count, hold, with } => {
+                let (to, thing) = self.find(&at)?;
+                self.allowed(to, thing.as_ref())?;
+                self.click(to, button, count, hold, &with)?;
+                let how = match (button, count) {
+                    (Press::Right, _) => "Right-clicked",
+                    (Press::Middle, _) => "Middle-clicked",
+                    (_, 2) => "Double-clicked",
+                    (_, 3) => "Triple-clicked",
+                    _ => "Clicked",
+                };
+                Ok(Answer::done(format!("{how} {}.", self.words(&at, thing.as_ref()))))
+            }
+            Op::Drag { way, button, with } => self.drag(&way, button, &with),
+            Op::Scroll { at, right, down, until } => self.scroll(at.as_ref(), right, down, until.as_deref()),
+            Op::Type { text, replace, submit } => self.type_text(&text, replace, submit),
+            Op::Key { chords, times } => self.press_keys(&chords, times),
+            Op::Wait { ms, until, gone } => self.wait(ms, until.as_deref(), gone),
+            Op::Highlight { drawing, what, areas, color } => self.highlight(&drawing, &what, &areas, color),
+            Op::Draw { drawing, points, color, width, ms, closed, fill } => {
+                let mut way: Vec<P> = Vec::new();
+                for place in &points {
+                    let (at, _) = self.find(place)?;
+                    way.push((at.0 as f32, at.1 as f32));
+                }
+                let number = self.draw_line(&drawing, way, color, width, ms, closed, fill)?;
+                Ok(Answer::done(format!("Line {number} drawn in “{drawing}”.")))
+            }
+            Op::Erase { drawing, line } => self.erase(drawing.as_deref(), line),
+            Op::MoveDrawing { drawing, right, down } => {
+                self.need_stage()?;
+                let area = self.here();
+                let now = self.now();
+                let names = self.marks.names();
+                let one = self.marks.drawings.get_mut(&drawing).ok_or_else(|| format!("There is no drawing “{drawing}”. {}", there(&names)))?;
+                let to = one.shift.to;
+                one.shift.go((to.0 + (right / 1000.0 * area.w) as f32, to.1 + (down / 1000.0 * area.h) as f32), now);
+                self.show_marks();
+                Ok(Answer::done(format!("Moved “{drawing}”.")))
+            }
+            Op::Note { name, text, at, color, size, bold, append } => self.note(&name, &text, at.as_ref(), color, size, bold, append),
+            Op::MoveNote { name, at } => {
+                self.need_stage()?;
+                let (to, _) = self.find(&at)?;
+                let now = self.now();
+                let names = self.marks.names();
+                self.marks.notes.get_mut(&name).ok_or_else(|| format!("There is no note “{name}”. {}", there(&names)))?.at.go((to.0 as f32, to.1 as f32), now);
+                self.show_marks();
+                Ok(Answer::done(format!("Moved note “{name}”.")))
+            }
+            Op::ClearNote(name) => {
+                match name {
+                    Some(name) => {
+                        if self.marks.notes.remove(&name).is_none() {
+                            return Err(format!("There is no note “{name}”. {}", there(&self.marks.names())));
+                        }
+                    }
+                    None => self.marks.notes.clear(),
+                }
+                self.show_marks();
+                Ok(Answer::done("Removed."))
+            }
+            Op::Screenshot { what, name } => self.screenshot(&what, name.as_deref()),
+        }
+    }
+
+    /// What was pressed, in a few words.
+    fn words(&self, place: &Place, thing: Option<&Thing>) -> String {
+        let here = match (thing, place) {
+            (Some(thing), _) => Some(thing),
+            (None, _) => self.watcher.scene.at(self.at.0, self.at.1).filter(|t| t.item.role.works()),
+        };
+        match (here, place) {
+            (Some(t), _) if t.item.name.is_empty() => format!("[{}] {}", t.number, t.item.role.word()),
+            (Some(t), _) => format!("[{}] {} {}", t.number, t.item.role.word(), one_line(&t.item.name, 60)),
+            (None, Place::At(x, y)) => format!("{x:.0},{y:.0}"),
+            _ => String::from("it"),
+        }
+    }
+
+    fn list(&mut self, window: Option<&str>, find: Option<&str>, part: usize) -> Result<Answer, String> {
+        self.look()?;
+        let seen = if window.is_none() && find.is_none() && part <= 1 {
+            self.first()
+        } else if let (None, Some(find)) = (window, find) {
+            // Searched everywhere, the front window first.
+            let open: Vec<u32> = self.watcher.scene.windows.iter().filter(|w| !w.own && !w.window.minimized && w.window.kind != Kind::Back && w.covered < 0.98).map(|w| w.number).collect();
+            let found: Vec<String> = open.iter().filter(|n| self.watcher.scene.has(**n, find)).copied().collect::<Vec<_>>().into_iter().map(|n| self.watcher.scene.window_text(n, Some(find), part)).collect();
+            if found.is_empty() {
+                format!("Nothing in sight matches “{}”.", one_line(find, 60))
+            } else {
+                found.join("\n")
+            }
+        } else {
+            let scene = &mut self.watcher.scene;
+            let number = match window {
+                Some(which) => scene.find_window(which)?.number,
+                None => scene.focus().or_else(|| scene.front().map(|w| w.number)).ok_or("No window is open.")?,
+            };
+            scene.window_text(number, find, part)
+        };
+        let mut said = String::new();
+        if let Some(problem) = self.watcher.blinded.take() {
+            said = format!("(No picture could be taken, so drawn text is missing: {problem})");
+        }
+        let marks = self.marks.names();
+        if !marks.is_empty() {
+            said.push_str(&format!("{}Yours on the screen: {marks}.", if said.is_empty() { "" } else { "\n" }));
+        }
+        Ok(Answer { ok: true, said, seen, ..Answer::default() })
+    }
+
+    fn focus(&mut self, window: Option<&str>) -> Result<Answer, String> {
+        self.fresh()?;
+        let Some(which) = window else {
+            self.watcher.scene.set_focus(None);
+            return Ok(Answer { ok: true, said: "Everything on the desktop is reported again.".into(), seen: self.watcher.scene.windows_text(), ..Answer::default() });
+        };
+        let (number, name, own) = {
+            let window = self.watcher.scene.find_window(which)?;
+            (window.number, called(&window.window), window.own)
+        };
+        if own {
+            return Err(String::from("That is Autumn Natter itself."));
+        }
+        self.watcher.scene.set_focus(Some(number));
+        self.told = true;
+        let seen = self.watcher.scene.window_text(number, None, 1);
+        Ok(Answer { ok: true, said: format!("Only w{number} {name} is reported from now on."), seen, ..Answer::default() })
+    }
+
+    /// The part of the desktop a view means.
+    fn area_of(&mut self, what: &View) -> Result<(Rect, String), String> {
+        self.fresh()?;
+        Ok(match what {
+            View::Screen => (self.here(), if self.screens().len() > 1 { format!("screen {}", self.screen) } else { "the screen".into() }),
+            View::Window(which) => {
+                let window = self.watcher.scene.find_window(which)?;
+                if window.own {
+                    return Err(String::from("That is Autumn Natter itself; there is nothing to look at for you."));
+                }
+                if window.window.minimized {
+                    return Err(format!("w{} is minimized; bring it to the front with pc_open.", window.number));
+                }
+                (window.window.frame, format!("w{} {}", window.number, called(&window.window)))
+            }
+            View::Place(place) => {
+                let (at, thing) = self.find(place)?;
+                match thing {
+                    Some(thing) => (thing.item.at.grow(6.0), self.words(place, Some(&thing))),
+                    None => (Rect::new(at.0 - 100.0, at.1 - 100.0, 200.0, 200.0), String::from("that place")),
+                }
+            }
+            View::Area([x, y, w, h]) => {
+                let area = self.view.unwrap_or_else(|| self.here());
+                let ((left, top), (right, bottom)) = (area.inside(*x, *y), area.inside(x + w, y + h));
+                (Rect::new(left, top, right - left, bottom - top), String::from("that part"))
+            }
+        })
+    }
+
+    fn look_at(&mut self, what: &View, why: &str) -> Result<Answer, String> {
+        if *what == View::Screen {
+            if self.since_screen < 4 {
+                return Err(String::from("You looked at the whole screen a moment ago. Search with pc_list and find, or look at one window or thing."));
+            }
+            self.since_screen = 0;
+        }
+        let (area, name) = self.area_of(what)?;
+        let shown = self.screens().iter().filter_map(|s| s.area.cut(&area)).fold(Rect::default(), |all, r| all.join(&r));
+        if shown.w < 2.0 || shown.h < 2.0 {
+            return Err(String::from("That is not on any screen."));
+        }
+        // Another window over it: the picture would show that one.
+        let mut said = format!("{name}. x and y now count from 0 to 1000 in this picture.");
+        if let View::Window(which) = what {
+            if let Some(covered) = self.watcher.scene.find_window(which).ok().filter(|w| w.covered > 0.3) {
+                said = format!("Other windows cover w{} partly; pc_open brings it to the front. {said}", covered.number);
+            }
+        }
+        let image = self.picture(&shown)?;
+        self.view = Some(shown);
+        let _ = why;
+        Ok(Answer { ok: true, said, pictures: vec![Shot { image, about: name }], ..Answer::default() })
+    }
+
+    fn open(&mut self, name: &str) -> Result<Answer, String> {
+        self.fresh()?;
+        self.guard()?;
+        let known = self.watcher.scene.find_window(name).ok().cloned();
+        if known.as_ref().is_some_and(|w| w.own) {
+            return Err(String::from("That is Autumn Natter itself."));
+        }
+        // "w3" and "3" can only be windows.
+        let number_only = name.trim().trim_start_matches(['w', 'W']).chars().all(|c| c.is_ascii_digit());
+        if number_only && known.is_none() {
+            return self.watcher.scene.find_window(name).map(|_| Answer::default());
+        }
+        if let Some(window) = known {
+            if window.window.front && !window.window.minimized {
+                self.opened = Some(window.number);
+                return Ok(Answer::done(format!("w{} {} is in front already.", window.number, called(&window.window))));
+            }
+            let raised = self.host.raise(&window.window) || (!window.window.app_id.is_empty() && self.host.open(&window.window.app).is_ok());
+            if raised {
+                self.wait_for_front(Some(window.number), Duration::from_secs(4))?;
+                self.opened = Some(window.number);
+                return Ok(Answer::done(format!("Brought w{} {} to the front.", window.number, called(&window.window))));
+            }
+            return Err(format!("This desktop lets no program bring w{} to the front. Click a part of it that is in sight, or its entry in the panel.", window.number));
+        }
+        let before = self.watcher.scene.windows.iter().map(|w| w.number).max();
+        let started = self.host.open(name)?;
+        self.wait_for_front(None, Duration::from_secs(12))?;
+        let new = self.watcher.scene.windows.iter().any(|w| Some(w.number) > before);
+        self.opened = self.watcher.scene.front().filter(|w| Some(w.number) > before).map(|w| w.number);
+        Ok(Answer::done(if new { format!("Started {started}.") } else { format!("Started {started}; its window is not there yet. Use pc_wait.") }))
+    }
+
+    /// Until this window, or a new one, is in front.
+    fn wait_for_front(&mut self, window: Option<u32>, most: Duration) -> Result<(), String> {
+        let before: Vec<u32> = self.watcher.scene.windows.iter().map(|w| w.number).collect();
+        let until = Instant::now() + most;
+        loop {
+            self.pause(Duration::from_millis(150))?;
+            self.look()?;
+            let front = self.watcher.scene.front().filter(|w| w.window.front).map(|w| (w.number, w.covered));
+            if front.is_some_and(|(f, covered)| window.map_or(!before.contains(&f), |w| w == f && (covered < 0.9 || Instant::now() + most > until + Duration::from_secs(1)))) {
+                // A program that has just opened still builds its window.
+                return self.settle(if window.is_none() { 2500 } else { 700 });
+            }
+            if Instant::now() > until {
+                return Ok(());
+            }
+        }
+    }
+
+    fn change_screen(&mut self, which: &str) -> Result<Answer, String> {
+        self.fresh()?;
+        let count = self.screens().len();
+        let asked = plain(which);
+        let digits: String = asked.chars().filter(char::is_ascii_digit).collect();
+        let found = if asked == "next" {
+            self.screens().iter().find(|s| s.number == self.screen % count + 1)
+        } else {
+            self.screens().iter().find(|s| plain(&s.name) == asked).or_else(|| self.screens().iter().find(|s| digits.parse() == Ok(s.number)))
+        };
+        let Some(screen) = found.cloned() else {
+            let names: Vec<String> = self.screens().iter().map(|s| format!("{} ({:.0}×{:.0})", s.number, s.area.w, s.area.h)).collect();
+            return Err(format!("There is no such screen. There are: {}.", names.join(", ")));
+        };
+        self.view = None;
+        self.fly(screen.area.middle())?;
+        self.screen = screen.number;
+        Ok(Answer::done(format!("Working on screen {} now ({:.0}×{:.0}).", screen.number, screen.area.w, screen.area.h)))
+    }
+
+    fn drag(&mut self, way: &[(Place, u64)], press: Press, with: &[&'static str]) -> Result<Answer, String> {
+        let mut points = Vec::new();
+        let mut names = Vec::new();
+        for (n, (place, ms)) in way.iter().enumerate() {
+            let (at, thing) = self.find(place)?;
+            if n == 0 || n + 1 == way.len() {
+                self.allowed(at, thing.as_ref())?;
+                names.push(match (&thing, place) {
+                    (Some(_), _) => self.words(place, thing.as_ref()),
+                    (None, Place::At(x, y)) => format!("{x:.0},{y:.0}"),
+                    _ => String::new(),
+                });
+            }
+            points.push((at, Duration::from_millis(*ms)));
+        }
+        let button = match press { Press::Left => Button::Left, Press::Right => Button::Right, Press::Middle => Button::Middle };
+        self.fly(points[0].0)?;
+        self.hold(with, true)?;
+        self.show_down(true);
+        let moved = (|| {
+            self.hands.press(button, false)?;
+            self.pause(Duration::from_millis(110))?;
+            let path = Way::through(points[0].0, &points[1..]);
+            self.follow(&path, true)?;
+            // What is dragged over something is often taken only after a moment.
+            self.pause(Duration::from_millis(140))
+        })();
+        let up = self.hands.release(button);
+        self.show_down(false);
+        let keys = self.hold(with, false);
+        self.clicked = self.watcher.scene.window_at(points[0].0 .0, points[0].0 .1).map(|w| w.number);
+        moved.and(up).and(keys)?;
+        Ok(Answer::done(format!("Dragged {} to {}.", names[0], names.last().map_or("", String::as_str))))
+    }
+
+    fn scroll(&mut self, at: Option<&Place>, right: i32, down: i32, until: Option<&str>) -> Result<Answer, String> {
+        let (to, thing) = match at {
+            Some(place) => self.find(place)?,
+            None => {
+                self.fresh()?;
+                // Where it scrolled last, else the middle of the front window.
+                let scene = &self.watcher.scene;
+                let window = scene.focus().and_then(|f| scene.window(f)).or_else(|| scene.front()).ok_or("No window is open.")?;
+                let (area, number) = (window.window.inside, window.number);
+                let again = self.scrolled.filter(|at| scene.window_at(at.0, at.1).is_some_and(|w| w.number == number));
+                // The largest list or page; without one the middle of the window.
+                let large = scene
+                    .things
+                    .iter()
+                    .filter(|t| t.window == number && !t.under && matches!(t.item.role, Role::Document | Role::List | Role::Table | Role::Tree | Role::TextBox | Role::Canvas) && t.item.at.area() > area.area() * 0.2)
+                    .max_by(|a, b| a.item.at.area().total_cmp(&b.item.at.area()))
+                    .and_then(|t| t.item.at.cut(&area));
+                let middle = large.unwrap_or(area).middle();
+                (again.unwrap_or_else(|| onto_a_screen(self.screens(), middle.0, middle.1)), None)
+            }
+        };
+        self.allowed(to, thing.as_ref().filter(|t| !t.item.states.disabled))?;
+        self.fly(to)?;
+        self.scrolled = Some(to);
+        let steps = right.abs().max(down.abs());
+        let already = until.is_some_and(|words| self.in_sight(words));
+        if already {
+            return Ok(Answer::done(format!("“{}” is in sight already; nothing was scrolled.", until.unwrap_or(""))));
+        }
+        let most = if until.is_some() { steps.max(60) } else { steps };
+        let mut mark = self.sight();
+        let mut turned = 0;
+        while turned < most {
+            self.guard()?;
+            self.hands.wheel(right.signum(), down.signum())?;
+            turned += 1;
+            self.pause(Duration::from_millis(32))?;
+            if let Some(words) = until.filter(|_| turned % 3 == 0 || turned == most) {
+                self.settle(500)?;
+                if self.in_sight(words) {
+                    return Ok(Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))));
+                }
+                let now = self.sight();
+                if now == mark {
+                    return Ok(Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))));
+                }
+                mark = now;
+            }
+        }
+        if let Some(words) = until {
+            return Ok(Answer::done(format!("Scrolled {turned} steps; “{}” is not in sight yet.", one_line(words, 60))));
+        }
+        self.settle(700)?;
+        if self.sight() == mark {
+            return Ok(Answer::done("Nothing moved: this is the end, or it does not scroll here."));
+        }
+        Ok(Answer::done(format!("Scrolled {}.", if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" })))
+    }
+
+    /// Something that is the same as long as nothing moved.
+    fn sight(&self) -> Vec<(u32, i64, i64)> {
+        self.watcher.scene.things.iter().map(|t| (t.number, t.item.at.x.round() as i64, t.item.at.y.round() as i64)).collect()
+    }
+
+    fn in_sight(&self, words: &str) -> bool {
+        let scene = &self.watcher.scene;
+        match scene.focus() {
+            Some(focus) => scene.has(focus, words),
+            None => scene.windows.iter().filter(|w| !w.own).any(|w| scene.has(w.number, words)),
+        }
+    }
+
+    /// The window that gets the keys, when it may.
+    fn keys_go_to(&mut self) -> Result<Option<Thing>, String> {
+        self.fresh()?;
+        self.guard()?;
+        let scene = &self.watcher.scene;
+        if let Some(window) = scene.windows.iter().find(|w| w.window.front) {
+            if window.own {
+                return Err(String::from("Autumn Natter's own window is in front, so the keys would go into this chat. Click the window you mean first, or use pc_open."));
+            }
+            if rules::is_security_prompt(&window.window) {
+                return Err(format!("Nothing was typed: {}", rules::SECURITY));
+            }
+        }
+        Ok(scene.keyboard().cloned())
+    }
+
+    fn type_text(&mut self, text: &str, replace: bool, submit: bool) -> Result<Answer, String> {
+        let keyboard = self.keys_go_to()?;
+        match &keyboard {
+            Some(t) if t.item.states.read_only && t.item.role.takes_text() => return Err(format!("[{}] {} can only be read. Nothing was typed.", t.number, one_line(&t.item.name, 50))),
+            Some(t) if matches!(t.item.role, Role::Button | Role::Link | Role::Checkbox | Role::Radio | Role::Switch | Role::Toggle | Role::Slider | Role::Tab | Role::MenuItem) => {
+                return Err(format!("The keyboard is on [{}] {} {}, which takes no text. Click the text box first. Nothing was typed.", t.number, t.item.role.word(), one_line(&t.item.name, 50)));
+            }
+            Some(t) if t.item.role.takes_text() || matches!(t.item.role, Role::Choice | Role::Cell | Role::Canvas) => {}
+            // Something else has it, or the program does not say what: where the model clicked, it can
+            // type. One without a list has only its window, a terminal for example.
+            _ => {
+                let front = self.watcher.scene.front();
+                let silent = front.is_some_and(|w| w.silent.is_some());
+                let number = front.map(|w| w.number);
+                if number.is_none() || (self.clicked != number && !(silent && self.opened == number)) {
+                    return Err(String::from("No text box has the keyboard. Click the one you mean first. Nothing was typed."));
+                }
+            }
+        }
+        if replace {
+            self.chord(&Chord { mods: vec![if cfg!(target_os = "macos") { "cmd" } else { "ctrl" }], key: Some("a".into()) })?;
+            self.pause(Duration::from_millis(60))?;
+            if text.is_empty() {
+                self.chord(&Chord { mods: Vec::new(), key: Some("backspace".into()) })?;
+            }
+        }
+        // As quick as a good typist, and quicker the longer it is: nobody watches a page being typed.
+        let letters: Vec<char> = text.replace("\r\n", "\n").chars().collect();
+        let each = Duration::from_secs_f64((1.0 / 30.0f64).min(3.5 / letters.len().max(1) as f64));
+        let at_once = ((0.012 / each.as_secs_f64()).ceil() as usize).max(1);
+        for part in letters.chunks(at_once) {
+            if self.stop.load(Ordering::Relaxed) {
+                return Err(STOPPED.into());
+            }
+            self.hands.text(&part.iter().collect::<String>())?;
+            std::thread::sleep(each * part.len() as u32);
+        }
+        if submit {
+            self.pause(Duration::from_millis(60))?;
+            self.chord(&Chord { mods: Vec::new(), key: Some("enter".into()) })?;
+        }
+        let into = keyboard.filter(|t| t.item.role.takes_text()).map_or_else(String::new, |t| format!(" into [{}] {}", t.number, one_line(&t.item.name, 40)));
+        Ok(Answer::done(format!("Typed {} letters{into}{}.", letters.len(), if submit { " and pressed enter" } else { "" })))
+    }
+
+    fn chord(&mut self, chord: &Chord) -> Result<(), String> {
+        self.hold(&chord.mods, true)?;
+        let mut done = Ok(());
+        if let Some(key) = &chord.key {
+            done = self.hands.key(key, true);
+            std::thread::sleep(Duration::from_millis(18));
+            done = done.and(self.hands.key(key, false));
+        } else {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let up: Vec<&'static str> = chord.mods.iter().rev().copied().collect();
+        done.and(self.hold(&up, false))
+    }
+
+    fn press_keys(&mut self, chords: &[Chord], times: u32) -> Result<Answer, String> {
+        rules::keys_allowed(chords, self.wishes.dangerous)?;
+        self.keys_go_to()?;
+        for _ in 0..times {
+            for chord in chords {
+                if self.stop.load(Ordering::Relaxed) {
+                    return Err(STOPPED.into());
+                }
+                self.chord(chord)?;
+                std::thread::sleep(Duration::from_millis(35));
+            }
+        }
+        let names: Vec<String> = chords.iter().map(chord_text).collect();
+        Ok(Answer::done(format!("Pressed {}{}.", names.join(" "), if times > 1 { format!(" {times} times") } else { String::new() })))
+    }
+
+    fn wait(&mut self, ms: u64, until: Option<&str>, gone: bool) -> Result<Answer, String> {
+        let started = Instant::now();
+        let most = Duration::from_millis(ms);
+        let Some(words) = until else {
+            self.pause(most)?;
+            self.look()?;
+            return Ok(Answer::done(format!("Waited {:.1} s.", started.elapsed().as_secs_f64())));
+        };
+        loop {
+            self.look()?;
+            if self.in_sight(words) != gone {
+                return Ok(Answer::done(format!("“{}” {} after {:.1} s.", one_line(words, 60), if gone { "is gone" } else { "is there" }, started.elapsed().as_secs_f64())));
+            }
+            if started.elapsed() >= most {
+                return Err(format!("“{}” {} after {:.0} s.", one_line(words, 60), if gone { "is still there" } else { "did not appear" }, most.as_secs_f64()));
+            }
+            self.pause(Duration::from_millis(350).min(most.saturating_sub(started.elapsed())))?;
+        }
+    }
+
+    // ---- for the user to see ----------------------------------------------------------------
+
+    fn need_stage(&self) -> Result<(), String> {
+        match &self.stage {
+            Some(stage) => match stage.problem() {
+                Some(problem) => Err(format!("Nothing can be drawn over this desktop: {problem}")),
+                None => Ok(()),
+            },
+            None => Err(String::from("Nothing can be drawn over this desktop.")),
+        }
+    }
+
+    fn now(&self) -> f64 {
+        self.stage.as_ref().map_or(0.0, Stage::now)
+    }
+
+    fn show_marks(&self) {
+        if let Some(stage) = &self.stage {
+            stage.marks(&self.marks);
+        }
+    }
+
+    fn accent(&self) -> Color {
+        let c = design(&self.wishes.taste.pointer).accent;
+        [c[0], c[1], c[2], 255]
+    }
+
+    /// The pen goes to the first point and draws; it is finished when this returns.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_line(&mut self, drawing: &str, points: Vec<P>, color: Option<Color>, width: f32, ms: u64, closed: bool, fill: Option<Color>) -> Result<u32, String> {
+        self.need_stage()?;
+        let first = points.first().copied().ok_or("A line needs points.")?;
+        self.fly_pen((f64::from(first.0), f64::from(first.1)))?;
+        let color = color.unwrap_or_else(|| self.accent());
+        let line = Line { number: 0, points, color, width, closed, fill, from: self.now() + 0.01, seconds: ms as f32 / 1000.0 };
+        let end = if closed { first } else { line.points.last().copied().unwrap_or(first) };
+        let number = self.marks.add_line(drawing, line);
+        self.show_marks();
+        self.pause(Duration::from_millis(ms + 15))?;
+        self.pen_done((f64::from(end.0), f64::from(end.1)));
+        Ok(number)
+    }
+
+    fn fly_pen(&mut self, to: (f64, f64)) -> Result<(), String> {
+        let far = (to.0 - self.at.0).hypot(to.1 - self.at.1);
+        let way = Way::glide(self.at, to, flight(far));
+        if let Some(stage) = &self.stage {
+            stage.dot(true);
+            stage.go(way.clone());
+        }
+        // Only the drawn pointer goes: the desktop below notices nothing.
+        self.pause(way.long())?;
+        self.at = to;
+        Ok(())
+    }
+
+    fn pen_done(&mut self, at: (f64, f64)) {
+        self.at = at;
+        if let Some(stage) = &self.stage {
+            stage.dot(false);
+        }
+    }
+
+    fn highlight(&mut self, drawing: &str, what: &[Place], areas: &[[f64; 4]], color: Option<Color>) -> Result<Answer, String> {
+        self.need_stage()?;
+        let mut boxes = Vec::new();
+        for place in what {
+            let (at, thing) = self.find(place)?;
+            boxes.push(thing.map_or(Rect::new(at.0 - 20.0, at.1 - 20.0, 40.0, 40.0), |t| t.item.at));
+        }
+        for area in areas {
+            boxes.push(self.area_of(&View::Area(*area))?.0);
+        }
+        let count = boxes.len();
+        // One after the other, but not slower than somebody can wait for.
+        let ms = (1800 / count as u64).clamp(60, 280);
+        for area in boxes {
+            // A little wider, so that the line covers nothing of it.
+            let r = area.grow(4.0);
+            let (x, y, w, h) = (r.x as f32, r.y as f32, r.w as f32, r.h as f32);
+            self.draw_line(drawing, vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)], color, 3.0, ms, true, None)?;
+        }
+        Ok(Answer::done(format!("{count} box{} drawn in “{drawing}”.", if count == 1 { "" } else { "es" })))
+    }
+
+    fn erase(&mut self, drawing: Option<&str>, line: Option<u32>) -> Result<Answer, String> {
+        match (drawing, line) {
+            (None, _) => self.marks.drawings.clear(),
+            (Some(name), line) => {
+                let names = self.marks.names();
+                let one = self.marks.drawings.get_mut(name).ok_or_else(|| format!("There is no drawing “{name}”. {}", there(&names)))?;
+                if let Some(number) = line {
+                    let before = one.lines.len();
+                    one.lines.retain(|l| l.number != number);
+                    if one.lines.len() == before {
+                        return Err(format!("“{name}” has no line {number}. {}", there(&names)));
+                    }
+                }
+                if line.is_none() || one.lines.is_empty() {
+                    self.marks.drawings.remove(name);
+                }
+            }
+        }
+        self.show_marks();
+        Ok(Answer::done("Erased."))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn note(&mut self, name: &str, text: &str, at: Option<&Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool) -> Result<Answer, String> {
+        self.need_stage()?;
+        let to = match at {
+            Some(place) => {
+                let (at, thing) = self.find(place)?;
+                // Beside a thing, not on it.
+                Some(thing.map_or(at, |t| (t.item.at.x, t.item.at.bottom() + 8.0)))
+            }
+            None => None,
+        };
+        // Pictures in letters have no shape in the font.
+        let text: String = text.chars().filter(|c| !matches!(*c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D | 0x2B00..=0x2BFF)).collect::<String>().replace("**", "").replace('`', "");
+        // A picture taken out of the middle of a sentence leaves two blanks.
+        let text = text.replace("  ", " ");
+        let old = self.marks.notes.get(name).cloned();
+        let here = self.here();
+        let place = to.map(|t| (t.0 as f32, t.1 as f32)).or(old.as_ref().map(|o| o.at.to)).unwrap_or(((here.x + here.w * 0.05) as f32, (here.y + here.h * 0.08) as f32));
+        let (before, already) = match (&old, append) {
+            (Some(old), true) => (old.text.clone(), old.text.chars().count()),
+            _ => (String::new(), 0),
+        };
+        let whole = format!("{before}{text}");
+        let new = whole.chars().count().saturating_sub(already);
+        // At a hand's speed when it is short; a long one is there after four seconds.
+        let quick = 40.0f32.max(new as f32 / 4.0);
+        let number = self.marks.number();
+        let wide = (here.w as f32 * 0.42).max(240.0);
+        // Not over the right or the lower edge of its screen.
+        let corner = (place.0.min((here.right() - 80.0) as f32).max(here.x as f32), place.1.min((here.bottom() - 50.0) as f32).max(here.y as f32));
+        let corner = if to.is_some() || old.is_some() { place } else { corner };
+        let note = Note {
+            number,
+            at: Glide::still(corner),
+            text: whole,
+            color: color.or(old.as_ref().map(|o| o.color)).unwrap_or([0xFF, 0xF1, 0xD6, 255]),
+            size: size.or(old.as_ref().map(|o| o.size)).unwrap_or(22.0),
+            bold: bold.or(old.as_ref().map(|o| o.bold)).unwrap_or(false),
+            wide,
+            from: self.now() + 0.01,
+            already,
+            quick,
+        };
+        let long = note.seconds();
+        self.fly_pen((f64::from(corner.0) + 12.0, f64::from(corner.1) + 24.0))?;
+        let mut note = note;
+        note.from = self.now() + 0.01;
+        self.marks.notes.insert(name.to_string(), note);
+        self.show_marks();
+        self.pause(Duration::from_secs_f32(long + 0.05))?;
+        let at = self.at;
+        self.pen_done(at);
+        Ok(Answer::done(format!("Note “{name}” written.")))
+    }
+
+    fn screenshot(&mut self, what: &View, name: Option<&str>) -> Result<Answer, String> {
+        let (area, shown) = self.area_of(what)?;
+        let area = self.screens().iter().filter_map(|s| s.area.cut(&area)).fold(Rect::default(), |all, r| all.join(&r));
+        if area.w < 4.0 || area.h < 4.0 {
+            return Err(String::from("That is too small, or on no screen."));
+        }
+        if let Some(stage) = &self.stage {
+            stage.frame(Some((area, false)));
+            self.pause(Duration::from_millis(320))?;
+            stage.frame(None);
+        }
+        let image = self.picture(&area)?;
+        if let Some(stage) = &self.stage {
+            stage.frame(Some((area, true)));
+            std::thread::sleep(Duration::from_millis(260));
+            stage.frame(None);
+        }
+        let folder = self.wishes.pictures.clone();
+        std::fs::create_dir_all(&folder).map_err(|e| format!("The folder {} cannot be made: {e}", folder.display()))?;
+        let stem: String = name.unwrap_or("Screenshot").trim_end_matches(".png").chars().map(|c| if c.is_alphanumeric() || " -_.,()".contains(c) { c } else { '-' }).take(80).collect();
+        let stem = stem.trim_matches(['.', ' ']);
+        let stem = if stem.is_empty() { "Screenshot" } else { stem };
+        let path = (1..10_000).map(|n| folder.join(if n == 1 { format!("{stem}.png") } else { format!("{stem} {n}.png") })).find(|p| !p.exists()).ok_or("There are too many pictures with this name.")?;
+        image.save_with_format(&path, image::ImageFormat::Png).map_err(|e| format!("The picture could not be saved: {e}"))?;
+        Ok(Answer { ok: true, said: format!("A picture of {shown} is saved as {}.", path.display()), saved: Some(path), ..Answer::default() })
+    }
+}
+
+fn there(names: &str) -> String {
+    if names.is_empty() { String::from("Nothing of yours is on the screen.") } else { format!("There are {names}.") }
+}

@@ -317,7 +317,7 @@ fn kwin(area: &Rect) -> Result<RgbaImage, String> {
         if !kind.starts_with("gl") {
             return Err(format!("KWin draws without OpenGL ({kind}) and can give no picture"));
         }
-        let options: HashMap<&str, Value<'_>> = [("include-cursor", Value::from(false)), ("native-resolution", Value::from(true)), ("hide-caller-windows", Value::from(true))].into();
+        let options: HashMap<&str, Value<'_>> = [("include-cursor", Value::from(false)), ("native-resolution", Value::from(true)), ("hide-caller-windows", Value::from(std::env::var_os("LAB_SHOW").is_none()))].into();
         let body = (area.x as i32, area.y as i32, area.w as u32, area.h as u32, options, Fd::from(write.as_fd()));
         let answer = session
             .call_method(Some("org.kde.KWin"), "/org/kde/KWin/ScreenShot2", Some("org.kde.KWin.ScreenShot2"), "CaptureArea", &body)

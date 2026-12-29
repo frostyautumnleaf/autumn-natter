@@ -425,6 +425,9 @@ impl Reader {
                 let Some(found) = answer else { continue };
                 if found.beyond {
                     told.beyond += 1;
+                    if let Some(parent) = step.parent {
+                        told.elements[parent].partly = true;
+                    }
                     continue;
                 }
                 let index = told.elements.len();
@@ -525,7 +528,9 @@ impl Reader {
         }
         if *role == Role::Choice && element.value.is_none() {
             // What is chosen: the program says it itself, or its folded list does.
-            for at in [Some(thing.clone()), None] {
+            let marks: HashMap<String, String> = self.ask(thing, ACCESSIBLE, "GetAttributes", &()).await.unwrap_or_default();
+            element.value = marks.get("valuetext").filter(|v| !v.trim().is_empty()).cloned();
+            for at in [Some(thing.clone()), None].into_iter().filter(|_| element.value.is_none()).collect::<Vec<_>>() {
                 let holder = match at {
                     Some(at) => Some(at),
                     None => self.children(thing).await.into_iter().next(),
