@@ -20,6 +20,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
+    - name: The scripts of the pages parse
+      run: node tests/scripts.mjs
     - uses: actions/cache@v4
       with:
         path: |

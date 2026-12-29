@@ -57,6 +57,10 @@ fn what_the_user_wrote_is_theirs() {
     let chat = fresh("theirs");
     by_hand(&chat, &json!({ "do": "add", "cards": [{ "text": "A game about leaves", "x": 40, "y": 60 }] })).unwrap();
     call(&chat, "", ADD_NAME, json!({ "cards": [{ "kind": "idea", "text": "A quiet puzzle" }] }));
+    let asks = by_hand(&chat, &json!({ "do": "add", "cards": [{ "text": "Who plays it?" }, { "text": "For children?", "kind": "idea" }] })).unwrap();
+    let kinds: Vec<Kind> = asks["cards"].as_array().unwrap().iter().map(|id| card(&chat, id.as_str().unwrap()).kind).collect();
+    assert_eq!(kinds, [Kind::Question, Kind::Idea]);
+    undo(&chat, false, None).unwrap();
     let made = call(&chat, "", CHANGE_NAME, json!({ "cards": [{ "card": "c1", "text": "A game about cars" }, { "card": "C2", "text": "A loud puzzle" }, { "card": "c2", "mark": "favourite" }, { "card": "c2", "mark": "out" }], "remove": ["c1"] }));
     assert_eq!((card(&chat, "c1").text.as_str(), card(&chat, "c2").text.as_str()), ("A game about leaves", "A loud puzzle"));
     for words in ["c1 is written by the user", "marked by the user", "say in \"why\"", "you cannot remove it"] {

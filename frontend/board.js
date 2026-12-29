@@ -451,7 +451,7 @@
     }
     return true;
   }
-  const drawn = c => `M${c[0].join(' ')}C${c[1].join(' ')} ${c[2].join(' ')} ${c[3].join(' ')}`;
+  const asPath = c => `M${c[0].join(' ')}C${c[1].join(' ')} ${c[2].join(' ')} ${c[3].join(' ')}`;
 
   // A way around the cards that stand between two others: a bow over or under them, or beside them.
   function around(a, b, others, flat) {
@@ -462,7 +462,9 @@
         const edge = box => side < 0 ? (flat ? box.y : box.x) : (flat ? box.l : box.r);
         // The cards right between them count, not everything far above or below.
         const near = reach.filter(box => box === a || box === b || (flat ? box.y < Math.max(a.l, b.l) + 40 && box.l > Math.min(a.y, b.y) - 40 : box.x < Math.max(a.r, b.r) + 40 && box.r > Math.min(a.x, b.x) - 40));
-        const top = side < 0 ? Math.min.apply(null, near.map(edge)) - off : Math.max.apply(null, near.map(edge)) + off;
+        // Above a card is the name of its group.
+        const rim = flat && side < 0 ? 34 : 0;
+        const top = side < 0 ? Math.min.apply(null, near.map(edge)) - off - rim : Math.max.apply(null, near.map(edge)) + off;
         const p = edge(a) + 4 * side, q = edge(b) + 5 * side, high = (top - (p + q) / 8) / .75;
         const at = (along, across) => flat ? [along, across] : [across, along];
         return { side, c: [at(from, p), at(from, high), at(to, high), at(to, q)], long: Math.abs(top - p) + Math.abs(top - q), mid: at((from + to) / 2, top) };
@@ -470,7 +472,7 @@
       if (ways.length) {
         const way = ways[0], q = way.c[3], s = way.side;
         const tip = flat ? `M${q[0] - 5} ${q[1] + 8 * s}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] + 8 * s}` : `M${q[0] + 8 * s} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] + 8 * s} ${q[1] + 5}`;
-        return { d: drawn(way.c), tip, mid: way.mid };
+        return { d: asPath(way.c), tip, mid: way.mid };
       }
     }
     return null;
@@ -495,7 +497,7 @@
     bend = flat ? [p[0] + far, p[1], q[0] - far, q[1]] : [p[0], p[1] + far, q[0], q[1] - far];
     const tip = flat ? `M${q[0] - 8 * way} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] - 8 * way} ${q[1] + 5}` : `M${q[0] - 5} ${q[1] - 8 * way}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] - 8 * way}`;
     const curve = [p, bend.slice(0, 2), bend.slice(2), q];
-    return (!runsFree(curve, others) && around(a, b, others, flat)) || { d: drawn(curve), tip, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
+    return (!runsFree(curve, others) && around(a, b, others, flat)) || { d: asPath(curve), tip, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
   }
 
   function drawThreads() {

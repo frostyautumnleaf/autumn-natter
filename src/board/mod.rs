@@ -1170,7 +1170,9 @@ pub fn by_hand(chat: &str, asked: &Value) -> Result<Value, String> {
                     return Err(format!("The board is full with {MOST_CARDS} cards"));
                 }
                 let id = board.new_id();
-                let kind = Kind::read(&word_of(one, &["kind"])).unwrap_or_default();
+                let told = word_of(one, &["kind"]);
+                // What ends with a question mark is a question, unless the user says what it is.
+                let kind = if told.is_empty() && text.ends_with(['?', '？', '؟']) { Kind::Question } else { Kind::read(&told).unwrap_or_default() };
                 let mut source = clean(&word_of(one, &["source"]), LONGEST_SOURCE);
                 if kind == Kind::Fact && source.is_empty() {
                     source = String::from("the user says so");
