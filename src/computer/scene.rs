@@ -808,7 +808,12 @@ fn lines_of(things: &[&Thing]) -> String {
             (group, role) = (Some(item.group.as_slice()), None);
         }
         let words = words(thing, None);
-        let short = words.chars().count() < 90 && !matches!(item.role, Role::Row | Role::Heading);
+        // A row with several cells has a line of its own; on macOS every entry of a list is a row.
+        let short = match item.role {
+            Role::Heading => false,
+            Role::Row => words.chars().count() < 36 && !words.contains(" | "),
+            _ => words.chars().count() < 90,
+        };
         if role == Some(item.role) && short && width < 220 {
             out.push_str("; ");
             out.push_str(&words);

@@ -25,8 +25,7 @@ case $kind in
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway; bare sway
     WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 WLR_HEADLESS_OUTPUTS=2 sway -c "$HOME/sway.conf" > "$log" 2>&1 & ;;
   kwin)
-    # Browsers shall not try a graphics card that only exists for KWin.
-    export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE; bare kwin_wayland
+    export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=KDE; bare kwin_wayland
     KWIN_SCREENSHOT_NO_PERMISSION_CHECKS=1 KWIN_WAYLAND_NO_PERMISSION_CHECKS=1 kwin_wayland --virtual --output-count 2 --width 1600 --height 900 --no-lockscreen > "$log" 2>&1 & ;;
   gnome)
     export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME; bare gnome-shell
@@ -54,6 +53,8 @@ if [ "$kind" != x11 ]; then
   export WAYLAND_DISPLAY=$w; s=$(ls "$XDG_RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -1); [ -n "$s" ] && export SWAYSOCK=$s
 fi
 sleep 1.5
+# Browsers shall not try a graphics card that only exists for KWin.
+[ "$kind" = kwin ] && export LIBGL_ALWAYS_SOFTWARE=1
 if [ "$kind" = gnome ]; then
   sleep 4; export DISPLAY=$(grep -oE 'X11 display :[0-9]+' "$log" | head -1 | grep -oE ':[0-9]+') XAUTHORITY=$(ls "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
   echo "X11 display: $DISPLAY"; dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
@@ -62,6 +63,12 @@ if [ "$kind" = gnome ]; then
   # A new session starts in the overview; people are out of it when they work.
   gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell --method org.gnome.Shell.Eval 'Main.overview.hide()'
   python3 "$here/allow.py" > "$NATTER_DESKTOP_OUT/allow.txt" 2>&1 &
+fi
+if [ -n "${NATTER_DESKTOP_TREE:-}" ] && [ "$kind" = x11 ]; then
+  # Does Qt 5 tell more when it is told to in its environment?
+  gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus --method org.freedesktop.DBus.Properties.GetAll org.a11y.Status
+  QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1 QTWEBENGINE_DISABLE_SANDBOX=1 timeout 9 "${NATTER_BROWSER:-falkon}" --no-remote --private-browsing "file://$here/harbour.html" > /dev/null 2>&1 &
+  sleep 5; echo "told to by its environment:"; timeout 3 python3 "$here/tree.py" | head -20; sleep 3
 fi
 [ -n "${NATTER_DESKTOP_TREE:-}" ] && { python3 "$here/tree.py" > "$NATTER_DESKTOP_OUT/tree.txt" 2>&1 & }
 "$test"; code=$?

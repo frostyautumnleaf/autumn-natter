@@ -1045,7 +1045,7 @@ impl Session {
         let most = if until.is_some() { steps.max(60) } else { steps };
         let start = self.sight(window);
         let mut mark = start.clone();
-        let (mut turned, mut looked, mut stride) = (0, 0, 1);
+        let (mut turned, mut looked, mut stride, mut still) = (0, 0, 1, false);
         while turned < most {
             self.guard()?;
             self.hands.wheel(right.signum(), down.signum())?;
@@ -1057,13 +1057,20 @@ impl Session {
                     return Ok((Answer::done(format!("Scrolled {turned} steps: “{}” is in sight.", one_line(words, 60))), true));
                 }
                 let now = self.sight(window);
+                if now == mark && !still {
+                    // A program that is busy scrolls late: one more turn before this counts as the end.
+                    still = true;
+                    self.pause(Duration::from_millis(180))?;
+                    (looked, stride) = (turned, 1);
+                    continue;
+                }
                 if now == mark {
                     return Ok((Answer::done(format!("This is the end, and “{}” did not come.", one_line(words, 60))), now != start));
                 }
                 // Where only the picture tells, rows are not known well enough to skip any.
                 let silent = self.watcher.scene.window_at(to.0, to.1).is_some_and(|w| w.silent.is_some());
                 stride = if silent { 1 } else { steps_a_look(&mark, &now, turned - looked, down == 0) };
-                (mark, looked) = (now, turned);
+                (mark, looked, still) = (now, turned, false);
             }
         }
         if let Some(words) = until {

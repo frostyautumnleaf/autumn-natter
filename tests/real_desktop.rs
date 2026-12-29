@@ -96,7 +96,7 @@ fn start(name: &str) -> Child {
             call.arg("--profile").arg(&own).args(["--new-instance", "--new-window"]).arg(page);
         } else if browser.to_lowercase().contains("falkon") {
             // Chromium's engine in a Qt window. As root, in a container, it has no sandbox.
-            call.env("QTWEBENGINE_DISABLE_SANDBOX", "1").args(["--no-remote", "--private-browsing"]).arg(page);
+            call.env("QTWEBENGINE_DISABLE_SANDBOX", "1").env("QT_LOGGING_RULES", "qt.accessibility*=true").args(["--no-remote", "--private-browsing"]).arg(page);
         } else {
             call.arg(format!("--user-data-dir={}", own.display())).args(["--no-first-run", "--no-default-browser-check", "--disable-search-engine-choice-screen", "--window-size=900,760", "--window-position=20,20", "--new-window"]).arg(page);
         }
