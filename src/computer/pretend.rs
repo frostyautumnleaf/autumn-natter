@@ -1,11 +1,13 @@
 //! A desktop for the tests: two screens, a program with a text box and a button, and one with a
 //! picture. No test reaches the desktop of whoever runs it.
 
-use super::element::{Element, Role, States, Told, Window};
+use super::element::{Element, Kind, Role, States, Told, Window};
 use super::geometry::{Rect, Screen};
 use super::hands::{Button, Hands};
 use super::machine::Wanted;
+use super::overlay::{Overlay, Sheet};
 use super::session::{Host, Session};
+use super::stage::Stage;
 use super::watch::{Eyes, Watcher};
 use image::RgbaImage;
 use std::sync::{Arc, Mutex};
@@ -19,6 +21,8 @@ pub struct World {
     pub opened: bool,
     pub presses: usize,
     pub keys: Vec<String>,
+    /// Icons lie on the first screen, behind the windows.
+    pub icons: bool,
 }
 
 pub type Shared = Arc<Mutex<World>>;
@@ -48,6 +52,9 @@ impl Eyes for Sight {
             all[0].front = false;
             all.insert(0, window("clock", "Clock", "Clock", Rect::new(200.0, 500.0, 300.0, 200.0), true));
         }
+        if world.icons {
+            all.push(Window { kind: Kind::Back, ..window("back", "plasmashell", "Desktop @ QRect(0,0 1280x800)", Rect::new(0.0, 0.0, 1280.0, 800.0), false) });
+        }
         Ok(all)
     }
     fn read(&mut self, windows: &[Window]) -> Vec<Told> {
@@ -61,6 +68,18 @@ impl Eyes for Sight {
                 vec![text, element("save", Role::Button, "Save", SAVE), element("label", Role::Text, &label, Rect::new(120.0, 300.0, 300.0, 20.0))]
             }
             "maps" => vec![element("map", Role::Canvas, "Map", Rect::new(1420.0, 150.0, 760.0, 500.0))],
+            // As KDE tells them: an area with its name written below it, and one for every empty place.
+            "back" => {
+                let mut all = Vec::new();
+                for (n, (name, x)) in [("nat.txt", 900.0), ("docs", 1000.0), ("undefined", 1100.0), ("under.txt", 300.0)].into_iter().enumerate() {
+                    let parent = all.len();
+                    all.push(element(&format!("icon{n}"), Role::Canvas, name, Rect::new(x, 300.0, 96.0, 86.0)));
+                    if name != "undefined" {
+                        all.push(Element { parent: Some(parent), ..element(&format!("label{n}"), Role::Text, &name.replace('.', ".\u{200B}"), Rect::new(x + 6.0, 360.0, 84.0, 18.0)) });
+                    }
+                }
+                all
+            }
             _ => vec![
                 element("time", Role::Text, "Half past nine", Rect::new(220.0, 560.0, 120.0, 20.0)),
                 element("one", Role::Button, "1", Rect::new(220.0, 600.0, 30.0, 30.0)),
@@ -94,6 +113,10 @@ impl Hands for Fingers {
         let mut world = self.0.lock().unwrap();
         world.presses += 1;
         world.in_box = BOX.has(world.at.0, world.at.1);
+        // The second press of a double click on an icon.
+        if world.icons && Rect::new(900.0, 300.0, 96.0, 86.0).has(world.at.0, world.at.1) && world.presses % 2 == 0 {
+            world.opened = true;
+        }
         if SAVE.has(world.at.0, world.at.1) {
             world.saved = world.typed.clone();
         }
@@ -124,15 +147,59 @@ struct Desk(Shared);
 
 impl Host for Desk {
     fn open(&mut self, name: &str) -> Result<String, String> {
+        if name.eq_ignore_ascii_case("list.txt") {
+            self.0.lock().unwrap().opened = true;
+            return Ok("Opened “list.txt”".into());
+        }
         if !name.eq_ignore_ascii_case("clock") {
             return Err(format!("No program called “{name}” is installed."));
         }
         self.0.lock().unwrap().opened = true;
-        Ok("Clock".into())
+        Ok("Started Clock".into())
+    }
+    fn on_desktop(&mut self) -> Vec<String> {
+        if self.0.lock().unwrap().icons { vec!["nat.txt".into(), "under.txt".into()] } else { vec!["list.txt".into(), "docs".into()] }
     }
     fn raise(&mut self, _: &Window) -> bool {
         false
     }
+}
+
+/// What lies over the desktop now, by its number.
+pub type Sheets = Arc<Mutex<std::collections::HashMap<u64, Rect>>>;
+
+/// The tests of the engine that need something to draw on switch it on for as long as they run.
+pub static STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct Glass(Sheets);
+
+impl Overlay for Glass {
+    fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
+        self.0.lock().unwrap().insert(sheet.key, sheet.place);
+        Ok(())
+    }
+    fn remove(&mut self, key: u64) {
+        self.0.lock().unwrap().remove(&key);
+    }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn pressed(&mut self) -> Vec<u64> {
+        Vec::new()
+    }
+}
+
+/// The same desktop with something to draw on over it, and no companion.
+pub fn with_stage(wanted: Wanted) -> Result<(Session, Shared, Sheets), String> {
+    let (world, sheets) = (Shared::default(), Sheets::default());
+    let mut sight = Sight(world.clone());
+    let (glass, screens) = (Glass(sheets.clone()), sight.screens()?);
+    let stage = Stage::open(move || Ok(Box::new(glass)), wanted.wishes.taste.clone(), screens, || {})?;
+    stage.watch_corners();
+    let watcher = Watcher::new(Box::new(sight), None, |_| false);
+    let mut session = Session::new(watcher, Box::new(Fingers(world.clone())), Box::new(Desk(world.clone())), Some(stage), wanted.wishes, wanted.stop);
+    session.wake()?;
+    Ok((session, world, sheets))
 }
 
 pub fn session(wanted: Wanted) -> Result<(Session, Shared), String> {
@@ -146,7 +213,7 @@ pub fn session(wanted: Wanted) -> Result<(Session, Shared), String> {
 mod tests {
     use super::*;
     use crate::computer::session::Wishes;
-    use crate::computer::tools::{from_pixels, read};
+    use crate::computer::stage::Taste;
     use serde_json::{json, Value};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
@@ -156,11 +223,112 @@ mod tests {
         session(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap()
     }
 
-    fn call(session: &mut Session, name: &str, mut args: Value) -> (bool, String) {
-        if let Some(size) = session.counted_in() {
-            from_pixels(&mut args, size).unwrap();
+    fn on_stage(pixels: bool) -> (Session, Shared, Sheets) {
+        let wishes = Wishes { pixels, taste: Taste { companion: None, ..Taste::default() }, ..Wishes::default() };
+        with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap()
+    }
+
+    /// Where the points of a line are on the desktop.
+    fn points(session: &Session, drawing: &str, line: usize) -> Vec<(i32, i32)> {
+        session.marks.drawings[drawing].lines[line].points.iter().map(|p| (p.0.round() as i32, p.1.round() as i32)).collect()
+    }
+
+    fn comes(what: &str, there: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(8);
+        while !there() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
         }
-        let answer = match read(name, &args) {
+    }
+
+    // The house of a model that draws in pixels of the screen: its door comes first and could be
+    // meant either way, the wall can only be pixels.
+    #[test]
+    fn a_house_drawn_in_pixels_stands_where_its_numbers_say() {
+        let (mut session, _world, _sheets) = on_stage(false);
+        session.begin();
+        let door = json!({"drawing": "house", "points": [[620, 600], [620, 500], [700, 500], [700, 600]], "ms": 1});
+        let (ok, said) = call(&mut session, "pc_draw", door);
+        assert!(ok && !said.contains("pixels"), "{said}");
+        // Read as it was told to count: 0 to 1000 on a screen of 1280 x 800.
+        assert_eq!(points(&session, "house", 0)[0], (794, 480));
+        let (ok, said) = call(&mut session, "pc_draw", json!({"drawing": "house", "points": [500, 400, 1160, 400, 1160, 600, 500, 600], "closed": true, "ms": 1}));
+        assert!(ok && said.contains("1280 wide and 800 high") && said.contains("The line before it"), "{said}");
+        assert_eq!(points(&session, "house", 1), [(500, 400), (1160, 400), (1160, 600), (500, 600)]);
+        assert_eq!(points(&session, "house", 0), [(620, 600), (620, 500), (700, 500), (700, 600)]);
+        // From now on also what could be meant either way, and it is not told again.
+        let (ok, said) = call(&mut session, "pc_draw", json!({"drawing": "house", "points": [{"x": 520, "y": 420}, {"x": 560, "y": 420}], "ms": 1}));
+        assert!(ok && !said.contains("pixels"), "{said}");
+        assert_eq!(points(&session, "house", 2), [(520, 420), (560, 420)]);
+        assert!(call(&mut session, "pc_draw_move", json!({"drawing": "house", "dx": 64, "dy": -80})).0);
+        assert_eq!(session.marks.drawings["house"].shift.to, (64.0, -80.0));
+        // Clicks go on counting as told, and what lies outside is refused, not guessed.
+        let presses = session.spot.get();
+        let (ok, said) = call(&mut session, "pc_click", json!({"x": 1160, "y": 400}));
+        assert!(!ok && said.contains("0 to 1000") && session.spot.get() == presses, "{said}");
+        let (ok, said) = call(&mut session, "pc_draw", json!({"drawing": "house", "points": [[100, 100], [3000, 100]], "ms": 1}));
+        assert!(!ok && said.contains("1280 pixels wide"), "{said}");
+    }
+
+    #[test]
+    fn a_drawing_counted_as_told_stays_as_it_is() {
+        let (mut session, _world, _sheets) = on_stage(false);
+        session.begin();
+        for _ in 0..2 {
+            assert!(call(&mut session, "pc_draw", json!({"drawing": "a", "points": [[0, 0], [500, 500], [1000, 1000]], "ms": 1})).0);
+        }
+        assert_eq!(points(&session, "a", 1), [(0, 0), (640, 400), (1280, 800)]);
+        // On a picture the numbers count in the picture, and what goes beyond it is meant on the screen.
+        assert!(call(&mut session, "pc_look", json!({"window": "Notes", "why": "x"})).0);
+        assert!(call(&mut session, "pc_draw", json!({"drawing": "b", "points": [[0, 0], [1000, 1000]], "ms": 1})).0);
+        assert_eq!(points(&session, "b", 0), [(100, 100), (700, 500)]);
+        assert!(call(&mut session, "pc_draw", json!({"drawing": "c", "points": [[10, 20], [1200, 30]], "ms": 1})).0);
+        assert_eq!(points(&session, "c", 0), [(10, 20), (1200, 30)]);
+        // The next picture is told with its measure, so that counts again.
+        assert!(call(&mut session, "pc_look", json!({"window": "Notes", "why": "x"})).0);
+        assert!(call(&mut session, "pc_draw", json!({"drawing": "d", "points": [[0, 0], [1000, 1000]], "ms": 1})).0);
+        assert_eq!(points(&session, "d", 0), [(100, 100), (700, 500)]);
+    }
+
+    #[test]
+    fn a_model_that_counts_in_pixels_does_so_before_it_has_seen_a_picture() {
+        let (mut session, world, _sheets) = on_stage(true);
+        session.begin();
+        assert!(call(&mut session, "pc_draw", json!({"drawing": "a", "points": [[100, 200], [1160, 700]], "ms": 1})).0);
+        assert_eq!(points(&session, "a", 0), [(100, 200), (1160, 700)]);
+        assert!(call(&mut session, "pc_click", json!({"x": 1160, "y": 700})).0);
+        let at = world.lock().unwrap().at;
+        assert!((at.0 - 1160.0).abs() < 1.0 && (at.1 - 700.0).abs() < 1.0, "{at:?}");
+    }
+
+    #[test]
+    fn the_pointer_stays_on_the_screen_while_the_window_is_open() {
+        let (mut session, _world, sheets) = on_stage(false);
+        let pointer = |sheets: &Sheets| sheets.lock().unwrap().get(&1).copied();
+        let corners = |sheets: &Sheets| sheets.lock().unwrap().keys().filter(|key| (10..100).contains(*key)).count();
+        session.begin();
+        // It is there before the model has moved it.
+        comes("the pointer at the beginning", || pointer(&sheets).is_some_and(|at| at.has(640.0, 400.0)));
+        comes("the patches in the corners", || corners(&sheets) > 0);
+        assert!(call(&mut session, "pc_click", json!({"x": 250, "y": 250})).0);
+        session.end(true);
+        session.rest();
+        comes("no patches when nothing is to be stopped", || corners(&sheets) == 0);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(pointer(&sheets).is_some_and(|at| at.has(320.0, 200.0)), "{:?}", pointer(&sheets));
+        // The window is closed, opened again, and closed at the end of a task.
+        session.show_pointer(false);
+        comes("no pointer", || pointer(&sheets).is_none());
+        session.show_pointer(true);
+        comes("the pointer where it was", || pointer(&sheets).is_some_and(|at| at.has(320.0, 200.0)));
+        session.begin();
+        comes("the patches again", || corners(&sheets) > 0);
+        session.end(false);
+        comes("no pointer after a task without the window", || pointer(&sheets).is_none());
+    }
+
+    fn call(session: &mut Session, name: &str, args: Value) -> (bool, String) {
+        let answer = match session.reads(name, args) {
             Ok(op) => session.run(op, true),
             Err(problem) => return (false, problem),
         };
@@ -181,6 +349,112 @@ mod tests {
         assert_eq!(world.lock().unwrap().saved, "Buy apples");
         // The pointer went to the thing itself; nothing was pressed from afar.
         assert_eq!(world.lock().unwrap().presses, 2);
+    }
+
+    #[test]
+    fn what_it_says_stands_near_what_it_is_about() {
+        let wishes = Wishes::default();
+        let (mut session, _world, sheets) = with_stage(Wanted { pointer: super::super::hands::Pointer::Own, wishes, reader: None, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| {}), overlay: false }).unwrap();
+        session.begin();
+        let companion = |sheets: &Sheets| sheets.lock().unwrap().get(&2).copied();
+        let words = |sheets: &Sheets| sheets.lock().unwrap().iter().filter(|(key, _)| **key >= 100).map(|(_, at)| *at).max_by(|a, b| a.y.total_cmp(&b.y));
+        comes("the companion at the top in the middle", || companion(&sheets).is_some_and(|at| (at.middle().0 - 640.0).abs() < 2.0 && at.y < 60.0));
+        let before = session.spot.get();
+        let started = Instant::now();
+        let long = "It works on. ".repeat(20);
+        assert!(call(&mut session, "pc_note", json!({"text": long})).0);
+        assert!(started.elapsed() < Duration::from_millis(600), "the work does not wait for the writing");
+        assert_eq!(session.spot.get(), before, "the pointer does not go there");
+        comes("the words below it", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| (w.middle().0 - 640.0).abs() < 2.0 && w.y >= c.bottom() && w.y < c.bottom() + 20.0));
+        // They step aside together when the model works below the words, and come back after.
+        let at = words(&sheets).unwrap().middle();
+        assert!(call(&mut session, "pc_click", json!({"x": at.0 / 1.28, "y": at.1 / 0.8})).0);
+        comes("both in the corner", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| c.x > 900.0 && w.right() > 1200.0 && !w.has(at.0, at.1)));
+        assert!(call(&mut session, "pc_move", json!({"x": 60, "y": 900})).0);
+        comes("the companion at its place again", || companion(&sheets).is_some_and(|at| (at.middle().0 - 640.0).abs() < 2.0 && at.y < 60.0));
+        // What it says now is about the thing it did last or names, and hides none of the others.
+        let near = |sheets: &Sheets, x: f64, y: f64| words(sheets).is_some_and(|w| w.grow(90.0).has(x, y) && !w.has(x, y));
+        assert!(call(&mut session, "pc_note", json!({"text": "Here it is"})).0);
+        comes("the words near the pointer", || near(&sheets, 0.06 * 1280.0, 0.9 * 800.0));
+        assert!(call(&mut session, "pc_note", json!({"text": "Press this?", "target": "Save"})).0);
+        let save = session.watcher.scene.things.iter().find(|t| t.item.name == "Save").unwrap().item.at;
+        comes("the words beside the button", || words(&sheets).is_some_and(|w| w.cut(&save).is_none() && w.grow(60.0).cut(&save).is_some()));
+        let stands = words(&sheets).unwrap();
+        assert!(session.watcher.scene.things.iter().filter(|t| t.item.at.area() < 100_000.0).all(|t| t.item.at.cut(&stands).is_none()));
+        // The user does not know the numbers of the list.
+        let number = session.watcher.scene.things.iter().find(|t| t.item.name == "Save").unwrap().number;
+        assert!(call(&mut session, "pc_note", json!({"text": format!("Press [{number}], not [999] or [x]?")})).0);
+        assert_eq!(session.marks.notes["main"].text, "Press “Save”, not [999] or [x]?");
+        assert!(call(&mut session, "pc_note", json!({"text": format!("The Save button is [{number}]?")})).0);
+        assert_eq!(session.marks.notes["main"].text, "The Save button is here?");
+        for (said, shown) in [("Button # is Save?", "This button is Save?"), ("Click button #?", "Click “Save”?"), ("Button [#] Save is marked?", "Button Save is marked?"), ("Save [#], then wait?", "Save, then wait?"), ("Item # of 3?", "Item # of 3?")] {
+            assert!(call(&mut session, "pc_note", json!({"text": said.replace('#', &number.to_string())})).0);
+            assert_eq!(session.marks.notes["main"].text, shown.replace('#', &number.to_string()));
+        }
+        assert!(call(&mut session, "pc_note", json!({"text": format!("Button {number}?")})).0);
+        comes("beside the button again", || words(&sheets).is_some_and(|w| w.cut(&save).is_none() && w.grow(60.0).cut(&save).is_some()));
+        let stands = words(&sheets).unwrap();
+        // A question stays; the pointer that comes there moves it.
+        assert_eq!(session.marks.notes["main"].until, None);
+        let at = stands.middle();
+        assert!(call(&mut session, "pc_move", json!({"x": at.0 / 1.28, "y": at.1 / 0.8})).0);
+        comes("the words elsewhere", || words(&sheets).is_some_and(|w| !w.has(at.0, at.1)));
+        // Drawings are not hidden, neither by the companion nor by the words.
+        assert!(call(&mut session, "pc_draw", json!({"drawing": "roof", "points": [[300, 260], [500, 60], [700, 260]], "ms": 10})).0);
+        // However quickly it was drawn, the pointer stands at the end of the line.
+        comes("the pointer at the end", || sheets.lock().unwrap().get(&1).is_some_and(|at| at.grow(6.0).has(896.0, 208.0)));
+        comes("the companion beside the drawing", || companion(&sheets).is_some_and(|at| at.x > 900.0));
+        assert!(call(&mut session, "pc_note", json!({"text": "A roof", "done": true})).0);
+        let roof = Rect::new(384.0, 48.0, 512.0, 160.0);
+        assert!(session.marks.notes["main"].until.is_some());
+        std::thread::sleep(Duration::from_millis(120));
+        comes("the words near it", || session.marks.notes.get("main").is_some_and(|n| roof.grow(80.0).has(f64::from(n.at.to.0), f64::from(n.at.to.1)) || roof.grow(80.0).has(f64::from(n.at.to.0) + 80.0, f64::from(n.at.to.1) + 40.0)));
+        comes("the words beside it as well", || sheets.lock().unwrap().iter().filter(|(k, at)| **k >= 100 && (at.w - roof.w).abs() > 30.0).all(|(_, at)| at.cut(&roof).is_none()));
+        assert!(call(&mut session, "pc_draw_erase", json!({"drawing": "all"})).0);
+        comes("the companion at home", || companion(&sheets).is_some_and(|at| (at.middle().0 - 640.0).abs() < 2.0));
+        // A remark goes by itself, and the model is not told of it any more.
+        session.marks.notes.get_mut("main").unwrap().until = Some(0.0);
+        assert!(call(&mut session, "pc_note", json!({"name": "other", "text": "x", "x": 500, "y": 500})).0);
+        assert!(!session.marks.notes.contains_key("main"));
+        assert!(call(&mut session, "pc_note_clear", json!({})).0);
+        // Far too much for the screen: its beginning, and the model hears of it.
+        let (ok, said) = call(&mut session, "pc_note", json!({"text": "A long line of words to read.\n".repeat(75)}));
+        assert!(ok && said.contains("say it shorter") && session.marks.notes["main"].text.ends_with('…'), "{said}");
+        comes("it fits", || words(&sheets).is_some_and(|w| w.h > 300.0 && w.bottom() <= 800.0));
+        // A note beside a thing is another matter, and stays.
+        assert!(call(&mut session, "pc_note", json!({"name": "here", "text": "Press this", "x": 100, "y": 500})).0);
+        session.end(true);
+        assert_eq!(session.marks.notes.len(), 2);
+        session.begin();
+        assert_eq!(session.marks.notes.keys().collect::<Vec<_>>(), ["here"]);
+    }
+
+    #[test]
+    fn the_icons_on_the_desktop_are_in_the_list_and_open_with_a_double_click() {
+        let (mut session, world) = new(false);
+        world.lock().unwrap().icons = true;
+        let (ok, first) = call(&mut session, "pc_list", json!({}));
+        assert!(ok && first.contains("desktop with its icons") && first.contains("item [6] nat.txt; [7] docs"), "{first}");
+        // Neither the empty places nor what a window covers.
+        assert!(!first.contains("undefined") && !first.contains("under.txt") && !first.contains("plasmashell"), "{first}");
+        let (ok, found) = call(&mut session, "pc_list", json!({"window": "desktop"}));
+        assert!(ok && found.contains("docs") && !found.contains("Save"), "{found}");
+        let (ok, said) = call(&mut session, "pc_click", json!({"target": "nat.txt", "count": 2}));
+        assert!(ok && said.contains("Clock"), "{said}");
+        assert!(!first.contains("not in sight"), "{first}");
+        // Where no icon is in sight, the names of what lies there.
+        let (mut session, _world) = new(false);
+        let (_, first) = call(&mut session, "pc_list", json!({}));
+        assert!(!first.contains("desktop with") && first.contains("not in sight (pc_open opens them by name): “list.txt”, “docs”\n</screen>"), "{first}");
+    }
+
+    #[test]
+    fn a_file_opens_by_its_name() {
+        let (mut session, _world) = new(false);
+        let (ok, said) = call(&mut session, "pc_open", json!({"what": "list.txt"}));
+        assert!(ok && said.starts_with("Opened “list.txt”.") && said.contains("Clock"), "{said}");
+        let (ok, said) = call(&mut session, "pc_open", json!({"file": "/nowhere/at/all.txt"}));
+        assert!(!ok, "{said}");
     }
 
     #[test]

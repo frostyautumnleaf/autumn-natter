@@ -11,12 +11,14 @@ use super::rules;
 use super::scene::{called, Placed, Thing};
 use super::shots;
 use super::stage::companion::Mood;
-use super::stage::marks::{Color, Glide, Line, Marks, Note};
+use super::stage::marks::{bare, Color, Drawing, Glide, Line, Marks, Note};
 use super::stage::shape::{design, SETTLE_MS};
-use super::stage::{flight, Stage, Taste, Way, P};
-use super::tools::{Op, Place, Press, View};
+use super::stage::text::Fonts;
+use super::stage::{companion_at, flight, Stage, Taste, Way, P};
+use super::tools::{self, Op, Place, Press, View};
 use super::watch::Watcher;
 use image::RgbaImage;
+use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -24,8 +26,13 @@ use std::time::{Duration, Instant};
 
 /// What a desktop can do besides being looked at and used.
 pub trait Host: Send {
-    /// Starts a program by the name people know; answers with its full name.
+    /// Starts a program by the name people know, or opens a file or folder; answers with what was
+    /// done, like "Started KWrite".
     fn open(&mut self, name: &str) -> Result<String, String>;
+    /// The names of what lies on the desktop, for when no icon is in sight.
+    fn on_desktop(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// Brings a window to the front. False: this desktop has no way.
     fn raise(&mut self, window: &Window) -> bool;
     /// Where the user's own pointer is.
@@ -123,9 +130,20 @@ pub struct Session {
     view: Option<Rect>,
     /// The size of that picture as the model has it.
     sent: (u32, u32),
+    /// The model draws in pixels of the screen, whatever it was told.
+    by_screen: bool,
+    /// The places of the call that runs count on the whole screen, not in the picture.
+    whole: bool,
+    /// The lines of this task that were read as told, with the numbers the model gave: they are
+    /// put right when it turns out that it meant pixels.
+    lines: Vec<AsTold>,
+    /// Said with the next answer.
+    aside: Option<String>,
     /// The number of the screen the model works on.
     screen: usize,
     pub marks: Marks,
+    /// Where it worked last in this task: what it says is about that.
+    about: Option<Rect>,
     pub objective: String,
     /// The window of the last click: programs without a list take keys after it.
     clicked: Option<u32>,
@@ -142,10 +160,30 @@ pub struct Session {
     rounds: Rounds,
 }
 
+/// A line, and what its points were counted in.
+struct AsTold {
+    drawing: String,
+    number: u32,
+    area: Rect,
+    size: (f64, f64),
+    /// From 0 to 1000 in the area.
+    points: Vec<(f64, f64)>,
+}
+
 const STOPPED: &str = "Stopped by the user.";
+/// So many files and folders of the desktop are told by name.
+const NAMED: usize = 40;
+/// The note with what the model says to the user.
+const SAYS: &str = "main";
 const WAY_OUT: &str = "Do something else. What you look for may be out of sight: pc_scroll with until, or pc_list with find. If everything the user asked for is done, say so; if you cannot do it, say what is in the way.";
 /// How far the user's pointer has to travel before a corner counts as taking back control.
 const MOVED: f64 = 12.0;
+
+/// Whether a window with this title shows the file: "list.txt — KWrite", "docs — Dolphin".
+fn shows_file(title: &str, file: &str) -> bool {
+    let (title, file) = (title.to_lowercase(), file.to_lowercase());
+    title.starts_with(&file) || (file.contains('.') && title.contains(&file))
+}
 
 impl Session {
     pub fn new(watcher: Watcher, hands: Box<dyn Hands>, host: Box<dyn Host>, stage: Option<Stage>, wishes: Wishes, stop: Arc<AtomicBool>) -> Session {
@@ -160,9 +198,14 @@ impl Session {
             spot: Spot::default(),
             view: None,
             sent: (0, 0),
+            by_screen: false,
+            whole: false,
+            lines: Vec::new(),
+            aside: None,
             hurry: Arc::default(),
             screen: 0,
             marks: Marks::default(),
+            about: None,
             objective: String::new(),
             clicked: None,
             opened: None,
@@ -191,18 +234,34 @@ impl Session {
         self.user = self.host.pointer();
         self.looked = None;
         self.rounds.clear();
+        self.lines.clear();
         self.objective.clear();
+        self.about = None;
+        self.hush();
+        if let Some(stage) = &self.stage {
+            stage.busy(true);
+        }
+        self.show_pointer(true);
         self.show_taste();
         self.mood(Mood::Thinking);
     }
 
-    /// It has finished: the pointer goes, notes and drawings stay until they are cleared.
-    pub fn end(&mut self) {
+    /// It has finished. Notes and drawings stay until they are cleared, and the pointer while the
+    /// window of computer use is open.
+    pub fn end(&mut self, open: bool) {
         self.hands.let_go();
         if let Some(stage) = &self.stage {
-            stage.pointer(false);
+            stage.busy(false);
         }
+        self.show_pointer(open);
         self.idle();
+    }
+
+    /// The model's pointer appears where it is, or goes. While the model works it is always there.
+    pub fn show_pointer(&self, on: bool) {
+        if let Some(stage) = &self.stage {
+            stage.pointer(on.then_some(self.at));
+        }
     }
 
     pub fn idle(&self) {
@@ -232,6 +291,7 @@ impl Session {
     /// The model no longer has what it was told, so the next answer has the whole list again.
     pub fn retell(&mut self) {
         self.told = false;
+        self.by_screen = false;
     }
 
     /// Says something below the companion that is not the objective.
@@ -241,9 +301,58 @@ impl Session {
         }
     }
 
-    /// The size of the picture places are counted in, for a model that counts in pixels.
-    pub fn counted_in(&self) -> Option<(f64, f64)> {
-        (self.wishes.pixels && self.view.is_some()).then_some((f64::from(self.sent.0), f64::from(self.sent.1)))
+    /// The size of what places are counted in, for a model that counts in pixels: the picture it
+    /// looked at last, else the screen.
+    fn counted_in(&self) -> Option<(f64, f64)> {
+        let here = self.here();
+        self.wishes.pixels.then(|| if self.view.is_some() { (f64::from(self.sent.0), f64::from(self.sent.1)) } else { (here.w, here.h) })
+    }
+
+    /// Reads one call, with its places counted the way the model counts them. Many models draw in
+    /// pixels of the screen although they are told to use something else. A line in the wrong place
+    /// can be put right, so the first number that can only be a pixel settles it for everything that
+    /// is only shown. A click is never guessed: there such a number stays an error.
+    pub fn reads(&mut self, name: &str, mut args: Value) -> Result<Op, String> {
+        tools::unfold(&mut args);
+        self.whole = false;
+        let told = self.counted_in();
+        let here = self.here();
+        if tools::shows(name) && !here.is_empty() && (self.by_screen || tools::beyond(&args, told.unwrap_or((1000.0, 1000.0)))) {
+            tools::from_pixels(&mut args, (here.w, here.h))?;
+            self.whole = true;
+            if !std::mem::replace(&mut self.by_screen, true) {
+                let moved = self.put_right(&here);
+                let lines = match moved {
+                    0 => String::new(),
+                    1 => String::from(" The line before it was put in its right place as well."),
+                    n => format!(" The {n} lines before it were put in their right places as well."),
+                };
+                self.aside = Some(format!("Its numbers were read as pixels of the whole screen, which is {:.0} wide and {:.0} high. Go on in pixels for what you draw.{lines}", here.w, here.h));
+            }
+        } else if let Some(size) = told {
+            tools::from_pixels(&mut args, size)?;
+        }
+        tools::read(name, &args)
+    }
+
+    /// The lines drawn before it was clear that the model counts in pixels of the screen go where
+    /// their numbers say then. How many there are.
+    fn put_right(&mut self, here: &Rect) -> usize {
+        let mut moved = 0;
+        for told in std::mem::take(&mut self.lines) {
+            let line = self.marks.drawings.get_mut(&told.drawing).and_then(|d| d.lines.iter_mut().find(|l| l.number == told.number));
+            let Some(line) = line.filter(|l| l.points.len() == told.points.len()) else { continue };
+            for (p, (x, y)) in line.points.iter_mut().zip(&told.points) {
+                let was = told.area.inside(*x, *y);
+                let to = ((here.x + x / 1000.0 * told.size.0).min(here.right()), (here.y + y / 1000.0 * told.size.1).min(here.bottom()));
+                *p = (p.0 + (to.0 - was.0) as f32, p.1 + (to.1 - was.1) as f32);
+            }
+            moved += 1;
+        }
+        if moved > 0 {
+            self.show_marks();
+        }
+        moved
     }
 
     pub fn own_pointer(&self) -> bool {
@@ -295,10 +404,25 @@ impl Session {
             return Answer { said: format!("Not done: you have made the same steps again and again, and each time everything was as before. {WAY_OUT}"), ..Answer::default() };
         }
         self.watcher.gaps.news();
+        let now = self.now();
+        self.marks.notes.retain(|_, n| n.until.is_none_or(|u| u > now));
+        let opens = matches!(op, Op::Open(_) | Op::Focus(Some(_)));
+        let draws = if let Op::Draw { drawing, .. } | Op::Highlight { drawing, .. } | Op::MoveDrawing { drawing, .. } = &op { Some(drawing.clone()) } else { None };
         let mut answer = match self.work(op) {
             Ok(answer) => answer,
             Err(problem) => Answer { said: problem, ..Answer::default() },
         };
+        // What it says next is about this.
+        if answer.ok && acts {
+            self.about = Some(Rect::new(self.at.0 - 30.0, self.at.1 - 20.0, 60.0, 40.0));
+        } else if answer.ok && opens {
+            self.about = self.watcher.scene.front().filter(|w| !w.own).map(|w| w.window.frame);
+        } else if let Some(drawing) = draws.and_then(|name| self.marks.drawings.get(&name)).filter(|_| answer.ok) {
+            self.about = drawn(drawing).into_iter().reduce(|all, line| all.join(&line));
+        }
+        if let Some(words) = self.aside.take().filter(|_| answer.ok) {
+            answer.said.push_str(&format!(" {words}"));
+        }
         let shown = self.answered(&mut answer, acts, quiet, expects, last);
         if let Some((step, does)) = step {
             let state = self.state(shown);
@@ -405,7 +529,16 @@ impl Session {
 
     fn first(&mut self) -> String {
         self.told = true;
-        self.watcher.scene.overview()
+        let mut out = self.watcher.scene.overview();
+        if self.watcher.scene.focus().is_none() && !self.watcher.scene.shows_icons() {
+            let names = self.host.on_desktop();
+            if !names.is_empty() {
+                let more = names.len().saturating_sub(NAMED);
+                let named: Vec<String> = names.iter().take(NAMED).map(|n| format!("“{}”", one_line(n, 60))).collect();
+                out.push_str(&format!("\nOn the desktop, but not in sight (pc_open opens them by name): {}{}\n", named.join(", "), if more > 0 { format!(" and {more} more") } else { String::new() }));
+            }
+        }
+        out
     }
 
     // ---- looking ----------------------------------------------------------------------------
@@ -474,6 +607,11 @@ impl Session {
     /// The screen the model works on.
     fn here(&self) -> Rect {
         self.screens().iter().find(|s| s.number == self.screen).or(self.screens().first()).map_or(Rect::default(), |s| s.area)
+    }
+
+    /// What x and y of the call that runs count in.
+    fn counts_on(&self) -> Rect {
+        self.view.filter(|_| !self.whole).unwrap_or_else(|| self.here())
     }
 
     fn picture(&mut self, area: &Rect) -> Result<RgbaImage, String> {
@@ -557,8 +695,7 @@ impl Session {
         self.fresh()?;
         match place {
             Place::At(x, y) => {
-                let area = self.view.unwrap_or_else(|| self.here());
-                let (x, y) = area.inside(*x, *y);
+                let (x, y) = self.counts_on().inside(*x, *y);
                 Ok((onto_a_screen(self.screens(), x, y), None))
             }
             Place::Thing(number) => {
@@ -653,6 +790,7 @@ impl Session {
 
     /// Follows a way with the hand, while the stage draws it.
     fn follow(&mut self, way: &Way, holding: bool) -> Result<(), String> {
+        self.words_aside(way.end());
         if let Some(stage) = &self.stage {
             stage.go(way.clone());
         }
@@ -798,12 +936,17 @@ impl Session {
                     way.push((at.0 as f32, at.1 as f32));
                 }
                 let number = self.draw_line(&drawing, way, color, width, ms, closed, fill)?;
+                let told: Option<Vec<(f64, f64)>> = points.iter().map(|p| if let Place::At(x, y) = p { Some((*x, *y)) } else { None }).collect();
+                if let Some(points) = told.filter(|_| !self.whole) {
+                    let size = self.counted_in().unwrap_or((1000.0, 1000.0));
+                    self.lines.push(AsTold { drawing: drawing.clone(), number, area: self.counts_on(), size, points });
+                }
                 Ok(Answer::done(format!("Line {number} drawn in “{drawing}”.")))
             }
             Op::Erase { drawing, line } => self.erase(drawing.as_deref(), line),
             Op::MoveDrawing { drawing, right, down } => {
                 self.need_stage()?;
-                let area = self.here();
+                let area = self.counts_on();
                 let now = self.now();
                 let names = self.marks.names();
                 let one = self.marks.drawings.get_mut(&drawing).ok_or_else(|| format!("There is no drawing “{drawing}”. {}", there(&names)))?;
@@ -812,13 +955,20 @@ impl Session {
                 self.show_marks();
                 Ok(Answer::done(format!("Moved “{drawing}”.")))
             }
-            Op::Note { name, text, at, color, size, bold, append } => self.note(&name, &text, at.as_ref(), color, size, bold, append),
+            Op::Note { name, text, at, color, size, bold, append, last } => self.note(&name, &text, at.as_ref(), color, size, bold, append, last),
+            Op::Done => Ok(Answer::done("ok")),
             Op::MoveNote { name, at } => {
                 self.need_stage()?;
                 let (to, _) = self.find(&at)?;
                 let now = self.now();
                 let names = self.marks.names();
                 self.marks.notes.get_mut(&name).ok_or_else(|| format!("There is no note “{name}”. {}", there(&names)))?.at.go((to.0 as f32, to.1 as f32), now);
+                if let Some(note) = self.marks.notes.get_mut(&name) {
+                    if std::mem::take(&mut note.beside) {
+                        note.at = Glide::still(note.at.to);
+                    }
+                    note.until = None;
+                }
                 self.show_marks();
                 Ok(Answer::done(format!("Moved note “{name}”.")))
             }
@@ -932,7 +1082,7 @@ impl Session {
                 }
             }
             View::Area([x, y, w, h]) => {
-                let area = self.view.unwrap_or_else(|| self.here());
+                let area = self.counts_on();
                 let ((left, top), (right, bottom)) = (area.inside(*x, *y), area.inside(x + w, y + h));
                 (Rect::new(left, top, right - left, bottom - top), String::from("that part"))
             }
@@ -962,6 +1112,9 @@ impl Session {
         let image = shots::shrink(image, shots::size(shown.w.round() as u32, shown.h.round() as u32, self.wishes.full));
         self.view = Some(shown);
         self.sent = image.dimensions();
+        // It is told anew what places count in.
+        self.by_screen = false;
+        self.lines.clear();
         said.push_str(&if self.wishes.pixels {
             format!("{name}. This picture is {} pixels wide and {} high; x and y now count in its pixels.", self.sent.0, self.sent.1)
         } else {
@@ -973,7 +1126,12 @@ impl Session {
     fn open(&mut self, name: &str) -> Result<Answer, String> {
         self.fresh()?;
         self.guard()?;
-        let known = self.watcher.scene.find_window(name).ok().cloned();
+        let file = super::documents::surely(name).and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()));
+        let known = match &file {
+            // A page that only mentions the name is not the file.
+            Some(file) => self.watcher.scene.windows.iter().find(|w| !w.own && w.window.kind != Kind::Back && shows_file(&w.window.title, file)).cloned(),
+            None => self.watcher.scene.find_window(name).ok().filter(|w| w.window.kind != Kind::Back).cloned(),
+        };
         if known.as_ref().is_some_and(|w| w.own) {
             return Err(String::from("That is Autumn Natter itself."));
         }
@@ -1007,11 +1165,35 @@ impl Session {
             return Err(format!("This desktop lets no program bring w{} to the front. Click a part of it that is in sight or its entry in the panel, or press super and choose it there.", window.number));
         }
         let before = self.watcher.scene.windows.iter().map(|w| w.number).max();
-        let started = self.host.open(name)?;
+        let done = self.host.open(name)?;
+        let opened = done.strip_prefix("Opened “").and_then(|d| d.strip_suffix('”')).map(str::to_string);
+        if let Some(file) = opened {
+            return self.wait_for_file(&done, &file, before);
+        }
         self.wait_for_front(None, Duration::from_secs(12))?;
         let new = self.watcher.scene.windows.iter().any(|w| Some(w.number) > before);
         self.opened = self.watcher.scene.front().filter(|w| Some(w.number) > before).map(|w| w.number);
-        Ok(Answer::done(if new { format!("Started {started}.") } else { format!("Started {started}; its window is not there yet. Use pc_wait.") }))
+        Ok(Answer::done(if new { format!("{done}.") } else { format!("{done}; its window is not there yet. Use pc_wait.") }))
+    }
+
+    /// A file opens in a window of its own or in one that is there already.
+    fn wait_for_file(&mut self, done: &str, file: &str, before: Option<u32>) -> Result<Answer, String> {
+        let until = Instant::now() + Duration::from_secs(12);
+        loop {
+            self.pause(Duration::from_millis(150))?;
+            self.look()?;
+            let scene = &self.watcher.scene;
+            let new = scene.front().filter(|w| Some(w.number) > before && w.window.front);
+            let shown = new.or_else(|| scene.windows.iter().find(|w| !w.own && w.window.kind != Kind::Back && shows_file(&w.window.title, file)));
+            if let Some((number, front)) = shown.map(|w| (w.number, w.window.front)) {
+                self.settle(2500)?;
+                self.opened = Some(number).filter(|_| front);
+                return Ok(Answer::done(if front { format!("{done}.") } else { format!("{done}: it is in w{number}, behind another window. pc_open with w{number} brings it to the front.") }));
+            }
+            if Instant::now() > until {
+                return Ok(Answer::done(format!("{done}; no window shows it yet. Use pc_wait, or pc_list to look for it.")));
+            }
+        }
     }
 
     /// A place in a window where a click does nothing but bring it to the front: a plain text.
@@ -1513,6 +1695,8 @@ impl Session {
         self.stand(at);
         if let Some(stage) = &self.stage {
             stage.dot(false);
+            // A short line can be finished between two pictures.
+            stage.go(Way::glide(at, at, Duration::ZERO));
         }
     }
 
@@ -1561,20 +1745,22 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn note(&mut self, name: &str, text: &str, at: Option<&Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool) -> Result<Answer, String> {
+    fn note(&mut self, name: &str, text: &str, at: Option<&Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool, last: bool) -> Result<Answer, String> {
         self.need_stage()?;
+        let mut about = None;
         let to = match at {
             Some(place) => {
                 let (at, thing) = self.find(place)?;
+                about = Some(thing.as_ref().map_or(Rect::new(at.0 - 8.0, at.1 - 8.0, 16.0, 16.0), |t| t.item.at));
                 // Beside a thing, not on it.
                 Some(thing.map_or(at, |t| (t.item.at.x, t.item.at.bottom() + 8.0)))
             }
             None => None,
         };
-        // Pictures in letters have no shape in the font.
-        let text: String = text.chars().filter(|c| !matches!(*c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D | 0x2B00..=0x2BFF)).collect::<String>().replace("**", "").replace('`', "");
-        // A picture taken out of the middle of a sentence leaves two blanks.
-        let text = text.replace("  ", " ");
+        let (text, thing) = self.without_numbers(&bare(text));
+        if name == SAYS {
+            return Ok(self.tell(&text, about.or(thing), color, append, last));
+        }
         let old = self.marks.notes.get(name).cloned();
         let here = self.here();
         let place = to.map(|t| (t.0 as f32, t.1 as f32)).or(old.as_ref().map(|o| o.at.to)).unwrap_or(((here.x + here.w * 0.05) as f32, (here.y + here.h * 0.08) as f32));
@@ -1602,17 +1788,197 @@ impl Session {
             from: self.now() + 0.01,
             already,
             quick,
+            spoken: false,
+            beside: false,
+            until: None,
         };
         let long = note.seconds();
         self.fly_pen((f64::from(corner.0) + 12.0, f64::from(corner.1) + 24.0))?;
         let mut note = note;
         note.from = self.now() + 0.01;
+        let end = note.caret(f64::MAX, &Fonts::default());
         self.marks.notes.insert(name.to_string(), note);
         self.show_marks();
         self.pause(Duration::from_secs_f32(long + 0.05))?;
-        let at = self.at;
-        self.pen_done(at);
+        self.pen_done((f64::from(corner.0 + end.0), f64::from(corner.1 + end.1)));
         Ok(Answer::done(format!("Note “{name}” written.")))
+    }
+
+    /// The user does not see the numbers of the list: their names stand there instead. With the
+    /// place of the first thing.
+    fn without_numbers(&self, text: &str) -> (String, Option<Rect>) {
+        let (text, mut first) = self.without_bare_numbers(text);
+        let text = text.as_str();
+        let (mut out, mut rest) = (String::new(), text);
+        while let Some(open) = rest.find('[') {
+            let (head, tail) = rest.split_at(open);
+            out.push_str(head);
+            let known = tail.find(']').and_then(|end| Some((end, tail[1..end].parse::<u32>().ok()?))).and_then(|(end, n)| Some((end, self.watcher.scene.things.iter().find(|t| t.number == n)?)));
+            let Some((end, thing)) = known else {
+                out.push('[');
+                rest = &tail[1..];
+                continue;
+            };
+            first = first.or(Some(thing.item.at));
+            let name = one_line(&thing.item.name, 40);
+            // "The Save button is [11]": the words stand beside it.
+            let told = name.is_empty() || text.to_lowercase().contains(&name.to_lowercase());
+            rest = &tail[end + 1..];
+            if !told {
+                out.push_str(&format!("“{name}”"));
+            } else if [" is ", " at ", " in "].iter().any(|word| out.ends_with(word)) && !rest.starts_with(|c: char| c == ' ') {
+                out.push_str("here");
+            } else {
+                // "Button [11] Save": the name stands there already.
+                out.truncate(out.trim_end().len());
+            }
+        }
+        (out + rest, first)
+    }
+
+    /// "Button 11", where 11 is a button of the list.
+    fn without_bare_numbers(&self, text: &str) -> (String, Option<Rect>) {
+        let low = text.to_lowercase();
+        for thing in &self.watcher.scene.things {
+            let kind = thing.item.role.word();
+            let said = format!("{kind} {}", thing.number);
+            // (Small letters of a few languages are longer than their large ones: then the places differ.)
+            let Some(at) = low.find(&said).filter(|_| low.len() == text.len()) else { continue };
+            let end = at + said.len();
+            let whole = !text[end..].starts_with(|c: char| c.is_alphanumeric()) && !text[..at].ends_with(|c: char| c.is_alphanumeric());
+            if !whole || !text.is_char_boundary(at) || text[end..].trim_start().starts_with("of ") {
+                continue;
+            }
+            let name = one_line(&thing.item.name, 40);
+            let instead = if name.is_empty() || low.contains(&name.to_lowercase()) {
+                format!("{} {kind}", if text[at..].starts_with(char::is_uppercase) { "This" } else { "this" })
+            } else {
+                format!("“{name}”")
+            };
+            return (format!("{}{instead}{}", &text[..at], &text[end..]), Some(thing.item.at));
+        }
+        (text.to_string(), None)
+    }
+
+    /// What the model says to the user, while it goes on working: in a free place near what it is
+    /// about, else beside its companion. Remarks go when they were read, a question stays.
+    fn tell(&mut self, text: &str, about: Option<Rect>, color: Option<Color>, append: bool, last: bool) -> Answer {
+        let (size, now) = (21.0, self.now());
+        let old = self.marks.notes.get(SAYS).filter(|n| n.until.is_none_or(|u| u > now)).cloned();
+        let kept = old.as_ref().filter(|_| append);
+        let (before, already) = kept.map_or((String::new(), 0), |old| (format!("{}\n", old.text), old.text.chars().count() + 1));
+        let mut whole = format!("{before}{text}");
+        let about = about.or(self.about);
+        let screen = about.and_then(|r| screen_of(self.screens(), &r)).map_or_else(|| self.here(), |s| s.area);
+        let fonts = Fonts::default();
+        let mut wide = (screen.w as f32 * 0.27).clamp(240.0, 480.0);
+        // As much as can be shown without hiding the desktop; the window has all of it.
+        let most = (((screen.h * 0.6) as f32 / (size * 1.32)) as usize).max(3);
+        let mut lines = fonts.wrap(&whole, size, false, wide);
+        if lines.len() > 6 {
+            wide = (screen.w as f32 * 0.36).clamp(300.0, 640.0);
+            lines = fonts.wrap(&whole, size, false, wide);
+        }
+        let mut cut = "";
+        if let Some((start, _)) = lines.get(most) {
+            whole = whole.chars().take(start.saturating_sub(1)).collect::<String>().trim_end().to_string() + " …";
+            cut = " Only the beginning fits on the screen: say it shorter.";
+        }
+        let letters = whole.chars().count();
+        let asks = whole.lines().any(|line| line.trim_end().ends_with('?'));
+        let mut note = Note {
+            number: self.marks.number(),
+            at: Glide::still((0.0, 0.0)),
+            quick: 45.0f32.max(letters.saturating_sub(already) as f32 / 3.0),
+            text: whole,
+            color: color.unwrap_or([0xFF, 0xF1, 0xD6, 255]),
+            size,
+            bold: false,
+            wide,
+            from: now + 0.01,
+            already,
+            spoken: true,
+            beside: true,
+            until: None,
+        };
+        // Nobody waits for the last words, so there is more time to find them.
+        let read = 2.5 + 0.07 * letters as f64 + if last { 5.0 } else { 0.0 };
+        note.until = (!asks).then_some(note.from + f64::from(note.seconds()) + read);
+        if let Some(old) = kept {
+            (note.at, note.beside) = (old.at, old.beside);
+        } else if let Some(about) = about {
+            let at = self.room_for(&note, &about, &screen);
+            (note.at, note.beside) = (Glide::still((at.x as f32, at.y as f32)), false);
+        }
+        self.marks.notes.insert(SAYS.to_string(), note);
+        self.show_marks();
+        Answer::done(format!("The user reads it on the screen.{cut}"))
+    }
+
+    /// Where these words hide the least of what is on the screen.
+    fn room_for(&self, note: &Note, about: &Rect, screen: &Rect) -> Rect {
+        let scene = &self.watcher.scene;
+        let part = |area: &Rect| area.area() / screen.area().max(1.0);
+        // What fills the screen is only the ground, and of a large box only its text counts.
+        let mut taken: Vec<(Rect, f64)> = Vec::new();
+        for thing in scene.things.iter().filter(|t| !t.under) {
+            let at = thing.item.at;
+            match &thing.item.value {
+                Some(value) if part(&at) > 0.05 => {
+                    let (rows, wide) = (value.lines().count() as f64, value.lines().map(|l| l.chars().count()).max().unwrap_or(0) as f64);
+                    taken.push((Rect::new(at.x, at.y, at.w.min(50.0 + wide * 10.0), at.h.min(12.0 + rows * 24.0)), 1.0));
+                    taken.push((at, 0.04));
+                }
+                _ if part(&at) < 0.12 => taken.push((at, 1.0)),
+                _ if part(&at) < 0.5 => taken.push((at, 0.3)),
+                _ => {}
+            }
+        }
+        // Nobody knows what stands in a window that tells nothing.
+        taken.extend(scene.windows.iter().filter(|w| w.silent.is_some() && !w.window.minimized && w.covered < 0.9).map(|w| (w.window.frame, 0.25)));
+        // (What it says of a whole window may stand in it, where there is room.)
+        if part(about) < 0.12 {
+            taken.push((*about, 1.5));
+        }
+        taken.push((Rect::new(self.at.0 - 14.0, self.at.1 - 14.0, 40.0, 40.0), 1.5));
+        if self.wishes.taste.companion.is_some() {
+            taken.push((companion_at(self.wishes.taste.corner, (250.0, 130.0), screen), 1.0));
+        }
+        taken.extend(self.marks.drawings.values().flat_map(drawn).map(|line| (line, 1.0)));
+        let fonts = Fonts::default();
+        let size = |n: &Note| n.room(&fonts);
+        taken.extend(self.marks.notes.values().filter(|n| !n.spoken).map(|n| (Rect::new(f64::from(n.at.to.0), f64::from(n.at.to.1), f64::from(size(n).0), f64::from(size(n).1)), 1.5)));
+        let (w, h) = size(note);
+        super::free::place((f64::from(w.ceil()), f64::from(h.ceil())), about, screen, &taken)
+    }
+
+    /// Words that stand where the pointer goes find another place.
+    fn words_aside(&mut self, to: (f64, f64)) {
+        let now = self.now();
+        let Some(note) = self.marks.notes.get(SAYS).filter(|n| n.spoken && !n.beside && n.until.is_none_or(|u| u > now)) else { return };
+        let (w, h) = note.room(&Fonts::default());
+        if !Rect::new(f64::from(note.at.to.0), f64::from(note.at.to.1), f64::from(w), f64::from(h)).grow(12.0).has(to.0, to.1) {
+            return;
+        }
+        let screen = screen_at(self.screens(), to.0, to.1).map_or_else(|| self.here(), |s| s.area);
+        let at = self.room_for(note, &Rect::new(to.0 - 30.0, to.1 - 20.0, 60.0, 40.0), &screen);
+        if let Some(note) = self.marks.notes.get_mut(SAYS) {
+            note.at.go((at.x as f32, at.y as f32), now);
+        }
+        self.show_marks();
+    }
+
+    /// Whether what the model says can be shown on this desktop.
+    pub fn speaks(&self) -> bool {
+        self.need_stage().is_ok()
+    }
+
+    /// What it said last goes; notes it put beside things stay.
+    pub fn hush(&mut self) {
+        if self.marks.notes.get(SAYS).is_some_and(|n| n.spoken) {
+            self.marks.notes.remove(SAYS);
+            self.show_marks();
+        }
     }
 
     fn screenshot(&mut self, what: &View, name: Option<&str>) -> Result<Answer, String> {
@@ -1641,6 +2007,12 @@ impl Session {
         image.save_with_format(&path, image::ImageFormat::Png).map_err(|e| format!("The picture could not be saved: {e}"))?;
         Ok(Answer { ok: true, said: format!("A picture of {shown} is saved as {}.", path.display()), saved: Some(path), ..Answer::default() })
     }
+}
+
+/// The areas the lines of a drawing take up.
+fn drawn(drawing: &Drawing) -> Vec<Rect> {
+    let by = drawing.shift.to;
+    drawing.lines.iter().map(Line::room).map(|(l, t, r, b)| Rect::new(f64::from(l + by.0), f64::from(t + by.1), f64::from(r - l), f64::from(b - t))).collect()
 }
 
 fn there(names: &str) -> String {

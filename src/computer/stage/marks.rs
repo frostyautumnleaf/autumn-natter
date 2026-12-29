@@ -4,6 +4,7 @@
 //! All places are places on the desktop, so a mark stays where it was made, also with several
 //! screens. Every mark knows when it was begun: how much of it is there follows from the time.
 
+use super::super::geometry::Rect;
 use super::text::Fonts;
 use super::P;
 use resvg::tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
@@ -71,6 +72,21 @@ impl Line {
         let edge = self.width / 2.0 + 4.0;
         let r = self.points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |r, p| (r.0.min(p.0), r.1.min(p.1), r.2.max(p.0), r.3.max(p.1)));
         (r.0 - edge, r.1 - edge, r.2 + edge, r.3 + edge)
+    }
+    /// Whether it runs through an area once it is moved by `shift`.
+    pub fn crosses(&self, shift: P, area: &Rect) -> bool {
+        let edge = f64::from(self.width) / 2.0;
+        let area = area.grow(edge);
+        let has = |p: P| area.has(f64::from(p.0 + shift.0), f64::from(p.1 + shift.1));
+        let way = self.way();
+        way.first().is_some_and(|p| has(*p))
+            || way.windows(2).any(|w| {
+                let steps = (far(w[0], w[1]) / 8.0).ceil().clamp(1.0, 2000.0) as usize;
+                (1..=steps).any(|n| {
+                    let u = n as f32 / steps as f32;
+                    has((w[0].0 + (w[1].0 - w[0].0) * u, w[0].1 + (w[1].1 - w[0].1) * u))
+                })
+            })
     }
     /// Draws what the pen has done until now.
     pub fn paint(&self, out: &mut Pixmap, now: f64, place: Transform) {
@@ -157,6 +173,56 @@ pub struct Note {
     pub from: f64,
     pub already: usize,
     pub quick: f32,
+    /// What the model says. No pen flies there: a small dot writes it while the work goes on.
+    pub spoken: bool,
+    /// It stands beside the companion, wherever that is, and not at `at`.
+    pub beside: bool,
+    /// When it goes by itself.
+    pub until: Option<f64>,
+}
+
+/// So long words take to fade.
+const FADE: f64 = 0.3;
+
+/// A text without the signs of a formatted one, for letters that have only one look.
+pub fn bare(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim_end();
+        let start = line.trim_start();
+        if start.starts_with("```") {
+            continue;
+        }
+        let hashes = start.chars().take_while(|c| *c == '#').count();
+        let line = if (1..=6).contains(&hashes) && start[hashes..].starts_with(' ') {
+            start[hashes..].trim_start().to_string()
+        } else if let Some(point) = start.strip_prefix("- ").or_else(|| start.strip_prefix("* ")) {
+            format!("{}• {}", &line[..line.len() - start.len()], point.trim_start())
+        } else {
+            line.to_string()
+        };
+        // Never more than one empty line.
+        if !(line.is_empty() && out.last().is_none_or(String::is_empty)) {
+            out.push(line);
+        }
+    }
+    let text = out.join("\n").replace("**", "").replace('`', "");
+    // Pictures in letters have no shape in the font, and one taken out leaves two blanks.
+    let text: String = text.chars().filter(|c| !matches!(*c as u32, 0x1F000..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D | 0x2B00..=0x2BFF)).collect();
+    let mut plain = String::new();
+    let mut rest = text.as_str();
+    // [words](address): the words.
+    while let Some((open, middle, close)) = rest.find('[').and_then(|o| rest[o..].find("](").map(|m| (o, o + m))).and_then(|(o, m)| rest[m..].find(')').map(|c| (o, m, m + c))) {
+        plain.push_str(&rest[..open]);
+        plain.push_str(&rest[open + 1..middle]);
+        rest = &rest[close + 1..];
+    }
+    plain.push_str(rest);
+    let lines = plain.lines().map(|line| {
+        let words = line.trim_start();
+        format!("{}{}", &line[..line.len() - words.len()], words.replace("  ", " "))
+    });
+    lines.collect::<Vec<_>>().join("\n").trim_end().to_string()
 }
 
 const PAD: f32 = 11.0;
@@ -165,6 +231,10 @@ impl Note {
     pub fn letters(&self, now: f64) -> usize {
         let all = self.text.chars().count();
         (self.already + ((now - self.from).max(0.0) * f64::from(self.quick)) as usize).min(all)
+    }
+    /// How much of it can still be seen: 1 until it goes, then less and less.
+    pub fn strength(&self, now: f64) -> f32 {
+        self.until.map_or(1.0, |until| ((until - now) / FADE).clamp(0.0, 1.0) as f32)
     }
     /// How long the writing takes.
     pub fn seconds(&self) -> f32 {
@@ -191,11 +261,9 @@ impl Note {
         let done = self.letters(now);
         let (w, h) = self.room(fonts);
         let mut paint = Paint { anti_alias: true, ..Paint::default() };
-        if let Some(shape) = super::rounded(1.5, 1.5, w - 3.0, h - 3.0, 11.0) {
+        if let Some(shape) = super::rounded(0.0, 0.0, w, h, 11.0) {
             paint.set_color_rgba8(0x22, 0x17, 0x11, 0xE8);
             out.fill_path(&shape, &paint, FillRule::Winding, place, None);
-            paint.set_color_rgba8(self.color[0], self.color[1], self.color[2], 150);
-            out.stroke_path(&shape, &paint, &Stroke { width: 1.4, ..Stroke::default() }, place, None);
         }
         for (row, (start, line)) in fonts.wrap(&self.text, self.size, self.bold, self.wide).iter().enumerate() {
             if *start > done {
@@ -203,6 +271,18 @@ impl Note {
             }
             let seen: String = line.chars().take(done - start).collect();
             fonts.draw(out, &seen, PAD, PAD + row as f32 * self.high() + self.size * 0.97, self.size, self.bold, self.color, place);
+        }
+        if self.spoken && done < self.text.chars().count() {
+            let ((x, y), r) = (self.caret(now, fonts), self.size * 0.2);
+            if let Some(dot) = PathBuilder::from_circle(x + r + 2.0, y, r) {
+                paint.set_color_rgba8(self.color[0], self.color[1], self.color[2], 255);
+                out.fill_path(&dot, &paint, FillRule::Winding, place, None);
+            }
+        }
+        let strength = self.strength(now);
+        if strength < 1.0 {
+            // The colours are stored together with how strong they are, so all four go down alike.
+            out.data_mut().iter_mut().for_each(|v| *v = (f32::from(*v) * strength) as u8);
         }
     }
 }
@@ -286,7 +366,9 @@ mod tests {
     #[test]
     fn a_note_is_written_letter_by_letter() {
         let fonts = Fonts::default();
-        let note = Note { number: 1, at: Glide::still((0.0, 0.0)), text: "Press Save now, then wait".into(), color: [255, 241, 214, 255], size: 20.0, bold: false, wide: 120.0, from: 5.0, already: 0, quick: 10.0 };
+        assert_eq!(bare("## Done\n\n\n- **one**\n  * `two` 🎉 there\n```rust\nlet a = 1;\n```\nSee [the page](https://a.b/c) and a[1](b"), "Done\n\n• one\n  • two there\nlet a = 1;\nSee the page and a[1](b");
+        assert_eq!(bare("2 * 3 = 6, #tag"), "2 * 3 = 6, #tag");
+        let note = Note { spoken: false, beside: false, until: None, number: 1, at: Glide::still((0.0, 0.0)), text: "Press Save now, then wait".into(), color: [255, 241, 214, 255], size: 20.0, bold: false, wide: 120.0, from: 5.0, already: 0, quick: 10.0 };
         assert_eq!((note.letters(5.0), note.letters(6.05), note.letters(60.0)), (0, 10, 25));
         assert!(note.room(&fonts).0 <= 142.0 && note.room(&fonts).1 > 60.0);
         let (early, late) = (note.caret(5.2, &fonts), note.caret(60.0, &fonts));

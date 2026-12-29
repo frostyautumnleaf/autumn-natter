@@ -974,7 +974,9 @@ impl Frame {
             return 1000;
         }
         let same_program = self.pid != 0 && self.pid == window.pid;
-        let same_title = !self.name.is_empty() && !window.title.is_empty() && self.name == window.title;
+        // The desktops of Plasma have no title for KWin; their place is in the name: "Desktop @ QRect(1920,0 …".
+        let same_place = window.kind == Kind::Back && self.name.contains(&format!("QRect({:.0},{:.0} ", window.frame.x, window.frame.y));
+        let same_title = same_place || !self.name.is_empty() && !window.title.is_empty() && self.name == window.title;
         if self.deaf {
             return u32::from(same_program);
         }

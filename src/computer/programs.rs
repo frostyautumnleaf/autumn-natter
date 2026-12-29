@@ -97,6 +97,12 @@ mod system {
         find(name).is_some_and(|e| e.single)
     }
 
+    /// Whether a program is called so to the letter.
+    pub fn named(name: &str) -> bool {
+        let wanted = name.trim().to_lowercase();
+        find(name).is_some_and(|e| e.shown.to_lowercase() == wanted || e.stem.to_lowercase() == wanted || e.stem.to_lowercase().rsplit('.').next() == Some(&wanted) || program(&e.command) == wanted)
+    }
+
     pub fn find(name: &str) -> Option<Entry> {
         let wanted = name.trim().to_lowercase();
         if wanted.is_empty() || wanted.contains('/') || wanted.starts_with(['-', '.']) {
@@ -209,6 +215,11 @@ mod system {
         true
     }
 
+    /// Only the system knows its programs, so it is asked first.
+    pub fn named(_name: &str) -> bool {
+        true
+    }
+
     pub fn called(_id: &str) -> Option<String> {
         None
     }
@@ -231,6 +242,11 @@ mod system {
 mod system {
     /// Starting a program again shows the window it has.
     pub fn comes_forward(_name: &str) -> bool {
+        true
+    }
+
+    /// Only the system knows its programs, so it is asked first.
+    pub fn named(_name: &str) -> bool {
         true
     }
 
@@ -270,7 +286,7 @@ mod system {
 
 #[cfg(target_os = "linux")]
 pub use system::{find, words};
-pub use system::{called, comes_forward, open};
+pub use system::{called, comes_forward, named, open};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

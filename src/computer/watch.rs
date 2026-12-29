@@ -50,8 +50,47 @@ pub struct Watcher {
     order: Order,
     /// The last reading of every window, for those that are not read this time.
     kept: HashMap<String, Shown>,
+    /// When the icons on a desktop were read last. They seldom change, and there are many places
+    /// for them to ask about.
+    icons: HashMap<String, Instant>,
     /// How long the last look took, and how much of it was reading pictures.
     pub took: (Duration, Duration),
+}
+
+/// How old the icons on the desktop may be.
+const ICONS: Duration = Duration::from_secs(3);
+
+/// KDE tells an icon as a drawn area with its name written below it, and one called "undefined"
+/// for every place without an icon.
+fn as_icons(elements: &mut Vec<Element>) {
+    let same = |a: &str, b: &str| {
+        let bare = |t: &str| t.chars().filter(|c| !matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{AD}')).collect::<String>();
+        !a.is_empty() && bare(a) == bare(b)
+    };
+    let mut gone = vec![false; elements.len()];
+    for at in 0..elements.len() {
+        if elements[at].role != Role::Canvas {
+            continue;
+        }
+        let below: Vec<usize> = (0..elements.len()).filter(|n| elements[*n].parent == Some(at)).collect();
+        if below.is_empty() && elements[at].name == "undefined" {
+            gone[at] = true;
+        } else if let Some(label) = below.iter().copied().find(|n| elements[*n].role == Role::Text && same(&elements[*n].name, &elements[at].name)) {
+            elements[at].role = Role::Item;
+            gone[label] = true;
+        }
+    }
+    let mut places: Vec<Option<usize>> = Vec::with_capacity(elements.len());
+    let mut next = 0;
+    for gone in &gone {
+        places.push((!gone).then_some(next));
+        next += usize::from(!gone);
+    }
+    let mut stay = gone.iter().map(|g| !g);
+    elements.retain(|_| stay.next() == Some(true));
+    for element in elements.iter_mut() {
+        element.parent = element.parent.and_then(|p| places[p]);
+    }
 }
 
 /// Pictures of the screens, taken when the first is needed.
@@ -96,7 +135,7 @@ impl Watcher {
     }
 
     pub fn new(eyes: Box<dyn Eyes>, reader: Option<Arc<Reader>>, own: fn(&Window) -> bool) -> Watcher {
-        Watcher { eyes, reader, gaps: Gaps::default(), films: false, scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), took: Default::default() }
+        Watcher { eyes, reader, gaps: Gaps::default(), films: false, scene: Scene::default(), blind: Vec::new(), own, blinded: None, order: Order::of_user(), kept: HashMap::new(), icons: HashMap::new(), took: Default::default() }
     }
 
     /// How far the things around this one are drawn from where they are said to be, read from the picture.
@@ -145,7 +184,10 @@ impl Watcher {
                 .iter()
                 .enumerate()
                 .map(|(at, w)| {
-                    if w.minimized || own(w) || w.kind == Kind::Back {
+                    if w.minimized || own(w) {
+                        return false;
+                    }
+                    if w.kind == Kind::Back && !w.front && self.icons.get(&w.key).is_some_and(|at| at.elapsed() < ICONS) {
                         return false;
                     }
                     let over: Vec<Rect> = covers[..at].iter().filter(|r| !r.is_empty()).copied().collect();
@@ -247,6 +289,10 @@ impl Watcher {
                 shown.push(kept);
                 continue;
             };
+            if window.kind == Kind::Back {
+                as_icons(&mut told.elements);
+                self.icons.insert(window.key.clone(), Instant::now());
+            }
             let over: Vec<Rect> = covers[..at].iter().filter(|r| !r.is_empty()).copied().collect();
             let deep = window.front || foremost == Some(at) || told.silent.is_some() || told.skewed || focus.as_ref().is_some_and(|(key, _)| *key == window.key) || self.scene.knows(&window.key);
             let mut seen: Vec<Line> = Vec::new();
@@ -286,6 +332,7 @@ impl Watcher {
         self.blinded = shots.problem.take();
         let open: Vec<&str> = windows.iter().map(|w| w.key.as_str()).collect();
         self.kept.retain(|key, _| open.contains(&key.as_str()));
+        self.icons.retain(|key, _| open.contains(&key.as_str()));
         self.gaps.forget(&|key| key.starts_with("screen ") || open.contains(&key));
         self.scene.update(screens, shown);
         self.took = (started.elapsed(), reading);

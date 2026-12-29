@@ -69,6 +69,8 @@ pub struct Keeper {
     count: AtomicU64,
     /// The microphone of the window is open.
     hears: AtomicBool,
+    /// When a page last asked for the state of the window "Computer use"; None: it is closed.
+    window: Mutex<Option<Instant>>,
 }
 
 /// What the page shows of the user's desktop.
@@ -209,7 +211,11 @@ impl Keeper {
         #[cfg(not(test))]
         let made = super::machine::real(self.wanted(ask, &stop, true));
         #[cfg(test)]
-        let made = super::pretend::session(self.wanted(ask, &stop, false)).map(|(session, _)| session);
+        let made = if super::pretend::STAGE.load(Ordering::Relaxed) {
+            super::pretend::with_stage(self.wanted(ask, &stop, false)).map(|(session, ..)| session)
+        } else {
+            super::pretend::session(self.wanted(ask, &stop, false)).map(|(session, _)| session)
+        };
         let session = match made {
             Ok(session) => session,
             Err(why) => {
@@ -241,7 +247,7 @@ impl Keeper {
             held.note(&session);
             return;
         }
-        session.end();
+        session.end(self.window_open());
         if self.hears.load(Ordering::Relaxed) {
             session.listen(false);
         }
@@ -263,6 +269,30 @@ impl Keeper {
             (false, false) => session.idle(),
             _ => session.listen(working),
         }
+    }
+
+    /// Whether the window "Computer use" is open. A page that has gone without a word counts for a while.
+    fn window_open(&self) -> bool {
+        self.window.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < LEAVE)
+    }
+
+    /// The window is open, or was closed. The model's pointer stays on the screen as long as it is open.
+    /// What it said last goes with it.
+    pub fn window(&self, open: bool) {
+        let was = self.window_open();
+        *self.window.lock().unwrap_or_else(|e| e.into_inner()) = open.then(Instant::now);
+        if was == open {
+            return;
+        }
+        let Some(held) = self.inner().real.as_ref().filter(|r| !r.working).map(|r| r.held.clone()) else { return };
+        // A call that is ending may still hold the desktop.
+        std::thread::spawn(move || {
+            let mut session = held.lock();
+            session.show_pointer(open);
+            if !open {
+                session.hush();
+            }
+        });
     }
 
     pub fn stop_real(&self) {
@@ -292,12 +322,13 @@ impl Keeper {
 
     /// New settings of the user, in use at once.
     pub fn taste(&self, settings: &Settings) {
-        let held = self.inner().real.as_ref().filter(|r| !r.resting).map(|r| r.held.clone());
+        let held = self.inner().real.as_ref().map(|r| (r.held.clone(), r.resting));
         // While a call runs the next one takes them.
-        let Some(held) = held else { return };
+        let Some((held, resting)) = held else { return };
         if let Ok(mut session) = held.session.try_lock() {
             session.wishes = super::session::Wishes { pixels: session.wishes.pixels, ..settings.wishes() };
-            session.show_taste();
+            // The companion has gone, the pointer may still be there.
+            if resting { session.rest() } else { session.show_taste() }
         };
     }
 
@@ -308,7 +339,16 @@ impl Keeper {
         held.seen.lock().unwrap_or_else(|e| e.into_inner()).objective.clear();
         if let Ok(mut session) = held.session.try_lock() {
             session.objective.clear();
+            session.hush();
         };
+    }
+
+    /// What the model says on the screen now.
+    #[cfg(test)]
+    pub fn said(&self) -> Option<String> {
+        let held = self.inner().real.as_ref().map(|r| r.held.clone())?;
+        let said = held.lock().marks.notes.get("main").map(|n| n.text.clone());
+        said
     }
 
     pub fn seen(&self) -> Seen {
@@ -514,7 +554,7 @@ impl Keeper {
                 let quiet = real.used.elapsed();
                 let rest = quiet >= REST && !real.resting;
                 real.resting |= rest;
-                (rest.then(|| real.held.clone()), quiet >= LEAVE)
+                (rest.then(|| real.held.clone()), quiet >= LEAVE && !keeper.window_open())
             };
             if let Some(held) = rest {
                 held.lock().rest();

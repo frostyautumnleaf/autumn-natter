@@ -16,7 +16,9 @@ pub struct Settings {
     pub hand: String,
     /// mistral, drift, or nothing for no companion.
     pub companion: String,
-    pub corner: String,
+    /// Where it stands: top, bottom_right, bottom_left, top_right or top_left. (It was "corner" when
+    /// it stood at the lower right unless told otherwise.)
+    pub place: String,
     /// Shortcuts that close programs or end the session may be pressed.
     pub dangerous: bool,
     /// Pictures go to the model in the size of the screen.
@@ -40,7 +42,7 @@ impl Default for Settings {
             size: 1.0,
             hand: "auto".into(),
             companion: "mistral".into(),
-            corner: "bottom_right".into(),
+            place: "top".into(),
             dangerous: false,
             full_pictures: false,
             search: false,
@@ -52,7 +54,7 @@ impl Default for Settings {
     }
 }
 
-fn user_folder(name: &str) -> PathBuf {
+pub(super) fn user_folder(name: &str) -> PathBuf {
     let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     // The folder has another name on a desktop in another language.
     #[cfg(target_os = "linux")]
@@ -77,7 +79,7 @@ impl Settings {
         self.pointer = one_of(&self.pointer, &["autumn", "maple", "blue"]);
         self.hand = one_of(&self.hand, &["auto", "own", "shared"]);
         self.companion = one_of(&self.companion, &["mistral", "drift", ""]);
-        self.corner = one_of(&self.corner, &["bottom_right", "bottom_left", "top_right", "top_left"]);
+        self.place = one_of(&self.place, &["top", "bottom_right", "bottom_left", "top_right", "top_left"]);
         self.letters = one_of(&self.letters, &["latin", "main"]);
         self.size = if self.size.is_finite() { self.size.clamp(0.6, 2.5) } else { 1.0 };
         self.pictures = self.pictures.trim().to_string();
@@ -94,7 +96,7 @@ impl Settings {
                 pointer: self.pointer.clone(),
                 size: self.size,
                 companion: Some(self.companion.clone()).filter(|c| !c.is_empty()),
-                corner: Corner::named(&self.corner),
+                corner: Corner::named(&self.place),
             },
             dangerous: self.dangerous,
             pictures: self.picture_folder(),
@@ -112,9 +114,9 @@ mod tests {
     fn a_file_with_nonsense_or_nothing_gives_the_normal_settings() {
         let read: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(read, Settings::default());
-        let odd: Settings = serde_json::from_str(r#"{"pointer":"pink","size":90,"hand":"foot","companion":"","corner":"x","letters":"runes"}"#).unwrap();
+        let odd: Settings = serde_json::from_str(r#"{"pointer":"pink","size":90,"hand":"foot","companion":"","corner":"bottom_right","place":"x","letters":"runes"}"#).unwrap();
         let tidy = odd.tidy();
-        assert_eq!((tidy.pointer.as_str(), tidy.size, tidy.hand.as_str(), tidy.companion.as_str(), tidy.corner.as_str(), tidy.letters.as_str()), ("autumn", 2.5, "auto", "", "bottom_right", "latin"));
+        assert_eq!((tidy.pointer.as_str(), tidy.size, tidy.hand.as_str(), tidy.companion.as_str(), tidy.place.as_str(), tidy.letters.as_str()), ("autumn", 2.5, "auto", "", "top", "latin"));
         assert_eq!(tidy.wishes().taste.companion, None);
         assert!(Settings::default().picture_folder().ends_with("Autumn Natter"));
     }

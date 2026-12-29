@@ -2064,6 +2064,8 @@ pub struct ChatLive {
     // A summary that brings the conversation well under the limit takes it off again, so a chat
     // that fills up with new work is summarised again as it should be.
     pub room_spent: bool,
+    // The step that runs answers the reminder about the end marker.
+    pub reminded: bool,
     // Text the model is writing right now.
     pub live_text: String,
     // The model's reasoning, streamed while an answer arrives.
@@ -2623,8 +2625,15 @@ impl State {
     // Whether the replies of a chat are to end with the marker of the program. Those of a player are
     // not: each is a message to its orchestrator, which reads it and writes back when something is
     // missing, and a reply asked for again would put a few closing words in the place of the result.
+    // The answer a chat ends with that came without the end marker: what the reminder is about.
+    fn unended_answer(&self, chat: &str) -> Option<&str> {
+        let last = self.chat_of(chat)?.messages.iter().rev().find(|one| one.role != "Note")?;
+        (last.role == "Assistant" && !last.concluded && !last.body.trim().is_empty()).then_some(last.body.as_str())
+    }
+
     fn asks_end_marker(&self, chat: &str) -> bool {
-        self.cfg.chat_end_marker && !self.is_player(chat)
+        // (Where the model speaks on the screen, its last words say themselves that they are the last.)
+        self.cfg.chat_end_marker && !self.is_player(chat) && !self.speaks_on_screen(chat)
     }
 
     fn player(&self, chat: &str) -> Option<&crate::orchestra::Player> {
@@ -5230,8 +5239,9 @@ impl State {
     }
 
     // Whether the tools of a part are at hand in a chat: switched on, and not waiting to be loaded.
+    // The window "Computer use" has a list of its own and none of the parts of the menu.
     fn part_at_hand(meta: &store::ChatMeta, part: &str) -> bool {
-        !meta.tools.later.contains(part) || meta.tools_loaded.contains(part)
+        !meta.desk && (!meta.tools.later.contains(part) || meta.tools_loaded.contains(part))
     }
 
     // The model asks for groups of tools. Their definitions are the result of the call, and ride on
@@ -5418,7 +5428,9 @@ impl State {
         }
         let fresh = chat.meta.tool_base.as_ref().is_none_or(|base| {
             // A chat settled by an earlier version holds a tool that is no longer there.
-            let outdated = base.tools.iter().any(|one| toolnotes::name_of(one) == "use_added_tool");
+            // So does a task of the window "Computer use" that was told of the tools of a chat.
+            let outdated = base.tools.iter().any(|one| toolnotes::name_of(one) == "use_added_tool")
+                || chat.meta.desk && (base.title || base.tasks || base.progress || base.media || base.mockup || base.board || base.subchats || base.pictures);
             // One that was settled for a model that sees nothing, and now has one that does, has the tools and not their use.
             let sees_now = !base.pictures
                 && Self::part_at_hand(&chat.meta, "picture")
@@ -6884,10 +6896,13 @@ impl State {
                 .map(|one| handoff_marks(one, live.generating))
                 .unwrap_or_default(),
             live_text: {
-                let text = &live.live_text;
-                                match self.text_calls_in(open, text, false) {
+                // An answer that is only given again is not shown a second time, not even while it is written.
+                let again = live.reminded && self.unended_answer(open).is_some_and(|before| says_again_so_far(before, &live.live_text));
+                // (In the window "Computer use" it goes to the screen when it is whole.)
+                let text = if again || self.speaks_on_screen(open) { "" } else { live.live_text.as_str() };
+                match self.text_calls_in(open, text, false) {
                     Some((start, _)) => text[..start].trim_end().to_string(),
-                    None => text.clone(),
+                    None => text.to_string(),
                 }
             },
             live_reasoning: live.live_reasoning.clone(),
@@ -12310,6 +12325,15 @@ or add anything else. If you were not finished, carry on with the task from wher
     )
 }
 
+// The word the model is given when its answer ended in a call nobody could read. It is not written into the chat either.
+fn unread_call_reminder(name: &str, there: bool) -> String {
+    let what = if there { "Make the call again, written exactly in the form your tools are called in" } else { "There is no such tool here. Go on with the tools you have, and write each call exactly in the form your tools are called in" };
+    format!("[Notice from the program, not from the user] Your last message ended in a call of {name} that could not be read, so nothing was run. {what}. Do not repeat what you already said.")
+}
+
+// How many asks in a row may go out on that word: a model that cannot write a call will not learn it by the third.
+const CALL_ASKS: usize = 2;
+
 // How many asks in a row may go out on that word. A model that answers it with words and no marker again is not asked a
 // third time.
 const END_MARKER_ASKS: usize = 2;
@@ -12325,6 +12349,55 @@ pub fn strip_end_marker(words: &str) -> String {
         return words.to_string();
     }
     words.replace(END_MARKER, "").trim_end().to_string()
+}
+
+// The words of a text without the signs that only set how it looks, so that `**Done.**` is `Done`.
+fn plain_words(text: &str) -> Vec<&str> {
+    text.split_whitespace().map(|word| word.trim_matches(['*', '_', '`', '#', '.', ',', '!', ':'])).filter(|word| !word.is_empty()).collect()
+}
+
+// Many models answer the reminder about the end marker with their whole answer over again. `before` is the answer that
+// lacked the marker, `after` what came on the reminder. The words that stay in the chat when `after` only says `before`
+// again, all of it or a part; None when it says something new.
+fn said_again(before: &str, after: &str) -> Option<String> {
+    let (old, new) = (plain_words(before), plain_words(after));
+    if old.is_empty() || new.is_empty() {
+        return None;
+    }
+    if old.starts_with(&new) || old.ends_with(&new) {
+        return Some(before.to_string());
+    }
+    // It began anew, and this time came further.
+    if new.starts_with(&old) {
+        return Some(after.to_string());
+    }
+    // The same in slightly other words: the later one counts. A short text is another one with one word changed.
+    let long = old.len().max(new.len());
+    if long > 3000 {
+        return None;
+    }
+    let mut row = vec![0usize; new.len() + 1];
+    for word in &old {
+        let mut corner = 0;
+        for (n, other) in new.iter().enumerate() {
+            let above = row[n + 1];
+            row[n + 1] = if word == other { corner + 1 } else { above.max(row[n]) };
+            corner = above;
+        }
+    }
+    let same = row[new.len()] as f64 / long as f64;
+    (same >= if long < 20 { 0.9 } else { 0.8 }).then(|| after.to_string())
+}
+
+// Whether what is being written on the reminder has so far only said the answer before it again.
+fn says_again_so_far(before: &str, live: &str) -> bool {
+    // The marker, whole or as far as it has come, is no word of the answer.
+    let live = match live.rfind("<|") {
+        Some(at) if live[at..].starts_with(END_MARKER) || END_MARKER.starts_with(live[at..].trim_end()) => &live[..at],
+        _ => live,
+    };
+    let together = |text: &str| plain_words(text).join(" ");
+    together(before).starts_with(&together(live))
 }
 
 // The word the user is given when the model gave no answer twice over and the program can do no
@@ -15345,7 +15418,7 @@ fn run_turn(
         if adding {
             // A message of the user begins a turn of its own, so the marker of an answer that
             // never came to its end is no longer wanted: the user has written past it.
-            state.clear_stopped_marks_in(chat, );
+            state.clear_stopped_marks_in(chat);
             state.new_changes_in(chat);
             state.live_mut(chat).quiet = false;
         }
@@ -15374,6 +15447,7 @@ fn run_turn(
         // Both live buffers start empty, so a new turn never shows the text of an older one,
         // not even from another chat.
         state.live_mut(chat).live_text = String::new();
+        state.live_mut(chat).reminded = false;
         state.live_mut(chat).live_reasoning = String::new();
         state.live_mut(chat).live_tools = Vec::new();
         state.live_mut(chat).live_work = Vec::new();
@@ -15450,6 +15524,12 @@ fn run_turn(
     let mut empty_asks = 0usize;
     // How many asks in a row went out on `end_marker_reminder`, after a turn that stopped with words, no call and no marker.
     let mut marker_asks = 0usize;
+    // And how many on `unread_call_reminder`.
+    let mut call_asks = 0usize;
+    // Where the model speaks on the screen: whether the step before this one said something there, and how often in a
+    // row it did nothing but write an answer.
+    let mut spoke = false;
+    let mut only_words = 0usize;
 
     let base_url = server_url(server);
     // The slot of this chat. The conversation it is on was worked through in that slot, so
@@ -16110,10 +16190,54 @@ fn run_turn(
         }
         // The end marker is for the program: it is taken out of the words before they are kept or shown.
         let marker_on = guard.asks_end_marker(chat);
-        let concluded = has_end_marker(&answer_text);
+        let mut concluded = has_end_marker(&answer_text);
         if concluded {
             answer_text = strip_end_marker(&answer_text);
             answer.text = strip_end_marker(&answer.text);
+        }
+        // A call at the end that neither the server nor the program could read. Taken for words it would end the turn
+        // with nothing done, and nobody would know why.
+        let mut unread = None;
+        if use_tools && call_asks < CALL_ASKS && answer.tool_calls.is_empty() && !answer.stopped && !answer.interrupted && answer.error.is_none() {
+            let offered = guard.offered_now_in(chat);
+            let there = |name: &str| offered.iter().any(|one| crate::toolnotes::name_of(one) == name);
+            if let Some((start, name)) = crate::toolnotes::unread_call(&answer_text, |name| there(name) || group_of(name).is_some()) {
+                answer_text.truncate(answer_text[..start].trim_end().len());
+                answer.text = answer_text.clone();
+                concluded = false;
+                unread = Some(unread_call_reminder(&name, there(&name)));
+            }
+        }
+        // The answer to the reminder that only says the same again: the user has it already, and it was whole.
+        if std::mem::take(&mut guard.live_mut(chat).reminded) && !answer.interrupted && answer.error.is_none() {
+            let kept = guard.unended_answer(chat).and_then(|before| said_again(before, &answer_text));
+            if let Some(kept) = kept {
+                if let Some(last) = guard.chat_of_mut(chat).and_then(|c| c.messages.iter_mut().rev().find(|m| m.role == "Assistant")) {
+                    let long = kept.encode_utf16().count();
+                    last.thought_offsets.iter_mut().for_each(|at| *at = (*at).min(long));
+                    last.body = kept;
+                }
+                guard.live_mut(chat).live_thought_offsets.clear();
+                answer_text.clear();
+                answer.text.clear();
+                concluded = answer.tool_calls.is_empty();
+            }
+        }
+        // In the window "Computer use" the user looks at the screen: what the model still writes as an answer is
+        // written there for it, as if it had made the call. An answer and nothing else may be the end or a pause in
+        // the middle of the work, so it is asked once more, unless the user has that check switched off.
+        let speaks = use_tools && guard.speaks_on_screen(chat) && !answer.stopped && !answer.interrupted && answer.error.is_none();
+        if speaks && !answer_text.trim().is_empty() {
+            let alone = answer.tool_calls.is_empty() && unread.is_none();
+            only_words = if alone { only_words + 1 } else { 0 };
+            if !answer.tool_calls.iter().any(|call| computer_use::speaks(call).is_some()) {
+                let last = alone && (concluded || only_words > 1 || !guard.cfg.chat_end_marker);
+                answer.tool_calls.insert(0, computer_use::say(&answer_text, alone, last));
+            }
+            answer_text.clear();
+            answer.text.clear();
+        } else if !answer.tool_calls.is_empty() {
+            only_words = 0;
         }
         // The calls as the program takes them: those of switched off tools are not calls.
         let (heeded, ignored) = guard.heeded_calls(chat, &answer.tool_calls);
@@ -16491,6 +16615,8 @@ fn run_turn(
         // its own about a missing answer.
         // A step of nothing but ignored calls is not asked over as a silence would be.
         let only_ignored = !ignored.is_empty() && !asked_for_tool && no_words;
+        // Its last words stand on the screen, and it has nothing to add.
+        let said_all = speaks && spoke && no_words && !asked_for_tool && unread.is_none() && answer.finish == "stop";
         match kept_with_marker(
             kept_of(
                 &answer_text,
@@ -16499,7 +16625,8 @@ fn run_turn(
                 asked_for_tool || stopped_call || (only_ignored && answer_thinking.trim().is_empty()),
                 answer.error.is_some(),
             ),
-            concluded && marker_on,
+            // (Nor is one of nothing but a call nobody could read: that is asked for again below.)
+            concluded && marker_on || unread.is_some() || said_all,
             &answer_thinking,
         ) {
             // The text is kept as they arrived, also when the user stopped the run.
@@ -16597,7 +16724,7 @@ fn run_turn(
 
         // (A marker alone, the answer to the reminder, ends the message before it: the one that lacked it.)
         if concluded && (!answer_text.trim().is_empty() || marker_asks > 0) {
-            if let Some(last) = guard.chat_of_mut(chat).and_then(|c| c.messages.iter_mut().rev().find(|m| m.role == "Assistant")) {
+            if let Some(last) = guard.chat_of_mut(chat).and_then(|c| c.messages.iter_mut().rev().find(|m| m.role == "Assistant" && !m.body.trim().is_empty())) {
                 last.concluded = true;
             }
         }
@@ -16696,6 +16823,19 @@ fn run_turn(
         if asked_for_tool {
             marker_asks = 0;
         }
+        if asked_for_tool {
+            call_asks = 0;
+        }
+        if let Some(word) = unread.filter(|_| !finished && !no_room_left && !cancel.load(Ordering::Relaxed)) {
+            call_asks += 1;
+            carried = Some(word);
+            steps = steps.saturating_sub(1);
+            guard.set_status("A call of the model could not be read. It is asked to make it again");
+            // (Its words before the call are to be written on the screen first.)
+            if nothing_left {
+                continue;
+            }
+        }
         // A turn that stopped with words, no call and no end marker was cut off: the model is asked to go on, once or
         // twice, with the word of `end_marker_reminder`.
         if use_tools
@@ -16711,6 +16851,7 @@ fn run_turn(
         {
             marker_asks += 1;
             carried = Some(end_marker_reminder());
+            guard.live_mut(chat).reminded = true;
             // The step is given back: the model is still in the same piece of work.
             steps = steps.saturating_sub(1);
             guard.set_status("The model stopped without ending its reply. It is asked to continue");
@@ -16726,7 +16867,7 @@ fn run_turn(
             if answer.stopped && stopped_runs.is_empty() {
                 guard.mark_last_answer_stopped_in(chat, );
             } else if !answer.stopped {
-                guard.clear_stopped_marks_in(chat, );
+                guard.clear_stopped_marks_in(chat);
             }
             let text = if answer.stopped {
                 "Stopped"
@@ -16790,6 +16931,9 @@ fn run_turn(
         ordered.sort_by_key(|call| call.name != crate::goal::CRITERIA_NAME);
         let last_telling = computer_use::last_telling(&ordered);
         let mut hands_failed = false;
+        // Whether the step says something on the screen, and whether that was its last word for now.
+        let mut last_words = false;
+        spoke = false;
         for (at, call) in ordered.into_iter().enumerate() {
             // What the call before this one changed on the disk is noted before anything else runs.
             note_changes(state, chat, &workdir, &mut touched);
@@ -16916,6 +17060,9 @@ fn run_turn(
                 let last = last_telling.is_none_or(|last| at >= last);
                 let ok = computer_use::run_computer_tool(call, &thinking, thought_ms, state, cancel, chat, last, hands_failed);
                 hands_failed |= !ok && crate::computer::tools::tells(&call.name);
+                let said = computer_use::speaks(call).filter(|_| ok);
+                spoke |= said.is_some();
+                last_words = said == Some(true);
                 continue;
             }
             if call.name == crate::python::NAME {
@@ -16969,6 +17116,17 @@ fn run_turn(
             guard.set_status("The subchat is handing the work back");
             break Ended::Done;
         }
+        // The model said on the screen that this was all. After a step that failed it has to hear of it first.
+        if speaks && last_words && !hands_failed && carried.is_none() {
+            let Ok(mut guard) = state.lock() else {
+                return Ended::Halted;
+            };
+            guard.finish_answer(chat);
+            guard.clear_stopped_marks_in(chat);
+            guard.persist_in(chat);
+            guard.set_status("Ready");
+            break Ended::Done;
+        }
         // The plan is let go. The conversation of the planning stops at this call: the worker
         // puts the planning away and begins the work from the plan, so the model is never asked
         // on behind a chat that is about to remain empty.
@@ -16977,7 +17135,7 @@ fn run_turn(
                 return Ended::Halted;
             };
             guard.finish_answer(chat);
-            guard.clear_stopped_marks_in(chat, );
+            guard.clear_stopped_marks_in(chat);
             guard.set_status("The plan is released. The work begins from the plan");
             break Ended::Done;
         }
@@ -25580,6 +25738,28 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_is_given_again_is_told_from_a_new_one() {
+        let spotify = "Spotify is open on screen 2, fully loaded with your library, playlists, and the player bar ready to go.";
+        assert_eq!(said_again(spotify, spotify).as_deref(), Some(spotify));
+        assert_eq!(said_again(spotify, "**Spotify is open on screen 2**, fully loaded with your library").as_deref(), Some(spotify));
+        // More than before, or the same in slightly other words: the later one.
+        let more = format!("{spotify}\n\nShall I play something?");
+        assert_eq!(said_again(spotify, &more), Some(more.clone()));
+        let other = "Spotify is now open on screen 2, fully loaded with your library, playlists, and the player bar is ready to go.";
+        assert_eq!(said_again(spotify, other).as_deref(), Some(other));
+        // Something new, also when it is short and looks alike.
+        for (before, after) in [(spotify, "I will play your favourites now."), ("Step 1 is done.", "Step 2 is done."), ("4", "-4"), ("The answer is 4.", "The answer is 5."), ("Done.", "")] {
+            assert_eq!(said_again(before, after), None, "{before} / {after}");
+        }
+        // While it is written.
+        for so_far in ["", "Spot", "Spotify is open on", &format!("{spotify}\n<|concl"), &format!("{spotify}\n{END_MARKER}")] {
+            assert!(says_again_so_far(spotify, so_far), "{so_far}");
+        }
+        assert!(!says_again_so_far(spotify, "Spotify plays"));
+        assert!(!says_again_so_far(spotify, &more));
+    }
+
+    #[test]
     fn the_marker_prompt_leaves_no_reply_too_small_for_it() {
         let prompt = end_marker_prompt();
         // Every reply, the smallest included, in the same message, as its last line.
@@ -31858,60 +32038,83 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!(a, b, "the two requests differ at {at:?}: {:?} / {:?}", at.map(|n| &a[n.saturating_sub(80)..(n + 120).min(a.len())]), at.map(|n| &b[n.saturating_sub(80)..(n + 120).min(b.len())]));
     }
 
-    // A model that stops with words, no call and no end marker is asked to continue, twice at most in a row; the
-    // stand-in server never writes the marker, so the chat sends three requests and the second and third carry the
-    // reminder, which is not written into the chat.
+    // One question to a stand-in for llama-server, whose answers are `words` (Python, with `messages` at hand): what
+    // the server was sent, and who said what in the chat after it.
     #[cfg(unix)]
-    #[test]
-    fn a_stop_without_the_end_marker_is_asked_to_continue_twice() {
+    fn asked_of_a_stand_in(name: &str, words: &str) -> Option<(Vec<String>, Vec<(String, String)>)> {
         use std::os::unix::fs::PermissionsExt;
         if std::process::Command::new("python3").arg("--version").output().is_err() {
-            return;
+            return None;
         }
         let _guard = config::test_turn();
         setup();
-        let room = std::env::current_dir().unwrap().join("uidata/fake-end-marker");
+        let room = std::env::current_dir().unwrap().join("uidata").join(name);
         let _ = std::fs::remove_dir_all(&room);
         std::fs::create_dir_all(room.join("models")).unwrap();
         let binary = room.join("llama-server");
-        let code = FAKE_SERVER.replace(
-            "log.write(json.dumps({'summary': summary,",
-            "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies.jsonl'), 'a').write(json.dumps(asked, sort_keys=True) + '\\n')\n        with open(LOG, 'a') as log:\n            log.write(json.dumps({'summary': summary,",
-        );
+        let code = FAKE_SERVER
+            .replace(
+                "log.write(json.dumps({'summary': summary,",
+                "open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'bodies.jsonl'), 'a').write(json.dumps(asked, sort_keys=True) + '\\n')\n        with open(LOG, 'a') as log:\n            log.write(json.dumps({'summary': summary,",
+            )
+            .replace("words = 'what was done' if summary else 'an answer'", &format!("words = {words}"));
+        assert!(code.contains(words));
         std::fs::write(&binary, code).unwrap();
         std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
         let engine = Engine::start(Config {
-                        llama_dir: room.display().to_string(),
+            llama_dir: room.display().to_string(),
             models_dir: room.join("models").display().to_string(),
             ..Config::default()
         });
-        let bodies = || -> Vec<String> {
-            std::fs::read_to_string(room.join("bodies.jsonl")).unwrap_or_default().lines().map(str::to_string).collect()
-        };
-        let settle = |count: usize| {
-            let until = Instant::now() + Duration::from_secs(40);
-            while Instant::now() < until {
-                if bodies().len() >= count && !engine.snapshot().generating {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            std::thread::sleep(Duration::from_millis(600));
-        };
         engine.set_code(true);
         engine.new_chat();
         engine.prompt(String::from("hello"), Vec::new());
-        settle(3);
-        let seen = bodies();
-        let snapshot_messages = engine.snapshot().messages.len();
+        // Over when nothing is written and nothing was asked for a while.
+        let bodies = || -> Vec<String> { std::fs::read_to_string(room.join("bodies.jsonl")).unwrap_or_default().lines().map(str::to_string).collect() };
+        let until = Instant::now() + Duration::from_secs(40);
+        let (mut seen, mut quiet) = (0, Instant::now());
+        while Instant::now() < until && (seen == 0 || quiet.elapsed() < Duration::from_millis(900)) {
+            let now = bodies().len();
+            if now != seen || engine.snapshot().generating {
+                (seen, quiet) = (now, Instant::now());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let said = engine.snapshot().messages.iter().map(|one| (one.role.clone(), one.body.clone())).collect();
         engine.shutdown();
+        Some((bodies(), said))
+    }
+
+    // A model that stops with words, no call and no end marker is asked to continue, twice at most in a row, with the
+    // reminder, which is not written into the chat.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_without_the_end_marker_is_asked_to_continue_twice() {
+        let words = "['The first shelf is built.', 'Now the second one stands as well.', 'All books are in.'][min(everything.count('Now the second') + everything.count('The first shelf'), 2)]";
+        let Some((seen, said)) = asked_of_a_stand_in("fake-end-marker", words) else { return };
         assert_eq!(seen.len(), 3, "{seen:?}");
         assert!(!seen[0].contains("Notice from the program"), "{}", seen[0]);
         assert!(seen[1].contains("Notice from the program") && seen[2].contains("Notice from the program"));
         // The reminder is for one ask and is not kept: the third request holds one of them, not two.
         assert_eq!(seen[2].matches("Notice from the program").count(), 1);
-        assert!(snapshot_messages <= 4, "{snapshot_messages}");
+        // Every part says something new, so every part stays.
+        let answers: Vec<&str> = said.iter().filter(|one| one.0 == "Assistant").map(|one| one.1.as_str()).collect();
+        assert_eq!(answers, ["The first shelf is built.", "Now the second one stands as well.", "All books are in."]);
+    }
+
+    // A model that answers the reminder with its whole answer over again is shown once, whether it writes the marker
+    // the second time or not, and it is not asked a third time.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_given_again_after_the_reminder_is_shown_once() {
+        for (name, again) in [("fake-again", "Spotify is open on screen 2."), ("fake-again-marked", "Spotify is open on screen 2.\\n<|conclude_response|>")] {
+            let words = format!("'{again}' if 'Notice from the program' in everything else 'Spotify is open on screen 2.'");
+            let Some((seen, said)) = asked_of_a_stand_in(name, &words) else { return };
+            assert_eq!(seen.len(), 2, "{name}: {seen:?}");
+            let answers: Vec<&str> = said.iter().filter(|one| one.0 == "Assistant").map(|one| one.1.as_str()).collect();
+            assert_eq!(answers, ["Spotify is open on screen 2."], "{name}");
+        }
     }
 
     // A video reaches a server that said it takes video as a part of the type `video_url`, with the

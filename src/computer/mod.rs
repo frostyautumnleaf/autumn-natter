@@ -5,6 +5,8 @@ pub mod access;
 pub mod align;
 pub mod budget;
 pub mod desk;
+pub mod documents;
+pub mod free;
 pub mod element;
 pub mod files;
 pub mod gaps;

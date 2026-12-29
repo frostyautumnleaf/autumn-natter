@@ -21,8 +21,17 @@ const STOPPED: &str = "The user stopped this.";
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Facts {
     screens: Vec<String>,
+    /// How much wider than high the main screen is.
+    wide: f64,
     own_pointer: bool,
+    /// What the model says can be written on the screen, so it is, and not in the window.
+    speaks: bool,
 }
+
+/// The ids of calls that were made of words the model wrote as an answer; the second when it wrote
+/// nothing else.
+const SAID: &str = "said_";
+const ONLY_SAID: &str = "said_only_";
 
 fn system_name() -> &'static str {
     match std::env::consts::OS {
@@ -79,11 +88,16 @@ impl State {
             head.extend(line["content"].as_str().map(str::to_string));
         }
         let sees = self.pictures_can_go_in(&chat.meta.id);
-        head.push(prompt::real(&self.desk_facts.screens, self.desk_facts.own_pointer, sees, system_name()));
+        head.push(prompt::real(&self.desk_facts.screens, (!self.pixels_in(&chat.meta.id)).then_some(self.desk_facts.wide), self.desk_facts.own_pointer, sees, self.desk_facts.speaks, system_name()));
         if self.compaction_on() {
             head.push(compaction_words());
         }
         head
+    }
+
+    /// Whether what the model says in this chat stands on the screen and not in the chat.
+    pub(super) fn speaks_on_screen(&self, chat: &str) -> bool {
+        self.is_desk(chat) && self.desk_facts.speaks
     }
 
     fn known(&self, chat: &str) -> Option<Known> {
@@ -228,7 +242,8 @@ pub(super) fn begins(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chat: 
             let main = if s.main { ", main" } else { "" };
             format!("{} ({:.0}×{:.0}{main})", s.number, s.area.w, s.area.h)
         });
-        Facts { screens: screens.collect(), own_pointer: session.own_pointer() }
+        let main = session.watcher.scene.screens.iter().find(|s| s.main).or(session.watcher.scene.screens.first());
+        Facts { screens: screens.collect(), wide: main.map_or(0.0, |s| s.area.w / s.area.h.max(1.0)), own_pointer: session.own_pointer(), speaks: session.speaks() }
     };
     known.keeper.working(true);
     if let Ok(mut guard) = state.lock() {
@@ -285,6 +300,21 @@ fn shows_with_its_first_window(state: &Arc<Mutex<State>>, chat: &str, keeper: &A
     });
 }
 
+/// The words of an answer as the call that writes them on the screen.
+pub(super) fn say(words: &str, alone: bool, last: bool) -> ToolCall {
+    // The user reads these on the screen; a note takes no more.
+    let words: String = words.trim().chars().take(2400).collect();
+    let args = if last { json!({ "text": words, "done": true }) } else { json!({ "text": words }) };
+    ToolCall { id: format!("{}{}", if alone && !last { ONLY_SAID } else { SAID }, store::new_id()), name: pc::NOTE.to_string(), arguments: args.to_string() }
+}
+
+/// Whether this call says something to the user, and whether that was the last word for now.
+pub(super) fn speaks(call: &ToolCall) -> Option<bool> {
+    let args: Value = serde_json::from_str(call.arguments.trim()).ok().filter(|_| call.name == pc::NOTE)?;
+    let last = pc::ends(&args);
+    (last || args["text"].as_str().is_some_and(|text| !text.trim().is_empty())).then_some(last)
+}
+
 /// Which call of a step is the last that tells what changed. The ones after it only show the user
 /// something.
 pub(super) fn last_telling(calls: &[&ToolCall]) -> Option<usize> {
@@ -330,10 +360,10 @@ pub(super) fn run_computer_tool(
         return finish(false, "The arguments of this call are not a JSON object. Nothing was done.", Vec::new());
     }
 
+    let pauses = call.id.starts_with(ONLY_SAID);
     let (name, chat_id, held_state, flag, own) = (call.name.clone(), chat.to_string(), state.clone(), cancel.clone(), watch.clone());
     let (keeper, desk) = (known.keeper.clone(), known.desk);
     let made = crate::util::within(&watch, move || {
-        let mut args = args;
         let (held, _) = open(&held_state, &chat_id, &known, &|| flag.load(Ordering::Relaxed) || own.stopped())?;
         if !known.desk && known.keeper.show_private(&chat_id) {
             if let Ok(mut guard) = held_state.lock() {
@@ -346,10 +376,7 @@ pub(super) fn run_computer_tool(
             return Err(String::from(STOPPED));
         }
         held.stop.store(false, Ordering::SeqCst);
-        if let Some(size) = session.counted_in() {
-            pc::from_pixels(&mut args, size)?;
-        }
-        let op = pc::read(&name, &args)?;
+        let op = session.reads(&name, args)?;
         let again = session.tells_anew();
         let hurry = session.hurry.clone();
         let over = Arc::new(AtomicBool::new(false));
@@ -376,6 +403,9 @@ pub(super) fn run_computer_tool(
         let mut text = answer.text();
         if again && !answer.seen.is_empty() && spoken_before(&held_state, &chat_id) {
             text.push_str("\nNumbers from before this list no longer count.");
+        }
+        if pauses {
+            text.push_str(" If this was your last word, call pc_note with done: true and nothing else. If the task is not finished, go on with it.");
         }
         let mut pictures = Vec::new();
         for (at, shot) in answer.pictures.iter().enumerate() {
@@ -446,6 +476,13 @@ impl Engine {
             // The pointers and the companions to choose from.
             "looks" => return json!({ "ok": true, "looks": crate::computer::stage::looks() }),
             "send" => computer_send(&self.state, &self.jobs, text("text"), attach::parse_incoming(body["attachments"].clone())),
+            // The user left the window. That it is open is known from its asking for the state.
+            "closed" => {
+                if let Ok(state) = self.state.lock() {
+                    state.keeper.window(false);
+                }
+                Ok(())
+            }
             "stop" => {
                 let chat = self.state.lock().ok().and_then(|guard| guard.desk.as_ref().map(|one| one.meta.id.clone()));
                 chat.iter().for_each(|chat| self.cancel_chat(chat));
@@ -604,6 +641,9 @@ impl Engine {
     /// The state of the window: its settings and status, its conversation, the earlier tasks.
     fn computer_state(&self, since: Option<u64>) -> Value {
         let Ok(mut state) = self.state.lock() else { return json!({ "ok": false }) };
+        if state.computer_use_available {
+            state.keeper.window(true);
+        }
         let settings = state.cfg.computer.clone();
         let fetched = |kind: &str| match files::state(kind) {
             files::State::Missing => json!({ "state": "missing" }),
@@ -702,6 +742,128 @@ __import__('socket').getfqdn = lambda *name: 'localhost'
 ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), Handler).serve_forever()
 "#;
 
+    /// Something to draw on lies over the desktop as long as this is held.
+    struct OnStage;
+    impl OnStage {
+        fn set() -> OnStage {
+            crate::computer::pretend::STAGE.store(true, Ordering::Relaxed);
+            OnStage
+        }
+    }
+    impl Drop for OnStage {
+        fn drop(&mut self) {
+            crate::computer::pretend::STAGE.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// The state once nothing works any more.
+    fn quiet(engine: &Engine, room: &Path, asks: usize) -> Value {
+        let until = Instant::now() + Duration::from_secs(40);
+        loop {
+            let state = ask(engine, json!({ "op": "state" }));
+            if state["working"] == false && asked(room).len() >= asks {
+                // Nothing more is asked for behind it.
+                std::thread::sleep(Duration::from_millis(400));
+                assert_eq!(asked(room).len(), asks);
+                return state;
+            }
+            assert!(Instant::now() < until, "{} asks, {state:#}", asked(room).len());
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+
+    /// (tool, heading, answer) of every step, and the words of the model that stand in the window.
+    fn steps(state: &Value) -> (Vec<(String, String, String)>, Vec<String>) {
+        let all = state["chat"]["messages"].as_array().unwrap();
+        let text = |one: &Value, key: &str| one[key].as_str().unwrap_or_default().to_string();
+        let made = all.iter().filter(|one| one["role"] == "Tool").map(|one| (text(one, "tool_name"), text(one, "body"), text(one, "tool"))).collect();
+        (made, all.iter().filter(|one| one["role"] == "Assistant").map(|one| text(one, "body")).filter(|body| !body.is_empty()).collect())
+    }
+
+    fn on_the_screen(engine: &Engine) -> Option<String> {
+        let keeper = engine.state.lock().unwrap().keeper.clone();
+        let said = keeper.said();
+        said
+    }
+
+    // The user looks at the screen: what the model says stands there, whether it used the tool for it or not.
+    #[test]
+    fn what_the_model_says_stands_on_the_screen_and_not_in_the_window() {
+        let _guard = config::test_turn();
+        let _stage = OnStage::set();
+        let script = json!([
+            [["pc_open", { "program": "clock" }]],
+            [["pc_note", { "text": "The clock is open.", "done": true }]],
+            "## It is **half past nine**.",
+            [["pc_note", { "text": "Which note?", "done": true }]]
+        ]);
+        let Some((engine, room)) = engine("speaks", script) else { return };
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Open the clock" }))["ok"], true);
+        // Its last words end the turn: nothing is asked behind them.
+        let state = quiet(&engine, &room, 2);
+        let (made, words) = steps(&state);
+        assert!(words.is_empty(), "{words:?}");
+        assert_eq!((made[1].0.as_str(), made[1].1.as_str()), ("pc_note", "On the screen: The clock is open."));
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("The clock is open."));
+        let head = asked(&room)[0]["messages"][0]["content"].to_string();
+        assert!(head.contains("Never answer in plain text") && !head.contains(END_MARKER), "{head}");
+
+        // An answer in the old way goes to the screen as well, without the signs of a formatted text.
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "How late is it?" }))["ok"], true);
+        let state = quiet(&engine, &room, 3);
+        let (made, words) = steps(&state);
+        assert!(words.is_empty() && made.last().unwrap().0 == "pc_note", "{made:?} {words:?}");
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("It is half past nine."));
+        // The model reads of it as of a call it made, so it learns the way.
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Read the note" }))["ok"], true);
+        quiet(&engine, &room, 4);
+        let told = asked(&room)[3]["messages"].as_array().unwrap().clone();
+        let call = told.iter().rev().find(|one| one["role"] == "assistant").unwrap();
+        assert!(call["content"].is_null() && call["tool_calls"][0]["function"]["name"] == "pc_note" && call["tool_calls"][0]["function"]["arguments"].as_str().unwrap().contains("\"done\":true"), "{call:#}");
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("Which note?"));
+        // A new task begins without them.
+        assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], true);
+        assert_eq!(on_the_screen(&engine), None);
+    }
+
+    // With the check for whole answers on, words alone may be a pause in the middle of the work.
+    #[test]
+    fn words_alone_are_asked_about_once_and_a_failed_step_is_no_end() {
+        let _guard = config::test_turn();
+        let _stage = OnStage::set();
+        let script = json!([
+            "Let me open it.",
+            [["pc_open", { "program": "clock" }]],
+            [["pc_click", { "target": "Nowhere" }], ["pc_note", { "text": "Clicked it.", "done": true }]],
+            "I cannot find it.",
+            "I cannot find it.",
+            "Never said."
+        ]);
+        let Some((engine, room)) = engine("pauses", script) else { return };
+        engine.state.lock().unwrap().cfg.chat_end_marker = true;
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Open the clock" }))["ok"], true);
+        let state = quiet(&engine, &room, 5);
+        let (made, words) = steps(&state);
+        assert!(words.is_empty(), "{words:?}");
+        assert!(made[0].2.contains("call pc_note with done: true") && !made.last().unwrap().2.contains("done: true"), "{made:#?}");
+        let names: Vec<&str> = made.iter().map(|one| one.0.as_str()).collect();
+        assert_eq!(names, ["pc_note", "pc_open", "pc_click", "pc_note", "pc_note", "pc_note"]);
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("I cannot find it."));
+        assert!(!asked(&room)[0]["messages"][0]["content"].as_str().unwrap().contains(END_MARKER));
+    }
+
+    // Asked whether that was all, a model may say nothing at all.
+    #[test]
+    fn silence_after_the_last_words_is_the_end() {
+        let _guard = config::test_turn();
+        let _stage = OnStage::set();
+        let Some((engine, room)) = engine("silence", json!([[["pc_note", { "text": "Four." }]], "", "Never said."])) else { return };
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "What is 2+2?" }))["ok"], true);
+        let state = quiet(&engine, &room, 2);
+        assert_eq!(steps(&state).1, Vec::<String>::new(), "{state:#}");
+        assert_eq!(on_the_screen(&engine).as_deref(), Some("Four."));
+    }
+
     fn engine(name: &str, script: Value) -> Option<(Engine, PathBuf)> {
         std::process::Command::new("python3").arg("--version").output().ok()?;
         crate::engine::tests::setup();
@@ -773,6 +935,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let names: Vec<&str> = first["tools"].as_array().unwrap().iter().map(|one| one["function"]["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"pc_note") && names.contains(&"pc_screen") && names.iter().all(|one| one.starts_with("pc_")) && !names.contains(&"pc_look"), "{names:?}");
         let head = first["messages"][0]["content"].as_str().unwrap();
+        // It is told nothing of tools it does not have.
+        let own = crate::store::ToolSwitches::default();
+        assert!(own.title && own.progress, "a chat is told of these");
+        for word in ["name_chat", "CHAT NAME", "progress list", "view_images", "subchat", "mockup", "run_terminal"] {
+            assert!(!head.contains(word), "{word}: {head}");
+        }
         assert!(head.contains("You are the computer use of Autumn Natter") && head.contains("There are 2 screens: 1 (1280×800, main); 2 (1920×1080)"), "{head}");
         // It is no chat of the side bar, and the open chat is the one that was open.
         assert_eq!(engine.snapshot().chat_id, before);
@@ -797,6 +965,34 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let state = ask(&engine, json!({ "op": "state" }));
         assert!(state["chat"].is_null() && state["tasks"].as_array().unwrap().is_empty(), "{state:#}");
         assert!(!config::paths().data.join("work").join(&id).exists());
+    }
+
+    // A call that arrives as words, with a tag the model got wrong, is asked for again and not shown.
+    #[test]
+    fn a_call_nobody_could_read_is_asked_for_again() {
+        let _guard = config::test_turn();
+        let wrong = "Opening it now.\n\n<function pc_open>clock\n</function>\n</tool_call>";
+        let script = json!([wrong, [["pc_open", { "program": "clock" }]], "The clock is open.", wrong, wrong, wrong, "Never said."]);
+        let Some((engine, room)) = engine("unread", script) else { return };
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Open the clock" }))["ok"], true);
+        let until = Instant::now() + Duration::from_secs(40);
+        while asked(&room).len() < 3 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let state = rest(&engine);
+        let said: Vec<&str> = state["chat"]["messages"].as_array().unwrap().iter().filter(|one| one["role"] == "Assistant").map(|one| one["body"].as_str().unwrap()).collect();
+        assert_eq!(said, ["Opening it now.", "The clock is open."]);
+        let last = asked(&room)[1]["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        assert!(last.contains("a call of pc_open that could not be read") && last.contains("Make the call again"), "{last}");
+        // One that never learns it is not asked for ever: its words are shown as they are.
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Again" }))["ok"], true);
+        while asked(&room).len() < 6 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let state = rest(&engine);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(asked(&room).len(), 6);
+        assert!(state["chat"]["messages"].as_array().unwrap().last().unwrap()["body"].as_str().unwrap().contains("clock"), "{state:#}");
     }
 
     // The user stops it, and a message that is written meanwhile ends a wait.

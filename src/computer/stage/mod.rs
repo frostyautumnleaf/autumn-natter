@@ -119,10 +119,12 @@ impl Way {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Corner {
+    /// In the middle of the upper edge.
+    #[default]
+    Top,
     TopLeft,
     TopRight,
     BottomLeft,
-    #[default]
     BottomRight,
 }
 
@@ -132,15 +134,17 @@ impl Corner {
             "top_left" => Corner::TopLeft,
             "top_right" => Corner::TopRight,
             "bottom_left" => Corner::BottomLeft,
-            _ => Corner::BottomRight,
+            "bottom_right" => Corner::BottomRight,
+            _ => Corner::Top,
         }
     }
     fn next(self) -> Corner {
         match self {
+            Corner::Top => Corner::TopRight,
+            Corner::TopRight => Corner::BottomRight,
             Corner::BottomRight => Corner::BottomLeft,
             Corner::BottomLeft => Corner::TopLeft,
-            Corner::TopLeft => Corner::TopRight,
-            Corner::TopRight => Corner::BottomRight,
+            Corner::TopLeft => Corner::Top,
         }
     }
 }
@@ -171,7 +175,10 @@ enum Do {
     /// The pen or the writing leads the pointer: it stays a dot.
     Dot(bool),
     Down(bool),
-    Pointer(bool),
+    /// The pointer rests at this place, or goes.
+    Pointer(Option<(f64, f64)>),
+    /// The model works. Only then the corners stop it.
+    Busy(bool),
     Status { mood: Mood, words: String, stop: bool },
     Marks(Box<Marks>),
     /// The rectangle of a picture that is taken for the user, and whether it flashes.
@@ -260,8 +267,11 @@ impl Stage {
     pub fn down(&self, down: bool) {
         self.tell(Do::Down(down));
     }
-    pub fn pointer(&self, shown: bool) {
-        self.tell(Do::Pointer(shown));
+    pub fn pointer(&self, at: Option<(f64, f64)>) {
+        self.tell(Do::Pointer(at));
+    }
+    pub fn busy(&self, busy: bool) {
+        self.tell(Do::Busy(busy));
     }
     pub fn status(&self, mood: Mood, words: &str, stop: bool) {
         self.tell(Do::Status { mood, words: words.to_string(), stop });
@@ -319,6 +329,8 @@ struct Play {
     pose: Option<(Pose, (f64, f64))>,
     companion: Option<Companion>,
     corner: Corner,
+    /// How big the companion was that stood there last.
+    stood: (f32, f32),
     marks: Marks,
     frame: Option<(Rect, bool)>,
     flash: f32,
@@ -331,6 +343,7 @@ struct Play {
     companion_drawn: Instant,
     /// Since when the patches in the corners are there; None: they are not wanted.
     corners: Option<Option<Instant>>,
+    busy: bool,
 }
 
 impl Play {
@@ -341,6 +354,7 @@ impl Play {
             overlay,
             fonts: Fonts::default(),
             corner: taste.corner,
+            stood: (0.0, 0.0),
             taste: Taste { companion: None, ..taste.clone() },
             screens,
             since,
@@ -362,6 +376,7 @@ impl Play {
             drawn: now,
             companion_drawn: now,
             corners: None,
+            busy: true,
         };
         play.dress(taste);
         play
@@ -428,7 +443,8 @@ impl Play {
         }
         let drawing = self.marks.drawings.values().any(|d| d.lines.iter().any(|l| l.done(now) < 1.0 || now - d.shift.since < 0.5));
         let writing = self.marks.notes.values().any(|n| n.letters(now) < n.text.chars().count() || now - n.at.since < 0.5);
-        if drawing || writing || self.flash > 0.0 {
+        let fading = self.marks.notes.values().any(|n| (0.001..1.0).contains(&n.strength(now)));
+        if drawing || writing || fading || self.flash > 0.0 {
             return every(16);
         }
         match &self.companion {
@@ -462,7 +478,10 @@ impl Play {
 
     fn take(&mut self, what: Do, acks: &mut Vec<Sender<()>>) {
         match what {
-            Do::Taste(taste) => self.dress(taste),
+            Do::Taste(taste) => {
+                self.dress(taste);
+                self.make_room(self.way.as_ref().map_or(self.at, Way::end));
+            }
             Do::Corners => self.corners = Some(None),
             Do::Screens(screens) => {
                 if screens != self.screens {
@@ -477,13 +496,36 @@ impl Play {
             }
             Do::Dot(on) => self.dot = on,
             Do::Down(down) => self.down = down,
-            Do::Pointer(shown) => self.shown = shown,
+            Do::Pointer(at) => {
+                self.shown = at.is_some();
+                if let Some(at) = at.filter(|_| self.way.is_none()) {
+                    self.at = at;
+                }
+            }
+            Do::Busy(busy) => {
+                // The patches take the clicks in the corners, so they are only there while they are needed.
+                if self.busy != busy && !busy {
+                    for key in (CORNERS..MARKS).filter(|key| self.sheets.remove(key).is_some()) {
+                        self.overlay.remove(key);
+                    }
+                    self.corners = self.corners.map(|_| None);
+                }
+                self.busy = busy;
+            }
             Do::Status { mood, words, stop } => {
                 if let Some(c) = &mut self.companion {
                     (c.mood, c.words, c.stop) = (mood, words, stop);
                 }
             }
-            Do::Marks(marks) => self.marks = *marks,
+            Do::Marks(marks) => {
+                // A finished line whose points changed is painted again.
+                let old: HashMap<u32, &Vec<P>> = self.marks.drawings.values().flat_map(|d| &d.lines).map(|l| (l.number, &l.points)).collect();
+                for line in marks.drawings.values().flat_map(|d| &d.lines).filter(|l| old.get(&l.number).is_some_and(|p| **p != l.points)) {
+                    self.finished.remove(&(MARKS + u64::from(line.number)));
+                }
+                self.marks = *marks;
+                self.make_room(self.way.as_ref().map_or(self.at, Way::end));
+            }
             Do::Frame(frame) => {
                 self.flash = if frame.is_some_and(|f| f.1) { 1.0 } else { 0.0 };
                 self.frame = frame;
@@ -509,31 +551,39 @@ impl Play {
         self.corners = self.corners.map(|_| None);
     }
 
-    /// The companion steps aside when the model wants to work below it.
+    /// The companion is where the user wants it, and steps aside while the model works or draws
+    /// there, or where the words below it stand.
     fn make_room(&mut self, to: (f64, f64)) {
-        for _ in 0..3 {
-            let Some(area) = self.companion_area(to) else { return };
-            if !area.grow(14.0).has(to.0, to.1) {
-                return;
-            }
-            self.corner = self.corner.next();
+        let Some(screen) = screen_at(&self.screens, to.0, to.1).map(|s| s.area) else { return };
+        let size = self.companion.as_ref().map_or(self.stood, Companion::size);
+        let words = self.marks.notes.values().find(|n| n.beside).map(|n| n.room(&self.fonts));
+        let areas = |corner: Corner| {
+            let by = companion_at(corner, size, &screen);
+            [self.companion.as_ref().map(|_| by), words.map(|room| words_at(corner, &by, room, &screen))].into_iter().flatten()
+        };
+        let mut all = [self.taste.corner; 5];
+        for n in 1..all.len() {
+            all[n] = all[n - 1].next();
         }
+        let clear = |corner: &Corner| !areas(*corner).any(|area| area.grow(14.0).has(to.0, to.1));
+        let drawn = |area: Rect| self.marks.drawings.values().any(|d| d.lines.iter().any(|l| l.crosses(d.shift.to, &area.grow(4.0))));
+        let free = all.iter().find(|corner| clear(corner) && !areas(**corner).any(drawn));
+        self.corner = free.or_else(|| all.iter().find(|corner| clear(corner))).copied().unwrap_or(self.taste.corner);
     }
 
     fn companion_area(&self, pointer: (f64, f64)) -> Option<Rect> {
-        let size = self.companion.as_ref()?.size();
-        let screen = screen_at(&self.screens, pointer.0, pointer.1)?.area;
-        let (w, h) = (f64::from(size.0), f64::from(size.1));
-        // Room for a panel at the lower and the upper edge.
-        let (left, right) = (screen.x + 16.0, screen.right() - w - 16.0);
-        let (top, bottom) = (screen.y + 44.0, screen.bottom() - h - 56.0);
-        let (x, y) = match self.corner {
-            Corner::TopLeft => (left, top),
-            Corner::TopRight => (right, top),
-            Corner::BottomLeft => (left, bottom),
-            Corner::BottomRight => (right, bottom),
-        };
-        Some(Rect::new(x, y, w, h))
+        self.area_of(self.companion.as_ref()?.size(), pointer)
+    }
+
+    /// The place of what the model says: below the companion, or above one at the lower edge. It
+    /// stays there when the companion has gone.
+    fn beside_companion(&self, room: (f32, f32), pointer: (f64, f64)) -> Option<Rect> {
+        let by = self.area_of(self.companion.as_ref().map_or(self.stood, Companion::size), pointer)?;
+        Some(words_at(self.corner, &by, room, &screen_at(&self.screens, pointer.0, pointer.1)?.area))
+    }
+
+    fn area_of(&self, size: (f32, f32), pointer: (f64, f64)) -> Option<Rect> {
+        Some(companion_at(self.corner, size, &screen_at(&self.screens, pointer.0, pointer.1)?.area))
     }
 
     fn show(&mut self, key: u64, layer: u8, place: Rect, picture: Option<&Pixmap>, button: Option<Rect>, at: Option<(f64, f64)>) -> Result<(), String> {
@@ -571,7 +621,7 @@ impl Play {
     }
 
     fn lay_corners(&mut self) -> Result<(), String> {
-        if self.corners != Some(None) {
+        if self.corners != Some(None) || !self.busy {
             return Ok(());
         }
         for (n, (x, y)) in corners(&self.screens).into_iter().enumerate() {
@@ -604,7 +654,7 @@ impl Play {
         } else if self.dot {
             // The pen leads: the end of the line that grows, or the next letter.
             let line = self.marks.drawings.values().flat_map(|d| d.lines.iter().map(move |l| (l, d.shift.at(now)))).filter(|(l, _)| now >= l.from && l.done(now) < 1.0).last();
-            let note = self.marks.notes.values().find(|n| now >= n.from && n.letters(now) < n.text.chars().count());
+            let note = self.marks.notes.values().find(|n| !n.spoken && now >= n.from && n.letters(now) < n.text.chars().count());
             if let Some((line, shift)) = line {
                 let p = tip(line, now);
                 self.at = (f64::from(p.0 + shift.0), f64::from(p.1 + shift.1));
@@ -635,6 +685,9 @@ impl Play {
     }
 
     fn draw_companion(&mut self) -> Result<(), String> {
+        if let Some(companion) = &self.companion {
+            self.stood = companion.size();
+        }
         let since = self.companion_drawn.elapsed();
         let Some(companion) = &mut self.companion else {
             if self.sheets.remove(&COMPANION).is_some() {
@@ -682,12 +735,13 @@ impl Play {
                 todo.push((key, 2, place, picture, line.done(now) >= 1.0));
             }
         }
-        for note in self.marks.notes.values() {
+        for note in self.marks.notes.values().filter(|n| n.strength(now) > 0.0) {
             let key = MARKS + u64::from(note.number);
             wanted.insert(key);
             let (at, room) = (note.at.at(now), note.room(&self.fonts));
-            let place = Rect::new(f64::from(at.0.round()), f64::from(at.1.round()), f64::from(room.0.ceil()), f64::from(room.1.ceil()));
-            let ready = self.finished.contains(&key);
+            let own = Rect::new(f64::from(at.0.round()), f64::from(at.1.round()), f64::from(room.0.ceil()), f64::from(room.1.ceil()));
+            let place = if note.beside { self.beside_companion(room, self.at).unwrap_or(own) } else { own };
+            let ready = self.finished.contains(&key) && note.strength(now) >= 1.0;
             if ready && self.sheets.get(&key) == Some(&place) {
                 continue;
             }
@@ -746,6 +800,34 @@ impl Play {
         }
         self.show(FRAME, 4, place, Some(&picture), None, None)
     }
+}
+
+/// Where a companion of this size stands on a screen.
+pub fn companion_at(corner: Corner, size: (f32, f32), screen: &Rect) -> Rect {
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    // Room for a panel at the lower and the upper edge.
+    let (left, right) = (screen.x + 16.0, screen.right() - w - 16.0);
+    let (top, bottom) = (screen.y + 44.0, screen.bottom() - h - 56.0);
+    let (x, y) = match corner {
+        Corner::Top => (screen.x + ((screen.w - w) / 2.0).round(), top),
+        Corner::TopLeft => (left, top),
+        Corner::TopRight => (right, top),
+        Corner::BottomLeft => (left, bottom),
+        Corner::BottomRight => (right, bottom),
+    };
+    Rect::new(x, y, w, h)
+}
+
+/// Where words stand beside a companion.
+fn words_at(corner: Corner, by: &Rect, room: (f32, f32), screen: &Rect) -> Rect {
+    let (w, h) = (f64::from(room.0.ceil()), f64::from(room.1.ceil()));
+    let x = match corner {
+        Corner::Top => by.middle().0 - w / 2.0,
+        Corner::TopLeft | Corner::BottomLeft => by.x,
+        Corner::TopRight | Corner::BottomRight => by.right() - w,
+    };
+    let y = if matches!(corner, Corner::BottomLeft | Corner::BottomRight) { by.y - h - 6.0 } else { by.bottom() + 6.0 };
+    Rect::new(x.min(screen.right() - w - 8.0).max(screen.x + 8.0).round(), y.min(screen.bottom() - h - 8.0).max(screen.y + 8.0).round(), w, h)
 }
 
 /// Where the pen is on a line that grows.
@@ -868,11 +950,11 @@ mod tests {
         let stage = Stage::open(move || Ok(Box::new(to)), Taste::default(), screens(), || {}).unwrap();
         let last = |key: u64| fake.0.lock().unwrap().iter().rfind(|s| s.0 == key).map(|s| (s.1, s.2));
         stage.status(Mood::Working, "Opening the map", true);
-        comes("the companion in its corner", || last(COMPANION).is_some_and(|(_, at)| at.x > 1500.0 && at.y > 800.0));
+        comes("the companion at the top in the middle", || last(COMPANION).is_some_and(|(_, at)| (at.middle().0 - 960.0).abs() < 2.0 && at.y < 60.0));
         // Right below the companion: it goes to another corner of the same screen.
         let (x, y) = last(COMPANION).unwrap().1.middle();
         stage.go(Way::glide((1200.0, 300.0), (x, y), Duration::from_millis(100)));
-        comes("the companion in another corner", || last(COMPANION).is_some_and(|(_, at)| at.x < 100.0));
+        comes("the companion in a corner", || last(COMPANION).is_some_and(|(_, at)| at.x > 1500.0 && at.y < 100.0));
         // To the screen on the left, and the companion goes with it.
         stage.go(Way::glide((x, y), (-500.0, 400.0), Duration::from_millis(600)));
         comes("the pointer on the left screen, at rest", || last(POINTER).is_some_and(|(screen, at)| screen == 1 && at.has(-500.0, 400.0) && at.w < 60.0));

@@ -10,7 +10,7 @@
 //! NATTER_RECOGNITION=folder with the recognition files, POINTER=own|shared, OUT=folder for pictures,
 //! NOSTAGE=1 for no pictures over the desktop, STAGE=autumn|maple|blue, COMPANION=mistral|drift|none.
 
-use autumn_natter_core::computer::{files, hands, machine, session, tools};
+use autumn_natter_core::computer::{files, hands, machine, session};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -84,7 +84,7 @@ fn work() {
                 }
                 let since = Instant::now();
                 println!(">>> {call}");
-                let answer = match serde_json::from_str(args).map_err(|e| e.to_string()).and_then(|args| tools::read(name, &args)) {
+                let answer = match serde_json::from_str(args).map_err(|e| e.to_string()).and_then(|args| session.reads(name, args)) {
                     Ok(op) => session.run(op, last),
                     Err(problem) => session::Answer { said: problem, ..session::Answer::default() },
                 };
@@ -96,7 +96,7 @@ fn work() {
                     println!("    picture {:?} {}", shot.image.dimensions(), place.display());
                 }
             }
-            session.end();
+            session.end(false);
             std::thread::sleep(Duration::from_millis(200));
         }
         _ => println!("computer real|private CALL… | elements | screens FOLDER"),

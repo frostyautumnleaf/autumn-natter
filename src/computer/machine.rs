@@ -74,7 +74,7 @@ mod system {
     use crate::computer::overlay::{wayland::Wayland, x11::X11, Overlay};
     use crate::computer::picture::linux::Camera;
     use crate::computer::room::Room;
-    use crate::computer::{hands, programs};
+    use crate::computer::{documents, hands};
     use image::RgbaImage;
     use std::path::PathBuf;
     use std::sync::{Mutex, Weak};
@@ -119,7 +119,10 @@ mod system {
 
     impl Host for Desktop {
         fn open(&mut self, name: &str) -> Result<String, String> {
-            programs::open(name)
+            documents::start(name)
+        }
+        fn on_desktop(&mut self) -> Vec<String> {
+            documents::on_desktop()
         }
         fn raise(&mut self, window: &Window) -> bool {
             desk::raise(&self.0, window)
@@ -189,7 +192,7 @@ mod system {
         fn open(&mut self, name: &str) -> Result<String, String> {
             let room = self.0.upgrade().ok_or("The private workspace is closed.")?;
             let mut room = room.lock().map_err(|_| "The private workspace is busy.")?;
-            room.start(name)
+            room.start(name).map(|shown| format!("Started {shown}"))
         }
         fn raise(&mut self, window: &Window) -> bool {
             desk::raise(&self.1, window)
@@ -235,7 +238,7 @@ mod system {
     use crate::computer::{access::macos::Reader, desk::macos as desk, hands::macos as hand, overlay::macos::Desktop as Pictures, picture::macos as camera};
     #[cfg(windows)]
     use crate::computer::{access::windows::Reader, desk::windows as desk, hands::windows as hand, overlay::windows::Desktop as Pictures, picture::windows as camera};
-    use crate::computer::{element::Told, geometry::Screen, overlay::Overlay, programs};
+    use crate::computer::{documents, element::Told, geometry::Screen, overlay::Overlay};
     use image::RgbaImage;
 
     struct Sight(Reader);
@@ -262,7 +265,10 @@ mod system {
 
     impl Host for Desktop {
         fn open(&mut self, name: &str) -> Result<String, String> {
-            programs::open(name)
+            documents::start(name)
+        }
+        fn on_desktop(&mut self) -> Vec<String> {
+            documents::on_desktop()
         }
         fn raise(&mut self, window: &Window) -> bool {
             desk::raise(window)

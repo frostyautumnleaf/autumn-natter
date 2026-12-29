@@ -261,6 +261,24 @@ fn call_start(text: &str, tools: &BTreeMap<String, Value>) -> Option<usize> {
     })
 }
 
+// A call at the end of an answer that nobody could read, so that it arrived as words: where it
+// begins and the name it asked for. `known` says which names are tools, for a text may well show
+// how some call is written.
+pub fn unread_call(text: &str, known: impl Fn(&str) -> bool) -> Option<(usize, String)> {
+    let whole = text.trim_end();
+    if !(whole.ends_with("</tool_call>") || whole.ends_with("</function>")) {
+        return None;
+    }
+    let mut starts: Vec<usize> = ["<tool_call>", "<function"].iter().flat_map(|mark| whole.match_indices(mark)).map(|(at, _)| at).collect();
+    starts.sort_unstable();
+    let start = starts.into_iter().find(|&at| whole[..at].rsplit('\n').next().unwrap_or_default().trim().is_empty() && !fenced(whole, at))?;
+    // `<function=name>`, `<function name>` and `"name": "name"`, with whatever stands between.
+    let call = &whole[start..];
+    let after = call.find("<function").map(|at| &call[at + "<function".len()..]).or_else(|| call.find("\"name\"").map(|at| &call[at + "\"name\"".len()..]))?;
+    let name: String = after.trim_start_matches(|c: char| matches!(c, '=' | ':' | '"' | '\'') || c.is_whitespace()).chars().take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')).collect();
+    known(&name).then_some((start, name))
+}
+
 // A value of a parameter, in the type the definition gives it.
 fn typed(definition: &Value, key: &str, raw: &str) -> Value {
     let kind = &definition["function"]["parameters"]["properties"][key]["type"];
@@ -340,6 +358,26 @@ pub fn text_calls(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_call_nobody_could_read_is_found_at_the_end_of_an_answer() {
+        let known = |name: &str| matches!(name, "name_chat" | "pc_open");
+        let said = "Opening Bluetooth settings now.\n\n<function name_chat>Bluetooth settings\n</function>\n</tool_call>";
+        assert_eq!(unread_call(said, known), Some((said.find("<function").unwrap(), String::from("name_chat"))));
+        for call in ["<tool_call>\n<function = pc_open>\n</function>\n</tool_call>", "<tool_call>\n{\"name\": \"pc_open\", \"arguments\": {\"program\": \"x\"}\n</tool_call>\n", "<function=pc_open><program>x</function>"] {
+            assert_eq!(unread_call(call, known), Some((0, String::from("pc_open"))), "{call}");
+        }
+        // Shown, not made: in a block of code, in a sentence, in the middle, or with a name that is no tool.
+        for text in [
+            "Like this:\n```\n<function=pc_open>\n</function>\n```",
+            "It is written <function=pc_open></function>",
+            "<function=pc_open>\n</function>\nThat is how it looks.",
+            "<tool_call>\n<function=get_weather>\n</function>\n</tool_call>",
+            "No call at all.",
+        ] {
+            assert_eq!(unread_call(text, known), None, "{text}");
+        }
+    }
 
     fn tool(name: &str) -> Value {
         json!({ "type": "function", "function": { "name": name, "description": format!("does {name}") } })

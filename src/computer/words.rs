@@ -26,7 +26,7 @@ pub fn doing(name: &str, args: &Value) -> Option<String> {
         "pc_read" => String::from("Reading a text"),
         "pc_focus" => word(args, &["window", "program"]).map_or_else(|| String::from("Watching one program"), |w| if w.eq_ignore_ascii_case("desktop") { String::from("Watching the whole desktop") } else { format!("Watching only {}", window(w)) }),
         "pc_look" => word(args, &["why", "reason"]).map_or_else(|| String::from("Looking at a picture"), |why| format!("Looking closer: {}", one_line(why, 80))),
-        "pc_open" => word(args, &["program", "name", "window"]).map_or_else(|| String::from("Opening a program"), |p| format!("Opening {}", window(p))),
+        "pc_open" => word(args, super::tools::OPENED).map_or_else(|| String::from("Opening a program or file"), |p| format!("Opening {}", window(p))),
         "pc_screen" => String::from("Going to another screen"),
         "pc_move" => on("Pointing at a place"),
         "pc_click" => {
@@ -43,7 +43,12 @@ pub fn doing(name: &str, args: &Value) -> Option<String> {
         "pc_draw" => String::from("Drawing on the screen"),
         "pc_draw_erase" => String::from("Erasing a drawing"),
         "pc_draw_move" => String::from("Moving a drawing"),
-        "pc_note" => word(args, &["text"]).map_or_else(|| String::from("Moving a note"), |t| format!("Writing a note: {}", one_line(t, 60))),
+        // The user reads here afterwards what was said on the screen.
+        "pc_note" => match word(args, &["text"]) {
+            Some(text) => format!("On the screen: {}", one_line(text, 300)),
+            None if super::tools::ends(args) => String::from("Finished"),
+            None => String::from("Moving a note"),
+        },
         "pc_note_clear" => String::from("Removing a note"),
         "pc_screenshot" => String::from("Saving a picture for you"),
         _ => return None,
@@ -53,7 +58,7 @@ pub fn doing(name: &str, args: &Value) -> Option<String> {
 /// Once it is done: the first line of the answer, without what is only for the model.
 pub fn done(name: &str, output: &str) -> Option<String> {
     let first = output.lines().next().unwrap_or("").trim();
-    if !super::tools::is_tool(name) || first.is_empty() || first == "ok" || first.starts_with("<screen>") {
+    if !super::tools::is_tool(name) || (name == super::tools::NOTE && !first.starts_with("Moved")) || first.is_empty() || first == "ok" || first.starts_with("<screen>") {
         return None;
     }
     // "Clicked [11] button Seven. Nothing changed …" becomes "Clicked button Seven".
@@ -88,7 +93,7 @@ pub fn plain(name: &str) -> Option<[&'static str; 4]> {
         "pc_read" => ["Reading a text", "Read a text", "Reading texts", "Read texts"],
         "pc_focus" => ["Watching one program", "Watched one program", "Watching programs", "Watched programs"],
         "pc_look" => ["Looking at the screen", "Looked at the screen", "Looking at the screen", "Looked at the screen"],
-        "pc_open" => ["Opening a program", "Opened a program", "Opening programs", "Opened programs"],
+        "pc_open" => ["Opening a program or file", "Opened a program or file", "Opening programs and files", "Opened programs and files"],
         "pc_screen" => ["Going to another screen", "Went to another screen", "Going to other screens", "Went to other screens"],
         "pc_click" => ["Clicking", "Clicked", "Clicking", "Clicked"],
         "pc_move" => ["Pointing at a place", "Pointed at a place", "Pointing at places", "Pointed at places"],
@@ -101,7 +106,7 @@ pub fn plain(name: &str) -> Option<[&'static str; 4]> {
         "pc_draw" => ["Drawing on the screen", "Drew on the screen", "Drawing on the screen", "Drew on the screen"],
         "pc_draw_erase" => ["Erasing a drawing", "Erased a drawing", "Erasing drawings", "Erased drawings"],
         "pc_draw_move" => ["Moving a drawing", "Moved a drawing", "Moving drawings", "Moved drawings"],
-        "pc_note" => ["Writing a note", "Wrote a note", "Writing notes", "Wrote notes"],
+        "pc_note" => ["Writing on the screen", "Wrote on the screen", "Writing on the screen", "Wrote on the screen"],
         "pc_note_clear" => ["Removing a note", "Removed a note", "Removing notes", "Removed notes"],
         "pc_screenshot" => ["Saving a picture for you", "Saved a picture for you", "Saving pictures for you", "Saved pictures for you"],
         _ => return None,
@@ -122,6 +127,9 @@ mod tests {
         assert_eq!(done("pc_click", "Clicked [11] button Seven. Nothing changed that can be seen.").unwrap(), "Clicked button Seven");
         assert_eq!(done("pc_drag", "Dragged from [3] item A to [4] item B.").unwrap(), "Dragged from item A to item B");
         assert_eq!(done("pc_list", "<screen>\nw1"), None);
+        assert_eq!(doing("pc_note", &json!({"text": "It is **open**.", "done": true})).unwrap(), "On the screen: It is **open**.");
+        assert_eq!(done("pc_note", "The user reads it on the screen."), None);
+        assert_eq!((doing("pc_note", &json!({"done": true})).unwrap().as_str(), done("pc_note", "ok")), ("Finished", None));
         assert_eq!(shown("Clicked.\n<screen>\n~ a\n</screen>"), "Clicked.\n~ a");
     }
 

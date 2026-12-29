@@ -55,8 +55,10 @@ pub enum Op {
     Draw { drawing: String, points: Vec<Place>, color: Option<Color>, width: f32, ms: u64, closed: bool, fill: Option<Color> },
     Erase { drawing: Option<String>, line: Option<u32> },
     MoveDrawing { drawing: String, right: f64, down: f64 },
-    Note { name: String, text: String, at: Option<Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool },
+    Note { name: String, text: String, at: Option<Place>, color: Option<Color>, size: Option<f32>, bold: Option<bool>, append: bool, last: bool },
     MoveNote { name: String, at: Place },
+    /// Its last words were said before.
+    Done,
     ClearNote(Option<String>),
     Screenshot { what: View, name: Option<String> },
 }
@@ -68,7 +70,7 @@ impl Op {
     }
     /// It only shows the user something; the desktop does not change.
     pub fn shows(&self) -> bool {
-        matches!(self, Op::Highlight { .. } | Op::Draw { .. } | Op::Erase { .. } | Op::MoveDrawing { .. } | Op::Note { .. } | Op::MoveNote { .. } | Op::ClearNote(_))
+        matches!(self, Op::Highlight { .. } | Op::Draw { .. } | Op::Erase { .. } | Op::MoveDrawing { .. } | Op::Note { .. } | Op::MoveNote { .. } | Op::Done | Op::ClearNote(_))
     }
 }
 
@@ -111,6 +113,11 @@ pub fn tells(name: &str) -> bool {
 /// Whether it uses the pointer or the keyboard.
 pub fn acts(name: &str) -> bool {
     matches!(name, "pc_click" | "pc_move" | "pc_drag" | "pc_scroll" | "pc_type" | "pc_key")
+}
+
+/// Whether it only puts something on the screen for the user to see, at places the model gives.
+pub fn shows(name: &str) -> bool {
+    matches!(name, "pc_highlight" | "pc_draw" | "pc_draw_move" | "pc_note")
 }
 
 const MOST_POINTS: usize = 160;
@@ -272,25 +279,16 @@ fn name_of(a: &Value) -> Result<String, String> {
     words(a, &["drawing", "name"]).map(str::to_string).ok_or_else(|| String::from("Give it a name."))
 }
 
-/// Turns places in pixels of a picture into the 0 to 1000 everything here is counted in. For models
-/// that answer in pixels whatever they are told: see `shots::counts_pixels`.
-pub fn from_pixels(args: &mut Value, picture: (f64, f64)) -> Result<(), String> {
-    fn turn(v: &mut Value, whole: f64, side: &str) -> Result<(), String> {
-        let Some(n) = number(v) else { return Ok(()) };
-        if n > whole + EDGE {
-            return Err(format!("{side} is {n}, but the last picture is only {whole} pixels there. Nothing was done."));
-        }
-        *v = json!(n * 1000.0 / whole);
-        Ok(())
-    }
-    let (wide, high) = (picture.0.max(1.0), picture.1.max(1.0));
+/// Goes through every number of a call that is a place or a length on the screen. The second value
+/// is true for those across, false for those down.
+fn each(args: &mut Value, with: &mut dyn FnMut(&mut Value, bool) -> Result<(), String>) -> Result<(), String> {
     match args {
         Value::Object(all) => {
             for (name, v) in all.iter_mut() {
                 match name.as_str() {
-                    "x" | "left" | "w" | "width" => turn(v, wide, "x")?,
-                    "y" | "top" | "h" | "height" => turn(v, high, "y")?,
-                    _ => from_pixels(v, picture)?,
+                    "x" | "left" | "w" | "width" | "dx" => with(v, true)?,
+                    "y" | "top" | "h" | "height" | "dy" => with(v, false)?,
+                    _ => each(v, with)?,
                 }
             }
         }
@@ -298,12 +296,12 @@ pub fn from_pixels(args: &mut Value, picture: (f64, f64)) -> Result<(), String> 
             // [x, y], [x, y, ms] and [x, y, w, h] inside a list; a list of numbers alone is things.
             for one in all.iter_mut() {
                 let Value::Array(numbers) = one else {
-                    from_pixels(one, picture)?;
+                    each(one, with)?;
                     continue;
                 };
                 let box_of_four = numbers.len() == 4;
                 for (at, v) in numbers.iter_mut().enumerate().filter(|(at, _)| *at < 2 || box_of_four) {
-                    turn(v, if at % 2 == 0 { wide } else { high }, if at % 2 == 0 { "x" } else { "y" })?;
+                    with(v, at % 2 == 0)?;
                 }
             }
         }
@@ -312,10 +310,53 @@ pub fn from_pixels(args: &mut Value, picture: (f64, f64)) -> Result<(), String> 
     Ok(())
 }
 
+/// Turns places in pixels of a picture or a screen into the 0 to 1000 everything here is counted in.
+/// For models that answer in pixels whatever they are told: see `shots::counts_pixels`.
+pub fn from_pixels(args: &mut Value, size: (f64, f64)) -> Result<(), String> {
+    let size = (size.0.max(1.0), size.1.max(1.0));
+    each(args, &mut |v, across| {
+        let Some(n) = number(v) else { return Ok(()) };
+        let (whole, name, long) = if across { (size.0, "x", "wide") } else { (size.1, "y", "high") };
+        if n > whole + EDGE {
+            return Err(format!("{name} is {n}, but what it counts in is only {whole:.0} pixels {long}. Nothing was done."));
+        }
+        *v = json!(n * 1000.0 / whole);
+        Ok(())
+    })
+}
+
+/// Whether a place of the call lies beyond what places are counted in.
+pub fn beyond(args: &Value, size: (f64, f64)) -> bool {
+    each(&mut args.clone(), &mut |v, across| match number(v) {
+        Some(n) if n > EDGE + if across { size.0 } else { size.1 } => Err(String::new()),
+        _ => Ok(()),
+    })
+    .is_err()
+}
+
+/// Lists that came as text become lists, and the points x, y, x, y, … of a line become pairs, so
+/// that whoever counts the places finds them.
+pub fn unfold(args: &mut Value) {
+    let Some(all) = args.as_object_mut() else { return };
+    for name in ["points", "from", "to", "what"] {
+        let Some(v) = all.get_mut(name) else { continue };
+        if let Some(read) = v.as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).filter(|r| r.is_array() || r.is_object()) {
+            *v = read;
+        }
+        if name == "points" {
+            if let Some(flat) = v.as_array().filter(|l| l.len() >= 4 && l.len() % 2 == 0 && l.iter().all(Value::is_number)) {
+                *v = flat.chunks(2).map(|two| json!(two)).collect();
+            }
+        }
+    }
+}
+
 /// Reads one call.
 pub fn read(name: &str, args: &Value) -> Result<Op, String> {
+    let mut args = args.clone();
+    unfold(&mut args);
     let empty = json!({});
-    let a = if args.is_object() { args } else { &empty };
+    let a = if args.is_object() { &args } else { &empty };
     let ms = |name: &str, normal: f64, most: f64| within(a, name, normal, 0.0, most) as u64;
     Ok(match name {
         "pc_objective" => Op::Objective(words(a, &["text", "objective"]).ok_or("text is missing: what you are doing now, in a few words.")?.chars().take(120).collect()),
@@ -326,7 +367,7 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
             Op::Focus((!matches!(window.to_lowercase().as_str(), "desktop" | "none" | "all" | "screen")).then_some(window))
         }
         "pc_look" => Op::Look { what: view(a)?, why: words(a, &["why", "reason"]).ok_or("why is missing: what the list does not tell you.")?.to_string() },
-        "pc_open" => Op::Open(words(a, &["program", "name", "window"]).ok_or("program is missing.")?.to_string()),
+        "pc_open" => Op::Open(words(a, OPENED).ok_or("what is missing: the name of a program, a file or a folder.")?.to_string()),
         "pc_screen" => Op::Screen(a.get("screen").or_else(|| a.get("monitor")).and_then(|v| v.as_str().map(|t| t.trim().to_string()).or_else(|| number(v).map(|n| format!("{n}")))).filter(|t| !t.is_empty()).ok_or("screen is missing: its number.")?),
         "pc_move" => Op::Move(needed(a)?),
         "pc_click" => Op::Click { at: needed(a)?, button: button(a), count: within(a, "count", 1.0, 1.0, 3.0) as u32, hold: ms("hold_ms", 0.0, 30_000.0), with: held(a)? },
@@ -390,9 +431,6 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
             drawing: name_of(a)?,
             points: {
                 let list = places(a.get("points"), "points")?;
-                // x, y, x, y, … is read as points too.
-                let flat = list.len() >= 4 && list.len() % 2 == 0 && list.iter().all(Value::is_number);
-                let list = if flat { list.chunks(2).map(|c| json!(c)).collect() } else { list };
                 list.iter().map(|p| place(p)?.ok_or_else(|| String::from("A point needs x and y."))).collect::<Result<_, _>>()?
             },
             color: hue(a, "color")?,
@@ -405,13 +443,17 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
         "pc_draw_move" => Op::MoveDrawing { drawing: name_of(a)?, right: within(a, "dx", 0.0, -1000.0, 1000.0), down: within(a, "dy", 0.0, -1000.0, 1000.0) },
         "pc_note" => {
             let name = words(a, &["name"]).unwrap_or("main").to_string();
+            let empty = a.get("text").and_then(Value::as_str).is_none_or(|t| t.trim().is_empty());
+            if empty && ends(a) {
+                return Ok(Op::Done);
+            }
             let at = place(a)?;
             match (a.get("text").and_then(Value::as_str), at) {
                 (Some(text), at) => {
                     if text.chars().count() > 2400 {
                         return Err(String::from("A note has at most 2400 letters."));
                     }
-                    Op::Note { name, text: text.to_string(), at, color: hue(a, "color")?, size: a.get("size").and_then(number).map(|n| n.clamp(10.0, 120.0) as f32), bold: yes(a, "bold"), append: yes(a, "append").unwrap_or(false) }
+                    Op::Note { name, text: text.to_string(), at, color: hue(a, "color")?, size: a.get("size").and_then(number).map(|n| n.clamp(10.0, 120.0) as f32), bold: yes(a, "bold"), append: yes(a, "append").unwrap_or(false), last: ends(a) }
                 }
                 (None, Some(at)) => Op::MoveNote { name, at },
                 (None, None) => return Err(String::from("text is missing; to move a note give its name and a place.")),
@@ -423,6 +465,21 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
     })
 }
 
+/// The tool with which the model speaks to the user.
+pub const NOTE: &str = "pc_note";
+
+/// Whether a call of pc_note says that these are the last words for now.
+pub fn ends(args: &Value) -> bool {
+    match &args["done"] {
+        Value::Bool(yes) => *yes,
+        Value::String(word) => word.trim().eq_ignore_ascii_case("true"),
+        _ => false,
+    }
+}
+
+/// What pc_open calls the thing to open, and what models call it.
+pub const OPENED: &[&str] = &["what", "program", "file", "path", "folder", "name", "window", "target"];
+
 /// The tools as the model is told of them. `real`: the user's own desktop; `screens`: how many it
 /// has; `sees`: the model can look at pictures; `pixels`: it counts places in them in pixels.
 pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<Value> {
@@ -430,13 +487,18 @@ pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<
     let whole = |d: &str| json!({"type": "integer", "description": d});
     let flag = |d: &str| json!({"type": "boolean", "description": d});
     let target = || json!({"type": "integer", "description": "number of a thing in the list"});
+    // Every tool with places says what they are counted in: a model that is not told takes pixels.
+    let (across, down, counted) = if pixels {
+        ("pixels in the picture you looked at last, else on the screen", "pixels down", "x and y are pixels in the picture you looked at last, else on the screen.")
+    } else {
+        ("0-1000 across the picture you looked at last, else the screen", "0-1000 down", "x and y go from 0 to 1000 across and down the picture you looked at last, else the whole screen; they are not pixels.")
+    };
     // Places in pictures only help a model that sees them.
     let spot = |mut more: Value| {
         let all = more.as_object_mut().expect("made here");
         all.insert("target".into(), target());
-        let (x, y) = if pixels { ("only without target: pixels in the picture you looked at last", "pixels down") } else { ("only without target: 0-1000 across the picture you looked at last, else the screen", "0-1000 down") };
-        all.insert("x".into(), json!({"type": "number", "description": x}));
-        all.insert("y".into(), json!({"type": "number", "description": y}));
+        all.insert("x".into(), json!({"type": "number", "description": format!("only without target: {across}")}));
+        all.insert("y".into(), json!({"type": "number", "description": down}));
         more
     };
     let buttons = json!({"type": "string", "enum": ["left", "right", "middle"]});
@@ -447,17 +509,21 @@ pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<
         tool("pc_list", "List what is on the desktop now: the windows, and everything in the front window (or another one) with its number. Every action already answers with what changed, so use this only to begin, to see another window, or to search.", json!({"window": text("w2 or part of its title; default: the front one"), "find": text("only things with these words"), "part": whole("next part of a long list")}), &[]),
         tool("pc_read", "The whole content of one thing: long texts, explanations, shortcuts.", json!({"target": target()}), &["target"]),
         tool("pc_focus", "Report only what happens in one program from now on; \"desktop\" for everything again.", json!({"window": text("w2, part of its title, or desktop")}), &["window"]),
-        tool("pc_open", "Start a program, or bring its window to the front if it is open.", json!({"program": text("its name, or w2")}), &["program"]),
+        if real {
+            tool("pc_open", "Start a program, open a file or folder, or bring a window to the front.", json!({"what": text("name of the program; name of the file or folder, or its path; or w2")}), &["what"])
+        } else {
+            tool("pc_open", "Start a program, or bring its window to the front if it is open.", json!({"program": text("its name, or w2")}), &["program"])
+        },
         tool("pc_click", "Move the pointer to a thing and click it.", spot(json!({"button": buttons, "count": whole("2 for a double click"), "hold_ms": whole("keep it pressed so long"), "with": text("keys to hold, like ctrl")})), &[]),
         tool("pc_move", "Rest the pointer on a thing without clicking, for hints and menus that open under it.", spot(json!({})), &[]),
-        tool("pc_drag", "Press at one place, move, let go at another.", json!({"from": point, "to": point, "points": {"type": "array", "items": point, "description": "instead of from and to: every point of the way, each may have ms"}, "ms": whole("how long the way takes, default 500"), "button": buttons, "with": text("keys to hold")}), &[]),
+        tool("pc_drag", &format!("Press at one place, move, let go at another. {counted}"), json!({"from": point, "to": point, "points": {"type": "array", "items": point, "description": "instead of from and to: every point of the way, each may have ms"}, "ms": whole("how long the way takes, default 500"), "button": buttons, "with": text("keys to hold")}), &[]),
         tool("pc_scroll", "Turn the wheel over a list or page.", spot(json!({"direction": {"type": "string", "enum": ["down", "up", "left", "right"]}, "steps": whole("default 5; 10 is about a page"), "until": text("stop as soon as these words are in sight")})), &["direction"]),
         tool("pc_type", "Type text where the keyboard is. Click the text box first.", json!({"text": text(""), "replace": flag("replace what is in the box"), "submit": flag("press enter afterwards")}), &["text"]),
         tool("pc_key", "Press keys in the front window.", json!({"keys": text("like enter, ctrl+s, alt+left; several one after the other with spaces"), "times": whole("")}), &["keys"]),
         tool("pc_wait", "Wait until something appears (or is gone), or for a time.", json!({"until": text("words that have to appear"), "gone": flag("wait until these words are gone"), "ms": whole("longest time")}), &[]),
     ];
     if sees {
-        all.insert(4, tool("pc_look", "See a picture. Expensive: only when the list cannot tell you what you need, for drawings, photos, games, or something you cannot find. Look at one thing or window; the whole screen is the last resort.", json!({"target": target(), "window": text("w2 or part of its title"), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number", "description": "with x, y, w: a part of the last picture"}, "why": text("what the list does not tell")}), &["why"]));
+        all.insert(4, tool("pc_look", "See a picture. Expensive: only when the list cannot tell you what you need, for drawings, photos, games, or something you cannot find. Look at one thing or window; the whole screen is the last resort.", json!({"target": target(), "window": text("w2 or part of its title"), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number", "description": across}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number", "description": "with x, y, w: a part of the last picture"}, "why": text("what the list does not tell")}), &["why"]));
     }
     if !real {
         return all;
@@ -466,13 +532,13 @@ pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<
         all.push(tool("pc_screen", "Work on another screen: x and y, looks and your notes are about that one from now on.", json!({"screen": text("its number or name")}), &["screen"]));
     }
     all.extend([
-        tool("pc_highlight", "Draw boxes around things to show the user where they are.", json!({"what": {"type": "array", "items": {}, "description": "numbers from the list, or {x,y,w,h} from the left upper corner"}, "drawing": text("its name, default highlight"), "color": text("")}), &["what"]),
-        tool("pc_draw", "Draw a line over the desktop for the user. Lines of the same name are one drawing. It clicks nothing.", json!({"drawing": text("its name"), "points": {"type": "array", "items": point}, "color": text("name or #ff8800"), "thickness": whole("default 5"), "ms": whole("how long drawing it takes"), "closed": flag("join the ends"), "fill": text("colour inside a closed line")}), &["drawing", "points"]),
+        tool("pc_highlight", &format!("Draw boxes around things to show the user where they are. {counted}"), json!({"what": {"type": "array", "items": {}, "description": "numbers from the list, or {x,y,w,h} from the left upper corner"}, "drawing": text("its name, default highlight"), "color": text("")}), &["what"]),
+        tool("pc_draw", &format!("Draw a line over the desktop for the user. Lines of the same name are one drawing. It clicks nothing. {counted} What is higher has the smaller y. Like a house: walls 400,700 600,700 600,500 400,500 closed, roof 380,500 500,380 620,500 closed, door 480,700 480,600 530,600 530,700."), json!({"drawing": text("its name"), "points": {"type": "array", "items": point}, "color": text("name or #ff8800"), "thickness": whole("default 5"), "ms": whole("how long drawing it takes"), "closed": flag("join the ends"), "fill": text("colour inside a closed line")}), &["drawing", "points"]),
         tool("pc_draw_erase", "Erase one line of a drawing, a drawing, or all of them.", json!({"drawing": text("its name, or all"), "line": whole("only this line")}), &["drawing"]),
-        tool("pc_draw_move", "Move a drawing.", json!({"drawing": text(""), "dx": {"type": "number", "description": "0-1000 of the screen, to the right"}, "dy": {"type": "number"}}), &["drawing", "dx", "dy"]),
-        tool("pc_note", "Write a note on the screen for the user; the same name again replaces it. Without text it moves the note.", spot(json!({"name": text("default main"), "text": text(""), "color": text(""), "size": whole("letter height, default 22"), "bold": flag(""), "append": flag("add to what is there")})), &[]),
+        tool("pc_draw_move", "Move a drawing.", json!({"drawing": text(""), "dx": {"type": "number", "description": "to the right, counted like x"}, "dy": {"type": "number", "description": "down"}}), &["drawing", "dx", "dy"]),
+        tool(NOTE, "Write on the user's screen. This is how you talk to the user. Without a name it is what you say now: it stands in a free place near its target, else near what you did last, and goes by itself; a question stays. With a name and a place it is a note that stays beside something; the same name again replaces it, and without text it moves.", spot(json!({"text": text(""), "done": flag("true with your last words: the task is finished, or you wait for the user"), "name": text("only for a note that stays"), "color": text(""), "size": whole("letter height, default 22"), "bold": flag(""), "append": flag("add to what is there")})), &[]),
         tool("pc_note_clear", "Remove a note, or all.", json!({"name": text("its name, or all")}), &["name"]),
-        tool("pc_screenshot", "Save a picture as a file for the user. You do not see it.", json!({"target": target(), "window": text(""), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number"}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}, "name": text("file name")}), &[]),
+        tool("pc_screenshot", "Save a picture as a file for the user. You do not see it.", json!({"target": target(), "window": text(""), "what": {"type": "string", "enum": ["screen"]}, "x": {"type": "number", "description": across}, "y": {"type": "number"}, "w": {"type": "number"}, "h": {"type": "number"}, "name": text("file name")}), &[]),
     ]);
     // Empty explanations only cost tokens.
     for tool in &mut all {
@@ -532,6 +598,33 @@ mod tests {
         from_pixels(&mut args, (1280.0, 720.0)).unwrap();
         assert_eq!(args, json!({"points": [[100.0, 100.0, 400], {"x": 1000.0, "y": 1000.0}], "what": [3, 4, [0.0, 0.0, 500.0, 500.0]]}));
         assert!(from_pixels(&mut json!({"x": 1500, "y": 2}), (1280.0, 720.0)).unwrap_err().contains("1280"));
+        // A way to go counts like a place.
+        let mut args = json!({"drawing": "a", "dx": -64, "dy": 72});
+        from_pixels(&mut args, (1280.0, 720.0)).unwrap();
+        assert_eq!((args["dx"].as_f64(), args["dy"].as_f64()), (Some(-50.0), Some(100.0)));
+    }
+
+    #[test]
+    fn places_beyond_the_measure_are_noticed_in_every_way_they_are_written() {
+        for v in [json!({"points": [[100, 200], [1160, 300]]}), json!({"points": [100, 200, 1160, 300]}), json!({"points": "[[100, 200], [1160, 300]]"}), json!({"what": [3, {"x": 900, "y": 10, "w": 1100, "h": 5}]}), json!({"x": "1040", "y": 3})] {
+            let mut v = v;
+            unfold(&mut v);
+            assert!(beyond(&v, (1000.0, 1000.0)) && !beyond(&v, (2560.0, 1440.0)), "{v}");
+        }
+        // Not places: the time a line takes, the numbers of things.
+        assert!(!beyond(&json!({"points": [[1, 2, 4000]], "ms": 4000, "what": [2000, 3000]}), (1000.0, 1000.0)));
+    }
+
+    #[test]
+    fn every_tool_with_places_says_what_they_are_counted_in() {
+        for pixels in [false, true] {
+            for tool in definitions(true, 2, true, pixels) {
+                let told = tool.to_string();
+                if told.contains("\"x\"") {
+                    assert!(if pixels { told.contains("pixels in the picture") } else { told.contains("0-1000 across") || told.contains("0 to 1000 across") }, "{told}");
+                }
+            }
+        }
     }
 
     #[test]

@@ -12,36 +12,58 @@ How to work:
 - Several calls in one message are fine when none depends on what the one before it changes; you are told the changes after the last.
 - To find something in a long list, use pc_scroll with until and its words.
 - Things load: use pc_wait with the words you expect instead of asking again and again.
-- If something did not work twice, try another way: the menu, a shortcut, scrolling, another window.
+- If something did not work twice, try another way: the menu, a shortcut, scrolling, another window.";
+
+const END: &str = "
 - When the task is done, check the result in the list, then say in one or two sentences what you did. If you could not do it, say what is in the way.";
 
+/// Where it can write on the screen, that is how it speaks.
+const TALK: &str = "
+
+Talking to the user:
+- The user looks at the screen, not at a chat. All you say to them you write there with pc_note. Never answer in plain text: every answer of yours is made of tool calls.
+- Write like a label, not like a letter: one to four short lines, a few words each, one thing per line. With a target the words stand beside that thing. The user does not see the numbers of the list: say the name, and give the number as the target.
+- When the task is finished, check the result in the list, then write in a few words what came out, with done: true. When you need to know something, or cannot do it, write the question or what is in the way, also with done: true. You then rest until the user writes.
+- On the way there say only what the user has to know; what you are doing stands in the objective.";
+
 /// The head of the chat of the window "Computer use".
-pub fn real(screens: &[String], own_pointer: bool, sees: bool, system: &str) -> String {
+/// `speaks`: what it says is written on the screen.
+/// `wide`: how much wider than high the screen is; nothing for a model that counts in pixels.
+pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool, speaks: bool, system: &str) -> String {
     let mut out = format!(
-        "You are the computer use of Autumn Natter. You work on the user's own {system} desktop, for them and while they watch: you read what the programs show, move a pointer, click and type.\n\n{LIST}\n\n{WORK}"
+        "You are the computer use of Autumn Natter. You work on the user's own {system} desktop, for them and while they watch: you read what the programs show, move a pointer, click and type.\n\n{LIST}\n\n{WORK}{}",
+        if speaks { "" } else { END }
     );
     if screens.len() > 1 {
         out.push_str(&format!("\n- There are {} screens: {}. The list has the windows of all of them. x and y count on the screen you work on; pc_screen changes it.", screens.len(), screens.join("; ")));
     }
+    if let Some(wide) = wide.filter(|w| w.is_finite() && *w > 0.0) {
+        out.push_str(&format!("\n- x and y are never pixels of the screen: both go from 0 to 1000. So what is to look square, and is 100 across, has to be {:.0} down.", 100.0 * wide));
+    }
     if system == "macOS" {
         out.push_str("\n- Shortcuts have cmd here where other systems have ctrl: cmd+c, cmd+s. The menu bar is at the top of the screen, not in the window.");
     }
+    out.push_str("\n- pc_open starts programs and opens files and folders by their names. An icon on the desktop opens with a double click (count 2). Never open a terminal for what a window or pc_open does, unless the user asks for one.");
     if own_pointer {
         out.push_str("\n- You have a pointer of your own; the user can go on with theirs.");
     }
     if !sees {
         out.push_str("\n- You cannot see pictures. What only a picture shows, ask the user about.");
     }
-    out.push_str(
-        "\n\nRules:\n- Do what was asked and nothing beyond it. Leave windows, files and settings that are not part of the task alone.\n- Ask the user before anything that cannot be undone or reaches others, unless their message asked for exactly that: sending, posting, buying, deleting, signing in, changing security settings. To ask, end your turn with the question.\n- Never type passwords, card numbers or codes; ask the user to do it.\n- Set pc_objective when you begin and when what you are doing changes; the user reads it on their screen.",
-    );
+    if speaks {
+        out.push_str(TALK);
+    }
+    out.push_str(&format!(
+        "\n\nRules:\n- Do what was asked and nothing beyond it. Leave windows, files and settings that are not part of the task alone.\n- Ask the user before anything that cannot be undone or reaches others, unless their message asked for exactly that: sending, posting, buying, deleting, signing in, changing security settings. To ask, {}.\n- Never type passwords, card numbers or codes; ask the user to do it.\n- Set pc_objective when you begin and when what you are doing changes; the user reads it on their screen.",
+        if speaks { "write the question with pc_note and done: true" } else { "end your turn with the question" }
+    ));
     out
 }
 
 /// The text beside the tools of the private workspace.
 pub fn private() -> String {
     format!(
-        "You have a private workspace: a desktop of your own that the user can watch but does not use, with tools that begin with pc_. Programs open there with pc_open, and programs with a window that you start in the terminal appear there too. Nothing on the user's own desktop changes. Use it to run, try and check programs with windows; for reading web pages the browser tools are faster.\n\n{LIST}\n\n{WORK}"
+        "You have a private workspace: a desktop of your own that the user can watch but does not use, with tools that begin with pc_. Programs open there with pc_open, and programs with a window that you start in the terminal appear there too. Nothing on the user's own desktop changes. Use it to run, try and check programs with windows; for reading web pages the browser tools are faster.\n\n{LIST}\n\n{WORK}{END}"
     )
 }
 
@@ -51,12 +73,16 @@ mod tests {
 
     #[test]
     fn the_head_is_short_and_says_what_counts() {
-        let one = real(&["1 (2560x1440)".into()], false, true, "Linux");
-        assert!(one.len() < 3600, "{}", one.len());
+        let one = real(&["1 (2560x1440)".into()], Some(16.0 / 9.0), false, true, false, "Linux");
+        assert!(one.len() < 3900, "{}", one.len());
         assert!(!one.contains("screens:") && !one.contains("cannot see pictures") && one.contains("<screen>"));
-        let two = real(&["1 (left)".into(), "2 (right)".into()], true, false, "Windows");
+        assert!(one.contains("100 across, has to be 178 down"), "{one}");
+        let two = real(&["1 (left)".into(), "2 (right)".into()], None, true, false, true, "Windows");
+        assert!(!two.contains("never pixels"));
         assert!(two.contains("There are 2 screens: 1 (left); 2 (right)") && two.contains("pointer of your own") && two.contains("cannot see pictures"));
-        assert!(real(&[], false, true, "macOS").contains("cmd+c") && !two.contains("cmd+c"));
+        assert!(real(&[], None, false, true, true, "macOS").contains("cmd+c") && !two.contains("cmd+c"));
+        assert!(one.contains("say in one or two sentences") && one.contains("end your turn with the question") && !one.contains("pc_note"));
+        assert!(!two.contains("say in one or two sentences") && two.contains("Never answer in plain text") && two.contains("write the question with pc_note") && two.len() < 5000, "{}", two.len());
         assert!(private().len() < 2900, "{}", private().len());
     }
 }

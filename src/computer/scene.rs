@@ -210,6 +210,11 @@ impl Scene {
         if name.is_empty() {
             return Err(String::from("Name a window by its number (w1) or its title."));
         }
+        if name == "desktop" {
+            if let Some(desktop) = self.desktops().next() {
+                return Ok(desktop);
+            }
+        }
         let all = || self.windows.iter().filter(|w| !w.own && w.window.kind != Kind::Back);
         // A whole line of the list: w6 Firefox “News” (in front, screen 1).
         let first = asked.split(|c: char| !c.is_ascii_alphanumeric()).next().and_then(|w| w.strip_prefix(['w', 'W'])).and_then(|n| n.parse::<u32>().ok());
@@ -220,6 +225,16 @@ impl Scene {
             .or_else(|| all().find(|w| plain(&w.window.title).len() > 3 && name.contains(&plain(&w.window.title))))
             .or_else(|| all().find(|w| name.contains(&plain(&w.window.app)) && !plain(&w.window.app).is_empty()))
             .ok_or_else(|| format!("No window is called “{}”. {}", one_line(asked, 60), self.window_names()))
+    }
+
+    /// Whether an icon on the desktop is in sight.
+    pub fn shows_icons(&self) -> bool {
+        self.desktops().next().is_some()
+    }
+
+    /// The desktops behind the windows of which an icon is in sight.
+    fn desktops(&self) -> impl Iterator<Item = &Placed> {
+        self.windows.iter().filter(|w| w.window.kind == Kind::Back && !w.own && self.things.iter().any(|t| t.window == w.number && !t.under))
     }
 
     fn window_names(&self) -> String {
@@ -294,7 +309,7 @@ impl Scene {
         if told.is_empty() {
             out.push_str("No window is open.\n");
         }
-        for window in told {
+        for window in told.into_iter().chain(self.desktops()) {
             let _ = writeln!(out, "{}", self.window_line(window));
         }
         out
@@ -408,6 +423,11 @@ impl Scene {
         let mut out = self.windows_text();
         let which = self.focus.or_else(|| self.front().map(|w| w.number));
         if let Some(number) = which {
+            out.push('\n');
+            out.push_str(&self.window_text(number, None, 1));
+        }
+        let desktops: Vec<u32> = if self.focus.is_none() { self.desktops().map(|w| w.number).filter(|n| Some(*n) != which).collect() } else { Vec::new() };
+        for number in desktops {
             out.push('\n');
             out.push_str(&self.window_text(number, None, 1));
         }
@@ -666,6 +686,9 @@ fn spot(item: &Item, window: &Window, over: &[Rect], popups: &[Rect]) -> Option<
 
 /// A window's name for people: program and title, each once.
 pub fn called(w: &Window) -> String {
+    if w.kind == Kind::Back {
+        return String::from("desktop with its icons");
+    }
     let app = one_line(if w.app.is_empty() { &w.app_id } else { &w.app }, 40);
     let title = one_line(&w.title, 90);
     let (a, t) = (plain(&app), plain(&title));

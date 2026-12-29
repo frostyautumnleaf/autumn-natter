@@ -315,7 +315,7 @@
         firstKey = key;
         first.textContent = '';
         add(first, [h('h2', null, 'Work done on your own desktop'),
-          h('p', null, 'The model reads the buttons, texts and boxes your programs show, moves a pointer of its own to them, clicks and types. It takes a picture only when the list does not tell it enough.'),
+          h('p', null, 'The model reads the buttons, texts and boxes your programs show, moves a pointer of its own to them, clicks and types. It takes a picture only when the list does not tell it enough. What it has to say it writes on your screen, beside its companion.'),
           h('p', null, 'It works in the programs you have open, with what they may do. You can stop it here or at the companion on your screen, and by pushing your pointer into a corner of the screen.'),
           s.tasks.length ? taskRows(s.tasks.slice(0, 6), 'Earlier tasks') : null]);
         thread.replaceChildren(first);
@@ -401,7 +401,7 @@
         choose('hand', 'Whose pointer', [['auto', 'Its own where the desktop has a way'], ['own', 'Always its own'], ['shared', 'Yours, moved by it']])),
       h('section', null, h('h2', null, 'Companion'),
         pick('companion', true, [['mistral', 'Mistral'], ['drift', 'Drift'], ['', 'None']]),
-        s.settings.companion ? choose('corner', 'Its corner', [['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left'], ['top_right', 'Top right'], ['top_left', 'Top left']]) : null),
+        s.settings.companion ? choose('place', 'Its place', [['top', 'Top centre'], ['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left'], ['top_right', 'Top right'], ['top_left', 'Top left']]) : null),
       h('section', null, h('h2', null, 'What it may do'),
         turn('search', 'Search the web', 'With the search of Autumn Natter, without opening a browser.'),
         turn('dangerous', 'Closing shortcuts', 'Alt+F4, Ctrl+W and others that close or delete. Those that end your session stay blocked.')),
@@ -479,16 +479,24 @@
     }).catch(say).then(function () {
       var again = asking === 'again';
       asking = false;
+      if (!shown) { closed(); return; }
       if (again) { look(); return; }
       timer = setTimeout(look, document.hidden ? 4000 : state && (state.working || hearsNow() || (state.recognition || {}).state === 'coming' || (state.speech || {}).state === 'coming') ? 250 : 1000);
     });
   }
 
+  // The pointer of the model stays on the screen as long as this window is open. The program knows
+  // that from being asked for the state; an answer still on its way would open it again.
+  function closed() {
+    if (!shown && !asking) { call({ op: 'closed' }).catch(function () {}); }
+  }
+
   function show(on) {
+    var was = shown;
     shown = !!on;
     document.body.classList.toggle('deskwin', shown);
     opener.setAttribute('aria-pressed', shown ? 'true' : 'false');
-    if (!shown) { page.classList.remove('aside'); clearTimeout(timer); }
+    if (!shown) { page.classList.remove('aside'); clearTimeout(timer); if (was) { closed(); } }
     pressAside();
     if (shown) {
       if (typeof window.sideChosen === 'function') { window.sideChosen(); }

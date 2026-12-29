@@ -11,7 +11,7 @@
 //! is read; `behind` (macOS, a pointer of its own) works in the window while the user is in another
 //! program and their pointer rests. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
 
-use autumn_natter_core::computer::{element::Kind, files, hands, machine, session, tools};
+use autumn_natter_core::computer::{element::Kind, files, hands, machine, session};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -136,7 +136,7 @@ impl Desk {
     fn call(&mut self, name: &str, args: Value) -> session::Answer {
         println!(">>> {name} {args}");
         let since = Instant::now();
-        let answer = match tools::read(name, &args) {
+        let answer = match self.session.reads(name, args) {
             Ok(op) => self.session.run(op, true),
             Err(problem) => session::Answer { said: problem, ..session::Answer::default() },
         };
