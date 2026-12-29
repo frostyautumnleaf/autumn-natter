@@ -72,7 +72,7 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
                 if said.shown == Shown::Scrolled || !seen {
                     told.beyond += 1;
                     if let Some(parent) = step.index {
-                        told.elements[parent].partly = true;
+                        told.elements[parent].away += 1;
                     }
                     continue;
                 }
@@ -84,7 +84,7 @@ pub fn walk<T: Tree>(tree: &T, root: T::Node, inside: Rect, until: Instant) -> T
                     element.at = part;
                 }
                 element.parent = step.index;
-                element.partly |= said.more > 0;
+                element.away += said.more;
                 told.beyond += said.more;
                 let index = told.elements.len();
                 let clip = if element.popup {
@@ -148,7 +148,7 @@ mod tests {
         let names: Vec<&str> = told.elements.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["list", "choice", "row", "row", "row", "row", "row", "", "last"]);
         assert_eq!(told.beyond, 96);
-        assert!(told.elements[0].partly && told.elements[7].popup && told.elements[8].parent == Some(7));
+        assert!(told.elements[0].away > 0 && told.elements[7].popup && told.elements[8].parent == Some(7));
         // No time left: nothing is read, and it says so.
         let told = walk(&Shelf, std::ptr::from_ref(&window), window.2, Instant::now());
         assert_eq!((told.elements.len(), told.beyond), (0, 1));

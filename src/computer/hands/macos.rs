@@ -3,8 +3,8 @@
 //! where it is. A program finds the place of such a click only if the event was made by NSEvent for
 //! the window it is in, and then told both its place on the screen and in the window; without that
 //! it takes the corner of the screen, and the Apple menu opens. The Dock, the menu bar and open menus
-//! take no such clicks: for them the pointer is borrowed. An open menu follows the real pointer, so a
-//! borrowed one stays until it is closed.
+//! take no such clicks, and what is carried elsewhere follows the real pointer: for them it is
+//! borrowed. An open menu follows the real pointer too, so a borrowed one stays until it is closed.
 
 use super::super::access::macos::PERMISSION;
 use super::super::desk::macos::{pointer, windows};
@@ -38,6 +38,8 @@ pub struct Mouse {
     /// The last click was in an open menu, or in the menu bar, where it opens one.
     in_menu: bool,
     in_bar: bool,
+    /// Something is dragged from here to there: what a program lets one carry follows the real pointer.
+    carries: bool,
     /// The program the last click went straight to: it gets the keys as well.
     typing: Option<i32>,
     clicks: (i64, Option<Instant>, (f64, f64)),
@@ -61,7 +63,7 @@ pub fn open(pointer: Pointer) -> Result<Box<dyn Hands>, String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok_or("macOS takes no input from this program.")?;
     // Else macOS holds back the user's own mouse for a moment after every event of ours.
     CGEventSource::set_local_events_suppression_interval(Some(&source), 0.0);
-    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, in_menu: false, in_bar: false, typing: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
+    Ok(Box::new(Mouse { pointer, source, at: super::super::desk::macos::pointer().unwrap_or_default(), home: None, held: CGEventFlags(0), keys: Vec::new(), button: None, into: None, in_menu: false, in_bar: false, carries: false, typing: None, clicks: (0, None, (0.0, 0.0)), letters: letters() }))
 }
 
 fn code_of(name: &str) -> Option<(u16, u64)> {
@@ -316,7 +318,7 @@ impl Hands for Mouse {
         self.borrow()
     }
     fn press(&mut self, button: Button, _plain: bool) -> Result<(), String> {
-        self.into = if self.pointer == Pointer::Own { self.under() } else { None };
+        self.into = if self.pointer == Pointer::Own && !self.carries { self.under() } else { None };
         self.typing = self.into.map(|into| into.pid);
         let below = windows().into_iter().find(|w| w.frame.has(self.at.0, self.at.1)).map(|w| w.kind);
         (self.in_menu, self.in_bar) = (below == Some(Kind::Popup), below == Some(Kind::Panel));
@@ -400,6 +402,12 @@ impl Hands for Mouse {
     }
     fn right_hold(&self) -> Option<Duration> {
         None
+    }
+    fn keys_go(&self) -> Option<u32> {
+        self.keys_to().map(|pid| pid as u32)
+    }
+    fn carries(&mut self, something: bool) {
+        self.carries = something;
     }
     fn give_back(&mut self) {
         let open = || windows().iter().any(|w| w.kind == Kind::Popup);

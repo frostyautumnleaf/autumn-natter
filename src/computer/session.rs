@@ -8,7 +8,7 @@ use super::hands::{Button, Hands};
 use super::keys::{chord_text, Chord};
 use super::rounds::{Does, Rounds};
 use super::rules;
-use super::scene::{called, Thing};
+use super::scene::{called, Placed, Thing};
 use super::shots;
 use super::stage::companion::Mood;
 use super::stage::marks::{Color, Glide, Line, Marks, Note};
@@ -387,7 +387,7 @@ impl Session {
     /// No words changed. A box that was ticked in a program without a list still looks different.
     fn unread(&self, news: &[Rect]) -> String {
         let scene = &self.watcher.scene;
-        let front = scene.front().map(|w| w.number);
+        let front = self.works_in().map(|w| w.number);
         let mut there: Vec<&Rect> = news.iter().filter(|r| { let (x, y) = r.middle(); scene.window_at(x, y).map(|w| w.number) == front }).collect();
         // What changed next to the pointer is what it did; far away something else may be going on.
         let far = |r: &Rect| { let (x, y) = r.middle(); (x - self.at.0).hypot(y - self.at.1) };
@@ -490,11 +490,19 @@ impl Session {
 
     // ---- places -----------------------------------------------------------------------------
 
+    /// The window in front, or one behind it whose program gets the model's own clicks and keys.
+    fn works_in(&self) -> Option<&Placed> {
+        let scene = &self.watcher.scene;
+        let Some(pid) = self.hands.keys_go() else { return scene.front() };
+        let clicked = self.clicked.and_then(|number| scene.window(number)).filter(|w| w.window.pid == pid);
+        clicked.or_else(|| scene.windows.iter().find(|w| w.window.pid == pid && !w.window.minimized)).or_else(|| scene.front())
+    }
+
     /// The thing with these words, when there is only one.
     fn named(&self, name: &str) -> Result<Thing, String> {
         let asked = plain(name);
         let scene = &self.watcher.scene;
-        let front = scene.front().map(|w| w.number);
+        let front = self.works_in().map(|w| w.number);
         let fits = |exact: bool, everywhere: bool, texts: bool| -> Vec<&Thing> {
             scene
                 .things
@@ -529,7 +537,7 @@ impl Session {
 
     /// Several things are called so, or a part of the list is: waiting changes nothing.
     fn anything_like(&self, name: &str) -> bool {
-        let front = self.watcher.scene.front().map(|w| w.number);
+        let front = self.works_in().map(|w| w.number);
         self.watcher.scene.things.iter().any(|t| !t.under && Some(t.window) == front && (holds(&t.item.name, name) || t.item.group.last().is_some_and(|g| holds(g, name))))
     }
 
@@ -574,7 +582,7 @@ impl Session {
             }
             Place::Either(number, name) => {
                 let scene = &self.watcher.scene;
-                let front = scene.front().map(|w| w.number);
+                let front = self.works_in().map(|w| w.number);
                 let asked = plain(name);
                 let called: Vec<&Thing> = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.number != *number && t.item.role.works() && plain(&t.item.name) == asked).collect();
                 match (scene.thing(*number), &called[..]) {
@@ -858,10 +866,11 @@ impl Session {
                 found.join("\n")
             }
         } else {
+            let front = self.works_in().map(|w| w.number);
             let scene = &mut self.watcher.scene;
             let number = match window {
                 Some(which) => scene.find_window(which)?.number,
-                None => scene.focus().or_else(|| scene.front().map(|w| w.number)).ok_or("No window is open.")?,
+                None => scene.focus().or(front).ok_or("No window is open.")?,
             };
             scene.window_text(number, find, part)
         };
@@ -1077,6 +1086,7 @@ impl Session {
         self.hold(with, true)?;
         self.show_down(true);
         let moved = (|| {
+            self.hands.carries(carried);
             self.hands.press(button, false)?;
             // With a finger things are only picked up after a moment; before that it moves the page.
             self.pause(Duration::from_millis(if carried && self.hands.finger() { 750 } else { 110 }))?;
@@ -1086,6 +1096,7 @@ impl Session {
             self.pause(Duration::from_millis(140))
         })();
         let up = self.hands.release(button);
+        self.hands.carries(false);
         self.show_down(false);
         let keys = self.hold(with, false);
         self.clicked = self.watcher.scene.window_at(points[0].0 .0, points[0].0 .1).map(|w| w.number);
@@ -1096,13 +1107,13 @@ impl Session {
     /// The middle of what the list shows under a heading ("# Ships"): a place for the wheel.
     fn under_heading(&self, name: &str) -> Option<(f64, f64)> {
         let scene = &self.watcher.scene;
-        let front = scene.front().map(|w| w.number);
+        let front = self.works_in().map(|w| w.number);
         let asked = plain(name);
         let of = |exact: bool| {
             let mut all = scene.things.iter().filter(|t| !t.under && Some(t.window) == front && t.item.group.last().is_some_and(|g| if exact { plain(g) == asked } else { holds(g, name) }));
             let area = all.next().map(|first| all.fold(first.item.at, |area, t| area.join(&t.item.at)))?;
             // Between two rows is as good as on one, but not outside the window.
-            scene.front().and_then(|w| area.cut(&w.window.frame)).map(|area| area.middle())
+            self.works_in().and_then(|w| area.cut(&w.window.frame)).map(|area| area.middle())
         };
         of(true).or_else(|| of(false)).map(|(x, y)| onto_a_screen(self.screens(), x, y))
     }
@@ -1117,7 +1128,7 @@ impl Session {
         }
         self.fresh()?;
         let scene = &self.watcher.scene;
-        let window = scene.focus().and_then(|f| scene.window(f)).or_else(|| scene.front()).ok_or("No window is open.")?;
+        let window = scene.focus().and_then(|f| scene.window(f)).or_else(|| self.works_in()).ok_or("No window is open.")?;
         let (area, number) = (window.window.inside, window.number);
         // Where the model has its pointer, as with a real wheel.
         let pointer = Some(self.at).filter(|at| (self.clicked.is_some() || self.scrolled.is_some()) && scene.window_at(at.0, at.1).is_some_and(|w| w.number == number));
@@ -1152,6 +1163,7 @@ impl Session {
         let window = self.watcher.scene.window_at(to.0, to.1).map(|w| w.number);
         let most = if until.is_some() { steps.max(60) } else { steps };
         let start = self.sight(window);
+        let start_names = self.names(&start);
         let mut mark = start.clone();
         let (mut turned, mut looked, mut stride, mut still, mut careful) = (0, 0, 1, false, false);
         while turned < most {
@@ -1210,7 +1222,7 @@ impl Session {
             return Ok((Answer::done("Nothing moved: this is the end, or it does not scroll here."), false));
         }
         let way = if down > 0 { "down" } else if down < 0 { "up" } else if right > 0 { "right" } else { "left" };
-        let unread = if passed_unread(&start, &now) { " What lies between went by unread: to find something, scroll with until and its words." } else { "" };
+        let unread = if passed_unread(&start, &now) { unread(&start_names, &self.names(&now), down < 0 || right < 0) } else { String::new() };
         Ok((Answer::done(format!("Scrolled {way}.{unread}")), true))
     }
 
@@ -1267,6 +1279,13 @@ impl Session {
         self.watcher.scene.things.iter().filter(|t| window.is_none_or(|w| t.window == w)).map(|t| (t.number, t.item.at.x.round() as i64, t.item.at.y.round() as i64)).collect()
     }
 
+    /// What these things are called, from the top down.
+    fn names(&self, sight: &[(u32, i64, i64)]) -> Vec<(u32, String)> {
+        let mut all: Vec<&(u32, i64, i64)> = sight.iter().collect();
+        all.sort_by_key(|(_, x, y)| (*y, *x));
+        all.iter().filter_map(|(number, ..)| self.watcher.scene.things.iter().find(|t| t.number == *number)).map(|t| (t.number, one_line(&t.item.name, 40))).collect()
+    }
+
     fn in_sight(&self, words: &str) -> bool {
         let scene = &self.watcher.scene;
         match scene.focus() {
@@ -1288,6 +1307,10 @@ impl Session {
                 return Err(format!("Nothing was typed: {}", rules::SECURITY));
             }
         }
+        if self.hands.keys_go().is_some() {
+            let window = self.works_in().map(|w| w.number);
+            return Ok(self.watcher.scene.things.iter().find(|t| Some(t.window) == window && t.item.states.focused).cloned());
+        }
         Ok(scene.keyboard().cloned())
     }
 
@@ -1302,7 +1325,7 @@ impl Session {
             // Something else has it, or the program does not say what: where the model clicked, it can
             // type. One without a list has only its window, a terminal for example.
             _ => {
-                let front = self.watcher.scene.front();
+                let front = self.works_in();
                 let silent = front.is_some_and(|w| w.silent.is_some());
                 let number = front.map(|w| w.number);
                 if number.is_none() || (self.clicked != number && !(silent && self.opened == number)) {
@@ -1310,7 +1333,7 @@ impl Session {
                 }
             }
         }
-        let into = self.watcher.scene.front().map(|w| w.window.clone()).unwrap_or_default();
+        let into = self.works_in().map(|w| w.window.clone()).unwrap_or_default();
         let whole = self.hands.can_type(text, &into).map_err(|problem| format!("{problem} Nothing was typed."))?;
         if replace {
             let one_line = keyboard.as_ref().is_some_and(|t| t.item.role.takes_text() && !t.item.states.many_lines);
@@ -1612,6 +1635,16 @@ fn passed_unread(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)]) -> bool 
     gone >= 3 && new >= 3 && !moved
 }
 
+/// Between which two things of a list nothing was read. `up`: the way back.
+fn unread(before: &[(u32, String)], after: &[(u32, String)], up: bool) -> String {
+    let only = |one: &[(u32, String)], other: &[(u32, String)]| -> Vec<String> { one.iter().filter(|(n, name)| !name.is_empty() && !other.iter().any(|(m, _)| m == n)).map(|(_, name)| name.clone()).collect() };
+    let (upper, lower) = if up { (only(after, before), only(before, after)) } else { (only(before, after), only(after, before)) };
+    match (upper.last(), lower.first()) {
+        (Some(last), Some(first)) => format!(" What lies between “{last}” and “{first}” went by unread: to find something there, scroll with until and its words."),
+        _ => String::from(" What lies between went by unread: to find something, scroll with until and its words."),
+    }
+}
+
 /// How many steps of the wheel may go by before the next look, so that no row of the list goes by
 /// unseen: what moved last tells how far a step goes and how high the list is.
 fn steps_a_look(before: &[(u32, i64, i64)], after: &[(u32, i64, i64)], steps: i32, across: bool) -> i32 {
@@ -1639,6 +1672,14 @@ mod tests {
         // One row is in sight before and after: nothing was missed.
         assert!(!passed_unread(&rows(10), &rows(14)));
         assert!(!passed_unread(&rows(10), &rows(10)));
+    }
+
+    #[test]
+    fn a_jump_says_what_was_not_read() {
+        let named = |all: &[(u32, &str)]| all.iter().map(|(n, name)| (*n, name.to_string())).collect::<Vec<_>>();
+        let (before, after) = (named(&[(1, "Ships"), (2, "Ship 1"), (3, "Ship 6")]), named(&[(1, "Ships"), (8, "Ship 55"), (9, "Ship 60")]));
+        assert!(unread(&before, &after, false).contains("between “Ship 6” and “Ship 55”"));
+        assert!(unread(&after, &before, true).contains("between “Ship 6” and “Ship 55”"));
     }
 
     #[test]

@@ -19,6 +19,8 @@ pub struct Item {
     pub at: Rect,
     /// The headings it lies under, outermost first.
     pub group: Vec<String>,
+    /// How many rows the list has that it is a row of; 0: all of them are in sight, or nobody says.
+    pub rows: usize,
     /// 0: in the window itself; n: in the n-th thing that folds out over it.
     pub layer: usize,
     /// How much of the end of the name was only read from the picture: ` (AC)`.
@@ -39,7 +41,7 @@ pub fn tidy(title: &str, app: &str, elements: &[Element]) -> (Vec<Item>, Vec<Rec
             _ => tops.push(at),
         }
     }
-    let mut work = Work { title: plain(title), app: plain(app), elements, children, items: Vec::new(), popups: Vec::new(), layer: 0 };
+    let mut work = Work { title: plain(title), app: plain(app), elements, children, items: Vec::new(), popups: Vec::new(), layer: 0, rows: 0 };
     let mut group = Vec::new();
     for top in in_reading_order(elements, &tops) {
         work.visit(top, None, &mut group, false, 0);
@@ -110,6 +112,7 @@ struct Work<'a> {
     items: Vec<Item>,
     popups: Vec<Rect>,
     layer: usize,
+    rows: usize,
 }
 
 impl Work<'_> {
@@ -183,6 +186,7 @@ impl Work<'_> {
             at: element.at,
             group: group.clone(),
             layer: self.layer,
+            rows: if is_row(role) { self.rows } else { 0 },
             written: 0,
         };
         let mut next_owner = owner;
@@ -315,13 +319,27 @@ impl Work<'_> {
             }
         }
         let flow = flow || role == Role::Document;
+        let inside = if is_row(role) { self.rows } else { self.rows_in(at) };
+        let rows = std::mem::replace(&mut self.rows, inside);
         let below = if flow { self.children[at].clone() } else { in_reading_order(self.elements, &self.children[at]) };
         for child in below {
             self.visit(child, next_owner, group, flow, depth + 1);
         }
+        self.rows = rows;
         if named_group {
             group.pop();
         }
+    }
+
+    /// A list with a good many rows out of sight says how many there are in all.
+    fn rows_in(&self, at: usize) -> usize {
+        let away = self.elements[at].away;
+        let mut rows: Vec<Rect> = self.children[at].iter().map(|c| &self.elements[*c]).filter(|e| is_row(e.role) && !e.at.is_empty()).map(|e| e.at).collect();
+        let count = rows.len();
+        rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+        // Cells beside each other are no rows.
+        let below = rows.windows(2).all(|two| two[1].y > two[0].y + 2.0);
+        if away >= 3 && count >= 2 && below { count + away } else { 0 }
     }
 
     fn has_text_below(&self, at: usize) -> bool {
@@ -331,12 +349,16 @@ impl Work<'_> {
     /// A large part with nothing in it is most likely drawn by the program itself.
     fn empty_area(&self, at: usize) -> bool {
         let element = &self.elements[at];
-        if element.partly {
+        if element.away > 0 {
             return false;
         }
         element.role != Role::Plain && element.at.w >= 160.0 && element.at.h >= 90.0 && element.role != Role::StatusBar && element.role != Role::Toolbar
             || (element.role == Role::Plain && element.at.w >= 220.0 && element.at.h >= 140.0)
     }
+}
+
+fn is_row(role: Role) -> bool {
+    matches!(role, Role::Item | Role::TreeItem | Role::Row | Role::Cell)
 }
 
 /// The label beside a text box has the name of the box; a page tells some texts twice.
@@ -402,6 +424,20 @@ mod tests {
     }
     fn told(items: &[Item]) -> Vec<String> {
         items.iter().map(|i| format!("{}: {}{}", i.role.word(), i.name, i.value.as_ref().map(|v| format!(" = {v}")).unwrap_or_default())).collect()
+    }
+
+    #[test]
+    fn a_long_list_says_how_many_rows_it_has() {
+        let row = |n: usize| Element { key: format!("r{n}"), parent: Some(0), role: Role::Item, name: format!("Ship {n}"), at: Rect::new(10.0, n as f64 * 20.0, 200.0, 18.0), ..Element::default() };
+        let list = Element { key: "l".into(), role: Role::List, name: "Ships".into(), away: 54, at: Rect::new(10.0, 20.0, 200.0, 120.0), ..Element::default() };
+        let (items, _) = tidy("Window", "app", &[vec![list.clone()], (1..=6).map(row).collect()].concat());
+        assert!(items.len() == 6 && items.iter().all(|i| i.rows == 60 && i.group == ["Ships"]));
+        // All in sight, or cells beside each other: nothing is said.
+        let (items, _) = tidy("Window", "app", &[vec![Element { away: 0, ..list.clone() }], (1..=6).map(row).collect()].concat());
+        assert!(items.iter().all(|i| i.rows == 0));
+        let beside = |n: usize| Element { at: Rect::new(n as f64 * 40.0, 20.0, 38.0, 18.0), role: Role::Cell, ..row(n) };
+        let (items, _) = tidy("Window", "app", &[vec![list], (1..=6).map(beside).collect()].concat());
+        assert!(items.iter().all(|i| i.rows == 0));
     }
 
     #[test]

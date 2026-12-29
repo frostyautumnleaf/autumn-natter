@@ -2,7 +2,7 @@
 //! the scene the model is told about.
 
 use super::align::{drift, plain, stands, straighten, whereabouts};
-use super::element::{Element, Kind, Role, Told, Window};
+use super::element::{kept, Element, Kind, Role, Told, Window};
 use super::gaps::{marks, rest, Gaps};
 use super::geometry::{desktop, uncovered, Rect, Screen};
 use super::ocr::{Line, Reader};
@@ -357,16 +357,7 @@ fn only_readable(elements: Vec<Element>, lines: &[Line], others: &[Rect]) -> Vec
             }
         }
     }
-    let mut place = vec![None; elements.len()];
-    let mut out: Vec<Element> = Vec::new();
-    for (at, mut element) in elements.into_iter().enumerate() {
-        if keep[at] {
-            element.parent = element.parent.and_then(|p| place[p]);
-            place[at] = Some(out.len());
-            out.push(element);
-        }
-    }
-    out
+    kept(elements, &keep)
 }
 
 fn all_words(window: &Window, elements: &[Element]) -> Vec<String> {

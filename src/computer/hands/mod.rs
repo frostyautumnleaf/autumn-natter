@@ -72,6 +72,12 @@ pub trait Hands: Send {
     fn can_type(&mut self, _text: &str, _into: &super::element::Window) -> Result<bool, String> {
         Ok(false)
     }
+    /// The program that gets the keys, when that is not the one in front.
+    fn keys_go(&self) -> Option<u32> {
+        None
+    }
+    /// The next press picks something up to carry it elsewhere.
+    fn carries(&mut self, _something: bool) {}
     /// How long a right click has to be held; None: there is a right button.
     fn right_hold(&self) -> Option<std::time::Duration> {
         None

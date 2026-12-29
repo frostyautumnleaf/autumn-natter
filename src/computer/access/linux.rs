@@ -377,7 +377,7 @@ impl Reader {
                     loose.entry(owner).or_default().push(n);
                 }
             }
-            join_all(pairs.into_iter().map(|(at, frame)| {
+            let mut told = join_all(pairs.into_iter().map(|(at, frame)| {
                 let extra: Vec<&Frame> = loose.get(&at).map(|l| l.iter().map(|n| &frames[*n]).collect()).unwrap_or_default();
                 let frame = frame.map(|n| &frames[n]);
                 let window = &windows[at];
@@ -389,7 +389,9 @@ impl Reader {
                     }
                 }
             }))
-            .await
+            .await;
+            menus_to_their_windows(windows, &mut told);
+            told
         })
     }
 
@@ -491,7 +493,7 @@ impl Reader {
                 if found.beyond {
                     told.beyond += 1;
                     if let Some(parent) = step.parent {
-                        told.elements[parent].partly = true;
+                        told.elements[parent].away += 1;
                     }
                     continue;
                 }
@@ -904,6 +906,46 @@ fn laid_out(mut windows: Vec<Window>, drawn: &[Drawn], popups: &[Rect]) -> Vec<W
     all
 }
 
+/// GTK 3 tells the entries of a menu as if it lay in the corner of its window. Where the desktop lists
+/// the menu as a window of its own, that is where they are; and what the menu tells itself is not told
+/// a second time.
+fn menus_to_their_windows(windows: &[Window], told: &mut [Told]) {
+    for menu in (0..windows.len()).filter(|n| windows[*n].kind == Kind::Popup && !windows[*n].lost && !windows[*n].frame.is_empty()) {
+        let place = windows[menu].frame;
+        let speaks = !told[menu].elements.is_empty();
+        for owner in (0..windows.len()).filter(|n| *n != menu && windows[*n].pid == windows[menu].pid && windows[*n].kind != Kind::Popup) {
+            let elements = &mut told[owner].elements;
+            for top in (0..elements.len()).filter(|n| elements[*n].popup).collect::<Vec<_>>() {
+                let mut inside = vec![false; elements.len()];
+                inside[top] = true;
+                // What lies in something comes after it.
+                for at in top + 1..elements.len() {
+                    inside[at] = elements[at].parent.is_some_and(|parent| inside[parent]);
+                }
+                let entries = (top + 1..elements.len()).filter(|n| inside[*n] && !elements[*n].at.is_empty()).map(|n| elements[n].at);
+                let Some(area) = entries.reduce(|a, b| a.join(&b)) else { continue };
+                let larger = (place.w - area.w, place.h - area.h);
+                if !(-3.0..90.0).contains(&larger.0) || !(-3.0..90.0).contains(&larger.1) {
+                    continue;
+                }
+                if speaks {
+                    let keep: Vec<bool> = inside.iter().map(|inside| !inside).collect();
+                    *elements = super::super::element::kept(std::mem::take(elements), &keep);
+                    break;
+                }
+                let (x, y) = (place.x + larger.0 / 2.0 - area.x, place.y + larger.1 / 2.0 - area.y);
+                if x.abs() > 3.0 || y.abs() > 3.0 {
+                    for (element, _) in elements.iter_mut().zip(&inside).filter(|(element, inside)| **inside && !element.at.is_empty()) {
+                        element.at = element.at.shift(x, y);
+                    }
+                    told[owner].skewed = true;
+                }
+                break;
+            }
+        }
+    }
+}
+
 /// A top window as its program reports it.
 struct Frame {
     thing: Ref,
@@ -1131,6 +1173,21 @@ fn listen(bus: &Connection, changes: &Arc<Changes>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_lies_where_the_desktop_draws_it() {
+        let window = |key: &str, kind: Kind, at: [f64; 4]| Window { key: key.into(), pid: 7, kind, frame: Rect::new(at[0], at[1], at[2], at[3]), ..Window::default() };
+        let element = |parent: Option<usize>, role: Role, name: &str, at: [f64; 4]| Element { parent, role, name: name.into(), at: Rect::new(at[0], at[1], at[2], at[3]), popup: role == Role::Menu, ..Element::default() };
+        let windows = [window("menu", Kind::Popup, [535.0, 270.0, 90.0, 72.0]), window("main", Kind::Normal, [514.0, 185.0, 572.0, 569.0])];
+        let list = vec![element(None, Role::Button, "Tools", [540.0, 245.0, 54.0, 27.0]), element(Some(0), Role::Menu, "", [520.0, 190.0, 70.0, 62.0]), element(Some(1), Role::MenuItem, "Clear", [520.0, 190.0, 70.0, 31.0]), element(Some(1), Role::MenuItem, "Print", [520.0, 221.0, 70.0, 31.0]), element(None, Role::Button, "Book", [646.0, 349.0, 70.0, 34.0])];
+        let mut told = [Told::default(), Told { elements: list.clone(), ..Told::default() }];
+        menus_to_their_windows(&windows, &mut told);
+        assert_eq!((told[1].elements[2].at, told[1].elements[4].at.x, told[1].skewed), (Rect::new(545.0, 275.0, 70.0, 31.0), 646.0, true));
+        // The menu tells its entries itself: once is enough.
+        let mut told = [Told { elements: vec![element(None, Role::MenuItem, "Clear", [545.0, 275.0, 70.0, 31.0])], ..Told::default() }, Told { elements: list, ..Told::default() }];
+        menus_to_their_windows(&windows, &mut told);
+        assert_eq!(told[1].elements.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Tools", "Book"]);
+    }
 
     #[test]
     fn gnome_lists_where_the_windows_lie() {

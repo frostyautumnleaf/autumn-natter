@@ -802,8 +802,9 @@ fn lines_of(things: &[&Thing]) -> String {
                 out.push('\n');
             }
             // The heading of the first group is only needed when it has a name.
-            if !item.group.is_empty() || group.is_some_and(|g| !g.is_empty()) {
-                let _ = writeln!(out, "{}", if item.group.is_empty() { String::from("#") } else { format!("# {}", item.group.join(" › ")) });
+            if !item.group.is_empty() || item.rows > 0 || group.is_some_and(|g| !g.is_empty()) {
+                let _ = write!(out, "#{}{}", if item.group.is_empty() { "" } else { " " }, item.group.join(" › "));
+                let _ = if item.rows > 0 { writeln!(out, " ({} rows)", item.rows) } else { writeln!(out) };
             }
             (group, role) = (Some(item.group.as_slice()), None);
         }

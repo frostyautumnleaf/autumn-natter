@@ -210,8 +210,8 @@ pub struct Element {
     pub popup: bool,
     /// Lies in the window but is scrolled out of view, or in a part that is folded.
     pub hidden: bool,
-    /// Some of what lies in it is scrolled out of sight.
-    pub partly: bool,
+    /// So much of what lies in it is scrolled out of sight.
+    pub away: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -273,6 +273,20 @@ pub enum Silent {
     NeedsRestart,
     /// It is busy.
     NoAnswer,
+}
+
+/// Only those of the list that are to stay, each still in the one it lay in.
+pub fn kept(elements: Vec<Element>, keep: &[bool]) -> Vec<Element> {
+    let mut place = vec![None; elements.len()];
+    let mut out: Vec<Element> = Vec::new();
+    for (at, mut element) in elements.into_iter().enumerate() {
+        if keep[at] {
+            element.parent = element.parent.and_then(|p| place[p]);
+            place[at] = Some(out.len());
+            out.push(element);
+        }
+    }
+    out
 }
 
 /// Whether there is anything to read: marks for things inside a text are not.
