@@ -379,6 +379,10 @@ pub fn asked_as_program(text: &str) -> bool {
 pub const SUMMARISE_WORD: &str = "/summarise";
 pub const SUMMARISE_WORDS: &str = "Summarise this chat now with a handoff summary, whatever the Compaction setting says. The messages before the summary are left out of what the model is sent from then on, the model goes on with the work from the summary, and nothing is removed from the chat you see.";
 
+// The word that has the finished work checked by a fresh chat.
+pub const REVIEW_WORD: &str = "/review";
+const REVIEW_WORDS: &str = "Have the finished work checked by a fresh chat that sees your messages, the result and the changed files, but not how the work was made. It reports back to this chat, and the model corrects what is right.";
+
 // The command a message begins with, and the text left when it is removed. Only the first word
 // of a message is a command, and only when it begins with the marker of one. A message that is
 // only the command returns with nothing after it, which is the user asking for the mode without
@@ -457,6 +461,8 @@ pub fn list() -> Vec<Value> {
             "Write a message, or press Enter to turn it on", "repeat repeatable seed deterministic temperature test", "seed"),
         one(PROGRAM_WORD, PROGRAM_WORDS, "Send when", "Hold a message until an answer has certain words",
             "The message to send then", "program later wait queue trigger schedule after match", "match"),
+        one(REVIEW_WORD, REVIEW_WORDS, "Second opinion", "A fresh chat checks the finished work",
+            "Press Enter to have the work checked now", "check review verify test critic", "now"),
         one(Command::Summarise.word(), Command::Summarise.words(), "Summarise", "Shorten the chat for the model now",
             "Press Enter to summarise the chat now", "summary compact handoff context memory", "now"),
     ]

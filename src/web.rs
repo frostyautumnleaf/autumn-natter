@@ -520,6 +520,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "details": link.details,
                 "context": link.context,
                 "question": link.question,
+                "review": link.review,
                 "state": state(sub, None),
             })
         }),
@@ -1996,6 +1997,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             done()
         }
         // A chat that is never saved: the first screen for one, closing it, and how many files go with it.
+        "/api/second_opinion" | "second_opinion" => {
+            let begun = engine.second_opinion();
+            json!({ "ok": begun })
+        }
         "/api/temporary_chat" | "temporary_chat" => {
             let id = text_field(&value, "id");
             match text_field(&value, "do").as_str() {

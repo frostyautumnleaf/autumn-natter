@@ -50,6 +50,7 @@ use crate::viewimage;
 
 mod live_python;
 mod meanwhile;
+mod second_opinion;
 pub use meanwhile::TaskRow;
 use meanwhile::TakenIn;
 use crate::viewpage;
@@ -2486,7 +2487,7 @@ impl State {
     // none of its conversation: its own id, no file, and the head the chat was sent, so the
     // server finds the head already read. Its first message is a fixed word; the task itself is in
     // the instructions after the head (see `system_head`). A chat has one subchat at a time.
-    fn new_subchat(&mut self, parent: &str, details: &str, context: &str) -> Result<String, String> {
+    fn new_subchat(&mut self, parent: &str, details: &str, context: &str, review: bool) -> Result<String, String> {
         if self.subchat_of(parent).is_some() {
             return Err(String::from("A subchat is already open for this chat. Wait for its result, or answer it with subchat_reply."));
         }
@@ -2499,7 +2500,7 @@ impl State {
         let mut meta = from.meta.clone();
         let base = meta.tool_base.clone();
         meta.id = store::new_id();
-        meta.title = format!("Subchat: {}", first_line(details));
+        meta.title = if review { String::from("Second opinion") } else { format!("Subchat: {}", first_line(details)) };
         meta.pinned = false;
         meta.archived = false;
         meta.planning = false;
@@ -2517,6 +2518,7 @@ impl State {
             parent: parent.to_string(),
             details: details.to_string(),
             context: context.to_string(),
+            review,
             ..Default::default()
         });
         let id = meta.id.clone();
@@ -5130,6 +5132,9 @@ impl State {
         if held.is_some_and(|c| c.meta.subchat.is_some()) {
             list.retain(|one| !crate::subchat::is_main_tool(crate::toolnotes::name_of(one)));
             list.extend(crate::subchat::sub_definitions());
+            if self.is_review(chat_id) {
+                list.retain(|one| crate::subchat::review_may(crate::toolnotes::name_of(one)));
+            }
         }
         // An orchestrator hands work to its players, so the tools of subchats, which do the same one
         // at a time, are left out while it leads them.
@@ -5242,7 +5247,7 @@ impl State {
         if !base.mockup && new.iter().any(|name| mockup::is_tool(name)) {
             texts.push(mockup::system_prompt());
         }
-        if !base.subchats && new.iter().any(|name| crate::subchat::is_main_tool(name)) {
+        if !base.subchats && new.contains(crate::subchat::CREATE_NAME) {
             texts.push(crate::subchat::main_prompt());
         }
         if base.rag.is_none() && new.contains(rag::NAME) {
@@ -5423,6 +5428,11 @@ impl State {
         else {
             return (calls.to_vec(), Vec::new());
         };
+        // A subchat is told to go on whenever it stops, so a call that is not its to make is answered:
+        // one that vanished would be made again and again.
+        if chat.meta.subchat.is_some() {
+            return (calls.to_vec(), Vec::new());
+        }
         let known = toolnotes::known(base, &notices_of(&chat.messages));
         let now = self.offered_now_in(chat_id);
         let (off, kept): (Vec<ToolCall>, Vec<ToolCall>) = calls.iter().cloned().partition(|call| {
@@ -5551,7 +5561,11 @@ impl State {
                     .chat_of(&link.parent)
                     .map(|parent| self.system_head(parent))
                     .unwrap_or_default();
-                let own = crate::subchat::sub_prompt(&link.details, &link.context);
+                let own = if link.review {
+                    crate::subchat::review_prompt(&link.context)
+                } else {
+                    crate::subchat::sub_prompt(&link.details, &link.context)
+                };
                 if shared.trim().is_empty() { own } else { format!("{shared}\n\n{own}") }
             }
             None => self.system_head(chat),
@@ -8129,7 +8143,7 @@ impl Engine {
             state.report_problem("Computer use is available only in the desktop app");
             return;
         }
-        if matches!(part, "browser_use" | "computer_use" | "dangerous_shortcuts" | "full_resolution" | "subchats") {
+        if matches!(part, "browser_use" | "computer_use" | "dangerous_shortcuts" | "full_resolution" | "subchats" | "review") {
             let active_chat = state.chat().map(|chat| chat.meta.id.clone());
             if let Some(chat) = state.chat_mut() {
                 if !chat.meta.tools.set(part, on) {
@@ -8156,6 +8170,8 @@ impl Engine {
                 ("full_resolution", false) => "Computer use sends scaled-down screenshots",
                 ("subchats", true) => "The model may hand tasks to subchats",
                 ("subchats", false) => "Subchats are off",
+                ("review", true) => "The model may have its work checked by a second chat",
+                ("review", false) => "Second opinions are off",
                 (_, true) => "Browser use is enabled for this chat",
                 (_, false) => "Browser use is off",
             });
@@ -8212,7 +8228,7 @@ impl Engine {
                     let held = state.chat_of(&chat).map(|one| &one.meta);
                     let switches = held.map_or(&state.new_tools, |meta| &meta.tools);
                     let door = held.map_or(state.new_code, |meta| meta.code_enabled);
-                    let reach = matches!(part, "browser_use" | "computer_use" | "subchats");
+                    let reach = matches!(part, "browser_use" | "computer_use" | "subchats" | "review");
                     switches.value_of(part) && (door || reach)
                 }
             };
@@ -10829,10 +10845,14 @@ fn run_send(
     // How many times the model has been asked to go on with its work after a handoff summary of
     // this one send.
     let mut goings_on = 0usize;
+    // How often in a row a subchat stopped without having used a tool.
+    let mut idle = 0usize;
     let mut last;
     loop {
+        let used = tools_used(state, chat);
         let ended = run_turn(state, server, cancel, turn, chat);
         last = ended;
+        idle = if tools_used(state, chat) == used { idle + 1 } else { 0 };
         // A subchat that asked its question or finished has nothing more to do here.
         if subchat_settled(state, chat) {
             return;
@@ -10865,6 +10885,9 @@ fn run_send(
             goal_paused,
             cancel.load(Ordering::Relaxed),
         ) {
+            if idle >= IDLE_ROOF && state.lock().is_ok_and(|guard| guard.is_subchat(chat)) {
+                break;
+            }
             turn = Turn::Continue;
             continue;
         }
@@ -11078,6 +11101,15 @@ fn goal_state(state: &Arc<Mutex<State>>, chat: &str) -> (Option<String>, bool) {
                 })
         })
         .unwrap_or_default()
+}
+
+// How many calls of tools a chat holds.
+fn tools_used(state: &Arc<Mutex<State>>, chat: &str) -> usize {
+    state
+        .lock()
+        .ok()
+        .and_then(|guard| guard.chat_of(chat).map(|one| one.messages.iter().filter(|one| one.role == "Tool").count()))
+        .unwrap_or(0)
 }
 
 // True when the chat is a subchat that has asked its question or finished: its turn is over and
@@ -14788,6 +14820,10 @@ fn make_room(
 // again on its own would spend the space on summaries of itself.
 const CONTINUE_ROOF: usize = 1;
 
+// How many answers in a row a subchat may write without using a tool. One that is told to go on and only
+// talks will not finish, and what it wrote last is handed to the main chat instead.
+const IDLE_ROOF: usize = 6;
+
 // The rest a chat takes between two messages of the waiting list. The text of a sent message
 // has to return in the state before the next one requests an answer, and a message sent on top
 // of the one before it reads as one message of both.
@@ -15417,14 +15453,14 @@ fn run_turn(
             // ends on what its players wrote, and words about the last run would only stand between.
             None if going_on && steps > 1 && leads(state, chat) => String::new(),
             None if going_on => orchestra_left(state, chat).unwrap_or_else(|| {
-                let sub = state
+                let (sub, review) = state
                     .lock()
-                    .is_ok_and(|guard| guard.is_subchat(chat));
+                    .map_or((false, false), |guard| (guard.is_subchat(chat), guard.is_review(chat)));
                 goal_state(state, chat)
                     .0
                     .map(|active| {
                         if sub {
-                            crate::subchat::continue_prompt(&active)
+                            crate::subchat::continue_prompt(&active, review)
                         } else {
                             crate::goal::continue_prompt(&active)
                         }
@@ -16744,6 +16780,10 @@ fn run_turn(
                     String::from("No acceptance criteria are registered, so there is nothing to change. Register them with set_goal_criteria first.")
                 } else if goal_unplanned {
                     String::from("Register task-appropriate acceptance criteria with set_goal_criteria before reporting completion. The goal remains active.")
+                } else if guard.is_review(chat) && !crate::subchat::review_may(&call.name) {
+                    format!("Nothing ran. You check the work and change nothing: write what you found into the report and end with {}.", crate::subchat::COMPLETE_NAME)
+                } else if guard.is_subchat(chat) && crate::subchat::is_main_tool(&call.name) {
+                    String::from("Nothing ran. Only the main chat has this tool.")
                 } else if criteria_missing {
                     String::from("Nothing ran: this goal has no acceptance criteria yet. Call set_goal_criteria first, then repeat this action.")
                 } else {
@@ -16916,6 +16956,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         suggest::NAME => Some("suggest"),
         steps::NAME => Some("steps"),
         summarise::NAME => Some("summarise"),
+        crate::subchat::REVIEW_NAME => Some("review"),
         name if crate::subchat::is_tool(name) => Some("subchats"),
         name if media::is_tool(name) => Some("media"),
         name if mockup::is_tool(name) => Some("mockup"),
@@ -17012,13 +17053,23 @@ fn tool_allowed_in(state: &Arc<Mutex<State>>, chat: &str, name: &str) -> bool {
         if crate::subchat::is_sub_tool(name) != sub {
             return false;
         }
+        // The end of a task belongs to every subchat, and one that checks the work has no question to ask.
+        if sub {
+            return name == crate::subchat::COMPLETE_NAME || !guard.is_review(chat);
+        }
         // A subchat has the settings of the chat that made it, so the switch of the parent rules.
         let owner = guard
             .chat_of(chat)
             .map(|one| one.meta.subchat.as_ref().map_or(one.meta.id.clone(), |link| link.parent.clone()))
             .unwrap_or_default();
         // An orchestrator hands its work to players instead.
-        return guard.chat_of(&owner).is_some_and(|one| one.meta.tools.subchats && one.meta.orchestra.is_none());
+        return guard.chat_of(&owner).is_some_and(|one| {
+            let on = if name == crate::subchat::REVIEW_NAME { one.meta.tools.review } else { one.meta.tools.subchats };
+            on && one.meta.orchestra.is_none()
+        });
+    }
+    if !crate::subchat::review_may(name) && state.lock().is_ok_and(|guard| guard.is_review(chat)) {
+        return false;
     }
     if crate::orchestra::is_tool(name) {
         return state.lock().is_ok_and(|guard| guard.chat_of(chat).is_some_and(|one| one.meta.orchestra.is_some()));
@@ -17059,6 +17110,7 @@ fn tool_group_word(part: &str) -> String {
         "summarise" => String::from("Manually summarise"),
         "goal" => String::from("Goal actions"),
         "subchats" => String::from("Subchats"),
+        "review" => String::from("Second opinion"),
         other => String::from(other),
     }
 }
@@ -17172,7 +17224,7 @@ fn offered(
     compaction_on: bool,
 ) -> Option<Value> {
     if !(code_on || search_on || rag_on || !mcp_tools.is_empty()
-        || switches.browser_use || switches.computer_use || switches.subchats)
+        || switches.browser_use || switches.computer_use || switches.subchats || switches.review)
     {
         return None;
     }
@@ -17188,6 +17240,9 @@ fn offered(
     // which `offered_now_in` swaps in.
     if switches.subchats {
         list.extend(crate::subchat::main_definitions());
+    }
+    if switches.review {
+        list.push(crate::subchat::review_definition());
     }
     // The badge of the tools is the entry point to all of them, and the lines of its drop-down
     // are behind that entry point: a tool whose line is off is not proposed, and a badge that
@@ -17414,24 +17469,39 @@ fn run_subchat_main_tool(
     chat: &str,
 ) {
     use crate::subchat;
-    let creating = call.name == subchat::CREATE_NAME;
-    let (details, context) = subchat::create_args(&call.arguments);
+    let review = call.name == subchat::REVIEW_NAME;
+    let creating = review || call.name == subchat::CREATE_NAME;
+    let (work, look_at) = subchat::review_args(&call.arguments);
+    let (details, mut context) =
+        if review { (subchat::REVIEW_TASK.to_string(), work.clone()) } else { subchat::create_args(&call.arguments) };
     let answer = subchat::reply_arg(&call.arguments);
-    let shown = if creating { details.clone() } else { answer.clone() };
+    let shown = match (review, creating) {
+        (true, _) if look_at.trim().is_empty() => work.clone(),
+        (true, _) => format!("{work}\n\nTo be checked above all: {look_at}"),
+        (_, true) => details.clone(),
+        _ => answer.clone(),
+    };
     let (id, sub) = {
         let Ok(mut guard) = state.lock() else { return };
         let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
         let text = format!(
             "{}: {}",
-            if creating { "Handing a task to a subchat" } else { "Answering the subchat" },
+            if review { "Getting a second opinion" } else if creating { "Handing a task to a subchat" } else { "Answering the subchat" },
             first_line(&shown)
         );
         guard.set_status(&text);
-        let opened: Result<String, String> = if creating {
+        let opened: Result<String, String> = if review {
+            if work.trim().is_empty() {
+                Err(String::from("Nothing ran: say in `work` what the result is and how to try it. The other chat sees nothing of this conversation."))
+            } else {
+                context = guard.review_brief(chat, &work, &look_at);
+                guard.new_subchat(chat, &details, &context, true)
+            }
+        } else if creating {
             if details.trim().is_empty() || context.trim().is_empty() {
                 Err(String::from("Nothing ran: subchat_create needs both task_details and task_context, and neither may be empty. The subchat sees nothing else of this conversation."))
             } else {
-                guard.new_subchat(chat, &details, &context)
+                guard.new_subchat(chat, &details, &context, false)
             }
         } else if answer.trim().is_empty() {
             Err(String::from("Nothing ran: subchat_reply needs the answer."))
@@ -17477,11 +17547,18 @@ fn run_subchat_main_tool(
     let stopped = cancel.load(Ordering::Relaxed);
     let Ok(mut guard) = state.lock() else { return };
     let link = guard.chat_of(&sub).and_then(|one| one.meta.subchat.clone());
+    let last_words = guard
+        .chat_of(&sub)
+        .and_then(|one| one.messages.iter().rev().find(|one| one.role == "Assistant" && !one.body.trim().is_empty()))
+        .map(|one| format!("\n\nThe last thing it wrote:\n\n{}", one.body.trim()))
+        .unwrap_or_default();
     let (note, ok, keep) = match link {
+        Some(link) if link.phase == subchat::Phase::Done && link.review => (subchat::opinion_words(&link.result), true, false),
         Some(link) if link.phase == subchat::Phase::Done => (subchat::finished_words(&link.result), true, false),
         Some(link) if link.phase == subchat::Phase::Asked => (subchat::asked_words(&link.question), true, true),
+        _ if review && !stopped => (format!("The other chat ended without a report. Check the work yourself.{last_words}"), false, false),
         _ if stopped => (String::from("The subchat was stopped before it finished, so there is no result."), false, false),
-        _ => (String::from("The subchat ended without a result. Do the task yourself, or open a new subchat for it."), false, false),
+        _ => (format!("The subchat ended without a result. Do the task yourself, or open a new subchat for it.{last_words}"), false, false),
     };
     guard.finish_tool_in(chat, &id, &note, ok);
     if !keep {
@@ -28764,7 +28841,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         end(2);
         // A subchat works in the slot of the chat that made it, though that chat is at work, and
         // follows it when it had to take another slot while the subchat waited for an answer.
-        let sub = engine.state.lock().unwrap().new_subchat(&chats[0], "Find it", "A game").unwrap();
+        let sub = engine.state.lock().unwrap().new_subchat(&chats[0], "Find it", "A game", false).unwrap();
         let claim_sub = || context_claim(&engine.state, "http://127.0.0.1:1", model, &sub).unwrap();
         begin(0);
         assert_eq!((claim(0), claim_sub()), (0, 0));
@@ -30193,7 +30270,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let parent = chat_with_subchats(&engine);
         let mut state = engine.state.lock().unwrap();
         let sub = state
-            .new_subchat(&parent, "Find the version", "It is a Java game")
+            .new_subchat(&parent, "Find the version", "It is a Java game", false)
             .expect("a chat may open a subchat");
         // It is not a chat of the user's: not in the list, not in a file.
         assert!(state.chats.iter().all(|one| one.meta.id != sub));
@@ -30215,8 +30292,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let base_of = |id: &str| state.chat_of(id).unwrap().meta.tool_base.clone().unwrap();
         assert_eq!(base_of(&sub).tools, base_of(&parent).tools);
         // One at a time, and none inside another.
-        assert!(state.new_subchat(&parent, "a", "b").is_err());
-        assert!(state.new_subchat(&sub, "a", "b").is_err());
+        assert!(state.new_subchat(&parent, "a", "b", false).is_err());
+        assert!(state.new_subchat(&sub, "a", "b", false).is_err());
         state.drop_subchat(&sub);
         assert!(!state.is_subchat(&sub) && state.subchat_of(&parent).is_none());
         assert!(state.live_of(&sub).is_none());
@@ -30233,7 +30310,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(main.iter().any(|name| name == crate::subchat::CREATE_NAME));
         assert!(main.iter().any(|name| name == crate::subchat::REPLY_NAME));
         assert!(!main.iter().any(|name| crate::subchat::is_sub_tool(name)));
-        let sub = state.new_subchat(&parent, "a task", "its context").unwrap();
+        let sub = state.new_subchat(&parent, "a task", "its context", false).unwrap();
         let own = names_of(&state.offered_now_in(&sub));
         assert!(own.iter().any(|name| name == crate::subchat::ASK_NAME));
         assert!(own.iter().any(|name| name == crate::subchat::COMPLETE_NAME));
@@ -30267,7 +30344,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let parent = chat_with_subchats(&engine);
         let sub = {
             let mut state = engine.state.lock().unwrap();
-            state.new_subchat(&parent, "a task", "its context").unwrap()
+            state.new_subchat(&parent, "a task", "its context", false).unwrap()
         };
         let state = &engine.state;
         assert!(tool_allowed_in(state, &parent, crate::subchat::CREATE_NAME));
@@ -30291,7 +30368,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let parent = chat_with_subchats(&engine);
         let sub = {
             let mut state = engine.state.lock().unwrap();
-            state.new_subchat(&parent, "Find the version", "It is a Java game").unwrap()
+            state.new_subchat(&parent, "Find the version", "It is a Java game", false).unwrap()
         };
         let state = &engine.state;
         // At work, the task is its goal, and it is never a paused one.
@@ -30356,7 +30433,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert!(crate::web::state(&engine.snapshot(), None)["subchat"].is_null());
         let sub = {
             let mut state = engine.state.lock().unwrap();
-            let sub = state.new_subchat(&parent, "Find the version", "It is a Java game").unwrap();
+            let sub = state.new_subchat(&parent, "Find the version", "It is a Java game", false).unwrap();
             state.push_message_in(&sub, "You", crate::subchat::FIRST_MESSAGE, "", 0, false);
             state.push_message_in(&sub, "Assistant", "Looking.", "", 0, false);
             sub
@@ -30554,6 +30631,95 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             // Both are worked through in one slot, so the head is not read twice.
             assert_eq!(sub_first["slot"], seen[0]["slot"], "{name}");
         }
+    }
+
+    // A second opinion: the other chat is given the user's words and what came of them, never how it was
+    // made; it cannot edit or ask, is kept at it, and its report is the result of the call.
+    #[cfg(unix)]
+    #[test]
+    fn finished_work_is_checked_by_a_chat_that_did_not_see_it_made() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-opinion");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        // The main chat makes a file and has it checked; the other tries to edit it, stops with plain
+        // words, and reports when it is told to go on.
+        let (from, to) = (SUBCHAT_SERVER.find("        if not sub:\n").unwrap(), SUBCHAT_SERVER.find("        self.send_response(200)\n        self.send_header('Content-Type', 'text/event-stream')").unwrap());
+        let server = format!("{}{}{}", &SUBCHAT_SERVER[..from], r#"        sub = 'SECOND OPINION' in system
+        with open(LOG, 'a') as log:
+            log.write(json.dumps({'review': sub, 'all': everything}) + '\n')
+        steps = [one for one in messages if one.get('role') == 'tool']
+        if not sub:
+            if not steps:
+                words = 'SECRETLY-HARD-WORK '
+                call = ('create_file', {'path': 'leaf.txt', 'content': 'a leaf'})
+            elif len(steps) == 1:
+                call = ('second_opinion', {'work': 'leaf.txt holds a leaf. CLAIMED', 'look_at': 'the spelling'})
+            else:
+                words = 'Checked and corrected.'
+        else:
+            if not steps:
+                call = ('edit_file', {'path': 'leaf.txt', 'edits': [{'old_text': 'a leaf', 'new_text': 'broken'}]})
+            elif 'CHATTER' in system:
+                words = 'I only talk.'
+            elif 'You stopped without finishing' in text:
+                call = ('subchat_complete', {'message': 'Has problems\n1. leaf.txt:1 is no tree.'})
+            else:
+                words = 'It looks fine to me.'
+"#, &SUBCHAT_SERVER[to..]);
+        let binary = room.join("llama-server");
+        std::fs::write(&binary, server).unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            chat_end_marker: false,
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            ..Config::default()
+        });
+        engine.new_chat();
+        engine.set_code(true);
+        engine.set_tool_switch("files", true);
+        engine.set_tool_switch("review", true);
+        engine.prompt(String::from("Make a file with a TREE in it"), Vec::new());
+        let first_chat = engine.snapshot().chat_id;
+        let until = Instant::now() + Duration::from_secs(40);
+        let done = |snap: &Snap| !snap.generating && snap.messages.last().is_some_and(|one| one.body.contains("Checked and corrected"));
+        while !done(&engine.snapshot()) {
+            let said: Vec<String> = engine.snapshot().messages.iter().map(|one| format!("{} {} {}", one.role, one.body, one.tool)).collect();
+            assert!(Instant::now() < until, "{said:#?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // One that only talks is not told to go on for ever, and its last words are handed over.
+        engine.new_chat();
+        engine.prompt(String::from("Make a file, CHATTER"), Vec::new());
+        let until = Instant::now() + Duration::from_secs(40);
+        while !done(&engine.snapshot()) {
+            assert!(Instant::now() < until, "the talker was never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let talked = engine.snapshot();
+        let talk = talked.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
+        assert!(talk.tool.contains("without a report") && talk.tool.contains("I only talk."), "{}", talk.tool);
+        engine.open_chat(first_chat);
+        let snap = engine.snapshot();
+        let place = { let guard = engine.state.lock().unwrap(); guard.workdir_for(guard.chat_of(&snap.chat_id).unwrap()) };
+        let log = std::fs::read_to_string(room.join("asked.jsonl")).unwrap();
+        engine.shutdown();
+        let call = snap.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
+        assert!(call.tool.contains("Has problems\n1. leaf.txt:1 is no tree.") && call.tool.contains("Look at each point yourself"), "{}", call.tool);
+        assert_eq!(std::fs::read_to_string(place.join("leaf.txt")).unwrap(), "a leaf", "the reviewer cannot edit");
+        let first = log.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|one| one["review"] == true).unwrap();
+        let seen = first["all"].as_str().unwrap();
+        for word in ["Make a file with a TREE in it", "CLAIMED", "leaf.txt (new)", "the spelling"] {
+            assert!(seen.contains(word), "{word}");
+        }
+        assert!(!seen.contains("SECRETLY"), "nothing of how it was made");
     }
 
     // A server that plays an orchestrator and its players. The orchestrator first answers without

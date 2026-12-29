@@ -299,6 +299,9 @@ pub struct ToolSwitches {
     // back a short result (see `crate::subchat`). Off at first.
     #[serde(default)]
     pub subchats: bool,
+    // The model may have its finished work checked by a fresh chat (see `crate::subchat`). Off at first.
+    #[serde(default)]
+    pub review: bool,
     // A command of the terminal tool may run.
     #[serde(default = "switch_on")]
     pub commands: bool,
@@ -378,6 +381,7 @@ impl Default for ToolSwitches {
             dangerous_shortcuts: false,
             full_resolution: true,
             subchats: false,
+            review: false,
             commands: true,
             python: false,
             files: true,
@@ -411,6 +415,7 @@ impl ToolSwitches {
             dangerous_shortcuts: false,
             full_resolution: true,
             subchats: false,
+            review: false,
             commands: false,
             python: false,
             files: false,
@@ -438,6 +443,7 @@ impl ToolSwitches {
             "dangerous_shortcuts" => self.dangerous_shortcuts = on,
             "full_resolution" => self.full_resolution = on,
             "subchats" => self.subchats = on,
+            "review" => self.review = on,
             "commands" => self.commands = on,
             "python" => self.python = on,
             "files" => self.files = on,
@@ -487,6 +493,7 @@ impl ToolSwitches {
             ("dangerous_shortcuts", self.dangerous_shortcuts),
             ("full_resolution", self.full_resolution),
             ("subchats", self.subchats),
+            ("review", self.review),
         ]
     }
 
@@ -522,6 +529,7 @@ impl ToolSwitches {
             "dangerous_shortcuts" => self.dangerous_shortcuts,
             "full_resolution" => self.full_resolution,
             "subchats" => self.subchats,
+            "review" => self.review,
             "commands" => self.commands,
             "python" => self.python,
             "files" => self.files,

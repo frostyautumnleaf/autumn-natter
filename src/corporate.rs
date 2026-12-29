@@ -194,6 +194,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         mockup::READ_NAME => ["Reading the canvas", "Read the canvas", "Reading the canvas", "Read the canvas"],
         mockup::CANVAS_NAME => ["Arranging the canvas", "Arranged the canvas", "Arranging the canvas", "Arranged the canvas"],
         crate::subchat::CREATE_NAME => ["Handing a task to a subchat", "Handed a task to a subchat", "Handing tasks to subchats", "Handed tasks to subchats"],
+        crate::subchat::REVIEW_NAME => ["Getting a second opinion", "Got a second opinion", "Getting second opinions", "Got second opinions"],
         crate::subchat::REPLY_NAME => ["Answering the subchat", "Answered the subchat", "Answering the subchat", "Answered the subchat"],
         crate::subchat::ASK_NAME => ["Asking the main chat", "Asked the main chat", "Asking the main chat", "Asked the main chat"],
         crate::subchat::COMPLETE_NAME => ["Finishing the task", "Finished the task", "Finishing the task", "Finished the task"],

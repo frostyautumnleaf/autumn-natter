@@ -21,6 +21,10 @@
 // * the subchat has `subchat_ask`, a question to the main chat that it cannot go on without, and
 //   `subchat_complete`, which ends it with its result.
 //
+// A fifth tool, `second_opinion`, opens a subchat that checks the finished work of the main chat (see
+// `engine/second_opinion.rs`). It is given what the user asked for and what came of it, and cannot ask
+// back: the answer would tell it how the work was made.
+//
 // The task is given the way a goal is: the subchat is kept at it until it calls one of its two
 // tools, and a turn that ends without either is answered with a message that tells it to go on.
 // The subchat is not a chat of the user's. It has no file, is not in the list of chats, and takes
@@ -35,19 +39,45 @@ pub const CREATE_NAME: &str = "subchat_create";
 pub const REPLY_NAME: &str = "subchat_reply";
 pub const ASK_NAME: &str = "subchat_ask";
 pub const COMPLETE_NAME: &str = "subchat_complete";
+pub const REVIEW_NAME: &str = "second_opinion";
+
+// The task of a subchat that checks the work, as the user reads it and as it is kept at it.
+pub const REVIEW_TASK: &str = "Check the finished work and report what is wrong with it";
 
 // The first message of a subchat, the one the user sees at its head. The task itself is in the
 // instructions that follow the head, where a goal's is.
 pub const FIRST_MESSAGE: &str = "Begin the task.";
 
-// True of any of the four tools.
+// True of any of the five tools.
 pub fn is_tool(name: &str) -> bool {
-    matches!(name, CREATE_NAME | REPLY_NAME | ASK_NAME | COMPLETE_NAME)
+    is_main_tool(name) || is_sub_tool(name)
 }
 
-// The two tools only the main chat may call, and the two only a subchat may.
+// The tools only the main chat may call, and the two only a subchat may.
 pub fn is_main_tool(name: &str) -> bool {
-    matches!(name, CREATE_NAME | REPLY_NAME)
+    matches!(name, CREATE_NAME | REPLY_NAME | REVIEW_NAME)
+}
+
+// Whether a chat that checks the work of another may use a tool: it looks and tries, and changes
+// nothing. A command may still write, for a build or a test has to.
+pub fn review_may(name: &str) -> bool {
+    use crate::{askuser, download, editfile, media, mockup, steps, suggest, tasks};
+    if name == ASK_NAME || name == crate::agentic::COMPUTER_NAME || name == crate::agentic::COMPUTER_ASSIST_NAME {
+        return false;
+    }
+    if matches!(name, editfile::EDIT_NAME | editfile::CREATE_NAME | "browser_edit_file" | askuser::NAME | suggest::NAME | steps::NAME | download::NAME) {
+        return false;
+    }
+    if media::is_tool(name) {
+        return name == media::PROBE_NAME;
+    }
+    if mockup::is_tool(name) {
+        return matches!(name, mockup::LOOK_NAME | mockup::READ_NAME);
+    }
+    if tasks::is_tool(name) {
+        return matches!(name, tasks::VIEW_ALL_NAME | tasks::VIEW_ONE_NAME);
+    }
+    true
 }
 
 pub fn is_sub_tool(name: &str) -> bool {
@@ -79,6 +109,9 @@ pub struct Link {
     pub question: String,
     // The message it finished with.
     pub result: String,
+    // It checks the work of the chat that made it, and `context` is what it is told of that work.
+    #[serde(default)]
+    pub review: bool,
 }
 
 // ---------------------------------------------------------------- the words
@@ -110,9 +143,27 @@ pub fn sub_prompt(details: &str, context: &str) -> String {
     )
 }
 
+// What a subchat that checks the work is told.
+pub fn review_prompt(brief: &str) -> String {
+    format!(
+        "SECOND OPINION — you check finished work\n\n\
+         You are a second conversation with the same tools, opened to check the work of another. You have not seen how it was made, and that is the point: judge only what is there. The user is not here and cannot answer you.\n\n\
+         {brief}\n\n\
+         How to check:\n\
+         1. Take the user's words one by one and see for yourself whether each wish is met: open the files, run the program and its tests, look at pages and pictures, work out numbers and facts again.\n\
+         2. Then look for what nobody asked about but would hurt: errors, cases that break it, lost data, changes that do not belong to the request.\n\
+         3. Try to prove each suspicion wrong before you report it. Report only what you saw happen or can show in the file. Leave out matters of taste.\n\n\
+         Change nothing: no file is edited, and what a command writes must be thrown away afterwards.\n\n\
+         End with {COMPLETE_NAME}. Its message is all that is read of your work. Begin it with one line, \"Holds up\" or \"Has problems\". Then list the problems, the worst first, each with where it is (file and line), what happens and how you saw it. Close with one line on what you tried that works, and one on what you could not check. A normal answer does not finish the check. If you stop without calling {COMPLETE_NAME}, you will be told to go on.",
+    )
+}
+
 // The message that sends a subchat back to work when its turn ended without a tool of its own. It
 // is transient, as a goal's is: it is not written into the visible transcript.
-pub fn continue_prompt(details: &str) -> String {
+pub fn continue_prompt(details: &str, review: bool) -> String {
+    if review {
+        return format!("[Continue: {details}. You stopped without finishing it. Check what is left now, then call {COMPLETE_NAME} with your report. A normal answer does not end it.]");
+    }
     format!(
         "[Continue the subchat task: {details}. You stopped without finishing it. Work on what is left now, then call {complete} with the whole result. Call {ask} only if you cannot go on without something the main chat alone knows. A normal answer does not end the subchat.]",
         complete = COMPLETE_NAME,
@@ -128,6 +179,14 @@ pub fn answer_message(answer: &str) -> String {
 // What the main chat is told when the subchat finishes.
 pub fn finished_words(message: &str) -> String {
     format!("Subchat finished. Its result:\n\n{}", message.trim())
+}
+
+// What the main chat is told when the work was checked.
+pub fn opinion_words(message: &str) -> String {
+    format!(
+        "Second opinion, from a chat that saw only the request and the result:\n\n{}\n\n(Look at each point yourself before you act on it. Correct what is right, and tell the user in a few words what was found and what you did about it, also when you disagree.)",
+        message.trim()
+    )
 }
 
 // What the main chat is told when the subchat has a question for it.
@@ -149,7 +208,7 @@ pub fn sub_notice_words(words: &str) -> String {
         ),
         (
             "They can no longer be used until the user enables them again; a call to one is ignored and nothing runs. This overrides everything said about them earlier.",
-            "A call to one is ignored and nothing runs.",
+            "A call to one runs nothing.",
         ),
         (
             "IMPORTANT - NEW TOOLS ENABLED. The user has switched on:",
@@ -201,6 +260,11 @@ pub fn ask_arg(raw: &str) -> String {
     word(raw, &["question", "ask", "message", "text"])
 }
 
+// What `second_opinion` was given.
+pub fn review_args(raw: &str) -> (String, String) {
+    (word(raw, &["work", "result", "summary", "message", "text"]), word(raw, &["look_at", "focus", "check"]))
+}
+
 pub fn complete_arg(raw: &str) -> String {
     word(raw, &["message", "result", "summary", "answer", "text"])
 }
@@ -208,7 +272,7 @@ pub fn complete_arg(raw: &str) -> String {
 // The one thing the call is about, as far as it has come: the first words of the task, the
 // question, or the answer, for the header of the block while it is written.
 pub fn partial_words(raw: &str) -> String {
-    for key in ["task_details", "question", "answer", "message"] {
+    for key in ["task_details", "question", "answer", "message", "look_at", "work"] {
         let held = crate::tools::partial_text(raw.trim_start(), key);
         if !held.is_empty() {
             return held;
@@ -254,6 +318,25 @@ pub fn main_definitions() -> Vec<Value> {
     ]
 }
 
+// The tool that has the work checked.
+pub fn review_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": REVIEW_NAME,
+            "description": "Have your finished work checked by a fresh chat before you tell the user it is done. It is given the user's messages word for word, the list of changed files and the two parameters, sees nothing of this conversation, and changes nothing. You wait; the result is its report. Use it once when a larger piece of work is finished, and again only after large corrections. Not for small answers.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "work": { "type": "string", "description": "What the result is and how to try it: what was built, the commands that run and test it, where things are. If the result is a text or an answer, the whole of it. Only facts: not how you made it, what was hard, or how sure you are." },
+                    "look_at": { "type": "string", "description": "Optional: what should be checked above all." }
+                },
+                "required": ["work"]
+            }
+        }
+    })
+}
+
 // The tools of a subchat: a question for the main chat, and the end of the task.
 pub fn sub_definitions() -> Vec<Value> {
     vec![
@@ -294,7 +377,7 @@ mod checks {
 
     #[test]
     fn the_four_names_are_two_for_each_side() {
-        for name in [CREATE_NAME, REPLY_NAME, ASK_NAME, COMPLETE_NAME] {
+        for name in [CREATE_NAME, REPLY_NAME, REVIEW_NAME, ASK_NAME, COMPLETE_NAME] {
             assert!(is_tool(name));
             assert_ne!(is_main_tool(name), is_sub_tool(name), "{name} is on one side only");
         }
@@ -328,7 +411,8 @@ mod checks {
         assert!(sub.contains("DETAILS HERE") && sub.contains("CONTEXT HERE"));
         assert!(sub.contains(COMPLETE_NAME) && sub.contains(ASK_NAME));
         assert!(sub.contains("If you stop without calling"), "a goal-like instruction to go on");
-        assert!(continue_prompt("T").contains("subchat_complete"));
+        assert!(continue_prompt("T", false).contains("subchat_complete"));
+        assert!(!continue_prompt("T", true).contains(ASK_NAME) && !review_prompt("B").contains(ASK_NAME));
         let main = main_prompt();
         assert!(main.contains(CREATE_NAME) && main.contains(REPLY_NAME) && main.contains("task_context"));
         assert!(asked_words("Which?").contains(REPLY_NAME));

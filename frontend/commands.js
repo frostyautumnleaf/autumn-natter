@@ -16,6 +16,7 @@
     '/orchestrate': 'M8 2.2a1.7 1.7 0 1 0 0 3.4 1.7 1.7 0 0 0 0-3.4M8 5.6v4.8M3.2 10.4V8h9.6v2.4M3.2 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3M12.8 10.4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3',
     '/evaluation': 'M2.8 6h9.6l-2.2-2.2M13.2 10H3.6l2.2 2.2',
     '/program': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4',
+    '/review': 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.1 10.1l3.3 3.3M5.2 7.1 6.6 8.5 9 5.8',
     '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
     tasks: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
     now: 'M3 8h9M8.6 4.4 12.2 8l-3.6 3.6',
@@ -260,7 +261,7 @@
     if (typed) { cutDraft(before.length); }
     close();
     if (running(one.name)) { stop(one.name); grow(); return; }
-    if (one.kind === 'now' && whole) { summarise(); return; }
+    if (one.kind === 'now' && whole) { atOnce(one); return; }
     pick(one);
   }
 
@@ -398,10 +399,11 @@
     return null;
   }
 
-  // `/summarise` takes no words: what else is in the box stays there for the next message.
-  function summarise() {
+  // A command that takes no words: what else is in the box stays there for the next message.
+  function atOnce(one) {
     drop();
     grow();
+    if (one.name === '/review') { post('/api/second_opinion', {}); return; }
     post(cur && cur.generating ? '/api/queue_add' : '/api/send', messageBody('/summarise', []));
   }
 
@@ -427,14 +429,14 @@
       var one = /^\/[a-z]+$/i.test(text) && named(text.toLowerCase());
       if (!one || running(one.name)) { return ''; }
       if (barred(one.name)) { typed = true; fill(one.name.slice(1)); return null; }
-      if (one.kind === 'now') { el.draft.value = ''; summarise(); return null; }
+      if (one.kind === 'now') { el.draft.value = ''; atOnce(one); return null; }
       if (one.kind === 'text' && one.name !== '/goal') { return ''; }
       el.draft.value = '';
       pick(one);
       return null;
     }
     if (barred(picked.name)) { fill(picked.name.slice(1)); return miss(parts.tok); }
-    if (picked.kind === 'now') { summarise(); return null; }
+    if (picked.kind === 'now') { atOnce(picked); return null; }
     if (picked.kind === 'match') {
       if (!parts.field.value.trim()) { return miss(parts.field); }
       if (!text && !heldFiles.length) { return miss(el.draft); }

@@ -51,7 +51,7 @@
 
   function open(sub) {
     var record = sidebar.add({
-      label: 'Subchat', icon: 'subchat', subchat: true, closable: false,
+      label: sub.review ? 'Second opinion' : 'Subchat', icon: 'subchat', subchat: true, closable: false,
       onSelect: function () { if (view && view.last) { draw(view.last); } },
       onClose: function () {
         if (view) { dismissed = view.id; }
@@ -63,16 +63,16 @@
     var line = node('div', 'sc-line');
     var dot = node('span', 'sc-dot');
     var state = node('span', 'sc-state');
-    var read = node('button', 'sc-read', 'Task');
+    var read = node('button', 'sc-read', sub.review ? 'What it was told' : 'Task');
     read.type = 'button';
-    read.title = 'What the main chat gave this subchat to do';
+    read.title = sub.review ? 'Your messages, the result and the changed files. It sees nothing else of the chat.' : 'What the main chat gave this subchat to do';
     line.append(dot, state, read);
     var task = node('div', 'sc-task');
     head.append(line, task);
     var thread = node('div', 'thread sc-thread');
     var col = node('div', 'col');
     thread.appendChild(col);
-    var foot = node('div', 'sc-foot', 'The main chat’s model runs this subchat. You cannot write in it.');
+    var foot = node('div', 'sc-foot', sub.review ? 'A fresh chat checks the work and reports to the main chat.' : 'The main chat’s model runs this subchat. You cannot write in it.');
     page.append(head, thread, foot);
     record.pane.appendChild(page);
     view = { id: sub.id, record: record, page: page, dot: dot, state: state, task: task, col: col,
@@ -95,7 +95,7 @@
     var phase = sub.phase;
     if (phase === 'asked') { return ['wait', 'Waiting for the main chat to answer its question']; }
     if (phase === 'done') { return ['', 'Finished']; }
-    return sub.state && sub.state.generating ? ['work', 'Working on the task'] : ['', 'Starting'];
+    return sub.state && sub.state.generating ? ['work', sub.review ? 'Checking the work' : 'Working on the task'] : ['', 'Starting'];
   }
 
   // A writer in its resting state, with the same fields as the page's own.
@@ -175,10 +175,10 @@
     if (view.taskKey !== key) {
       view.taskKey = key;
       view.task.textContent = '';
-      var parts = [['Task', sub.details], ['Context from the main chat', sub.context]];
+      var parts = sub.review ? [['', sub.context]] : [['Task', sub.details], ['Context from the main chat', sub.context]];
       if (sub.question) { parts.push(['Its question', sub.question]); }
       parts.forEach(function (part) {
-        view.task.appendChild(node('b', '', part[0]));
+        if (part[0]) { view.task.appendChild(node('b', '', part[0])); }
         view.task.appendChild(document.createTextNode(part[1] || ''));
       });
     }

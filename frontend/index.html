@@ -4433,12 +4433,12 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
 <script src="send-message.js?v=2"></script>
-<script src="subchat-panel.js?v=8"></script>
+<script src="subchat-panel.js?v=9"></script>
 <script src="players-panel.js?v=2"></script>
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=4"></script>
 <script src="chat-search.js?v=1"></script>
-<script src="commands.js?v=4"></script>
+<script src="commands.js?v=5"></script>
 <script src="welcome.js?v=4"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="viewed-images.js?v=2"></script>
@@ -5969,6 +5969,7 @@ function mcpLine(s, one) {
 // The markers of the section of the menu of the tools that reaches beyond the tools of the program.
 var SEARCH_MARK = 'M8 2.2a5.8 5.8 0 1 0 0 11.6 5.8 5.8 0 1 0 0-11.6zM2.2 8h11.6M8 2.2c2.5 3.4 2.5 8.8 0 11.6M8 2.2c-2.5 3.4-2.5 8.8 0 11.6';
 var AGENTIC_MARK = 'M8 2.1a5.9 5.9 0 1 0 0 11.8 5.9 5.9 0 1 0 0-11.8zM5.2 8h5.6M8 5.2v5.6M2.8 4.2l2 1M13.2 4.2l-2 1M2.8 11.8l2-1M13.2 11.8l-2-1';
+var REVIEW_MARK = 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.1 10.1l3.3 3.3M5.2 7.1 6.6 8.5 9 5.8';
 var SUBCHATS_MARK = 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6';
 
 // How many tools are switched on for a state: the lines of the program while the badge is on, and the
@@ -5982,6 +5983,7 @@ function toolsOnCount(s) {
   }
   if (s && s.search) { n += 1; }
   if (held.subchats) { n += 1; }
+  if (held.review) { n += 1; }
   if (held.browser_use) { n += 1; }
   if (held.computer_use) { n += 1; }
   n += mcpOnCount(s);
@@ -6003,6 +6005,7 @@ function reachOn(s) {
   if (s && s.search) { on.push('Search'); }
   if (held.browser_use || held.computer_use) { on.push('Agentic'); }
   if (held.subchats) { on.push('Subchats'); }
+  if (held.review) { on.push('Second opinion'); }
   if (mcpOnCount(s)) { on.push('MCP'); }
   return on;
 }
@@ -6212,6 +6215,9 @@ function fillToolMenu(s) {
   right.appendChild(wayLine(s, 'subchats', 'Subchats',
     'Let the model hand a task that needs a lot of reading, such as a web search, to a subchat, so what it reads stays out of this conversation. The subchat opens in the side bar.',
     !!held.subchats, SUBCHATS_MARK));
+  right.appendChild(wayLine(s, 'review', 'Second opinion',
+    'Let the model have its finished work checked by a fresh chat, which opens in the side bar. That chat sees your messages, the result and the changed files, but not how the work was made. It changes nothing and reports back. You can ask for one yourself with /review.',
+    !!held.review, REVIEW_MARK));
   var agents = make('div', 'menu-sub');
   agents.appendChild(mark(AGENTIC_MARK));
   var agentWord = make('span');
@@ -7994,6 +8000,11 @@ var TOOL_SHAPES = {
   // The four tools of subchats. The main chat hands a task over and answers a question; the
   // subchat asks one and ends with its result. The text of the call is the first thing the header
   // reports, and the result of the call is what the other side sent back.
+  second_opinion: {
+    mark: 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.1 10.1l3.3 3.3M5.2 7.1 6.6 8.5 9 5.8',
+    head: 'Getting a second opinion', done: 'Got a second opinion', word: 'what the other chat was told', end: 'report', named: ' ',
+    empty: '', begun: ''
+  },
   subchat_create: {
     mark: 'M2.6 3.2h7.2v5.2H6.4L4.2 10.4V8.4H2.6zM11.6 6.2h1.8v5.2h-1.6v1.9l-2.1-1.9H7.4V9.6',
     head: 'Handing a task to a subchat: ', done: 'Handed a task to a subchat: ', word: 'task', end: 'result',
@@ -13512,7 +13523,7 @@ function toolsBadgePressed() {
   closeToolMenu();
   if (!cur) { return; }
   var held = cur.tool_switches || {};
-  var parts = ['subchats', 'browser_use', 'computer_use'];
+  var parts = ['subchats', 'review', 'browser_use', 'computer_use'];
   if (toolsOnCount(cur) > 0) {
     var servers = ((cur.mcp && cur.mcp.servers) || []).filter(function (one) { return one.on; }).map(function (one) { return one.id; });
     badgeMemory = { search: !!cur.search, parts: parts.filter(function (part) { return held[part] === true; }), servers: servers };
