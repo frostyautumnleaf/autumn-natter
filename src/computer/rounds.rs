@@ -8,16 +8,24 @@ const LONGEST: usize = 6;
 /// After so many equal rounds the model is told, and after so many its next one is not made.
 const TELL: usize = 3;
 const REFUSE: usize = 5;
-/// Waiting for something is the same step many times, and often right.
+/// Looking and waiting are the same step many times, and often right: they are told later and
+/// never refused.
 const PATIENCE: usize = 10;
 /// So many refused steps in a row, and the answer ends.
 const ENOUGH: usize = 5;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Does {
+    Acts,
+    Looks,
+    Waits,
+}
 
 struct Step {
     act: String,
     /// What the desktop showed after it.
     state: u64,
-    waits: bool,
+    does: Does,
 }
 
 #[derive(Default)]
@@ -42,14 +50,17 @@ impl Rounds {
         best
     }
 
-    fn most(&self, long: usize, times: usize) -> usize {
-        if self.past.iter().rev().take(long).any(|one| one.waits) { times * PATIENCE } else { times }
+    fn patient(&self, long: usize) -> bool {
+        let mut round = self.past.iter().rev().take(long);
+        round.clone().any(|one| one.does == Does::Waits) || round.all(|one| one.does == Does::Looks)
     }
 
-    /// Whether this step would only begin the same round once more.
-    pub fn refuses(&mut self, act: &str) -> bool {
+    /// Whether this step would only begin the same round once more. `now`: what the desktop shows;
+    /// it is asked only when it matters, and when it is something new the step is no repetition.
+    pub fn refuses(&mut self, act: &str, now: impl FnOnce() -> u64) -> bool {
         let (long, times) = self.latest();
-        let refused = long > 0 && times >= self.most(long, REFUSE) && self.past[self.past.len() - long].act == act;
+        let again = long > 0 && times >= REFUSE && !self.patient(long) && self.past[self.past.len() - long].act == act;
+        let refused = again && self.past.back().is_some_and(|last| last.state == now());
         self.refused = if refused { self.refused + 1 } else { 0 };
         refused
     }
@@ -60,13 +71,14 @@ impl Rounds {
     }
 
     /// A step was made. How often its round has been made when the model should hear of it.
-    pub fn made(&mut self, act: String, state: u64, waits: bool) -> Option<usize> {
-        self.past.push_back(Step { act, state, waits });
+    pub fn made(&mut self, act: String, state: u64, does: Does) -> Option<usize> {
+        self.past.push_back(Step { act, state, does });
         if self.past.len() > LONGEST * REFUSE * PATIENCE {
             self.past.pop_front();
         }
         let (long, times) = self.latest();
-        (long > 0 && times >= self.most(long, TELL)).then_some(times)
+        let most = if self.patient(long) { TELL * PATIENCE } else { TELL };
+        (long > 0 && times >= most).then_some(times)
     }
 
     pub fn clear(&mut self) {
@@ -79,7 +91,7 @@ mod tests {
     use super::*;
 
     fn make(rounds: &mut Rounds, steps: &[(&str, u64)]) -> Vec<Option<usize>> {
-        steps.iter().map(|(act, state)| rounds.made(act.to_string(), *state, act.starts_with("wait"))).collect()
+        steps.iter().map(|(act, state)| rounds.made(act.to_string(), *state, if *act == "wait" { Does::Waits } else if *act == "list" { Does::Looks } else { Does::Acts })).collect()
     }
 
     #[test]
@@ -88,20 +100,21 @@ mod tests {
         let turn = [("tools", 1), ("clear", 2)];
         assert_eq!(make(&mut rounds, &[("book", 9), ("tools", 1), ("clear", 2), ("tools", 1), ("clear", 2), ("tools", 1)]), [None; 6]);
         assert_eq!(make(&mut rounds, &[("clear", 2)]), [Some(3)]);
-        assert!(!rounds.refuses("tools"));
+        assert!(!rounds.refuses("tools", || 2));
         make(&mut rounds, &turn);
         make(&mut rounds, &turn);
-        assert!(!rounds.refuses("scroll"), "something else is free");
+        assert!(!rounds.refuses("scroll", || 2), "something else is free");
+        assert!(!rounds.refuses("tools", || 7), "something came up by itself");
         for _ in 0..5 {
             assert!(!rounds.hopeless());
-            assert!(rounds.refuses("tools"));
+            assert!(rounds.refuses("tools", || 2));
         }
         assert!(rounds.hopeless());
         // Doing something else is a way out of it.
-        assert!(!rounds.refuses("scroll"));
+        assert!(!rounds.refuses("scroll", || 2));
         assert!(!rounds.hopeless());
         make(&mut rounds, &[("scroll", 3)]);
-        assert!(!rounds.refuses("tools"));
+        assert!(!rounds.refuses("tools", || 3));
     }
 
     #[test]
@@ -109,12 +122,19 @@ mod tests {
         let mut rounds = Rounds::default();
         let next: Vec<(&str, u64)> = (0..30).map(|page| ("next page", page)).collect();
         assert!(make(&mut rounds, &next).iter().all(Option::is_none));
-        assert!(!rounds.refuses("next page"));
+        assert!(!rounds.refuses("next page", || 29));
         // Waiting for something long is patience, not a circle.
         let mut rounds = Rounds::default();
         assert!(make(&mut rounds, &[("wait", 1); 25]).iter().all(Option::is_none));
-        assert!(!rounds.refuses("wait"));
-        make(&mut rounds, &[("wait", 1); 30]);
-        assert!(rounds.refuses("wait"));
+        assert!(make(&mut rounds, &[("wait", 1); 30]).iter().any(Option::is_some));
+        assert!(!rounds.refuses("wait", || 1));
+        // Looking alone is allowed; looking between the same two clicks makes them no better.
+        let mut rounds = Rounds::default();
+        make(&mut rounds, &[("list", 1); 40]);
+        assert!(!rounds.refuses("list", || 1));
+        for _ in 0..5 {
+            make(&mut rounds, &[("tools", 2), ("list", 2), ("clear", 1), ("list", 1)]);
+        }
+        assert!(rounds.refuses("tools", || 1));
     }
 }

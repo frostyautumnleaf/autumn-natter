@@ -6,7 +6,7 @@ use super::element::{one_line, Kind, Role, Window};
 use super::geometry::{corners, onto_a_screen, screen_at, screen_of, Rect, Screen};
 use super::hands::{Button, Hands};
 use super::keys::{chord_text, Chord};
-use super::rounds::Rounds;
+use super::rounds::{Does, Rounds};
 use super::rules;
 use super::scene::{called, Thing};
 use super::shots;
@@ -289,8 +289,8 @@ impl Session {
         let acts = op.acts();
         let quiet = op.shows() || matches!(op, Op::Objective(_));
         let expects = acts && !matches!(op, Op::Scroll { .. });
-        let step = (!quiet && !matches!(op, Op::Screenshot { .. })).then(|| (self.step(&op), matches!(op, Op::Wait { .. })));
-        if step.as_ref().is_some_and(|(step, _)| self.rounds.refuses(step)) {
+        let step = (!quiet && !matches!(op, Op::Screenshot { .. })).then(|| (self.step(&op), if matches!(op, Op::Wait { .. }) { Does::Waits } else if acts || matches!(op, Op::Open(_)) { Does::Acts } else { Does::Looks }));
+        if step.as_ref().is_some_and(|(step, _)| self.round_again(step)) {
             self.mood(Mood::Thinking);
             return Answer { said: format!("Not done: you have made the same steps again and again, and each time everything was as before. {WAY_OUT}"), ..Answer::default() };
         }
@@ -300,9 +300,9 @@ impl Session {
             Err(problem) => Answer { said: problem, ..Answer::default() },
         };
         let shown = self.answered(&mut answer, acts, quiet, expects, last);
-        if let Some((step, waits)) = step {
+        if let Some((step, does)) = step {
             let state = self.state(shown);
-            if let Some(times) = self.rounds.made(step, state, waits) {
+            if let Some(times) = self.rounds.made(step, state, does) {
                 answer.said.push_str(&format!(" (These same steps have now been made {times} times and led back to the same place. {WAY_OUT})"));
             }
         }
@@ -367,6 +367,16 @@ impl Session {
             }
         }
         sum.finish()
+    }
+
+    fn round_again(&mut self, step: &str) -> bool {
+        let mut rounds = std::mem::take(&mut self.rounds);
+        let again = rounds.refuses(step, || {
+            let _ = self.look();
+            self.state(false)
+        });
+        self.rounds = rounds;
+        again
     }
 
     /// The model goes round in circles and does not listen.
