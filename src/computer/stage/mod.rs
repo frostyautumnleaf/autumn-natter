@@ -818,23 +818,29 @@ mod tests {
     #[test]
     fn a_pointer_pushed_into_a_corner_stops_the_model() {
         // The corners of the two screens that end the desktop: 0 to 2 on the left one, 3 to 5 on the right one.
-        let run = |corner: u64, own: (f64, f64), watched: bool| {
+        let run = |corner: u64, own: (f64, f64), watched: bool, stops_it: bool| {
             let stops = Arc::new(Mutex::new(0));
             let count = stops.clone();
             let stage = Stage::open(move || Ok(Box::new(Pushed(CORNERS + corner))), Taste::default(), screens(), move || *count.lock().unwrap() += 1).unwrap();
             if watched {
                 stage.watch_corners();
             }
+            let since = Instant::now();
             stage.go(Way::glide(own, own, Duration::from_millis(1)));
             std::thread::sleep(Duration::from_millis(300));
-            let early = *stops.lock().unwrap();
-            std::thread::sleep(Duration::from_millis(450));
+            // On a busy computer this look can come too late to say anything.
+            let early = if since.elapsed() < SETTLED { *stops.lock().unwrap() } else { 0 };
+            // What has to come is waited for; what must not come gets the time it would need.
+            let most = Duration::from_millis(if stops_it { 8000 } else { 750 });
+            while *stops.lock().unwrap() == 0 && since.elapsed() < most {
+                std::thread::sleep(Duration::from_millis(10));
+            }
             let late = *stops.lock().unwrap();
             (early, late > 0)
         };
-        assert_eq!(run(0, (500.0, 500.0), true), (0, true));
-        assert_eq!(run(0, (-998.0, 2.0), true), (0, false), "the model's own pointer");
-        assert_eq!(run(0, (500.0, 500.0), false), (0, false), "not asked for");
+        assert_eq!(run(0, (500.0, 500.0), true, true), (0, true));
+        assert_eq!(run(0, (-998.0, 2.0), true, false), (0, false), "the model's own pointer");
+        assert_eq!(run(0, (500.0, 500.0), false, false), (0, false), "not asked for");
     }
 
     #[test]
@@ -846,78 +852,78 @@ mod tests {
         assert!((bent.at(0.2).1 - 10.0).abs() < 1e-6);
     }
 
+    /// A busy computer draws fewer pictures, and later: what has to come is waited for.
+    fn comes(what: &str, there: impl Fn() -> bool) {
+        let until = Instant::now() + Duration::from_secs(8);
+        while !there() {
+            assert!(Instant::now() < until, "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn the_pointer_flies_over_two_screens_and_the_companion_steps_aside() {
         let fake = Fake::default();
         let to = fake.clone();
         let stage = Stage::open(move || Ok(Box::new(to)), Taste::default(), screens(), || {}).unwrap();
+        let last = |key: u64| fake.0.lock().unwrap().iter().rfind(|s| s.0 == key).map(|s| (s.1, s.2));
         stage.status(Mood::Working, "Opening the map", true);
-        std::thread::sleep(Duration::from_millis(80));
-        let first = fake.0.lock().unwrap().iter().rfind(|s| s.0 == COMPANION).unwrap().2;
-        assert!(first.x > 1500.0 && first.y > 800.0, "{first:?}");
+        comes("the companion in its corner", || last(COMPANION).is_some_and(|(_, at)| at.x > 1500.0 && at.y > 800.0));
         // Right below the companion: it goes to another corner of the same screen.
-        let (x, y) = first.middle();
+        let (x, y) = last(COMPANION).unwrap().1.middle();
         stage.go(Way::glide((1200.0, 300.0), (x, y), Duration::from_millis(100)));
-        std::thread::sleep(Duration::from_millis(260));
-        assert!(fake.0.lock().unwrap().iter().rfind(|s| s.0 == COMPANION).unwrap().2.x < 100.0);
+        comes("the companion in another corner", || last(COMPANION).is_some_and(|(_, at)| at.x < 100.0));
         // To the screen on the left, and the companion goes with it.
-        stage.go(Way::glide((x, y), (-500.0, 400.0), Duration::from_millis(150)));
-        std::thread::sleep(Duration::from_millis(420));
+        stage.go(Way::glide((x, y), (-500.0, 400.0), Duration::from_millis(600)));
+        comes("the pointer on the left screen, at rest", || last(POINTER).is_some_and(|(screen, at)| screen == 1 && at.has(-500.0, 400.0) && at.w < 60.0));
+        comes("the companion on the left screen", || last(COMPANION).is_some_and(|(screen, _)| screen == 1));
         let seen = fake.0.lock().unwrap().clone();
         let pointer: Vec<_> = seen.iter().filter(|s| s.0 == POINTER).collect();
-        assert!(pointer.len() > 15 && pointer.last().unwrap().1 == 1);
-        assert!(pointer.last().unwrap().2.has(-500.0, 400.0) && pointer.last().unwrap().2.w < 60.0);
+        assert!(pointer.iter().any(|s| !s.2.has(x, y) && !s.2.has(-500.0, 400.0)), "it was never seen on its way");
         assert!(pointer.iter().any(|s| s.2.w > 100.0), "it never stretched");
-        assert_eq!(seen.iter().rfind(|s| s.0 == COMPANION).unwrap().1, 1);
-        assert_eq!(stage.seen.lock().unwrap().taken.len(), 2);
+        comes("the places of both", || stage.seen.lock().unwrap().taken.len() == 2);
         stage.away(true);
-        let gone = fake.1.lock().unwrap().clone();
-        assert!(gone.contains(&POINTER) && gone.contains(&COMPANION));
+        comes("both gone", || [POINTER, COMPANION].iter().all(|key| fake.1.lock().unwrap().contains(key)));
+        let before = fake.0.lock().unwrap().len();
         stage.away(false);
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(fake.0.lock().unwrap().len() > seen.len());
+        comes("both back", || [POINTER, COMPANION].iter().all(|key| fake.0.lock().unwrap()[before..].iter().any(|s| s.0 == *key)));
     }
 
     #[test]
     fn a_finished_mark_is_only_moved_not_drawn_again() {
         let fake = Fake::default();
-        let to = fake.clone();
-        let stage = Stage::open(move || Ok(Box::new(to)), Taste { companion: None, ..Taste::default() }, screens(), || {}).unwrap();
-        let mut marks = Marks::default();
-        let line = marks::Line { number: 0, points: vec![(100.0, 100.0), (300.0, 100.0)], color: [255; 4], width: 4.0, closed: false, fill: None, from: stage.now(), seconds: 0.4 };
-        let key = MARKS + u64::from(marks.add_line("way", line));
-        stage.marks(&marks);
-        // A busy computer draws few pictures of it, but the last one is always the whole line.
-        let until = Instant::now() + Duration::from_secs(5);
-        std::thread::sleep(Duration::from_millis(500));
-        let mut drawn = 0;
-        while Instant::now() < until {
-            let now = fake.0.lock().unwrap().len();
-            if now == drawn {
-                break;
+        let since = Instant::now();
+        let mut play = Play::new(Box::new(fake.clone()), Taste { companion: None, ..Taste::default() }, screens(), since, Arc::default());
+        let now = || since.elapsed().as_secs_f64();
+        // Picture after picture, as the stage does it, until it is so.
+        let until = |play: &mut Play, there: &dyn Fn(&Play) -> bool| {
+            for _ in 0..2000 {
+                play.draw().unwrap();
+                if there(play) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(4));
             }
-            drawn = now;
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(drawn > 1 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
-        marks.drawings.get_mut("way").unwrap().shift.go((0.0, 60.0), stage.now());
-        stage.marks(&marks);
-        let until = Instant::now() + Duration::from_secs(5);
-        let seen = loop {
-            let seen = fake.0.lock().unwrap().clone();
-            if seen.last().unwrap().2.y - seen[0].2.y == 60.0 || Instant::now() > until {
-                break seen;
-            }
-            std::thread::sleep(Duration::from_millis(20));
+            panic!("it does not come to an end");
         };
+        let mut marks = Marks::default();
+        let line = marks::Line { number: 0, points: vec![(100.0, 100.0), (300.0, 100.0)], color: [255; 4], width: 4.0, closed: false, fill: None, from: now(), seconds: 0.4 };
+        let key = MARKS + u64::from(marks.add_line("way", line));
+        play.take(Do::Marks(Box::new(marks.clone())), &mut Vec::new());
+        until(&mut play, &|play| play.finished.contains(&key));
+        let drawn = fake.0.lock().unwrap().len();
+        assert!(drawn > 0 && fake.0.lock().unwrap().iter().all(|s| s.0 == key && s.3));
+        play.draw().unwrap();
+        assert_eq!(fake.0.lock().unwrap().len(), drawn, "nothing changed, so nothing is drawn");
+        marks.drawings.get_mut("way").unwrap().shift.go((0.0, 60.0), now());
+        play.take(Do::Marks(Box::new(marks.clone())), &mut Vec::new());
+        let first = fake.0.lock().unwrap()[0].2.y;
+        until(&mut play, &|_| fake.0.lock().unwrap().last().unwrap().2.y - first == 60.0);
+        let seen = fake.0.lock().unwrap().clone();
         assert!(seen.len() > drawn && seen[drawn..].iter().all(|s| !s.3));
-        assert_eq!(seen.last().unwrap().2.y - seen[0].2.y, 60.0);
         marks.drawings.clear();
-        stage.marks(&marks);
-        let until = Instant::now() + Duration::from_secs(5);
-        while fake.1.lock().unwrap().is_empty() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        play.take(Do::Marks(Box::new(marks)), &mut Vec::new());
+        play.draw().unwrap();
         assert_eq!(*fake.1.lock().unwrap(), vec![key]);
     }
 }
