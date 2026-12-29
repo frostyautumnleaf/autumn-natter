@@ -2158,6 +2158,7 @@ img.pic { animation: plate-in 180ms ease-out; }
 .send.live { opacity: 1; }
 .send.live:hover { background: var(--warm); }
 .send.live:active { transform: scale(.94); }
+#sendnow { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
 .send.stop { opacity: 1; background: var(--strong); }
 .send.stop:hover { background: var(--deep); }
 .send.stop .mark-send { display: none; }
@@ -13281,8 +13282,21 @@ el.send.addEventListener('click', function () {
   if (cur && cur.generating) { post('/api/cancel'); return; }
   send();
 });
-byId('sendnow').addEventListener('click', function () { send(); });
-byId('sendnow').addEventListener('contextmenu', function (e) { e.preventDefault(); send(true); });
+// A finger held on the button has the message wait, as a right click does. An iPhone tells a page nothing of
+// a long press, so it is timed here; the click that may follow when the finger is lifted sends nothing more.
+(function () {
+  var button = byId('sendnow'), timer = 0, touched = false, held = false;
+  function wait() { clearTimeout(timer); if (held) { return; } held = touched; send(true); }
+  button.addEventListener('pointerdown', function (e) {
+    clearTimeout(timer);
+    held = false;
+    touched = e.pointerType === 'touch';
+    if (touched) { timer = setTimeout(wait, 500); }
+  });
+  ['pointerup', 'pointercancel'].forEach(function (name) { button.addEventListener(name, function () { clearTimeout(timer); }); });
+  button.addEventListener('contextmenu', function (e) { e.preventDefault(); wait(); });
+  button.addEventListener('click', function () { if (held) { held = false; return; } send(); });
+})();
 // Send the loaded model away. The model of the choice is kept, so the button is not a way of
 // un-choosing a model: it only gives the memory back until the next message needs it.
 el.unloadmodel.addEventListener('click', function () {

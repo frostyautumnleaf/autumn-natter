@@ -317,7 +317,7 @@ documents, and text files of any kind.
 
 You can write while the model is working. **Enter** sends the message into the running answer, and the model reads it at its
 next step. A command it is waiting for goes on in the background. **Shift+Enter** keeps the message until the answer has
-ended.
+ended; on a phone, hold the send button for that.
 
 | Key | What it does |
 | :-- | :-- |
