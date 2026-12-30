@@ -230,6 +230,37 @@ fn groups_that_come_in_one_call_stand_beside_each_other() {
     forget(&chat);
 }
 
+// The words of a thread stand between the cards it joins, so a group with such threads keeps its columns further apart.
+#[test]
+fn a_group_whose_threads_carry_words_leaves_room_for_them() {
+    let _guard = config::test_turn();
+    let chat = fresh("words");
+    let cards = |group: &str, how: &str| -> Vec<Value> {
+        (0..4).map(|n| json!({ "kind": "idea", "text": format!("{group} number {n}"), "group": group, "links": if n == 2 { json!([{ "to": "#1", "how": how }]) } else { json!([]) } })).collect()
+    };
+    call(&chat, "", ADD_NAME, json!({ "cards": cards("Quiet", "relates") }));
+    let mut loud = cards("Loud", "supports");
+    loud[2]["links"][0]["to"] = json!("#1");
+    call(&chat, "", ADD_NAME, json!({ "cards": loud }));
+    let step = |group: &str| {
+        let xs: Vec<f64> = look(&chat).0.cards.iter().filter(|one| one.group == group).map(|one| one.x).collect();
+        let left = xs.iter().copied().fold(f64::MAX, f64::min);
+        xs.iter().map(|x| x - left).filter(|far| *far > 0.0).fold(f64::MAX, f64::min) - plane::WIDE
+    };
+    for again in [false, true] {
+        if again {
+            by_hand(&chat, &json!({ "do": "tidy", "layout": "clusters" })).unwrap();
+        }
+        assert_eq!((step("Quiet"), step("Loud")), (20.0, 92.0), "laid out again: {again}");
+        no_overlap(&look(&chat).0);
+    }
+    // Two columns that stand close together stay so when words come later.
+    call(&chat, "", ADD_NAME, json!({ "cards": [{ "kind": "idea", "text": "One more", "group": "Quiet", "links": [{ "to": "c1", "how": "contradicts" }] }] }));
+    assert_eq!(step("Quiet"), 20.0);
+    no_overlap(&look(&chat).0);
+    forget(&chat);
+}
+
 #[test]
 fn a_chain_of_causes_reads_from_left_to_right() {
     let _guard = config::test_turn();

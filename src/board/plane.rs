@@ -10,12 +10,14 @@ use super::{groups_of, Board, Card, How, Kind};
 /// The width of a card, and the room between two. The page draws them with the same numbers.
 pub const WIDE: f64 = 244.0;
 const GAP: f64 = 20.0;
+// The room between two columns of a group with threads that carry words, for these stand between the cards.
+const WORDS: f64 = 92.0;
 // The frame of a group: its edge, and the room its name takes at the top.
 const EDGE: f64 = 20.0;
 const HEAD: f64 = 46.0;
 const APART: f64 = 64.0;
 // How wide the rows of groups grow before the next one goes under them.
-const ROW: f64 = 1_250.0;
+const ROW: f64 = 1_400.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -157,7 +159,7 @@ pub fn place(board: &mut Board, ids: &[String]) {
             .map(|one| if one.from == *id { &one.to } else { &one.from })
             .find_map(|other| placed.iter().find(|one| one.id == *other).map(|one| (area_of(one), board.threads.iter().any(|one| one.to == *other && one.from == *id && one.how != How::LeadsTo))));
         let (x, y) = if framed && !mates.is_empty() {
-            in_group(&mates, board.layout, high)
+            in_group(&mates, board.layout, high, room_in(board, &card.group))
         } else if !card.group.is_empty() && framed {
             // A new group begins beside the others, or in a row under them.
             let all = others.iter().copied().reduce(|one, two| one.with(&two));
@@ -173,7 +175,7 @@ pub fn place(board: &mut Board, ids: &[String]) {
                 (_, None) => (0.0, 0.0),
                 (true, Some(all)) => (all.x, all.low() + APART),
                 (false, Some(_)) => {
-                    let (x, y) = in_group(&loose, Layout::Clusters, high);
+                    let (x, y) = in_group(&loose, Layout::Clusters, high, room_in(board, ""));
                     let spot = Area { x, y, w: WIDE, h: high };
                     if others.iter().any(|one| one.meets(&spot, GAP - 1.0)) { near(&loose[loose.len() - 1], false, high, &others) } else { (x, y) }
                 }
@@ -189,13 +191,22 @@ pub fn place(board: &mut Board, ids: &[String]) {
     }
 }
 
+// How far apart the columns of a group stand.
+fn room_in(board: &Board, group: &str) -> f64 {
+    let mine = |id: &str| board.card(id).is_some_and(|one| one.group == group);
+    let words = board.threads.iter().any(|one| (one.how != How::Relates || !one.label.is_empty()) && mine(&one.from) && mine(&one.to));
+    if words { WORDS } else { GAP }
+}
+
 // The next place in a patch of cards: the column that ends highest, or a new one while the patch is narrow.
-fn in_group(mates: &[Area], layout: Layout, high: f64) -> (f64, f64) {
+fn in_group(mates: &[Area], layout: Layout, high: f64, room: f64) -> (f64, f64) {
     let left = mates.iter().map(|one| one.x).fold(f64::INFINITY, f64::min);
     let top = mates.iter().map(|one| one.y).fold(f64::INFINITY, f64::min);
     let right = mates.iter().map(Area::right).fold(f64::NEG_INFINITY, f64::max);
-    let step = WIDE + GAP;
-    let there = (((right - left + GAP) / step).round() as usize).max(1);
+    // Columns that are there already keep their distance.
+    let second = mates.iter().map(|one| one.x - left).filter(|far| *far > WIDE).fold(f64::INFINITY, f64::min);
+    let step = if second <= WIDE + WORDS { second } else { WIDE + room };
+    let there = (((right - left + step - WIDE) / step).round() as usize).max(1);
     let wanted = if layout == Layout::Columns { 1 } else { columns_for(mates.len() + 1) };
     (0..there.max(wanted))
         .map(|n| {
@@ -350,16 +361,17 @@ fn patches(board: &mut Board, layout: Layout) {
         });
         let framed = !group.is_empty();
         let columns = if layout == Layout::Columns && framed { 1 } else { columns_for(cards.len()) };
+        let room = room_in(board, group);
         let mut ends = vec![0.0f64; columns];
         let mut spots = Vec::new();
         for n in &cards {
             let at = (0..columns).min_by(|one, two| ends[*one].total_cmp(&ends[*two])).unwrap_or(0);
-            spots.push((at as f64 * (WIDE + GAP), ends[at]));
+            spots.push((at as f64 * (WIDE + room), ends[at]));
             ends[at] += height_of(&board.cards[*n]) + GAP;
         }
         let used = ends.iter().filter(|end| **end > 0.0).count().max(1);
         let (edge, head) = if framed { (EDGE, HEAD) } else { (0.0, 0.0) };
-        let wide = used as f64 * (WIDE + GAP) - GAP + 2.0 * edge;
+        let wide = used as f64 * (WIDE + room) - room + 2.0 * edge;
         let high = ends.iter().copied().fold(0.0, f64::max) - GAP + head + edge;
         let new_row = x > 0.0 && (layout != Layout::Columns && x + wide > ROW || !framed);
         if new_row {

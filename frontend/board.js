@@ -45,7 +45,8 @@
     .bd-threads .supports { stroke: var(--hunk-add); } .bd-threads .contradicts { stroke: var(--ink-fail); stroke-dasharray: 7 5; }
     .bd-threads g:hover path:not(.bd-hit), .bd-threads g.on path:not(.bd-hit) { stroke-width: 3; }
     .bd-threads .bd-pull { stroke: var(--accent); stroke-dasharray: 4 5; }
-    .bd-word { position: absolute; padding: 0 7px; border-radius: 99px; background: var(--bg); color: var(--dim); font-size: 11.5px; line-height: 18px; white-space: nowrap; transform: translate(-50%, -50%); cursor: pointer; }
+    .bd-word { position: absolute; padding: 0 7px; border-radius: 99px; background: var(--bg); color: var(--dim); font-size: 11.5px; line-height: 18px; white-space: pre; text-align: center; transform: translate(-50%, -50%); cursor: pointer; }
+    .bd-word.bd-lines { padding: 1px 7px; border-radius: 10px; line-height: 15px; } .bd-word.bd-tall { padding: 7px 0; line-height: 16px; writing-mode: vertical-rl; }
     .bd-word.supports { color: var(--hunk-add); } .bd-word.contradicts { color: var(--ink-fail); font-weight: 600; }
     .bd-group { position: absolute; border: 1px solid var(--line); border-radius: 16px; background: color-mix(in srgb, var(--surface) 55%, transparent); }
     .bd-group.over { border-color: var(--accent); background: var(--accent-soft); }
@@ -472,7 +473,7 @@
       if (ways.length) {
         const way = ways[0], q = way.c[3], s = way.side;
         const tip = flat ? `M${q[0] - 5} ${q[1] + 8 * s}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] + 8 * s}` : `M${q[0] + 8 * s} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] + 8 * s} ${q[1] + 5}`;
-        return { d: asPath(way.c), tip, mid: way.mid };
+        return { d: asPath(way.c), tip, c: way.c, flat, mid: way.mid };
       }
     }
     return null;
@@ -497,13 +498,69 @@
     bend = flat ? [p[0] + far, p[1], q[0] - far, q[1]] : [p[0], p[1] + far, q[0], q[1] - far];
     const tip = flat ? `M${q[0] - 8 * way} ${q[1] - 5}L${q[0]} ${q[1]}L${q[0] - 8 * way} ${q[1] + 5}` : `M${q[0] - 5} ${q[1] - 8 * way}L${q[0]} ${q[1]}L${q[0] + 5} ${q[1] - 8 * way}`;
     const curve = [p, bend.slice(0, 2), bend.slice(2), q];
-    return (!runsFree(curve, others) && around(a, b, others, flat)) || { d: asPath(curve), tip, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
+    return (!runsFree(curve, others) && around(a, b, others, flat)) || { d: asPath(curve), tip, c: curve, flat, mid: [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2] };
+  }
+
+  // How the words of a thread can be set: in one line, in several, and at last from top to bottom, for the narrow gap
+  // between two cards that stand side by side.
+  let pen = null;
+  const shapes = new Map();
+  function shapesOf(text, bold) {
+    const key = (bold ? '1' : '0') + text;
+    if (shapes.has(key)) { return shapes.get(key); }
+    if (!pen) { pen = document.createElement('canvas').getContext('2d'); }
+    pen.font = (bold ? '600 ' : '') + '11.5px ' + getComputedStyle(ui.box).fontFamily;
+    const wide = words => Math.ceil(pen.measureText(words).width) + 1, parts = text.split(/\s+/).filter(Boolean), out = [];
+    [1e9, 130, 95, 70, 0].forEach(most => {
+      const lines = [];
+      parts.forEach(word => {
+        const longer = lines.length ? lines[lines.length - 1] + ' ' + word : '';
+        if (longer && wide(longer) <= most) { lines[lines.length - 1] = longer; } else { lines.push(word); }
+      });
+      const words = lines.join('\n');
+      if (!out.some(one => one.words === words)) { out.push({ words, cls: lines.length > 1 ? ' bd-lines' : '', w: Math.max.apply(null, lines.map(wide)) + 14, h: lines.length > 1 ? lines.length * 15 + 2 : 18 }); }
+    });
+    out.push({ words: parts.join(' '), cls: ' bd-tall', w: 16, h: wide(parts.join(' ')) + 14 });
+    if (shapes.size > 400) { shapes.clear(); }
+    shapes.set(key, out);
+    return out;
+  }
+  // Where the words of a thread stand: on their line, or right beside it where it is too short to be seen under them,
+  // and never on a card, the name of a group or other words.
+  function wordAt(made, all, taken) {
+    const [a, b, c, d] = made.c, { flat, mid } = made;
+    const point = t => { const u = 1 - t, at = k => u * u * u * a[k] + 3 * u * u * t * b[k] + 3 * u * t * t * c[k] + t * t * t * d[k]; return [at(0), at(1)]; };
+    const free = (x, y, one) => !taken.some(box => x - one.w / 2 < box.r + 1 && x + one.w / 2 > box.x - 1 && y - one.h / 2 < box.l + 1 && y + one.h / 2 > box.y - 1);
+    const run = Math.max(flat ? Math.abs(d[0] - a[0]) : Math.abs(d[1] - a[1]), flat ? Math.abs(mid[1] - a[1]) : Math.abs(mid[0] - a[0]));
+    for (const one of all) {
+      const ways = run >= (flat ? one.w : one.h) + 14
+        ? [mid].concat([.5, .4, .6, .3, .7, .22, .78].map(point))
+        : [1, -1].map(side => flat ? [mid[0], mid[1] + side * (one.h / 2 + 9)] : [mid[0] + side * (one.w / 2 + 9), mid[1]]);
+      const at = ways.find(([x, y]) => free(x, y, one));
+      if (at) { return { one, x: at[0], y: at[1] }; }
+    }
+    // The nearest free place around it.
+    for (let far = 14; far < 420; far += 14) {
+      for (const one of all) {
+        for (let n = 0; n < 12; n++) {
+          const x = mid[0] + far * Math.cos(n * Math.PI / 6), y = mid[1] + far * Math.sin(n * Math.PI / 6);
+          if (free(x, y, one)) { return { one, x, y }; }
+        }
+      }
+    }
+    return { one: all[0], x: mid[0], y: mid[1] };
   }
 
   function drawThreads() {
     const SVG = 'http://www.w3.org/2000/svg';
     const lines = [], words = [], boxes = new Map();
     (board ? board.board.cards : []).forEach(card => { const box = sizeOf(card.id); if (box) { boxes.set(card.id, box); } });
+    // What the words may not lie on.
+    const taken = Array.from(boxes.values());
+    Array.from(ui.frames.children).forEach(node => {
+      const x = parseFloat(node.style.left) + 12, y = parseFloat(node.style.top) + 8, name = node.firstChild;
+      if (!node.hidden && name) { taken.push({ x, y, r: x + name.offsetWidth, l: y + name.offsetHeight }); }
+    });
     (board ? board.board.threads : []).forEach(one => {
       const from = boxes.get(one.from), to = boxes.get(one.to);
       if (!from || !to) { return; }
@@ -518,10 +575,12 @@
       hold.setAttribute('class', both ? 'on' : '');
       lines.push(hold);
       if (one.how !== 'relates' || one.label) {
-        const word = el('span', 'bd-word ' + one.how, one.label || HOW[one.how]);
+        const at = wordAt(made, shapesOf(one.label || HOW[one.how], one.how === 'contradicts'), taken);
+        taken.push({ x: at.x - at.one.w / 2, y: at.y - at.one.h / 2, r: at.x + at.one.w / 2, l: at.y + at.one.h / 2 });
+        const word = el('span', 'bd-word ' + one.how + at.one.cls, at.one.words);
         word.title = one.from + ' ' + HOW[one.how] + ' ' + one.to;
-        word.style.left = made.mid[0] + 'px';
-        word.style.top = made.mid[1] + 'px';
+        word.style.left = at.x + 'px';
+        word.style.top = at.y + 'px';
         word.addEventListener('click', pressed);
         words.push(word);
       }
