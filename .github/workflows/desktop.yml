@@ -10,7 +10,7 @@ on:
 
 # A newer push makes an older run pointless; on main every commit keeps its own.
 concurrency:
-  group: desktop-${{ github.ref }}
+  group: desktop-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -144,18 +144,20 @@ jobs:
       if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-windows, path: desktop-out }
 
-  mac-desktop:
+  macos:
     needs: known
     if: needs.known.outputs.passed != 'yes'
-    name: macOS desktop
-    uses: ./.github/workflows/mac-desktop.yml
-    with: { os: macos-26-intel }
-
-  mac-core:
-    needs: known
-    if: needs.known.outputs.passed != 'yes'
-    name: macOS core
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      # An Intel Mac for the core: the newer ones are often all taken, and both kinds are tested so.
+      # The desktop needs a newer one. GitHub's Intel Macs have no graphics for a browser: it draws so
+      # slowly that dragging fails and the page test runs out of time, with nothing wrong in Natter.
+      matrix:
+        include:
+        - { part: desktop, os: macos-latest }
+        - { part: core, os: macos-15-intel }
+    name: macOS ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
@@ -164,10 +166,27 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-macos-15-intel-core-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-macos-15-intel-core-${{ hashFiles('Cargo.lock') }}-
+        key: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
     - name: Build
-      run: cargo test -p autumn-natter-core --no-run
+      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
+    - name: Work on the desktop
+      if: matrix.part == 'desktop'
+      timeout-minutes: 12
+      env:
+        NATTER_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
+        NATTER_DESKTOP_OUT: desktop-out
+        NATTER_DESKTOP_POINTERS: auto,own,shared
+      run: |
+        swiftc -o harbour tests/desktop/window.swift
+        export NATTER_WINDOW=$PWD/harbour
+        NATTER_DESKTOP_TEST=behind NATTER_DESKTOP_POINTERS=own cargo test -p autumn-natter-core --test real_desktop || behind=failed
+        NATTER_DESKTOP_TEST=carry NATTER_DESKTOP_POINTERS=auto cargo test -p autumn-natter-core --test real_desktop || behind=failed
+        cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
     - name: Test the core
+      if: matrix.part == 'core'
       timeout-minutes: 20
       run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
+    - uses: actions/upload-artifact@v4
+      if: matrix.part == 'desktop' && !cancelled()
+      with: { name: out-macos, path: desktop-out }
