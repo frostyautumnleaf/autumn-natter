@@ -41,6 +41,32 @@ pub mod voice;
 pub mod watch;
 pub mod words;
 
+/// Whether this program must not end the usual way, see `leave`.
+pub fn sticks() -> bool {
+    #[cfg(windows)]
+    return access::windows::USED.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(windows))]
+    false
+}
+
+/// The last thing a program does that may have used the desktop. Everything of its own is closed.
+///
+/// The part of Windows that tells what windows show (uiautomationcore.dll) puts its own things away
+/// when a program ends, and about once in a hundred times it goes round in there for ever: the
+/// window is gone, but the program stays and keeps a processor busy. A program that used it is
+/// ended without that.
+pub fn leave(code: i32) -> ! {
+    #[cfg(windows)]
+    if sticks() {
+        use std::io::Write;
+        use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        let _ = std::io::stdout().flush();
+        // SAFETY: it ends this program itself, and nothing comes after it.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), code as u32) };
+    }
+    std::process::exit(code)
+}
+
 /// What a command of the terminal needs so that the windows of its programs open in the workspace
 /// of its chat.
 #[derive(Clone, Debug, Default, PartialEq)]

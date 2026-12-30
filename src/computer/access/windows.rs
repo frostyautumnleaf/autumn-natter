@@ -11,6 +11,7 @@ use super::super::geometry::{Layout, Placed, Rect};
 use super::tree::{walk, Said, Shown, Tree};
 use super::{amount, readable};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::{Interface, BSTR};
@@ -22,6 +23,8 @@ use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, IsHungAppWindow, GA_ROOT};
 
 const PATIENCE: Duration = Duration::from_millis(2500);
+/// This program asked the service for something: it has to end in a way of its own, see `computer::leave`.
+pub static USED: AtomicBool = AtomicBool::new(false);
 const LONGEST: i32 = 2000;
 
 /// What is asked of every thing.
@@ -84,6 +87,7 @@ impl Reader {
         unsafe {
             // From now on every thread of this program can use the service.
             let _ = CoIncrementMTAUsage();
+            USED.store(true, Ordering::Relaxed);
             let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)).map_err(no)?;
             if let Ok(second) = automation.cast::<IUIAutomation2>() {
                 let _ = second.SetConnectionTimeout(1200);

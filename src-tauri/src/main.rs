@@ -11,8 +11,8 @@ mod commands;
 mod desktop;
 
 use std::path::PathBuf;
-use std::process::ExitCode;
 
+use autumn_natter_core::computer;
 use autumn_natter_core::config;
 
 // What the user requested on the command line.
@@ -29,16 +29,14 @@ struct Args {
     version: bool,
 }
 
-fn main() -> ExitCode {
+fn main() {
     #[cfg(target_os = "linux")]
     autumn_natter_core::desktop::help_if_asked();
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(problem) => {
-            eprintln!("autumn-natter: {}", problem);
-            ExitCode::FAILURE
-        }
+    let ended = run();
+    if let Err(problem) = &ended {
+        eprintln!("autumn-natter: {}", problem);
     }
+    computer::leave(i32::from(ended.is_err()));
 }
 
 fn run() -> Result<(), String> {

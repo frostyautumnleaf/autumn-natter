@@ -14,7 +14,7 @@
 //! NATTER_DESKTOP_ENDS times, and the program has to end every time. Pictures of what went wrong go
 //! to the folder NATTER_DESKTOP_OUT.
 
-use autumn_natter_core::computer::{element::Kind, files, hands, machine, session};
+use autumn_natter_core::computer::{self, element::Kind, files, hands, machine, session};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,7 +39,7 @@ fn main() {
         let good = all(&wanted);
         // The last line of a run that ends as it should.
         println!("everything is closed");
-        std::process::exit(i32::from(!good))
+        computer::leave(i32::from(!good))
     };
     // On macOS only the main thread may show windows, such as the model's pointer.
     #[cfg(target_os = "macos")]

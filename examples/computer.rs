@@ -10,7 +10,7 @@
 //! NATTER_RECOGNITION=folder with the recognition files, POINTER=own|shared, OUT=folder for pictures,
 //! NOSTAGE=1 for no pictures over the desktop, STAGE=autumn|maple|blue, COMPANION=mistral|drift|none.
 
-use autumn_natter_core::computer::{files, hands, machine, session};
+use autumn_natter_core::computer::{self, files, hands, machine, session};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -23,7 +23,10 @@ fn main() {
     #[cfg(target_os = "macos")]
     autumn_natter_core::computer::overlay::macos::with_main_loop(work);
     #[cfg(not(target_os = "macos"))]
-    work();
+    {
+        work();
+        computer::leave(0);
+    }
 }
 
 fn work() {

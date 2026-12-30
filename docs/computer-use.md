@@ -135,7 +135,7 @@ A click on the companion opens a box below it (`stage/field.rs`). What is typed 
 
 - **Linux.** AT-SPI over D-Bus, asked for a whole level at once so that a large window takes milliseconds. KDE keeps the service off by default: it is switched on while the desktop is in use and put back after (`access::linux::switch`). Chrome and Electron programs decide at their start; programs opened by the model get `ACCESSIBILITY_ENABLED=1`, and a switch in the window sets it at login (`login.rs`).
 - **GNOME on Wayland** tells programs nothing about other windows. Its shell has an element list of its own, though: the windows' places and their order are read there. Programs that tell nothing are found by the shell alone, and the menus of GTK 3 are joined with their drawn popup.
-- **Windows.** UI Automation with one cached request per level.
+- **Windows.** UI Automation with one cached request per level. Its library sometimes goes round for ever while it puts its own things away at the end of a program. A program that used it ends without that (`computer::leave`), or it would stay behind without a window.
 - **macOS.** AXUIElement. Chrome and Electron are asked by `AXManualAccessibility`, taken back at the end. It needs two permissions from the user: Accessibility and Screen Recording.
 - **Long lists** are only read where they are in sight. Tables with a million rows cost no more than small ones.
 
@@ -243,7 +243,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 
 **Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on. `node tests/scripts.mjs` checks that every script of the pages can be read; a slip in one of them stops the whole page, and no Rust test notices.
 
-**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, and types into the box at the companion (`talk`). It moves the pointer, so it only runs when it is told to:
+**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, types into the box at the companion (`talk`), and opens and closes everything many times to see that the program ends (`ends`). It moves the pointer, so it only runs when it is told to:
 
 ```
 cargo test -p autumn-natter-core --test real_desktop --no-run

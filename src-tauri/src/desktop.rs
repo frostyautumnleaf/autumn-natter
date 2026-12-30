@@ -8,6 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use autumn_natter_core::computer;
 use autumn_natter_core::config::Config;
 use autumn_natter_core::engine::Engine;
 use autumn_natter_core::util;
@@ -115,7 +116,14 @@ pub fn run(cfg: Config) -> Result<(), String> {
             close(app_handle);
         }
         // An end that could not be put off waits here instead.
-        RunEvent::Exit => shut_the_engine(app_handle),
+        RunEvent::Exit => {
+            shut_the_engine(app_handle);
+            // Nothing comes after this but the end, which Windows sometimes never reaches.
+            if computer::sticks() {
+                app_handle.cleanup_before_exit();
+                computer::leave(0);
+            }
+        }
         _ => {}
     });
     Ok(())
