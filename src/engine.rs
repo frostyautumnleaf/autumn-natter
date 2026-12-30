@@ -30530,10 +30530,12 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             guard.model_loaded = true;
         }
         engine.unload_model();
-        let told = engine.snapshot().status.clone();
+        // The worker may be done before the line is read here. The run is gone then, and the line says what comes next.
+        let told = engine.snapshot();
         assert!(
-            told.contains("unloaded"),
-            "the line of state says the model is sent away, and it says: {told}"
+            told.status.contains("unloaded") || (!told.model_loaded && told.status.contains("loads with the next message")),
+            "the line of state says the model is sent away, and it says: {}",
+            told.status
         );
         let mut given_back = false;
         for _ in 0..200 {
