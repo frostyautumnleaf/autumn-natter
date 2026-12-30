@@ -174,12 +174,14 @@ pub static STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// What the user types into the box at the companion, once it is open.
 pub static TYPED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
 
-/// What the user presses of what lies over the desktop that the engine opened, by its number.
+/// What the user presses of what lies over the desktop that the engine opened last, by its number.
+/// Those of the tests before may still be there, and must not take it.
 pub static PRESSED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+static OPENED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// `open`: the number of the box, while it is there.
-/// The last: the engine opened it, not one of the tests here that run beside those of the engine.
-struct Glass(Sheets, Option<u64>, bool);
+/// The last: how many the engine had opened with it; none for those of the tests here.
+struct Glass(Sheets, Option<u64>, Option<u64>);
 
 impl Overlay for Glass {
     fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
@@ -197,7 +199,8 @@ impl Overlay for Glass {
         Ok(())
     }
     fn pressed(&mut self) -> Vec<u64> {
-        if self.2 { std::mem::take(&mut *PRESSED.lock().unwrap()) } else { Vec::new() }
+        let last = self.2.is_some_and(|number| number == OPENED.load(std::sync::atomic::Ordering::SeqCst));
+        if last { std::mem::take(&mut *PRESSED.lock().unwrap()) } else { Vec::new() }
     }
     fn types(&self) -> bool {
         true
@@ -211,7 +214,7 @@ impl Overlay for Glass {
 pub fn with_stage(wanted: Wanted) -> Result<(Session, Shared, Sheets), String> {
     let (world, sheets) = (Shared::default(), Sheets::default());
     let mut sight = Sight(world.clone());
-    let (glass, screens) = (Glass(sheets.clone(), None, wanted.overlay), sight.screens()?);
+    let (glass, screens) = (Glass(sheets.clone(), None, wanted.overlay.then(|| OPENED.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1)), sight.screens()?);
     let (stop, ended) = (wanted.stop.clone(), wanted.ended.clone());
     let stopped = move || {
         stop.store(true, std::sync::atomic::Ordering::Relaxed);

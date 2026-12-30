@@ -368,11 +368,12 @@ pub(super) fn run_computer_tool(
             }
         }
         let mut session = held.lock();
-        // A stop that came while this waited for its turn still counts.
-        if flag.load(Ordering::Relaxed) || own.stopped() {
+        // A stop that came while this waited for its turn still counts, and so does one that comes
+        // just now: what the one before left is cleared first, and only then is it asked.
+        held.stop.store(false, Ordering::SeqCst);
+        if flag.load(Ordering::SeqCst) || own.stopped() {
             return Err(String::from(STOPPED));
         }
-        held.stop.store(false, Ordering::SeqCst);
         let op = session.reads(&name, args)?;
         let again = session.tells_anew();
         let hurry = session.hurry.clone();
