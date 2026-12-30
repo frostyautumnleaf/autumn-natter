@@ -32,7 +32,15 @@ fn main() {
         println!("real_desktop: skipped (it would use the pointer of this computer; NATTER_DESKTOP_TEST is not set)");
         return;
     };
-    let work = move || std::process::exit(i32::from(!all(&wanted)));
+    if cfg!(windows) && wanted != "once" && std::env::var_os("NATTER_DESKTOP_WATCHED").is_none() {
+        std::process::exit(i32::from(!watched()));
+    }
+    let work = move || {
+        let good = all(&wanted);
+        // The last line of a run that ends as it should.
+        println!("everything is closed");
+        std::process::exit(i32::from(!good))
+    };
     // On macOS only the main thread may show windows, such as the model's pointer.
     #[cfg(target_os = "macos")]
     autumn_natter_core::computer::overlay::macos::with_main_loop(work);
@@ -61,6 +69,7 @@ fn all(wanted: &str) -> bool {
                 good &= ends();
                 continue;
             }
+            goes_on();
             println!("\n######## {name}, pointer: {way}");
             let mut desk = Desk::open(way, reader.clone());
             let mut program = start(name);
@@ -86,6 +95,37 @@ fn all(wanted: &str) -> bool {
     good
 }
 
+fn out() -> PathBuf {
+    std::env::var_os("NATTER_DESKTOP_OUT").map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+/// The test goes on: said before and after each part.
+fn goes_on() {
+    let _ = std::fs::create_dir_all(out());
+    let _ = std::fs::write(out().join("goes-on.txt"), "");
+}
+
+/// Works in a second program and watches it: when that one stands still, the log shows where.
+fn watched() -> bool {
+    goes_on();
+    let mut program = Command::new(std::env::current_exe().expect("this program")).env("NATTER_DESKTOP_WATCHED", "1").spawn().expect("this program starts again");
+    loop {
+        match program.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(200)),
+            how => return how.is_ok_and(|how| how.is_some_and(|how| how.success())),
+        }
+        let still = std::fs::metadata(out().join("goes-on.txt")).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+        // No part takes this long; the longest is the text recognition that is fetched at first.
+        if still > Duration::from_secs(270) {
+            println!("######## the test stands still: FAILED");
+            where_it_stands(program.id());
+            let _ = program.kill();
+            let _ = program.wait();
+            return false;
+        }
+    }
+}
+
 /// A program that used the desktop has to end, every time. Each round is a program of its own.
 fn ends() -> bool {
     let rounds: u32 = std::env::var("NATTER_DESKTOP_ENDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
@@ -100,12 +140,14 @@ fn ends() -> bool {
                 Ok(None) if since.elapsed() < Duration::from_secs(40) => std::thread::sleep(Duration::from_millis(50)),
                 _ => {
                     println!("round {round}: it does not end");
+                    where_it_stands(program.id());
                     let _ = program.kill();
                     let _ = program.wait();
                     break false;
                 }
             }
         };
+        goes_on();
         println!("round {round}: {} after {:?}", if ended { "ended" } else { "FAILED" }, since.elapsed());
         stuck += u32::from(!ended);
     }
@@ -113,9 +155,27 @@ fn ends() -> bool {
     stuck == 0
 }
 
+/// What every thread of a program that hangs is doing, where Windows' debugger is installed.
+fn where_it_stands(program: u32) {
+    let debugger = Path::new(r"C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe");
+    if !debugger.exists() {
+        return println!("(no debugger here)");
+    }
+    // It only looks, and is gone after a minute whatever happens.
+    let Ok(mut looks) = Command::new(debugger).args(["-pv", "-p", &program.to_string(), "-c", "~*k 40; !locks; qd"]).stdin(Stdio::null()).spawn() else { return };
+    let since = Instant::now();
+    while matches!(looks.try_wait(), Ok(None)) && since.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = looks.kill();
+    let _ = looks.wait();
+}
+
 /// One round: the desktop is used, everything is closed. The last line says how far it came.
 fn once() -> bool {
-    let mut desk = Desk::open("auto", None);
+    files::fetch("latin", || ());
+    let reader = files::wait("latin", Duration::from_secs(60), || false);
+    let mut desk = Desk::open("auto", reader.clone());
     let mut program = start(if std::env::var_os("NATTER_BROWSER").is_some() { "page" } else { "window" });
     let until = Instant::now() + Duration::from_secs(20);
     let mut use_it = |name: &str, args: Value| desk.session.reads(name, args).map(|op| desk.session.run(op, true));
@@ -124,12 +184,15 @@ fn once() -> bool {
         std::thread::sleep(Duration::from_millis(300));
         drawn = use_it("pc_highlight", json!({"target": "Book", "text": "This one"})).is_ok_and(|answer| answer.ok);
     }
+    let read = reader.is_none() || use_it("pc_list", json!({})).is_ok_and(|answer| answer.seen.contains("Gusts up to"));
     let _ = program.kill();
     let _ = program.wait();
     std::thread::sleep(Duration::from_millis(800));
-    println!("once: used {drawn}, closes");
+    println!("once: used {drawn}, read {read}, closes");
     drop(desk);
-    println!("once: closed, ends");
+    println!("once: desktop closed");
+    drop(reader);
+    println!("once: ends");
     drawn
 }
 
