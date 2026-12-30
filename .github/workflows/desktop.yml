@@ -16,17 +16,21 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_PROFILE_DEV_DEBUG: "false"
-  CARGO_PROFILE_DEV_OPT_LEVEL: "1"
+  # The libraries are kept from run to run and Natter's own code is built each time, so it is built
+  # the fast way: see "Made for speed are only the libraries".
+  CARGO_INCREMENTAL: "0"
   NATTER_DESKTOP_TEST: window,page,talk
 
 jobs:
   # What comes to main has mostly passed on its branch, the very same commit. Then nothing is tested
   # again. When nobody can say so, everything is.
+  # On a branch the desktops are left out while nothing they use is different from main, where they
+  # have passed. The core is tested in full every time.
   known:
     name: Tested already?
     runs-on: ubuntu-latest
-    permissions: { actions: read }
-    outputs: { passed: "${{ steps.ask.outputs.passed }}" }
+    permissions: { actions: read, contents: read }
+    outputs: { passed: "${{ steps.ask.outputs.passed }}", desktops: "${{ steps.ask.outputs.desktops }}" }
     steps:
     - id: ask
       env: { GH_TOKEN: "${{ github.token }}" }
@@ -37,29 +41,43 @@ jobs:
         fi
         if [ "${runs:-0}" -gt 0 ]; then passed=yes; fi
         echo "passed=$passed" | tee -a "$GITHUB_OUTPUT"
+        desktops=yes
+        if [ "$passed" = yes ]; then
+          desktops=no
+        elif [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+          # A list that could not be had, or that is cut off at 300, counts as everything.
+          if files=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq '.files[].filename') && [ "$(wc -l <<< "$files")" -lt 300 ]; then
+            echo "$files"
+            grep -qE '^(src/(computer|desktop|access)[/.]|src/(lib|util|attach|tether|store|engines|config)\.rs$|tests/(real_desktop\.rs|desktop/)|Cargo\.|\.github/workflows/desktop\.yml$)' <<< "$files" || desktops=no
+          fi
+        fi
+        echo "desktops=$desktops" | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: known
-    if: needs.known.outputs.passed != 'yes'
+    if: needs.known.outputs.desktops == 'yes'
     # The oldest system of the ones below: what is built here runs on newer ones, not the other way.
     runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
-    - name: The scripts of the pages parse
-      run: node tests/scripts.mjs
+    - name: Made for speed are only the libraries
+      run: mkdir -p ~/.cargo && printf '[profile.dev.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
     - uses: actions/cache@v4
+      id: kept
       with:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-24.04-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-24.04-${{ hashFiles('Cargo.lock') }}-
+        key: libraries-ubuntu-24.04-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
     - name: Build the test
       run: |
         env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --test real_desktop
         cp "$(ls -t target/debug/deps/real_desktop-* target/debug/build/autumn-natter-core/*/out/real_desktop-* 2>/dev/null | grep -v '\.d$' | head -1)" real_desktop
     - uses: actions/upload-artifact@v4
       with: { name: real_desktop, path: real_desktop }
+    - name: Keep only the libraries
+      if: steps.kept.outputs.cache-hit != 'true'
+      run: cargo clean -p autumn-natter-core
 
   linux:
     needs: build
@@ -106,22 +124,25 @@ jobs:
     if: needs.known.outputs.passed != 'yes'
     strategy:
       fail-fast: false
-      matrix: { part: [desktop, core] }
+      matrix: { part: "${{ fromJSON(needs.known.outputs.desktops == 'yes' && '[\"desktop\", \"core\"]' || '[\"core\"]') }}" }
     name: Windows ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
     defaults: { run: { shell: bash } }
     steps:
     - uses: actions/checkout@v4
+    - name: Made for speed are only the libraries
+      run: mkdir -p ~/.cargo && printf '[profile.dev.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
     - uses: actions/cache@v4
+      id: kept
       with:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
+        key: libraries-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
     - name: Build
-      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
+      if: matrix.part == 'desktop'
+      run: cargo test -p autumn-natter-core --no-run --test real_desktop
     - name: Work on the desktop
       if: matrix.part == 'desktop'
       timeout-minutes: 15
@@ -138,11 +159,14 @@ jobs:
         exit $ended
     - name: Test the core
       if: matrix.part == 'core'
-      timeout-minutes: 12
-      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
+      timeout-minutes: 25
+      run: python -u tests/parts.py
     - uses: actions/upload-artifact@v4
       if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-windows, path: desktop-out }
+    - name: Keep only the libraries
+      if: steps.kept.outputs.cache-hit != 'true'
+      run: cargo clean -p autumn-natter-core
 
   macos:
     needs: known
@@ -153,23 +177,24 @@ jobs:
       # The desktop needs a newer one. GitHub's Intel Macs have no graphics for a browser: it draws so
       # slowly that dragging fails and the page test runs out of time, with nothing wrong in Natter.
       matrix:
-        include:
-        - { part: desktop, os: macos-latest }
-        - { part: core, os: macos-15-intel }
+        include: "${{ fromJSON(needs.known.outputs.desktops == 'yes' && '[{\"part\": \"desktop\", \"os\": \"macos-latest\"}, {\"part\": \"core\", \"os\": \"macos-15-intel\"}]' || '[{\"part\": \"core\", \"os\": \"macos-15-intel\"}]') }}"
     name: macOS ${{ matrix.part }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
+    - name: Made for speed are only the libraries
+      run: mkdir -p ~/.cargo && printf '[profile.dev.package."*"]\nopt-level = 1\n' >> ~/.cargo/config.toml
     - uses: actions/cache@v4
+      id: kept
       with:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
+        key: libraries-${{ matrix.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
     - name: Build
-      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
+      if: matrix.part == 'desktop'
+      run: cargo test -p autumn-natter-core --no-run --test real_desktop
     - name: Work on the desktop
       if: matrix.part == 'desktop'
       timeout-minutes: 12
@@ -185,8 +210,11 @@ jobs:
         cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
     - name: Test the core
       if: matrix.part == 'core'
-      timeout-minutes: 20
-      run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
+      timeout-minutes: 25
+      run: python3 -u tests/parts.py
     - uses: actions/upload-artifact@v4
       if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-macos, path: desktop-out }
+    - name: Keep only the libraries
+      if: steps.kept.outputs.cache-hit != 'true'
+      run: cargo clean -p autumn-natter-core

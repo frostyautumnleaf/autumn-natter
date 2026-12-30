@@ -263,7 +263,7 @@ cargo test -p autumn-natter-core --test real_desktop --no-run
 NATTER_DESKTOP_TEST=window,page,mute,talk NATTER_BROWSER=firefox tests/desktop/linux.sh sway THE-BUILT-TEST
 ```
 
-`linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same at every push (`.github/workflows/desktop.yml`) and keeps the pictures:
+`linux.sh` starts an invisible `sway`, `kwin`, `x11` or `gnome` with a home and a bus of its own. GitHub runs the same at every push that changes something they use (`.github/workflows/desktop.yml`) and keeps the pictures:
 
 | Job | Desktop | Browser |
 | --- | --- | --- |

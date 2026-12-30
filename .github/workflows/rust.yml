@@ -2,25 +2,66 @@ name: Rust
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "computer-use-rewrite" ]
   pull_request:
     branches: [ "main" ]
 
+# A newer push makes an older run pointless; on main every commit keeps its own.
+concurrency:
+  group: rust-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # The libraries are kept from run to run, and Natter's own code is built each time.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "false"
 
 jobs:
+  # What comes to main has mostly passed on its branch, the very same commit, and is not built again.
+  known:
+    name: Checked already?
+    runs-on: ubuntu-latest
+    permissions: { actions: read }
+    outputs: { passed: "${{ steps.ask.outputs.passed }}" }
+    steps:
+    - id: ask
+      env: { GH_TOKEN: "${{ github.token }}" }
+      run: |
+        passed=no; runs=0
+        if [ "$GITHUB_REF" = refs/heads/main ]; then
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/rust.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count) || runs=0
+        fi
+        if [ "${runs:-0}" -gt 0 ]; then passed=yes; fi
+        echo "passed=$passed" | tee -a "$GITHUB_OUTPUT"
+
   # The core has no window, so the rules of the chats are checked here with no
   # web view and no model.
   test-core:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
+    - name: The scripts of the pages parse
+      run: node tests/scripts.mjs
+    - uses: actions/cache@v4
+      id: kept
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: libraries-core-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
     - name: Test the core
-      run: cargo test -p autumn-natter-core
+      run: python3 -u tests/parts.py
+    - name: Keep only the libraries
+      if: steps.kept.outputs.cache-hit != 'true'
+      run: cargo clean -p autumn-natter-core
 
   # The window is a Tauri app, so it needs the web view of the system.
   build-window:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -30,10 +71,23 @@ jobs:
         sudo apt-get install -y \
           libwebkit2gtk-4.1-dev build-essential curl wget file \
           libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+    - uses: actions/cache@v4
+      id: kept
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: libraries-window-${{ runner.os }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml') }}
+    # As with ./build.sh --fast: the last, slow step of a release makes the program smaller, not better.
     - name: Build the window
-      run: cargo build --release
+      run: cargo build --release --config 'profile.release.lto=false' --config 'profile.release.codegen-units=16'
+    - name: Keep only the libraries
+      if: steps.kept.outputs.cache-hit != 'true'
+      run: cargo clean --release -p autumn-natter-core -p autumn-natter
 
   check-windows:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
     runs-on: windows-latest
     steps:
     - uses: actions/checkout@v4

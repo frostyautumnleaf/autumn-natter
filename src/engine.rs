@@ -19318,6 +19318,18 @@ mod tests {
     // folder. They take turns through the lock of the config, and each one empties the tables
     // of the database of the chats first.
 
+    // An address where every call fails at once. At a port where nobody listens Windows tries again
+    // for two seconds before it says so, and one test here makes hundreds of calls.
+    fn nobody() -> &'static str {
+        static AT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        AT.get_or_init(|| {
+            let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let at = format!("http://{}", door.local_addr().unwrap());
+            std::thread::spawn(move || door.incoming().for_each(drop));
+            at
+        })
+    }
+
     pub(super) fn setup() {
         config::set_data_dir(PathBuf::from("uidata/engine-tests"));
         let _ = config::ensure_dirs();
@@ -28662,7 +28674,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         setup();
         let engine = Engine::start(Config::default());
         let state = engine.state.clone();
-        let nowhere = "http://127.0.0.1:1";
+        let nowhere = nobody();
         let model = "/models/one.gguf";
         let (first, second) = {
             let mut guard = state.lock().unwrap();
@@ -28724,7 +28736,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         setup();
         let engine = Engine::start(Config::default());
         let state = engine.state.clone();
-        let nowhere = "http://127.0.0.1:1";
+        let nowhere = nobody();
         let model = "/models/one.gguf";
         let (first, second) = {
             let mut guard = state.lock().unwrap();
@@ -28795,7 +28807,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             guard.current.clone().expect("a chat is open")
         };
         assert!(
-            context_claim(&state, "http://127.0.0.1:1", "/models/one.gguf", &asked).is_none(),
+            context_claim(&state, nobody(), "/models/one.gguf", &asked).is_none(),
             "a switched-off keeping keeps nothing"
         );
         let guard = state.lock().unwrap();
@@ -29052,7 +29064,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                         let (gate, state) = (&gate, &engine.state);
                         all.spawn(move || {
                             gate.wait();
-                            context_claim(state, "http://127.0.0.1:1", model, chat).expect("a slot for the chat asked for")
+                            context_claim(state, nobody(), model, chat).expect("a slot for the chat asked for")
                         })
                     })
                     .collect();
@@ -29082,8 +29094,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         state.context_slot.insert(chats[0].clone(), 0);
         state.current = Some(chats[0].clone());
         drop(state);
-        assert!(save_chat_context(&engine.state, "http://127.0.0.1:1", model).is_none());
-        assert_eq!(context_claim(&engine.state, "http://127.0.0.1:1", model, &chats[1]), Some(1));
+        assert!(save_chat_context(&engine.state, nobody(), model).is_none());
+        assert_eq!(context_claim(&engine.state, nobody(), model, &chats[1]), Some(1));
     }
 
     // The slot of a chat that is being answered is left to it until its turn is over, and the slot of a
@@ -29111,7 +29123,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let begin = |chat: usize| {
             begin_turn_cancel(&mut engine.state.lock().unwrap(), &chats[chat]);
         };
-        let claim = |chat: usize| context_claim(&engine.state, "http://127.0.0.1:1", model, &chats[chat]).unwrap();
+        let claim = |chat: usize| context_claim(&engine.state, nobody(), model, &chats[chat]).unwrap();
         let end = |chat: usize| end_turn_cancel(&mut engine.state.lock().unwrap(), &chats[chat]);
         begin(0);
         begin(1);
@@ -29137,7 +29149,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // A subchat works in the slot of the chat that made it, though that chat is at work, and
         // follows it when it had to take another slot while the subchat waited for an answer.
         let sub = engine.state.lock().unwrap().new_subchat(&chats[0], "Find it", "A game", false).unwrap();
-        let claim_sub = || context_claim(&engine.state, "http://127.0.0.1:1", model, &sub).unwrap();
+        let claim_sub = || context_claim(&engine.state, nobody(), model, &sub).unwrap();
         begin(0);
         assert_eq!((claim(0), claim_sub()), (0, 0));
         end(0);
