@@ -75,10 +75,12 @@ fn known(part: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "Inspect, cut, join and convert video and sound, add captions and overlays, and render animated infographics and videos.",
             "the user wants a video, an animation or sound to be made, changed or looked into",
         ),
+        // It says that a board is a real page: a model that has to choose between a mock-up and files
+        // takes the files otherwise, as the more useful of the two.
         "mockup" => (
             "mockup",
-            "Design screens, pages and prototypes as live boards on a canvas beside the chat, which the user can click through.",
-            "the user wants a mock-up, a design, a prototype, a screen, a page or a redesign, or asks how something could look. Do not describe it in text or in a block of code",
+            "Design websites, apps, screens and pages as live boards on a canvas beside the chat. Every board is a real HTML page, which the user can click through and save as a file.",
+            "the user asks you to design, redesign or mock up something to look at, such as a website, an app, a page or a poster, wants versions to choose from, or asks how something could look. This holds also when they may want finished files in the end: the design comes first. Do not describe it in text or in a block of code",
         ),
         "board" => (
             "board",
@@ -412,6 +414,9 @@ mod tests {
         let words = system_prompt(&[Group::new("board", "Thinking board", vec![tool("board_add")]).told()]);
         assert!(words.contains("With every message of the user") && words.contains("brainstorm"), "{words}");
         assert!(definition()["function"]["description"].as_str().unwrap().contains("Load when"));
+        // "Design three websites" went to the files, because nothing said that a board is a page as well.
+        let mockup = Group::new("mockup", "Mock-up designing", vec![tool("mockup_board")]).told().line;
+        assert!(["a website", "real HTML page", "save as a file", "the design comes first"].iter().all(|one| mockup.contains(one)), "{mockup}");
     }
 
     #[test]
