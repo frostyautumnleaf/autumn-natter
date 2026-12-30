@@ -228,7 +228,7 @@ impl Keeper {
         let made = super::machine::real(self.wanted(ask, &stop, true));
         #[cfg(test)]
         let made = if super::pretend::STAGE.load(Ordering::Relaxed) {
-            super::pretend::with_stage(self.wanted(ask, &stop, false)).map(|(session, ..)| session)
+            super::pretend::with_stage(self.wanted(ask, &stop, true)).map(|(session, ..)| session)
         } else {
             super::pretend::session(self.wanted(ask, &stop, false)).map(|(session, _)| session)
         };

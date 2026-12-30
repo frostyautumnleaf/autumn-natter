@@ -8,8 +8,9 @@
 //!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
-//! is read; `icons` (KDE with plasmashell) right-clicks on the desktop itself; `talk` presses the companion with the user's pointer and types into the box that
-//! opens there; `behind` (macOS, a pointer of its own) works in the window while the user is in
+//! is read; `icons` (KDE with plasmashell) right-clicks on the desktop itself; `screens` (KDE with two
+//! screens) brings the window to the other one; `talk` presses the companion and its stop button
+//! with the user's pointer and types into the box that opens there; `behind` (macOS, a pointer of its own) works in the window while the user is in
 //! another program and their pointer rests; `ends` uses the desktop and closes everything again,
 //! NATTER_DESKTOP_ENDS times, and the program has to end every time. Pictures of what went wrong go
 //! to the folder NATTER_DESKTOP_OUT.
@@ -18,7 +19,7 @@ use autumn_natter_core::computer::{self, element::Kind, files, hands, machine, s
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -78,6 +79,7 @@ fn all(wanted: &str) -> bool {
                 "behind" => behind(&mut desk),
                 "carry" => carry(&mut desk),
                 "talk" => talk(&mut desk),
+                "screens" => screens(&mut desk),
                 "icons" => icons(&mut desk),
                 _ => scenario(&mut desk, name),
             }));
@@ -263,6 +265,9 @@ struct Desk {
     out: PathBuf,
     /// What was typed at the companion.
     said: Receiver<String>,
+    /// How often its stop button was pressed.
+    stops: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
 }
 
 impl Desk {
@@ -272,11 +277,14 @@ impl Desk {
         let wishes = session::Wishes { pictures: out.clone(), ..session::Wishes::default() };
         let (to, said) = channel();
         let to = Mutex::new(to);
-        let wanted = machine::Wanted { pointer: hands::Pointer::named(way), wishes, reader, stop: Arc::new(AtomicBool::new(false)), ended: Arc::new(|| println!("(the stop button)")), said: Arc::new(move |text| to.lock().unwrap().send(text).map_err(|e| e.to_string())), overlay: true };
+        let stops = Arc::new(AtomicUsize::new(0));
+        let count = stops.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let wanted = machine::Wanted { pointer: hands::Pointer::named(way), wishes, reader, stop: stop.clone(), ended: Arc::new(move || println!("(the stop button, {} before)", count.fetch_add(1, Ordering::SeqCst))), said: Arc::new(move |text| to.lock().unwrap().send(text).map_err(|e| e.to_string())), overlay: true };
         let mut session = machine::real(wanted).expect("the desktop");
         println!("input: {}", session.hands_name());
         session.begin();
-        Desk { session, out, said }
+        Desk { session, out, said, stops, stop }
     }
 
     /// One call of the model. Everything is printed, so that the log says what it saw.
@@ -412,6 +420,59 @@ fn mute(desk: &mut Desk) {
     desk.does("pc_click", json!({"target": "Clear"}), "Cleared");
 }
 
+/// A window goes to the other screen, carried by its title bar and with the shortcut the model is
+/// told, and the model hears where it is. Needs two screens and title bars of the desktop (KDE).
+fn screens(desk: &mut Desk) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !desk.call("pc_list", json!({})).seen.contains("] Overnight (off") {
+        assert!(Instant::now() < until, "the window does not come up");
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    let place = |desk: &Desk| {
+        let scene = &desk.session.watcher.scene;
+        let frame = scene.windows.iter().find(|w| w.window.title == "Harbour window").expect("the window").window.frame;
+        let on = scene.screens.iter().find(|s| s.area.has(frame.middle().0, frame.middle().1)).expect("it is on a screen").clone();
+        (frame, on)
+    };
+    let (frame, first) = place(desk);
+    let other = desk.session.watcher.scene.screens.iter().find(|s| s.number != first.number).expect("a second screen").number;
+    desk.call("pc_screen", json!({"screen": first.number}));
+    let (x, y) = first.area.thousandth(frame.middle().0, frame.y + 12.0);
+    let refused = desk.call("pc_drag", json!({"from": {"x": x, "y": y}, "to": {"x": -260.4, "y": y}}));
+    assert!(!refused.ok && refused.said.contains(&format!("{{\"screen\": {other}, ")), "{}", refused.said);
+    let went = desk.call("pc_drag", json!({"from": {"x": x, "y": y}, "to": {"screen": other, "x": 500, "y": 100}}));
+    assert!(went.said.contains(&format!("on screen {other}. You work on screen {other} now.")), "{}", went.said);
+    let told = |desk: &mut Desk, answer: &session::Answer, number: usize| {
+        let words = format!("is on screen {number} now");
+        let until = Instant::now() + Duration::from_secs(4);
+        let mut heard = answer.seen.contains(&words);
+        while !heard && Instant::now() < until {
+            heard = desk.call("pc_wait", json!({"ms": 300})).seen.contains(&words);
+        }
+        assert!(heard && place(desk).1.number == number, "the window is not on screen {number}");
+    };
+    told(desk, &went, other);
+    let about = autumn_natter_core::computer::about::about();
+    let keys = &about.keys.iter().find(|(what, _)| *what == "move it to the next screen").expect("KDE has a shortcut for it").1;
+    let back = desk.call("pc_key", json!({"keys": keys}));
+    told(desk, &back, first.number);
+}
+
+/// The stop button at the companion is pressed as the user does it. The model works again after it.
+fn stops(desk: &mut Desk, when: &str) {
+    let before = desk.stops.load(Ordering::SeqCst);
+    desk.session.try_stop().unwrap_or_else(|why| panic!("{when}: {why}"));
+    let until = Instant::now() + Duration::from_secs(3);
+    while desk.stops.load(Ordering::SeqCst) == before {
+        assert!(Instant::now() < until, "the stop button {when} did nothing");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(desk.stops.load(Ordering::SeqCst), before + 1, "once is once");
+    assert!(desk.call("pc_move", json!({"x": 500, "y": 500})).said.contains("Stopped by the user"), "the model goes on");
+    desk.stop.store(false, Ordering::SeqCst);
+}
+
 /// The box at the companion gets what is typed there, with letters of other languages, and the
 /// window that had the keyboard before gets it back.
 fn talk(desk: &mut Desk) {
@@ -429,6 +490,7 @@ fn talk(desk: &mut Desk) {
         std::thread::sleep(Duration::from_millis(100));
     }
     desk.picture("talk-asks");
+    stops(desk, "at rest");
     desk.session.try_box("Möwe an 13").unwrap_or_else(|why| panic!("{why}"));
     let said = desk.said.recv_timeout(Duration::from_secs(8));
     println!("typed at the companion: {said:?}");
@@ -438,6 +500,7 @@ fn talk(desk: &mut Desk) {
     std::thread::sleep(Duration::from_millis(1200));
     assert!(desk.session.types(), "the box did not stay open");
     desk.picture("talk-open");
+    stops(desk, "beside the open box");
     desk.session.open_box();
     std::thread::sleep(Duration::from_millis(1200));
     let list = desk.call("pc_list", json!({}));

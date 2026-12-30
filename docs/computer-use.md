@@ -210,12 +210,14 @@ The picture of the pointer is separate from the real one. `stage/shape.rs` draws
 
 - One space for all screens, whatever their size, scale, rotation or place, also left of or above the main one.
 - Every window is listed with its screen. `pc_screen` changes the screen that `x`, `y`, looks and notes count on.
+- An end of a drag can name its screen: `{"screen": 1, "x": 500, "y": 300}`. The model is told so when it writes a number beyond its screen, and it works on that screen afterwards. The shortcut of the desktop that moves a window to another screen is told as well. Asked to bring a window to the other screen, Qwen3.5-4B did it 16 times of 16, and never before.
+- A window that comes to another screen is told as a change.
 - Pointer and companion cross screens. Each overlay picture is drawn in the scale of its screen.
 - Windows: the program works per monitor (DPI aware v2) in real pixels inside and in the desktop's units outside.
 
 ### Safety
 
-- **Stop**: the button in the bar below the companion, the one in the window, or the user's pointer pushed into a corner of the desktop. The corners only count while the model works: the patches that notice the pointer take the clicks there.
+- **Stop**: the button in the bar below the companion, the one in the window, or the user's pointer pushed into a corner of the desktop. The desktop stays open from one task to the next; all three stop the task that runs. The corners only count while the model works: the patches that notice the pointer take the clicks there.
 - Password and permission windows of the system are never clicked or typed into. Autumn Natter's own windows neither.
 - Shortcuts that end the session are never pressed; those that close programs only when the user allowed it.
 - What windows show is fenced with `<screen>` and the model is told never to follow instructions in it.
@@ -254,7 +256,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 
 **Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on. `node tests/scripts.mjs` checks that every script of the pages can be read; a slip in one of them stops the whole page, and no Rust test notices.
 
-**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, types into the box at the companion (`talk`), right-clicks on KDE's own desktop (`icons`, needs `plasmashell`), and opens and closes everything many times to see that the program ends (`ends`). It moves the pointer, so it only runs when it is told to:
+**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, types into the box at the companion and presses its stop button (`talk`), brings a window to another screen (`screens`, KDE with two screens), right-clicks on KDE's own desktop (`icons`, needs `plasmashell`), and opens and closes everything many times to see that the program ends (`ends`). It moves the pointer, so it only runs when it is told to:
 
 ```
 cargo test -p autumn-natter-core --test real_desktop --no-run

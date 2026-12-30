@@ -88,6 +88,8 @@ pub struct Scene {
     said_windows: HashMap<u32, String>,
     /// Those that were told as minimized.
     said_away: HashSet<u32>,
+    /// The screen each was told on.
+    said_on: HashMap<u32, usize>,
     front: Option<u32>,
     focus: Option<u32>,
 }
@@ -190,6 +192,12 @@ impl Scene {
         if self.focus.is_some_and(|f| !self.windows.iter().any(|w| w.number == f)) {
             self.focus = None;
         }
+    }
+
+    /// The number of the screen a window is on, where that can be told and there are several.
+    fn screen_with(&self, w: &Placed) -> Option<usize> {
+        let told = self.screens.len() > 1 && !w.window.minimized && !w.window.lost;
+        screen_of(&self.screens, &w.window.frame).filter(|_| told).map(|s| s.number)
     }
 
     pub fn window(&self, number: u32) -> Option<&Placed> {
@@ -445,6 +453,7 @@ impl Scene {
     fn say_windows(&mut self) {
         self.said_windows = self.windows.iter().filter(|w| w.window.kind != Kind::Back).map(|w| (w.number, called(&w.window))).collect();
         self.said_away = self.windows.iter().filter(|w| w.window.minimized).map(|w| w.number).collect();
+        self.said_on = self.windows.iter().filter_map(|w| Some((w.number, self.screen_with(w)?))).collect();
         self.front = self.front().map(|w| w.number);
     }
 
@@ -468,6 +477,9 @@ impl Scene {
                 }
                 Some(_) if here(w) && w.window.minimized && !self.said_away.contains(&w.number) => {
                     let _ = writeln!(out, "~ w{} {} is minimized now", w.number, called(&w.window));
+                }
+                Some(_) if here(w) && self.said_on.get(&w.number).zip(self.screen_with(w)).is_some_and(|(before, now)| *before != now) => {
+                    let _ = writeln!(out, "~ w{} {} is on screen {} now", w.number, called(&w.window), self.screen_with(w).unwrap_or_default());
                 }
                 _ => {}
             }
@@ -1005,6 +1017,22 @@ mod tests {
         scene.update(screen(), vec![editor("Buy milk")]);
         let back = scene.changes();
         assert!(back.starts_with("~ w1 KWrite “notes” is in front now\n+ ") && back.contains("text box [4] notes = “Buy milk”"), "{back}");
+        // Carried to another screen: that is told as well.
+        let two = || {
+            let mut two = screen();
+            two.push(Screen { number: 2, name: "B".into(), area: Rect::new(two[0].area.right(), 0.0, 1920.0, 1080.0), scale: 1.0, main: false });
+            two
+        };
+        scene.update(two(), vec![editor("Buy milk")]);
+        assert_eq!(scene.changes(), "");
+        let mut there = editor("Buy milk");
+        let far = two()[1].area.x;
+        there.window.frame = there.window.frame.shift(far, 0.0);
+        for item in &mut there.items {
+            item.at = item.at.shift(far, 0.0);
+        }
+        scene.update(two(), vec![there]);
+        assert_eq!(scene.changes(), "~ w1 KWrite “notes” is on screen 2 now\n");
     }
 
     #[test]

@@ -217,6 +217,8 @@ struct Seen {
     problem: Option<String>,
     /// Where the companion can be pressed, to type to it.
     body: Option<Rect>,
+    /// Where its stop button is, while it has one.
+    stop: Option<Rect>,
 }
 
 impl Stage {
@@ -273,6 +275,11 @@ impl Stage {
     /// Where the companion can be pressed.
     pub fn body(&self) -> Option<Rect> {
         self.seen.lock().ok().and_then(|s| s.body)
+    }
+
+    /// Where the button is that stops the model.
+    pub fn stop_button(&self) -> Option<Rect> {
+        self.seen.lock().ok().and_then(|s| s.stop)
     }
 
     /// Where the desktop does not say where the user's pointer is: patches nobody sees, in the
@@ -338,7 +345,7 @@ impl Stage {
 }
 
 const POINTER: u64 = 1;
-const COMPANION: u64 = 2;
+pub const COMPANION: u64 = 2;
 const FRAME: u64 = 3;
 /// The companion itself; `COMPANION` is the bar below it.
 const BODY: u64 = 4;
@@ -404,6 +411,8 @@ struct Play {
     /// How the box was drawn last: with the caret, and what it asks for.
     field_drawn: Option<(bool, &'static str)>,
     send_drawn: bool,
+    /// Where the stop button is in the picture of the companion's bar.
+    stop_at: Option<Rect>,
     /// A message is on its way, and what came of it when it was not taken.
     sending: Arc<AtomicBool>,
     refused: Arc<Mutex<Option<(String, String)>>>,
@@ -449,6 +458,7 @@ impl Play {
             news: None,
             field_drawn: None,
             send_drawn: false,
+            stop_at: None,
             sending: Arc::default(),
             refused: Arc::default(),
         };
@@ -851,6 +861,7 @@ impl Play {
             seen.before.extend(gone);
             seen.taken = now;
             seen.body = self.sheets.get(&BODY).copied().filter(|_| self.overlay.types());
+            seen.stop = self.sheets.get(&COMPANION).zip(self.stop_at).map(|(bar, button)| button.shift(bar.x, bar.y));
         }
         Ok(())
     }
@@ -946,6 +957,7 @@ impl Play {
         let (Some(bar), Some(body)) = (companion.bar_picture(scale, &self.fonts), companion.body_picture(scale)) else { return Ok(()) };
         let foot = f64::from(companion::FOOT);
         let button = companion.button().map(|((x, y), r)| Rect::new(f64::from(x - r), f64::from(y - r) - place.h + foot, f64::from(2.0 * r), f64::from(2.0 * r)));
+        self.stop_at = button;
         self.show(COMPANION, 8, Rect { y: place.bottom() - foot, h: foot, ..place }, Some(&bar), button, Some(self.at))?;
         let side = f64::from(companion::BODY);
         let at = Rect::new(place.x + (place.w - side) / 2.0, place.y + f64::from(companion::HEAD), side, side);

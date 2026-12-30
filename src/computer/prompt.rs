@@ -1,6 +1,6 @@
 //! What the model is told about its work on a desktop, apart from the tools themselves.
 
-use super::about::About;
+use super::about::{About, LEFT_SCREEN, NEXT_SCREEN, RIGHT_SCREEN};
 
 /// How the list is read. The same for the user's desktop and the private workspace.
 const LIST: &str = "\
@@ -44,7 +44,13 @@ pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool
     out.push_str(&format!("\n- The user's computer runs {}. Use what this system has, its shortcuts and its programs, never those of another one: {programs}.", about.name));
     if !about.keys.is_empty() {
         // The action first: with the keys first, a small model took others.
-        let keys: Vec<String> = about.keys.iter().map(|(what, keys)| format!("{what}: {keys}")).collect();
+        let between = [NEXT_SCREEN, LEFT_SCREEN, RIGHT_SCREEN];
+        let keys: Vec<String> = about
+            .keys
+            .iter()
+            .filter(|(what, _)| screens.len() > 1 || !between.contains(what))
+            .map(|(what, keys)| format!("{}: {keys}", if *what == NEXT_SCREEN && screens.len() == 2 { "move it to the other screen" } else { what }))
+            .collect();
         out.push_str(&format!(" Shortcuts of the desktop, to press with pc_key as they are written: {}.", keys.join("; ")));
     }
     if screens.len() > 1 {
@@ -84,12 +90,14 @@ mod tests {
     #[test]
     fn the_head_is_short_and_says_what_counts() {
         let on = |system: &'static str, name: &str, keys: &[(&'static str, &str)]| About { system, name: name.into(), keys: keys.iter().map(|(what, keys)| (*what, keys.to_string())).collect() };
-        let kde = on("Linux", "Linux (CachyOS) with KDE Plasma 6", &[("minimize the window", "meta+pagedown"), ("show the desktop", "meta+d")]);
+        let kde = on("Linux", "Linux (CachyOS) with KDE Plasma 6", &[("minimize the window", "meta+pagedown"), (NEXT_SCREEN, "meta+shift+right"), ("show the desktop", "meta+d")]);
         let one = real(&["1 (2560x1440)".into()], Some(16.0 / 9.0), false, true, false, &kde);
         assert!(one.len() < 4350, "{}", one.len());
         assert!(one.contains("runs Linux (CachyOS) with KDE Plasma 6.") && !one.contains("cmd") && one.contains("as they are written: minimize the window: meta+pagedown; show the desktop: meta+d."), "{one}");
         assert!(!one.contains("screens:") && !one.contains("cannot see pictures") && one.contains("<screen>"));
         assert!(one.contains("100 across, has to be 178 down"), "{one}");
+        let both = real(&["1".into(), "2".into()], None, false, true, true, &kde);
+        assert!(both.contains("; move it to the other screen: meta+shift+right; "), "{both}");
         let two = real(&["1 (left)".into(), "2 (right)".into()], None, true, false, true, &on("Windows", "Windows 11", &[]));
         assert!(!two.contains("never pixels"));
         assert!(two.contains("There are 2 screens: 1 (left); 2 (right)") && two.contains("pointer of your own") && two.contains("cannot see pictures"));

@@ -95,7 +95,7 @@ jobs:
       run: |
         chmod +x real_desktop; mkdir -p desktop-out
         docker run --rm --init --shm-size=2g $([ -e /dev/dri ] && echo --device /dev/dri) -v "$PWD:/work" -v /opt/google:/opt/google:ro -w /work \
-          -e INSTALL -e NATTER_DESKTOP_TREE=1 -e NATTER_BROWSER_ROOT=1 -e NATTER_BROWSER=${{ matrix.browser }} -e NATTER_DESKTOP_TEST=window,page,mute,talk ${{ matrix.image }} \
+          -e INSTALL -e NATTER_DESKTOP_TREE=1 -e NATTER_BROWSER_ROOT=1 -e NATTER_BROWSER=${{ matrix.browser }} -e NATTER_DESKTOP_TEST=window,page,mute,talk${{ matrix.kind == 'kwin' && ',screens' || '' }} ${{ matrix.image }} \
           bash -c '(eval "$INSTALL") > desktop-out/install.txt 2>&1 || { tail -30 desktop-out/install.txt; exit 1; }; timeout 600 bash tests/desktop/linux.sh ${{ matrix.kind }} ./real_desktop'
     - uses: actions/upload-artifact@v4
       if: always()

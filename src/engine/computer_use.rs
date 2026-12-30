@@ -190,14 +190,16 @@ pub struct DeskSnap {
     pub rev: u64,
 }
 
-/// Stops the answer of the window's chat; called from the button and the corner of the desktop.
-fn stopper(state: &Arc<Mutex<State>>, chat: &str) -> Arc<dyn Fn() + Send + Sync> {
+/// Stops the answer of the chat; called from the button and the corner of the desktop. The user's own
+/// desktop stays open from one task to the next, so there it is the task that runs then.
+fn stopper(state: &Arc<Mutex<State>>, chat: &str, desk: bool) -> Arc<dyn Fn() + Send + Sync> {
     let (state, chat) = (state.clone(), chat.to_string());
     Arc::new(move || {
         let (state, chat) = (state.clone(), chat.clone());
         // Whoever calls this may be what the state waits for.
         std::thread::spawn(move || {
             if let Ok(mut guard) = state.lock() {
+                let chat = guard.desk.as_ref().filter(|_| desk).map_or(chat, |now| now.meta.id.clone());
                 guard.cancel_chat_in(&chat);
                 guard.set_status("You stopped the computer use");
             }
@@ -219,7 +221,7 @@ fn open(state: &Arc<Mutex<State>>, chat: &str, known: &Known, cancelled: &dyn Fn
         sandbox: known.sandbox,
         pixels: known.pixels,
         tell: &tell,
-        ended: stopper(state, chat),
+        ended: stopper(state, chat, known.desk),
         cancelled,
     };
     if known.desk { known.keeper.real(&ask) } else { known.keeper.private(&ask) }
@@ -1084,6 +1086,33 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let clicked = state["chat"]["messages"].as_array().unwrap().iter().any(|one| one["tool_name"] == "pc_click" && one["failed"] != true);
         assert!(!clicked, "{state:#}");
         assert_eq!(asked(&room).len(), 3, "the model is not asked again after a stop");
+    }
+
+    // The desktop stays open from one task to the next, and so does the companion with its button.
+    #[test]
+    fn the_button_at_the_companion_stops_the_task_that_runs_and_not_the_one_before() {
+        use crate::computer::{pretend::PRESSED, stage::COMPANION};
+        let _guard = config::test_turn();
+        let _stage = OnStage::set();
+        let script = json!([[["pc_note", { "text": "Done.", "done": true }]], [["pc_wait", { "ms": 60000 }]], [["pc_note", { "text": "Never said.", "done": true }]]]);
+        let Some((engine, room)) = engine("stop-at-it", script) else { return };
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Open the clock" }))["ok"], true);
+        quiet(&engine, &room, 1);
+        assert_eq!(ask(&engine, json!({ "op": "new" }))["ok"], true);
+        assert_eq!(ask(&engine, json!({ "op": "send", "text": "Wait for it" }))["ok"], true);
+        let until = Instant::now() + Duration::from_secs(30);
+        while asked(&room).len() < 2 {
+            assert!(Instant::now() < until, "the second task never began");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let began = Instant::now();
+        PRESSED.lock().unwrap().push(COMPANION);
+        while ask(&engine, json!({ "op": "state" }))["working"] == true {
+            assert!(began.elapsed() < Duration::from_secs(10), "it goes on");
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        assert_eq!(asked(&room).len(), 2, "the model is not asked again after a stop");
     }
 
     // A window that a command in the sandbox opens is read and clicked in the private workspace, and

@@ -174,8 +174,12 @@ pub static STAGE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// What the user types into the box at the companion, once it is open.
 pub static TYPED: Mutex<Vec<Typed>> = Mutex::new(Vec::new());
 
+/// What the user presses of what lies over the desktop that the engine opened, by its number.
+pub static PRESSED: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
 /// `open`: the number of the box, while it is there.
-struct Glass(Sheets, Option<u64>);
+/// The last: the engine opened it, not one of the tests here that run beside those of the engine.
+struct Glass(Sheets, Option<u64>, bool);
 
 impl Overlay for Glass {
     fn show(&mut self, sheet: &Sheet) -> Result<(), String> {
@@ -193,7 +197,7 @@ impl Overlay for Glass {
         Ok(())
     }
     fn pressed(&mut self) -> Vec<u64> {
-        Vec::new()
+        if self.2 { std::mem::take(&mut *PRESSED.lock().unwrap()) } else { Vec::new() }
     }
     fn types(&self) -> bool {
         true
@@ -207,8 +211,13 @@ impl Overlay for Glass {
 pub fn with_stage(wanted: Wanted) -> Result<(Session, Shared, Sheets), String> {
     let (world, sheets) = (Shared::default(), Sheets::default());
     let mut sight = Sight(world.clone());
-    let (glass, screens) = (Glass(sheets.clone(), None), sight.screens()?);
-    let stage = Stage::open(move || Ok(Box::new(glass)), wanted.wishes.taste.clone(), screens, || {}, wanted.said.clone())?;
+    let (glass, screens) = (Glass(sheets.clone(), None, wanted.overlay), sight.screens()?);
+    let (stop, ended) = (wanted.stop.clone(), wanted.ended.clone());
+    let stopped = move || {
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        ended();
+    };
+    let stage = Stage::open(move || Ok(Box::new(glass)), wanted.wishes.taste.clone(), screens, stopped, wanted.said.clone())?;
     stage.watch_corners();
     let watcher = Watcher::new(Box::new(sight), None, |_| false);
     let mut session = Session::new(watcher, Box::new(Fingers(world.clone())), Box::new(Desk(world.clone())), Some(stage), wanted.wishes, wanted.stop);

@@ -40,6 +40,10 @@ const LEFT: &str = "put it on the left half";
 const RIGHT: &str = "put it on the right half";
 const DESKTOP: &str = "show the desktop";
 const OTHER: &str = "go to another window";
+/// These are told where there are several screens.
+pub const NEXT_SCREEN: &str = "move it to the next screen";
+pub const LEFT_SCREEN: &str = "move it to the screen on the left";
+pub const RIGHT_SCREEN: &str = "move it to the screen on the right";
 
 /// What the key beside the space bar is called on this desktop. "cmd" is only told on a Mac: elsewhere a
 /// small model takes it for a mistake and presses ctrl (measured: 8 of 24 right with cmd, 23 with meta).
@@ -72,11 +76,12 @@ mod read {
     use super::*;
 
     /// KDE's names, and what they are set to when the file does not say.
-    const KDE: [(&str, &str, &str); 7] = [
+    const KDE: [(&str, &str, &str); 8] = [
         (MINIMIZE, "Window Minimize", "Meta+PgDown"),
         (MAXIMIZE, "Window Maximize", "Meta+PgUp"),
         (LEFT, "Window Quick Tile Left", "Meta+Left"),
         (RIGHT, "Window Quick Tile Right", "Meta+Right"),
+        (NEXT_SCREEN, "Window to Next Screen", "Meta+Shift+Right"),
         (DESKTOP, "Show Desktop", "Meta+D"),
         (OTHER, "Walk Through Windows", "Alt+Tab"),
         ("see all windows", "Overview", "Meta+W"),
@@ -107,6 +112,8 @@ mod read {
             (MAXIMIZE, vec!["maximize", "toggle-maximized"]),
             (LEFT, vec!["toggle-tiled-left", "push-tile-left"]),
             (RIGHT, vec!["toggle-tiled-right", "push-tile-right"]),
+            (LEFT_SCREEN, vec!["move-to-monitor-left"]),
+            (RIGHT_SCREEN, vec!["move-to-monitor-right"]),
             (DESKTOP, vec!["show-desktop"]),
             (OTHER, vec!["switch-windows", "switch-applications"]),
         ]
@@ -188,7 +195,7 @@ fn find() -> About {
         (10, _) => "Windows 10",
         _ => SYSTEM,
     };
-    About { system: SYSTEM, name: name.into(), keys: fixed(&[(MINIMIZE, "cmd+down"), (MAXIMIZE, "cmd+up"), (LEFT, "cmd+left"), (RIGHT, "cmd+right"), (DESKTOP, "cmd+d"), (OTHER, "alt+tab")]) }
+    About { system: SYSTEM, name: name.into(), keys: fixed(&[(MINIMIZE, "cmd+down"), (MAXIMIZE, "cmd+up"), (LEFT, "cmd+left"), (RIGHT, "cmd+right"), (LEFT_SCREEN, "cmd+shift+left"), (RIGHT_SCREEN, "cmd+shift+right"), (DESKTOP, "cmd+d"), (OTHER, "alt+tab")]) }
 }
 
 #[cfg(target_os = "macos")]

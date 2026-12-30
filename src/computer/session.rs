@@ -303,12 +303,8 @@ impl Session {
     /// For trying it out on a real desktop: opens the box at the companion with a press on it, and
     /// types into it.
     pub fn try_box(&mut self, text: &str) -> Result<(), String> {
-        let (x, y) = self.companion().ok_or("the companion takes no clicks")?.middle();
-        self.hands.go(x, y)?;
-        std::thread::sleep(Duration::from_millis(120));
-        self.hands.press(Button::Left, true)?;
-        std::thread::sleep(Duration::from_millis(40));
-        self.hands.release(Button::Left)?;
+        let body = self.companion().ok_or("the companion takes no clicks")?;
+        self.try_press(body)?;
         let since = Instant::now();
         while !self.types() {
             if since.elapsed() > Duration::from_secs(4) {
@@ -324,6 +320,23 @@ impl Session {
         self.hands.key("enter", false)?;
         self.hands.let_go();
         Ok(())
+    }
+
+    /// For trying it out as well: presses the stop button at the companion.
+    pub fn try_stop(&mut self) -> Result<(), String> {
+        let button = self.stage.as_ref().and_then(Stage::stop_button).ok_or("the companion has no stop button")?;
+        self.try_press(button)?;
+        self.hands.let_go();
+        Ok(())
+    }
+
+    fn try_press(&mut self, at: Rect) -> Result<(), String> {
+        let (x, y) = at.middle();
+        self.hands.go(x, y)?;
+        std::thread::sleep(Duration::from_millis(120));
+        self.hands.press(Button::Left, true)?;
+        std::thread::sleep(Duration::from_millis(40));
+        self.hands.release(Button::Left)
     }
 
     pub fn show_taste(&self) {
@@ -365,6 +378,10 @@ impl Session {
         tools::unfold(&mut args);
         self.whole = false;
         let told = self.counted_in();
+        if told.is_some() {
+            let sizes: Vec<(usize, f64, f64)> = self.screens().iter().map(|s| (s.number, s.area.w, s.area.h)).collect();
+            tools::from_pixels_on(&mut args, &|number| sizes.iter().find(|s| s.0 == number).map(|s| (s.1, s.2)))?;
+        }
         let here = self.here();
         if tools::shows(name) && !here.is_empty() && (self.by_screen || tools::beyond(&args, told.unwrap_or((1000.0, 1000.0)))) {
             tools::from_pixels(&mut args, (here.w, here.h))?;
@@ -381,7 +398,11 @@ impl Session {
         } else if let Some(size) = told {
             tools::from_pixels(&mut args, size)?;
         }
-        tools::read(name, &args)
+        // What lies on another screen is told with its number; numbers beyond this one mean nothing.
+        tools::read(name, &args).map_err(|why| match self.screens().iter().find(|s| s.number != self.screen) {
+            Some(other) if why.contains("places go from") => format!("{why} For a place on another screen say which: {{\"screen\": {}, \"x\": 500, \"y\": 300}}.", other.number),
+            _ => why,
+        })
     }
 
     /// The lines drawn before it was clear that the model counts in pixels of the screen go where
@@ -761,6 +782,11 @@ impl Session {
                 let (x, y) = self.counts_on().inside(*x, *y);
                 Ok((onto_a_screen(self.screens(), x, y), None))
             }
+            Place::On(number, x, y) => {
+                let area = self.screens().iter().find(|s| s.number == *number).map(|s| s.area).ok_or_else(|| self.no_screen())?;
+                let (x, y) = area.inside(*x, *y);
+                Ok((onto_a_screen(self.screens(), x, y), None))
+            }
             Place::Thing(number) => {
                 if self.watcher.scene.thing(*number).is_err() {
                     // It may only just be coming.
@@ -1061,6 +1087,7 @@ impl Session {
             (Some(t), _) if t.item.name.is_empty() => format!("[{}] {}", t.number, t.item.role.word()),
             (Some(t), _) => format!("[{}] {} {}", t.number, t.item.role.word(), one_line(&t.item.name, 60)),
             (None, Place::At(x, y)) => format!("{x:.0},{y:.0}"),
+            (None, Place::On(screen, x, y)) => format!("{x:.0},{y:.0} on screen {screen}"),
             _ => String::from("it"),
         }
     }
@@ -1288,6 +1315,11 @@ impl Session {
         }
     }
 
+    fn no_screen(&self) -> String {
+        let names: Vec<String> = self.screens().iter().map(|s| format!("{} ({:.0}×{:.0})", s.number, s.area.w, s.area.h)).collect();
+        format!("There is no such screen. There are: {}.", names.join(", "))
+    }
+
     fn change_screen(&mut self, which: &str) -> Result<Answer, String> {
         self.fresh()?;
         let count = self.screens().len();
@@ -1299,8 +1331,7 @@ impl Session {
             self.screens().iter().find(|s| plain(&s.name) == asked).or_else(|| self.screens().iter().find(|s| digits.parse() == Ok(s.number)))
         };
         let Some(screen) = found.cloned() else {
-            let names: Vec<String> = self.screens().iter().map(|s| format!("{} ({:.0}×{:.0})", s.number, s.area.w, s.area.h)).collect();
-            return Err(format!("There is no such screen. There are: {}.", names.join(", ")));
+            return Err(self.no_screen());
         };
         self.view = None;
         self.fly(screen.area.middle())?;
@@ -1321,6 +1352,7 @@ impl Session {
                 names.push(match (&thing, place) {
                     (Some(_), _) => self.words(place, thing.as_ref()),
                     (None, Place::At(x, y)) => format!("{x:.0},{y:.0}"),
+                    (None, Place::On(screen, x, y)) => format!("{x:.0},{y:.0} on screen {screen}"),
                     _ => String::new(),
                 });
             }
@@ -1357,7 +1389,13 @@ impl Session {
         let keys = self.hold(with, false);
         self.clicked = self.watcher.scene.window_at(points[0].0 .0, points[0].0 .1).map(|w| w.number);
         moved.and(up).and(keys)?;
-        Ok(Answer::done(format!("Dragged {} to {}.", names[0], names.last().map_or("", String::as_str))))
+        let mut told = format!("Dragged {} to {}.", names[0], names.last().map_or("", String::as_str));
+        if let Some(now) = screen_at(self.screens(), self.at.0, self.at.1).map(|s| s.number).filter(|now| *now != self.screen) {
+            self.screen = now;
+            self.view = None;
+            told.push_str(&format!(" You work on screen {now} now."));
+        }
+        Ok(Answer::done(told))
     }
 
     /// Wait with something in the hand. A program may ask itself only at a movement whether it takes

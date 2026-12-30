@@ -15,6 +15,8 @@ pub enum Place {
     At(f64, f64),
     /// The words on a thing, when the model has no number.
     Named(String),
+    /// A place on the screen with this number, whichever one the model works on.
+    On(usize, f64, f64),
     /// "7" can be the number of a thing or what a key of a calculator is called.
     Either(u32, String),
 }
@@ -187,7 +189,10 @@ fn place(v: &Value) -> Result<Option<Place>, String> {
                 };
             }
             match (o.get("x"), o.get("y")) {
-                (Some(x), Some(y)) if !x.is_null() && !y.is_null() => at(x, y).map(Some),
+                (Some(x), Some(y)) if !x.is_null() && !y.is_null() => {
+                    let Place::At(x, y) = at(x, y)? else { unreachable!("it was made of x and y") };
+                    Ok(Some(on(o).map_or(Place::At(x, y), |screen| Place::On(screen, x, y))))
+                }
                 (None | Some(Value::Null), None | Some(Value::Null)) => Ok(None),
                 _ => Err(String::from("A place needs both x and y.")),
             }
@@ -196,6 +201,13 @@ fn place(v: &Value) -> Result<Option<Place>, String> {
         Value::Null => Ok(None),
         other => meant(other).map(Some).ok_or_else(|| String::from("A place is the number of a thing in the list, or x and y.")),
     }
+}
+
+/// The screen a place names: 1, "1" or "screen 1".
+fn on(place: &serde_json::Map<String, Value>) -> Option<usize> {
+    let v = place.get("screen").or_else(|| place.get("monitor"))?;
+    let digits = |t: &str| t.chars().filter(char::is_ascii_digit).collect::<String>().parse().ok();
+    v.as_str().map_or_else(|| number(v).map(|n| n as usize), digits)
 }
 
 fn needed(a: &Value) -> Result<Place, String> {
@@ -264,7 +276,7 @@ fn view(a: &Value) -> Result<View, String> {
     }
     if let Some(at) = place(a)? {
         return match at {
-            Place::At(x, y) => Ok(View::Area([(x - 100.0).max(0.0), (y - 100.0).max(0.0), 200.0, 200.0])),
+            Place::At(x, y) | Place::On(_, x, y) => Ok(View::Area([(x - 100.0).max(0.0), (y - 100.0).max(0.0), 200.0, 200.0])),
             at => Ok(View::Place(at)),
         };
     }
@@ -279,10 +291,34 @@ fn name_of(a: &Value) -> Result<String, String> {
     words(a, &["drawing", "name"]).map(str::to_string).ok_or_else(|| String::from("Give it a name."))
 }
 
+/// Turns the pixels of places that name their screen into the 0 to 1000 everything here is counted
+/// in: `of` is the size of a screen. `from_pixels` leaves them alone.
+pub fn from_pixels_on(args: &mut Value, of: &dyn Fn(usize) -> Option<(f64, f64)>) -> Result<(), String> {
+    match args {
+        Value::Object(all) => {
+            if let Some(size) = on(all).and_then(of) {
+                for name in ["x", "y", "w", "h"] {
+                    if let Some(v) = all.get_mut(name) {
+                        let mut alone = json!({ name: v.take() });
+                        from_pixels(&mut alone, size)?;
+                        *v = alone[name].take();
+                    }
+                }
+                return Ok(());
+            }
+            all.values_mut().try_for_each(|v| from_pixels_on(v, of))
+        }
+        Value::Array(all) => all.iter_mut().try_for_each(|v| from_pixels_on(v, of)),
+        _ => Ok(()),
+    }
+}
+
 /// Goes through every number of a call that is a place or a length on the screen. The second value
 /// is true for those across, false for those down.
 fn each(args: &mut Value, with: &mut dyn FnMut(&mut Value, bool) -> Result<(), String>) -> Result<(), String> {
     match args {
+        // What names its screen does not count in the picture or on the screen the others count in.
+        Value::Object(all) if on(all).is_some() && all.contains_key("x") => {}
         Value::Object(all) => {
             for (name, v) in all.iter_mut() {
                 match name.as_str() {
@@ -361,7 +397,7 @@ pub fn read(name: &str, args: &Value) -> Result<Op, String> {
     Ok(match name {
         "pc_objective" => Op::Objective(words(a, &["text", "objective"]).ok_or("text is missing: what you are doing now, in a few words.")?.chars().take(120).collect()),
         "pc_list" => Op::List { window: words(a, &["window"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())), find: words(a, &["find"]).map(str::to_string), part: within(a, "part", 1.0, 1.0, 99.0) as usize },
-        "pc_read" => Op::Read(a.get("target").map(place).transpose()?.flatten().filter(|p| !matches!(p, Place::At(..))).ok_or("target is missing: the number of the thing to read.")?),
+        "pc_read" => Op::Read(a.get("target").map(place).transpose()?.flatten().filter(|p| !matches!(p, Place::At(..) | Place::On(..))).ok_or("target is missing: the number of the thing to read.")?),
         "pc_focus" => {
             let window = words(a, &["window", "program", "target"]).map(str::to_string).or_else(|| a.get("window").and_then(thing).map(|n| n.to_string())).ok_or("window is missing: a window, or \"desktop\".")?;
             Op::Focus((!matches!(window.to_lowercase().as_str(), "desktop" | "none" | "all" | "screen")).then_some(window))
@@ -504,6 +540,12 @@ pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<
     let buttons = json!({"type": "string", "enum": ["left", "right", "middle"]});
     let tool = |name: &str, about: &str, props: Value, needed: &[&str]| json!({"type": "function", "function": {"name": name, "description": about, "parameters": {"type": "object", "properties": props, "required": needed}}});
     let point = json!({"type": "object", "properties": {"target": {"type": "integer"}, "x": {"type": "number"}, "y": {"type": "number"}}});
+    // Only a drag goes from one screen to another in one call.
+    let (mut end, mut across_screens) = (point.clone(), String::new());
+    if screens > 1 {
+        end["properties"]["screen"] = json!({"type": "integer", "description": "number of the screen x and y are on, if it is another one"});
+        across_screens = String::from(" To carry something to another screen, a window by its title bar too, give that end its screen: {\"screen\": 1, \"x\": 500, \"y\": 300}.");
+    }
     let mut all = vec![
         tool("pc_objective", "Say what you are doing now, in 2 to 5 words; the user reads it on the screen. Call it when you begin and whenever that changes.", json!({"text": text("like: Verify plan status")}), &["text"]),
         tool("pc_list", "List what is on the desktop now: the windows, and everything in the front window (or another one) with its number. Every action already answers with what changed, so use this only to begin, to see another window, or to search.", json!({"window": text("w2 or part of its title; default: the front one"), "find": text("only things with these words"), "part": whole("next part of a long list")}), &[]),
@@ -516,7 +558,7 @@ pub fn definitions(real: bool, screens: usize, sees: bool, pixels: bool) -> Vec<
         },
         tool("pc_click", "Move the pointer to a thing and click it.", spot(json!({"button": buttons, "count": whole("2 for a double click"), "hold_ms": whole("keep it pressed so long"), "with": text("keys to hold, like ctrl")})), &[]),
         tool("pc_move", "Rest the pointer on a thing without clicking, for hints and menus that open under it.", spot(json!({})), &[]),
-        tool("pc_drag", &format!("Press at one place, move, let go at another. {counted}"), json!({"from": point, "to": point, "points": {"type": "array", "items": point, "description": "instead of from and to: every point of the way, each may have ms"}, "ms": whole("how long the way takes, default 500"), "button": buttons, "with": text("keys to hold")}), &[]),
+        tool("pc_drag", &format!("Press at one place, move, let go at another. {counted}{across_screens}"), json!({"from": end, "to": end, "points": {"type": "array", "items": end, "description": "instead of from and to: every point of the way, each may have ms"}, "ms": whole("how long the way takes, default 500"), "button": buttons, "with": text("keys to hold")}), &[]),
         tool("pc_scroll", "Turn the wheel over a list or page.", spot(json!({"direction": {"type": "string", "enum": ["down", "up", "left", "right"]}, "steps": whole("default 5; 10 is about a page"), "until": text("stop as soon as these words are in sight")})), &["direction"]),
         tool("pc_type", "Type text where the keyboard is. Click the text box first.", json!({"text": text(""), "replace": flag("replace what is in the box"), "submit": flag("press enter afterwards")}), &["text"]),
         tool("pc_key", "Press keys in the front window.", json!({"keys": text("like enter, ctrl+s, alt+left; several one after the other with spaces"), "times": whole("")}), &["keys"]),
@@ -571,6 +613,14 @@ mod tests {
         assert!(at(json!({"x": 5})).is_err() && at(json!({})).is_err() && read("pc_click", &Value::Null).is_err());
         // A null beside the used way is what strict formats send.
         assert_eq!(at(json!({"target": null, "x": 1, "y": 2})), Ok(Place::At(1.0, 2.0)));
+        for screen in [json!(2), json!("2"), json!("screen 2")] {
+            assert_eq!(at(json!({"screen": screen, "x": 1, "y": 2})), Ok(Place::On(2, 1.0, 2.0)));
+        }
+        // Each counted in the pixels of its own screen.
+        let mut both = json!({"from": {"x": 960, "y": 540}, "to": {"screen": 1, "x": 640, "y": 360}});
+        from_pixels_on(&mut both, &|number| (number == 1).then_some((1280.0, 720.0))).unwrap();
+        from_pixels(&mut both, (1920.0, 1080.0)).unwrap();
+        assert_eq!(read("pc_drag", &both).unwrap(), Op::Drag { way: vec![(Place::At(500.0, 500.0), 0), (Place::On(1, 500.0, 500.0), 500)], button: Press::Left, with: vec![] });
         assert_eq!(at(json!({"target": 3, "x": null, "y": null})), Ok(Place::Thing(3)));
     }
 
