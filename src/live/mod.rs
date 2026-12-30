@@ -839,8 +839,10 @@ mod tests {
         // What the engine refuses is told in its words.
         let why = call(&json!({ "op": "ask", "path": "/rows", "body": { "name": "x" } })).unwrap_err();
         assert_eq!(why, "there is no x");
-        drop(play);
+        // Looked at while the turn is still held: the next test opens a model of its own as soon as it has it.
+        closed();
         assert!(place().is_none());
+        drop(play);
     }
 
     #[test]
