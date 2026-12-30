@@ -499,7 +499,10 @@ pub fn require_in(list: &mut Value) {
             let first = format!("{said} ALWAYS write {PART} first, before command, with a tag between bars as its first word.");
             function["description"] = json!(first);
         }
-        function["parameters"]["required"] = json!([PART, "command"]);
+        // It joins the parts the tool asks for itself, and stands before them.
+        let mut wanted = vec![json!(PART)];
+        wanted.extend(function["parameters"]["required"].as_array().into_iter().flatten().filter(|one| *one != PART).cloned());
+        function["parameters"]["required"] = Value::Array(wanted);
     }
 }
 
@@ -646,7 +649,7 @@ mod tests {
         ]);
         let search = list[1].clone();
         require_in(&mut list);
-        assert_eq!(list[0]["function"]["parameters"]["required"], json!([PART, "command"]));
+        assert_eq!(list[0]["function"]["parameters"]["required"], json!([PART, "command", "background"]));
         assert!(list[0]["function"]["parameters"]["properties"][PART]["description"]
             .as_str()
             .is_some_and(|said| said.contains("|run|") && said.contains("never conjugate")));

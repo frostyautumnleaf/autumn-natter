@@ -29,6 +29,12 @@ pub struct TaskRow {
     pub elapsed_ms: u64,
 }
 
+/// Whether a result that comes after the answer begins another. A subchat and a player have handed in
+/// their work by then.
+fn woken(chat: &Chat) -> bool {
+    chat.meta.subchat.is_none() && chat.meta.player.is_none()
+}
+
 fn whole_folder() -> crate::changes::Touch {
     crate::changes::Touch::Command { text: String::new(), outside: false }
 }
@@ -156,7 +162,7 @@ impl State {
                 continue;
             }
             let Some(chat) = self.chat_of(&task.chat) else { continue };
-            if chat.meta.subchat.is_some() || chat.meta.player.is_some() || chat.meta.goal_paused || self.sendable_in(&task.chat).is_some() {
+            if !woken(chat) || chat.meta.goal_paused || self.sendable_in(&task.chat).is_some() {
                 continue;
             }
             chats.push(task.chat.clone());
@@ -382,9 +388,12 @@ pub(super) fn run_or_leave(
         if !leave {
             continue;
         }
-        let kept = state.lock().ok().and_then(|mut guard| guard.keep_running(chat, message, command, sandbox, run.clone()));
+        let kept = state.lock().ok().and_then(|mut guard| {
+            let (id, printed) = guard.keep_running(chat, message, command, sandbox, run.clone())?;
+            Some((id, printed, guard.chat_of(chat).is_some_and(woken)))
+        });
         return match kept {
-            Some((id, printed)) => Err(background::begun_words(&id, &printed, asked)),
+            Some((id, printed, woken)) => Err(background::begun_words(&id, &printed, asked, woken)),
             None => Err(String::from("The chat is gone, so the command was stopped")),
         };
     }
@@ -474,7 +483,7 @@ pub(super) fn run_task_tool(
                 }
                 Err(why) => {
                     ok = false;
-                    note = if run.ended().is_some() { String::new() } else { format!("Nothing was typed into {id}: {why}. A command that is typed into has to be started with `background`.\n") };
+                    note = if run.ended().is_some() { String::new() } else { format!("Nothing was typed into {id}: {why}. A command that is typed into has to be started with `background` and `input`.\n") };
                 }
             }
         }

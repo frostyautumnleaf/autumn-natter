@@ -17690,11 +17690,15 @@ fn run_command(
         .then(|| crate::reason::refusal(&crate::reason::of_arguments(&call.arguments)))
         .flatten();
     // The clock of the call, from the Chatting settings. A command that is to go on in the background
-    // is given none, and one that can be typed into.
+    // is given none, and an input when it is to be typed into.
     let left = crate::background::left_behind(&command);
     let asked = left.is_some() || crate::background::asked_for(&call.arguments);
     let command = left.unwrap_or(command);
-    let watch = if asked { crate::util::Watch::unbounded().with_input() } else { tool_watch(state) };
+    let watch = match (asked, crate::background::typed_into(&call.arguments)) {
+        (true, true) => crate::util::Watch::unbounded().with_input(),
+        (true, false) => crate::util::Watch::unbounded(),
+        _ => tool_watch(state),
+    };
     let message_id = {
         let Ok(mut guard) = state.lock() else { return };
         let id = guard.begin_tool_in(chat, call, &shown, thinking, thought_ms);
@@ -26284,7 +26288,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let snap = wait("the answer comes before the command ends", &|snap| last(snap).contains("How is it going?") && !snap.generating);
         let roles: Vec<&str> = snap.messages.iter().map(|one| one.role.as_str()).collect();
         assert_eq!(roles, ["You", "Tool", "You", "Assistant"]);
-        assert!(snap.messages[1].tool.contains("as task t1") && snap.messages[1].tool.ends_with("begun"), "{}", snap.messages[1].tool);
+        assert!(snap.messages[1].tool.contains("as task t1. Printed so far:\nbegun\n"), "{}", snap.messages[1].tool);
         assert_eq!((snap.messages[1].task.as_str(), snap.tasks.len(), snap.tasks[0].id.as_str()), ("t1", 1, "t1"));
         assert!(snap.queue.is_none());
         let snap = wait("the result begins an answer of its own", &|snap| last(snap).starts_with("READ tool") && !snap.generating);
@@ -26338,13 +26342,27 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
 
         engine.prompt(String::from("It was me."), Vec::new());
         wait("that is told", &|snap| last(snap).starts_with("READ tool") && !snap.generating && snap.messages.len() > before);
+
+        // A program that reads its input when it is given no file ends, for there is none. One that is to be typed into
+        // has one, and is in the background without being asked to.
+        ask("cat; echo read to the end", true);
+        let snap = wait("nothing is waited for", &|snap| last(snap).ends_with("read to the end") && !snap.generating);
+        assert!(snap.tasks.is_empty());
+        let call = |name: &str, args: Value| engine.prompt(format!("DO {}", json!([name, args])), Vec::new());
+        call(tools::TOOL_NAME, json!({ "reason_summary": "|run| the test", "command": "read word; echo got $word", "input": true }));
+        let snap = wait("it waits for a word", &|snap| snap.tasks.len() == 1 && !snap.generating);
+        let told = &snap.messages[snap.messages.len() - 2].tool;
+        assert!(told.contains("do that part next") && told.contains("also after your answer"), "{told}");
+        call(crate::background::NAME, json!({ "action": "write", "id": "t4", "text": "tea\n" }));
+        wait("it has the word", &|snap| last(snap).ends_with("got tea") && !snap.generating && snap.tasks.is_empty());
+
         let long = format!("sleep 61.{}", std::process::id());
         ask(&format!("{long} & {long}"), true);
         let snap = wait("the fourth runs", &|snap| snap.tasks.len() == 1 && !snap.generating);
         let chat = snap.chat_id.clone();
         engine.shutdown();
         let news = engine.state.lock().unwrap().chat_of(&chat).unwrap().meta.news.clone();
-        assert!(news.iter().any(|one| one.words.contains("t4")), "{news:?}");
+        assert!(news.iter().any(|one| one.words.contains("t5")), "{news:?}");
         let left = std::process::Command::new("pgrep").args(["-f", &long]).output().map(|made| made.stdout).unwrap_or_default();
         assert!(left.is_empty(), "nothing of it runs on: {}", String::from_utf8_lossy(&left));
     }

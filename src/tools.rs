@@ -167,16 +167,17 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
             );
         }
         if access.fetch {
-            reach.push_str("Web downloads with wget, curl and fetch are enabled.");
+            reach.push_str("Web downloads with wget, curl and fetch are enabled. ");
         } else if access.net() {
-            reach.push_str("Web downloads with wget, curl and fetch are turned off.");
+            reach.push_str("Web downloads with wget, curl and fetch are turned off. ");
         }
     }
+    reach.push_str(BESIDE_RULE);
     json!({
         "type": "function",
         "function": {
             "name": TOOL_NAME,
-            "description": reach.trim_end(),
+            "description": reach,
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -186,14 +187,24 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "true: come back at once with a task id while the command goes on, for servers and long work. Its result comes to you by itself when it ends."
+                        "description": "true: the command goes on beside your work, and its result comes to you by itself when it ends. Choose this for all that may take more than a few seconds: builds, tests, installs, downloads, conversions, long scripts, servers. false: you stand still until it ends. Choose this only for a quick command, or when nothing else can be done before you have the result."
+                    },
+                    "input": {
+                        "type": "boolean",
+                        "description": "true, with background: you will type into the command later, with terminal_task. Without it a command has no input to read."
                     }
                 },
-                "required": ["command"]
+                "required": ["command", "background"]
             }
         }
     })
 }
+
+// When a command is waited for. A model that is only told it can put a command in the background
+// waits for nearly all of them, and stands still through every build and every test. Words alone
+// changed little: it is the choice it has to make with every call that does. A call without it, as
+// older chats make them, is waited for.
+const BESIDE_RULE: &str = "Do not stand still while a long command runs: start it with `background` true and go on with other work meanwhile. Wait for a command only when it is quick, or when nothing else can be done before you have its result.";
 
 // The rule every tool is proposed under. A model reads the list of tools at the header of every
 // ask, and a model that has been asked to call a tool on every query spends its first turn of a
@@ -2393,14 +2404,13 @@ mod tests {
             .cloned()
             .collect();
         keys.sort();
-        assert_eq!(keys, ["background", "command"]);
+        assert_eq!(keys, ["background", "command", "input"]);
         let want = call
             .get("parameters")
             .and_then(|p| p.get("required"))
             .and_then(|r| r.as_array())
             .expect("the parts that must come are listed");
-        assert_eq!(want.len(), 1);
-        assert_eq!(want[0].as_str(), Some("command"));
+        assert_eq!(want, &[json!("command"), json!("background")]);
         // Nothing of a reason is in the text handed to the model.
         let words = made.to_string().to_lowercase();
         assert!(

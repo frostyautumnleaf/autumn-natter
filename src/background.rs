@@ -126,15 +126,23 @@ impl Task {
     }
 }
 
-/// What the model is told of a command that goes on in the background.
-pub fn begun_words(id: &str, printed: &str, asked: bool) -> String {
+/// What the model is told of a command that goes on in the background. `woken` says whether its result
+/// can begin an answer of its own: a subchat and a player have nobody who asks them again.
+pub fn begun_words(id: &str, printed: &str, asked: bool, woken: bool) -> String {
     let why = if asked {
         format!("Task {id} runs in the background.")
     } else {
         format!("The user wrote a message, so you are not kept waiting: this command goes on in the background as task {id}.")
     };
+    let then = if woken {
+        "Its result is given to you when it ends, also after your answer."
+    } else {
+        "Its result is given to you when it ends, but not after you have finished: wait for it before that if you need it."
+    };
     let printed = if printed.trim().is_empty() { String::from("It has printed nothing so far.") } else { format!("Printed so far:\n{printed}") };
-    format!("{why} Its result is given to you when it ends. Use {NAME} to read, wait for, write to or stop it.\n{printed}")
+    // What is to be done next stands last, where it is read last: without it a model waits at once.
+    let next = if asked { " Do not wait for it now if any part of the request can be done without it: do that part next." } else { "" };
+    format!("{why} {printed}\n{then} Until then you do not know how it went.{next} Use {NAME} to read, wait for or stop it.")
 }
 
 pub fn span(time: Duration) -> String {
@@ -152,14 +160,14 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Go back to a command that runs in the background. Its result comes to you by itself when it ends, also after your answer: wait for it only when you cannot go on without it.",
+            "description": "Go back to a command that runs in the background. Its result comes to you by itself when it ends, so do not ask after it again and again. First do all the work that does not need its result.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["read", "wait", "write", "stop", "list"],
-                        "description": "read: what it printed since you last looked. wait: until it ends. write: type into it. stop: end it. list: all tasks that run."
+                        "description": "read: what it printed since you last looked. wait: stand still until it ends, only once nothing else is left to do. write: type into it, if it was started with input. stop: end it. list: all tasks that run."
                     },
                     "id": { "type": "string", "description": "The task, such as t1." },
                     "seconds": { "type": "integer", "description": format!("wait: the longest to wait, {WAIT} if left out.") },
@@ -197,10 +205,20 @@ pub fn parse(raw: &str) -> Asked {
     }
 }
 
-/// Whether a call of the terminal tool asks for the background.
+/// Whether a call of the terminal tool asks for the background. Only a command there can be typed into.
 pub fn asked_for(raw: &str) -> bool {
+    says_yes(raw, "background") || typed_into(raw)
+}
+
+/// Whether the command is to be typed into. The others have no input: with one that stays open, a
+/// program that reads it when it is given no file, as `rg` does, would never end.
+pub fn typed_into(raw: &str) -> bool {
+    says_yes(raw, "input")
+}
+
+fn says_yes(raw: &str, key: &str) -> bool {
     let value: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-    match value.get("background") {
+    match value.get(key) {
         Some(Value::Bool(on)) => *on,
         Some(Value::String(word)) => word.trim().eq_ignore_ascii_case("true"),
         _ => false,
@@ -305,6 +323,16 @@ mod tests {
         assert!(said.contains("got tea\n(exit code 3)") && !said.contains("ready"), "{said}");
     }
 
+    // A subchat and a player are not asked again when a command ends after they have finished.
+    #[test]
+    fn the_words_of_a_task_promise_no_more_than_is_done() {
+        let told = |asked, woken| begun_words("t1", "", asked, woken);
+        assert!(told(true, true).contains("also after your answer") && !told(true, true).contains("before that"));
+        assert!(told(true, false).contains("not after you have finished: wait for it before that") && !told(true, false).contains("also after"));
+        assert!(told(false, true).starts_with("The user wrote a message") && !told(false, true).contains("do that part next"));
+        assert!(told(true, true).contains("do that part next"));
+    }
+
     #[test]
     fn what_nobody_read_is_given_whole_and_a_stop_is_told() {
         let mut task = begin("echo one; echo two", Watch::unbounded());
@@ -338,6 +366,7 @@ mod tests {
         assert_eq!(parse(r#"{"action":"read","id":3}"#).id, "t3");
         assert_eq!(parse("{").action, "");
         assert!(asked_for(r#"{"command":"x","background":true}"#) && asked_for(r#"{"background":"true"}"#) && !asked_for(r#"{"command":"x"}"#));
+        assert!(asked_for(r#"{"command":"x","input":true}"#) && typed_into(r#"{"input":"True"}"#) && !typed_into(r#"{"command":"x","background":true}"#));
         assert_eq!(partial_words(r#"{"action":"stop","id":"t4"}"#), "stop t4");
         for (written, task) in [
             ("sleep 12 &", Some("sleep 12")),
