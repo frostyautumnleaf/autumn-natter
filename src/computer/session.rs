@@ -1664,7 +1664,7 @@ impl Session {
                 std::thread::sleep(Duration::from_millis(35));
             }
         }
-        let names: Vec<String> = chords.iter().map(chord_text).collect();
+        let names: Vec<String> = chords.iter().map(|chord| super::about::called(&chord_text(chord), super::about::logo_key())).collect();
         Ok(Answer::done(format!("Pressed {}{}.", names.join(" "), if times > 1 { format!(" {times} times") } else { String::new() })))
     }
 

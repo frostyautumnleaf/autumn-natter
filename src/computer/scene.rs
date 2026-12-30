@@ -86,6 +86,8 @@ pub struct Scene {
     left: HashMap<u32, (Said, u32)>,
     step: u32,
     said_windows: HashMap<u32, String>,
+    /// Those that were told as minimized.
+    said_away: HashSet<u32>,
     front: Option<u32>,
     focus: Option<u32>,
 }
@@ -442,6 +444,7 @@ impl Scene {
 
     fn say_windows(&mut self) {
         self.said_windows = self.windows.iter().filter(|w| w.window.kind != Kind::Back).map(|w| (w.number, called(&w.window))).collect();
+        self.said_away = self.windows.iter().filter(|w| w.window.minimized).map(|w| w.number).collect();
         self.front = self.front().map(|w| w.number);
     }
 
@@ -463,6 +466,9 @@ impl Scene {
                 Some(before) if here(w) && *before != called(&w.window) => {
                     let _ = writeln!(out, "~ {}", self.window_line(w));
                 }
+                Some(_) if here(w) && w.window.minimized && !self.said_away.contains(&w.number) => {
+                    let _ = writeln!(out, "~ w{} {} is minimized now", w.number, called(&w.window));
+                }
                 _ => {}
             }
         }
@@ -480,7 +486,8 @@ impl Scene {
             }
         }
         // Things in windows the model knows.
-        for w in windows.iter().filter(|w| here(w) && self.known.contains(&w.number) && !open.contains(&w.number)) {
+        // That everything in one is out of sight goes without saying when it was minimized.
+        for w in windows.iter().filter(|w| here(w) && self.known.contains(&w.number) && !open.contains(&w.number) && !w.window.minimized) {
             let text = self.changes_in(w);
             if text.is_empty() {
                 continue;
@@ -988,6 +995,16 @@ mod tests {
         // And closes again.
         scene.update(screen(), vec![editor("Buy milk")]);
         assert_eq!(scene.changes(), "- window w2 KWrite “Save as” closed\n~ w1 KWrite “notes” is in front now\n");
+        // Minimized, that is told once, and not every thing in it that is gone; then it comes back.
+        let mut away = editor("Buy milk");
+        (away.window.minimized, away.window.front, away.items) = (true, false, Vec::new());
+        scene.update(screen(), vec![away.clone()]);
+        assert_eq!(scene.changes(), "~ w1 KWrite “notes” is minimized now\n");
+        scene.update(screen(), vec![away]);
+        assert_eq!(scene.changes(), "");
+        scene.update(screen(), vec![editor("Buy milk")]);
+        let back = scene.changes();
+        assert!(back.starts_with("~ w1 KWrite “notes” is in front now\n+ ") && back.contains("text box [4] notes = “Buy milk”"), "{back}");
     }
 
     #[test]

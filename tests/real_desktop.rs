@@ -380,11 +380,17 @@ fn scenario(desk: &mut Desk, name: &str) {
     println!("{about:?}");
     if let Some((_, keys)) = about.keys.iter().find(|(what, _)| cfg!(target_os = "linux") && name == "window" && *what == "minimize the window") {
         desk.does("pc_click", json!({"target": "Vessel"}), "");
-        desk.call("pc_key", json!({"keys": keys}));
-        std::thread::sleep(Duration::from_millis(1200));
-        desk.call("pc_list", json!({}));
+        let answer = desk.call("pc_key", json!({"keys": keys}));
+        if !answer.seen.contains("is minimized now") {
+            // The way out of sight can take longer than the step.
+            std::thread::sleep(Duration::from_millis(1200));
+            desk.call("pc_list", json!({}));
+        }
         assert!(desk.session.watcher.scene.windows.iter().any(|w| w.window.title == title && w.window.minimized), "{keys} did not minimize the window");
-        desk.does("pc_open", json!({"program": title}), "Overnight");
+        // GNOME lets no program bring a window back.
+        if about.name.contains("KDE") {
+            desk.does("pc_open", json!({"program": title}), "Overnight");
+        }
     }
 }
 
@@ -443,7 +449,7 @@ fn talk(desk: &mut Desk) {
 /// the desktop, which no finger ever brings, however long it stays down.
 fn icons(desk: &mut Desk) {
     let until = Instant::now() + Duration::from_secs(60);
-    while !desk.call("pc_list", json!({"window": "desktop"})).seen.contains("harbour") {
+    while !desk.call("pc_list", json!({})).seen.contains("] harbour.txt") {
         assert!(Instant::now() < until, "the files of the desktop do not come up");
         std::thread::sleep(Duration::from_millis(1500));
     }

@@ -36,15 +36,16 @@ pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool
         "You are the computer use of Autumn Natter. You work on the user's own desktop, for them and while they watch: you read what the programs show, move a pointer, click and type.\n\n{LIST}\n\n{WORK}{}",
         if speaks { "" } else { END }
     );
-    let keys_of_programs = match about.system {
-        "macOS" => "cmd is the Command key, and shortcuts have it where other systems have ctrl (cmd+c, cmd+s). The menu bar is at the top of the screen, not in the window",
-        "Windows" => "cmd is the Windows key, and programs take ctrl (ctrl+c, ctrl+s)",
-        _ => "cmd is the Super key here (also called Meta), not the Command key of a Mac, and programs take ctrl (ctrl+c, ctrl+s)",
+    let programs = if about.system == "macOS" {
+        "programs take cmd where other systems have ctrl (cmd+c, cmd+s), and the menu bar is at the top of the screen, not in the window"
+    } else {
+        "programs take ctrl (ctrl+c, ctrl+s)"
     };
-    out.push_str(&format!("\n- The user's computer runs {}. Use what this system has, its shortcuts and its programs, never those of another one: {keys_of_programs}.", about.name));
+    out.push_str(&format!("\n- The user's computer runs {}. Use what this system has, its shortcuts and its programs, never those of another one: {programs}.", about.name));
     if !about.keys.is_empty() {
-        let keys: Vec<String> = about.keys.iter().map(|(what, keys)| format!("{keys} to {what}")).collect();
-        out.push_str(&format!(" Its shortcuts for windows are: {}.", keys.join(", ")));
+        // The action first: with the keys first, a small model took others.
+        let keys: Vec<String> = about.keys.iter().map(|(what, keys)| format!("{what}: {keys}")).collect();
+        out.push_str(&format!(" Shortcuts of the desktop, to press with pc_key as they are written: {}.", keys.join("; ")));
     }
     if screens.len() > 1 {
         out.push_str(&format!("\n- There are {} screens: {}. The list has the windows of all of them. x and y count on the screen you work on; pc_screen changes it.", screens.len(), screens.join("; ")));
@@ -83,16 +84,16 @@ mod tests {
     #[test]
     fn the_head_is_short_and_says_what_counts() {
         let on = |system: &'static str, name: &str, keys: &[(&'static str, &str)]| About { system, name: name.into(), keys: keys.iter().map(|(what, keys)| (*what, keys.to_string())).collect() };
-        let kde = on("Linux", "Linux (CachyOS) with KDE Plasma 6", &[("minimize the window", "cmd+pagedown"), ("show the desktop", "cmd+d")]);
+        let kde = on("Linux", "Linux (CachyOS) with KDE Plasma 6", &[("minimize the window", "meta+pagedown"), ("show the desktop", "meta+d")]);
         let one = real(&["1 (2560x1440)".into()], Some(16.0 / 9.0), false, true, false, &kde);
         assert!(one.len() < 4350, "{}", one.len());
-        assert!(one.contains("runs Linux (CachyOS) with KDE Plasma 6.") && one.contains("cmd is the Super key") && one.contains("shortcuts for windows are: cmd+pagedown to minimize the window, cmd+d to show the desktop."), "{one}");
+        assert!(one.contains("runs Linux (CachyOS) with KDE Plasma 6.") && !one.contains("cmd") && one.contains("as they are written: minimize the window: meta+pagedown; show the desktop: meta+d."), "{one}");
         assert!(!one.contains("screens:") && !one.contains("cannot see pictures") && one.contains("<screen>"));
         assert!(one.contains("100 across, has to be 178 down"), "{one}");
         let two = real(&["1 (left)".into(), "2 (right)".into()], None, true, false, true, &on("Windows", "Windows 11", &[]));
         assert!(!two.contains("never pixels"));
         assert!(two.contains("There are 2 screens: 1 (left); 2 (right)") && two.contains("pointer of your own") && two.contains("cannot see pictures"));
-        assert!(real(&[], None, false, true, true, &on("macOS", "macOS 26.1", &[])).contains("cmd+c") && !two.contains("cmd+c") && two.contains("runs Windows 11.") && !two.contains("shortcuts for windows"));
+        assert!(real(&[], None, false, true, true, &on("macOS", "macOS 26.1", &[])).contains("cmd+c") && !two.contains("cmd+c") && two.contains("runs Windows 11.") && !two.contains("as they are written"));
         assert!(one.contains("say in one or two sentences") && one.contains("end your turn with the question") && !one.contains("pc_note"));
         assert!(!two.contains("say in one or two sentences") && two.contains("Never answer in plain text") && two.contains("write the question with pc_note") && two.len() < 5300, "{}", two.len());
         assert!(private().len() < 3000, "{}", private().len());

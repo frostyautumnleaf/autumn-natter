@@ -158,12 +158,13 @@ Known faults of toolkits that are worked around:
 
 ### The system and its shortcuts
 
-`about.rs` tells the model in its first lines what it works on, such as "Linux (CachyOS) with KDE Plasma 6", that `cmd` is the Super key there, and the shortcuts for windows. Without it a model presses those of a Mac.
+`about.rs` tells the model in its first lines what it works on, such as "Linux (CachyOS) with KDE Plasma 6", and the shortcuts for windows there. Without it a model presses those of a Mac.
 
 - KDE: read from `kglobalshortcutsrc`, so they are the ones the user has set. What is switched off is not told.
 - GNOME, Budgie and Cinnamon: read from their settings (`gsettings`).
 - Windows and macOS: fixed. Other desktops: only the name.
 - They are read again for every task.
+- The key with the logo has the name of the desktop: `meta` on KDE, `super` elsewhere on Linux, `win` on Windows; `pc_key` takes them all. With `cmd` for all of them, Qwen3.5-4B pressed `ctrl` instead: 8 of 24 shortcuts were right, against 23 with `meta` and none without the list. The action stands before its keys for the same reason.
 
 ### The pointer
 

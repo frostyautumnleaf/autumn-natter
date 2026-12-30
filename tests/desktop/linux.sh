@@ -66,4 +66,7 @@ if [ "$kind" = gnome ]; then
 fi
 [ -n "${NATTER_DESKTOP_TREE:-}" ] && { python3 "$here/tree.py" > "$NATTER_DESKTOP_OUT/tree.txt" 2>&1 & }
 "$test"; code=$?
-kill $desk 2>/dev/null; exit $code
+kill $desk 2>/dev/null
+# KWin writes its settings when it ends: the folder is only deleted after that.
+for i in $(seq 30); do kill -0 $desk 2>/dev/null || break; sleep .1; done
+exit $code

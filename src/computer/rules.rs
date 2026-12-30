@@ -6,6 +6,7 @@
 //! Copyright 2026-present the Unsloth AI Inc. team, for the parts that come from Unsloth Studio. Ported to
 //! Rust and changed for this program since November 2026.
 
+use super::about::{called, logo_key};
 use super::element::Window;
 use super::keys::{chord_text, Chord};
 
@@ -79,10 +80,10 @@ pub fn risky(chord: &Chord) -> bool {
 pub fn keys_allowed(chords: &[Chord], dangerous: bool) -> Result<(), String> {
     for chord in chords {
         if blocked(chord) {
-            return Err(format!("{} is never pressed: it takes the desktop away from the user.", chord_text(chord)));
+            return Err(format!("{} is never pressed: it takes the desktop away from the user.", called(&chord_text(chord), logo_key())));
         }
         if !dangerous && risky(chord) {
-            return Err(format!("{} can close programs or delete for good. The user has not allowed such shortcuts; use the pointer, or ask them to allow them in the Computer use window.", chord_text(chord)));
+            return Err(format!("{} can close programs or delete for good. The user has not allowed such shortcuts; use the pointer, or ask them to allow them in the Computer use window.", called(&chord_text(chord), logo_key())));
         }
     }
     Ok(())

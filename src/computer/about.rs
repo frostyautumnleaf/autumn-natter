@@ -24,7 +24,7 @@ pub struct About {
     pub system: &'static str,
     /// The same with everything that is known: "Linux (CachyOS) with KDE Plasma 6".
     pub name: String,
-    /// What a shortcut does, and the shortcut as `pc_key` takes it.
+    /// What a shortcut does, and the shortcut with the names of this desktop, which `pc_key` takes.
     pub keys: Vec<(&'static str, String)>,
 }
 
@@ -41,11 +41,30 @@ const RIGHT: &str = "put it on the right half";
 const DESKTOP: &str = "show the desktop";
 const OTHER: &str = "go to another window";
 
-/// The shortcut as `pc_key` takes it; none where it is switched off, has a key that `pc_key` does not
-/// know, or would be refused.
-fn pressable(text: &str) -> Option<String> {
+/// What the key beside the space bar is called on this desktop. "cmd" is only told on a Mac: elsewhere a
+/// small model takes it for a mistake and presses ctrl (measured: 8 of 24 right with cmd, 23 with meta).
+pub fn logo_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "cmd"
+    } else if cfg!(target_os = "windows") {
+        "win"
+    } else if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|names| names.to_lowercase().contains("kde")) {
+        "meta"
+    } else {
+        "super"
+    }
+}
+
+/// A shortcut with that name for the key which is "cmd" in this program.
+pub fn called(chord: &str, logo: &str) -> String {
+    chord.split('+').map(|key| if key == "cmd" { logo } else { key }).collect::<Vec<_>>().join("+")
+}
+
+/// The shortcut as the model is told it; none where it is switched off, has a key that `pc_key` does
+/// not know, or would be refused.
+fn pressable(text: &str, logo: &str) -> Option<String> {
     let chords = parse_keys(&json!(text.trim())).ok()?;
-    (chords.len() == 1 && chords[0].key.is_some() && keys_allowed(&chords, false).is_ok()).then(|| chord_text(&chords[0]))
+    (chords.len() == 1 && chords[0].key.is_some() && keys_allowed(&chords, false).is_ok()).then(|| called(&chord_text(&chords[0]), logo))
 }
 
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -71,7 +90,7 @@ mod read {
         KDE.iter()
             .filter_map(|(what, name, usual)| {
                 let all = set(name).map_or(*usual, |v| v.split(',').next().unwrap_or(""));
-                all.split("\\t").find_map(pressable).map(|keys| (*what, keys))
+                all.split("\\t").find_map(|one| pressable(one, "meta")).map(|keys| (*what, keys))
             })
             .collect()
     }
@@ -81,7 +100,7 @@ mod read {
         let set = |name: &str| {
             let value = list.lines().find_map(|l| l.split_once(' ')?.1.split_once(' ').filter(|(k, _)| *k == name))?.1;
             // Every second part between the marks is one of the shortcuts.
-            value.split('\'').skip(1).step_by(2).find_map(|one| pressable(&one.replace("<Primary>", "ctrl+").replace("<Control>", "ctrl+").replace('<', "").replace('>', "+")))
+            value.split('\'').skip(1).step_by(2).find_map(|one| pressable(&one.replace("<Primary>", "ctrl+").replace("<Control>", "ctrl+").replace('<', "").replace('>', "+"), "super"))
         };
         [
             (MINIMIZE, vec!["minimize"]),
@@ -159,7 +178,7 @@ fn find() -> About {
 /// Fixed on these: the user cannot set them otherwise.
 #[cfg(not(target_os = "linux"))]
 fn fixed(all: &[(&'static str, &str)]) -> Vec<(&'static str, String)> {
-    all.iter().filter_map(|(what, keys)| pressable(keys).map(|keys| (*what, keys))).collect()
+    all.iter().filter_map(|(what, keys)| pressable(keys, logo_key()).map(|keys| (*what, keys))).collect()
 }
 
 #[cfg(target_os = "windows")]
@@ -198,20 +217,20 @@ mod tests {
         let of = |file: &str, what: &str| kde(file).into_iter().find(|(w, _)| *w == what).map(|(_, keys)| keys);
         let file = "[ksmserver]\nWindow Minimize=Meta+X,none,Not this one\n\n[kwin]\nOverview=none,Meta+W,Toggle Overview\nShow Desktop=Meta+D,Meta+D,Peek at Desktop\nWalk Through Windows=Alt+Tab\\tMeta+Tab,Alt+Tab,Walk\nWindow Minimize=Ctrl+Alt+M,Meta+PgDown,Minimise Window\nWindow Maximize=Launch (2)\\tMeta+PgUp,Meta+PgUp,Maximise\n\n[plasmashell]\nShow Desktop=Meta+Z,,\n";
         assert_eq!(of(file, MINIMIZE).as_deref(), Some("ctrl+alt+m"));
-        assert_eq!(of(file, MAXIMIZE).as_deref(), Some("cmd+pageup"));
-        assert_eq!(of(file, DESKTOP).as_deref(), Some("cmd+d"));
+        assert_eq!(of(file, MAXIMIZE).as_deref(), Some("meta+pageup"));
+        assert_eq!(of(file, DESKTOP).as_deref(), Some("meta+d"));
         assert_eq!(of(file, OTHER).as_deref(), Some("alt+tab"));
         // Switched off is not told; what the file does not name is as KDE sets it.
         assert_eq!(of(file, "see all windows"), None);
-        assert_eq!(of(file, LEFT).as_deref(), Some("cmd+left"));
-        assert_eq!(of("", MINIMIZE).as_deref(), Some("cmd+pagedown"));
+        assert_eq!(of(file, LEFT).as_deref(), Some("meta+left"));
+        assert_eq!(of("", MINIMIZE).as_deref(), Some("meta+pagedown"));
     }
 
     #[test]
     #[cfg(target_os = "linux")]
     fn the_shortcuts_of_gnome_are_read_from_its_settings() {
         let list = "org.gnome.desktop.wm.keybindings maximize ['<Super>Up']\norg.gnome.desktop.wm.keybindings minimize ['<Super>h']\norg.gnome.desktop.wm.keybindings show-desktop @as []\norg.gnome.desktop.wm.keybindings switch-applications ['<Super>Above_Tab', '<Alt>Tab']\norg.gnome.desktop.wm.keybindings switch-windows @as []\norg.gnome.mutter.keybindings toggle-tiled-left ['<Primary><Super>Left']";
-        assert_eq!(gnome(list), [(MINIMIZE, "cmd+h".to_string()), (MAXIMIZE, "cmd+up".into()), (LEFT, "ctrl+cmd+left".into()), (OTHER, "alt+tab".into())]);
+        assert_eq!(gnome(list), [(MINIMIZE, "super+h".to_string()), (MAXIMIZE, "super+up".into()), (LEFT, "ctrl+super+left".into()), (OTHER, "alt+tab".into())]);
         assert!(gnome("").is_empty());
     }
 
