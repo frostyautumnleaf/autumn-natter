@@ -260,6 +260,8 @@ NATTER_DESKTOP_TEST=window,page,mute,talk NATTER_BROWSER=firefox tests/desktop/l
 | Windows | its own, with all three pointer settings | Edge |
 | macOS | its own, with all three pointer settings and once behind another window | Chrome |
 
+The Mac of this run is one with an Intel chip: GitHub nearly always has one free. The same test runs on one with an Apple chip as well, in a run of its own that nothing waits for (`.github/workflows/mac-desktop.yml`), because those are often all taken. A commit that has passed on its branch is not tested again on `main`, and a newer push to a branch stops the older run.
+
 The core's own tests run on Windows and on an Intel Mac besides. A failed desktop test leaves pictures with the name of the step, and with `NATTER_DESKTOP_TREE=1` the whole raw list; `tests/desktop/tree.py` prints one by hand.
 
 **Windows without a Windows computer**: the test program of the core, cross-built with the target `x86_64-pc-windows-gnu`, runs under Wine. Five tests fail there because of Wine itself (fonts, git, file rights). Use a Wine folder of its own, never `~/.wine`.

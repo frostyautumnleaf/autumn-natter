@@ -8,6 +8,11 @@ on:
   pull_request:
     branches: [ "main" ]
 
+# A newer push makes an older run pointless; on main every commit keeps its own.
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: never
   CARGO_PROFILE_DEV_DEBUG: "false"
@@ -15,7 +20,27 @@ env:
   NATTER_DESKTOP_TEST: window,page,talk
 
 jobs:
+  # What comes to main has mostly passed on its branch, the very same commit. Then nothing is tested
+  # again. When nobody can say so, everything is.
+  known:
+    name: Tested already?
+    runs-on: ubuntu-latest
+    permissions: { actions: read }
+    outputs: { passed: "${{ steps.ask.outputs.passed }}" }
+    steps:
+    - id: ask
+      env: { GH_TOKEN: "${{ github.token }}" }
+      run: |
+        passed=no; runs=0
+        if [ "$GITHUB_REF" = refs/heads/main ]; then
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/desktop.yml/runs?head_sha=$GITHUB_SHA&event=push&status=success" --jq .total_count) || runs=0
+        fi
+        if [ "${runs:-0}" -gt 0 ]; then passed=yes; fi
+        echo "passed=$passed" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
     # The oldest system of the ones below: what is built here runs on newer ones, not the other way.
     runs-on: ubuntu-24.04
     steps:
@@ -77,6 +102,8 @@ jobs:
       with: { name: "out-linux-${{ matrix.kind }}", path: desktop-out }
 
   windows:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
     strategy:
       fail-fast: false
       matrix: { part: [desktop, core] }
@@ -117,16 +144,18 @@ jobs:
       if: matrix.part == 'desktop' && !cancelled()
       with: { name: out-windows, path: desktop-out }
 
-  macos:
-    strategy:
-      fail-fast: false
-      # An Intel Mac for the core: the newer ones are often all taken, and both kinds are tested so.
-      matrix:
-        include:
-        - { part: desktop, os: macos-latest }
-        - { part: core, os: macos-15-intel }
-    name: macOS ${{ matrix.part }}
-    runs-on: ${{ matrix.os }}
+  mac-desktop:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
+    name: macOS desktop
+    uses: ./.github/workflows/mac-desktop.yml
+    with: { os: macos-26-intel }
+
+  mac-core:
+    needs: known
+    if: needs.known.outputs.passed != 'yes'
+    name: macOS core
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
     - uses: actions/checkout@v4
@@ -135,27 +164,10 @@ jobs:
         path: |
           ~/.cargo/registry
           target
-        key: desktop-${{ matrix.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-        restore-keys: desktop-${{ runner.os }}-${{ matrix.part }}-${{ hashFiles('Cargo.lock') }}-
+        key: desktop-macos-15-intel-core-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+        restore-keys: desktop-macos-15-intel-core-${{ hashFiles('Cargo.lock') }}-
     - name: Build
-      run: cargo test -p autumn-natter-core --no-run ${{ matrix.part == 'desktop' && '--test real_desktop' || '' }}
-    - name: Work on the desktop
-      if: matrix.part == 'desktop'
-      timeout-minutes: 12
-      env:
-        NATTER_BROWSER: /Applications/Google Chrome.app/Contents/MacOS/Google Chrome
-        NATTER_DESKTOP_OUT: desktop-out
-        NATTER_DESKTOP_POINTERS: auto,own,shared
-      run: |
-        swiftc -o harbour tests/desktop/window.swift
-        export NATTER_WINDOW=$PWD/harbour
-        NATTER_DESKTOP_TEST=behind NATTER_DESKTOP_POINTERS=own cargo test -p autumn-natter-core --test real_desktop || behind=failed
-        NATTER_DESKTOP_TEST=carry NATTER_DESKTOP_POINTERS=auto cargo test -p autumn-natter-core --test real_desktop || behind=failed
-        cargo test -p autumn-natter-core --test real_desktop && [ -z "${behind:-}" ]
+      run: cargo test -p autumn-natter-core --no-run
     - name: Test the core
-      if: matrix.part == 'core'
       timeout-minutes: 20
       run: env -u NATTER_DESKTOP_TEST cargo test -p autumn-natter-core --no-fail-fast
-    - uses: actions/upload-artifact@v4
-      if: matrix.part == 'desktop' && !cancelled()
-      with: { name: out-macos, path: desktop-out }
