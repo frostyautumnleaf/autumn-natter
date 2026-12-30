@@ -208,7 +208,8 @@ function workingMainMark(header, body, enabled) {
 }
 
 // A thought gets no block of its own. Only one that has gone on this long, and is still going
-// on, is named: by the heading of the block of actions it follows.
+// on, is named: by the heading of the block of actions it follows. A block of one action has no
+// other heading than the name of that action, so there it is named on a line below.
 const NAMED_THINKING_MS = 5000;
 
 function thinkingLong(run, state) {
@@ -303,9 +304,10 @@ function corporateAnswer(run, state) {
   }
   if (thinkingLong(run, state)) {
     const last = parts[parts.length - 1];
-    if (last && last.text === undefined) { last.thinking = true; }
-    // Nothing done since the last words, or nothing yet: a heading with nothing under it, which
-    // the first action of this stretch then takes over.
+    const only = last?.tools?.length === 1 && !last.objective && !last.tools[0].sub?.length;
+    if (last && last.text === undefined && !only) { last.thinking = true; }
+    // One action, nothing done since the last words, or nothing yet: a heading with nothing under
+    // it, which goes when the next action joins the block or begins one.
     else { parts.push({ key: parts.length, tools: [], busy: true, thinking: true }); }
   }
   // Keep the newest activity live until the whole answer ends. In particular, a returned tool

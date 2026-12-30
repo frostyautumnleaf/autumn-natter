@@ -167,7 +167,7 @@ const puppeteer = require('puppeteer');
         'writing a tool call should keep the main heading dots');
 
       const result = message('search', 'Tool', 'Release notes', {
-        activity: { ...search, head: 'Searched the web for release notes', done: true },
+        activity: { ...search, head: 'Searched the web for release notes', done: true, output: 'Release notes' },
         answer_head: 'Searched the web'
       });
       state.messages.push(result);
@@ -180,6 +180,31 @@ const puppeteer = require('puppeteer');
       }
       check(dotsVisible(),
         'the heading should show that the work goes on after the tool result');
+
+      // One action has no row under the heading of its card, so that heading stays its own: long
+      // thinking after it is named on a line below, whether the card is open or not.
+      const names = () => cards().map(card => card.querySelector('.wtitle').textContent);
+      const one = cards()[0];
+      state.reasoning = 'Reading the results.';
+      state.reasoning_phase_ms = 6000;
+      drawThread(state);
+      check(names().join('|') === result.activity.head + '|Thinking' && cards()[0] === one,
+        'long thinking should leave the only action its heading: ' + names().join('|'));
+      check(getComputedStyle(cards()[1].querySelector('.wfold')).display === 'none',
+        'a heading of thinking alone has nothing to fold');
+      check(!one.querySelector('.whead').classList.contains('busy')
+        && cards()[1].querySelector('.whead').classList.contains('busy'),
+        'the thinking goes on, not the action');
+      one.querySelector('.whead').click();
+      state.reasoning_phase_ms = 7000;
+      drawThread(state);
+      check(!one.classList.contains('shut') && names()[0] === result.activity.head,
+        'an open action should keep its heading while the model thinks');
+      one.querySelector('.whead').click();
+      state.reasoning_phase_ms = 1000;
+      drawThread(state);
+      check(names().join('|') === result.activity.head,
+        'the line of the thinking should go when it is over: ' + names().join('|'));
 
       const next = message('second-search', 'Tool', 'More results', {
         activity: { ...search, id: 'second-search', head: 'Searched the web for patch numbers', done: true },
