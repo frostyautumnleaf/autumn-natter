@@ -129,7 +129,7 @@ A click on the companion opens a box below it (`stage/field.rs`). What is typed 
 | Sessions | `keeper.rs`, `machine.rs` | Which desktops are in use; joins the parts for this system |
 | Files | `documents.rs`, `programs.rs` | What a name stands for, and opening it |
 | Room for words | `free.rs` | Where words hide the least |
-| Rules | `rules.rs`, `prompt.rs` | What is refused, and what the model is told |
+| Rules | `rules.rs`, `prompt.rs`, `about.rs` | What is refused, and what the model is told, also about the system and its shortcuts |
 
 ### The element list
 
@@ -156,6 +156,15 @@ Known faults of toolkits that are worked around:
 - Below the model's own pointer nothing can be read on Sway, X11 and GNOME. Old lines there count as they were. When something new ends right beside the pointer, there is one look without it (`Stage::away`).
 - The models (13 MB for Latin letters, 22 MB for Chinese and Japanese) are fetched once from Hugging Face, checked by their hash.
 
+### The system and its shortcuts
+
+`about.rs` tells the model in its first lines what it works on, such as "Linux (CachyOS) with KDE Plasma 6", that `cmd` is the Super key there, and the shortcuts for windows. Without it a model presses those of a Mac.
+
+- KDE: read from `kglobalshortcutsrc`, so they are the ones the user has set. What is switched off is not told.
+- GNOME, Budgie and Cinnamon: read from their settings (`gsettings`).
+- Windows and macOS: fixed. Other desktops: only the name.
+- They are read again for every task.
+
 ### The pointer
 
 The user keeps their own pointer wherever the system allows it.
@@ -171,9 +180,10 @@ The user keeps their own pointer wherever the system allows it.
 
 The setting has two more:
 
-| System | "own": never the user's pointer | "shared": the user's pointer, not put back |
+| System | "own": the user's pointer only where nothing else works | "shared": the user's pointer, not put back |
 | --- | --- | --- |
-| KDE, Windows | Touch for everything; a right click is a long press and dragging is done with a finger. Only the wheel has to borrow the pointer for a moment | The mouse |
+| KDE | Touch for everything the left button does, dragging too. A right click, a middle click and the wheel borrow the pointer for a moment: the desktop shows no menu for a finger that stays down | The mouse |
+| Windows | The same, but a right click is a long press, which Windows itself turns into one | The mouse |
 | Sway and relatives | The same as "auto" | The same, left where it is |
 | X11 | The second pointer | The mouse |
 | GNOME on Wayland | Not possible; the same as "auto" | The same |
@@ -243,7 +253,7 @@ Off by default. When it is on, everything that is heard while the microphone is 
 
 **Unit tests**: `cargo test -p autumn-natter-core computer::`. `pretend.rs` is a desktop made of values; no unit test touches the computer it runs on. `node tests/scripts.mjs` checks that every script of the pages can be read; a slip in one of them stops the whole page, and no Rust test notices.
 
-**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, types into the box at the companion (`talk`), and opens and closes everything many times to see that the program ends (`ends`). It moves the pointer, so it only runs when it is told to:
+**On a real desktop**: `tests/real_desktop.rs` works a native window (`window`), a web page (`page`) and a window without any list (`mute`) with the model's own tools, types into the box at the companion (`talk`), right-clicks on KDE's own desktop (`icons`, needs `plasmashell`), and opens and closes everything many times to see that the program ends (`ends`). It moves the pointer, so it only runs when it is told to:
 
 ```
 cargo test -p autumn-natter-core --test real_desktop --no-run

@@ -29,7 +29,8 @@ pub enum Pointer {
     /// one is borrowed and put back.
     #[default]
     Auto,
-    /// Its own only; what that cannot do is done in another way (a long press for a right click).
+    /// Its own, also for drags and double clicks; the user's is borrowed only for what no other way
+    /// does, such as the wheel, and on KDE a right click.
     Own,
     /// The user's.
     Shared,

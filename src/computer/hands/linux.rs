@@ -2,7 +2,8 @@
 //!
 //! * KDE: KWin's fake input. A tap by touch is a device of its own: the user's pointer stays where
 //!   it is. What a finger cannot do (a right click, the wheel, a drag over a text) is done with the
-//!   user's pointer, which is put back at once.
+//!   user's pointer, which is put back at once. A finger that stays down is no right click here: the
+//!   desktop itself shows no menu for it, and on a file it is taken for a tap and opens the file.
 //! * sway, Hyprland and relatives, and the private workspace: a virtual pointer and keyboard.
 //! * X11: a second pointer of the model's own; see `x11.rs`.
 //! * Every other Wayland desktop: the RemoteDesktop portal, which asks the user first.
@@ -43,7 +44,6 @@ const MIDDLE: u32 = 0x112;
 const NOTCH: f64 = 15.0;
 /// One finger is enough; a high number keeps out of the way of a real touch screen.
 const FINGER: u32 = 7;
-const LONG_PRESS: Duration = Duration::from_millis(720);
 
 fn code_of(button: Button) -> u32 {
     match button {
@@ -159,7 +159,7 @@ impl Kwin {
 
     /// Take the user's pointer to where the model's is.
     fn borrow(&mut self) -> Result<(), String> {
-        if self.pointer == Pointer::Auto && self.home.is_none() {
+        if self.pointer != Pointer::Shared && self.home.is_none() {
             if let Some(home) = kwin::pointer() {
                 self.home = Some((home, self.at));
             }
@@ -252,7 +252,8 @@ impl Hands for Kwin {
     }
     fn press(&mut self, button: Button, plain: bool) -> Result<(), String> {
         let touch = match self.pointer {
-            Pointer::Own => true,
+            // Only a left button is something a finger can stand for.
+            Pointer::Own => button == Button::Left,
             Pointer::Auto => plain && button == Button::Left,
             Pointer::Shared => false,
         };
@@ -277,13 +278,7 @@ impl Hands for Kwin {
     }
     fn wheel(&mut self, right: i32, down: i32) -> Result<(), String> {
         // The wheel belongs to a pointer: also "own" has to borrow it.
-        let before = self.pointer;
-        if before == Pointer::Own {
-            self.pointer = Pointer::Auto;
-        }
-        let lent = self.borrow();
-        self.pointer = before;
-        lent?;
+        self.borrow()?;
         for (axis, notches) in [(0, down), (1, right)] {
             if notches != 0 {
                 self.fake.axis(axis, f64::from(notches) * NOTCH);
@@ -309,9 +304,6 @@ impl Hands for Kwin {
     }
     fn text(&mut self, text: &str) -> Result<(), String> {
         text.chars().try_for_each(|c| self.letter(c))
-    }
-    fn right_hold(&self) -> Option<Duration> {
-        (self.pointer == Pointer::Own).then_some(LONG_PRESS)
     }
     fn give_back(&mut self) {
         if let Some((home, left)) = self.home.take() {

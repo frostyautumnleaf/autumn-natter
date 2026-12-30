@@ -1,5 +1,7 @@
 //! What the model is told about its work on a desktop, apart from the tools themselves.
 
+use super::about::About;
+
 /// How the list is read. The same for the user's desktop and the private workspace.
 const LIST: &str = "\
 You read the desktop as a list, not as a picture. w1, w2 are windows; every thing in them has a number in brackets, its kind, its name, and after = what it holds. A line with # is a part of the window; (60 rows) after it: the list has so many, and those not told are out of sight. \"seen\" is text read from the picture: use it like anything else. Numbers stay the same as long as the thing is there. After every action you are told only what changed: + is new, ~ is different, \"gone\" is no longer there. What is not mentioned is as it was, so do not ask for the list again.
@@ -29,19 +31,26 @@ Talking to the user:
 /// The head of the chat of the window "Computer use".
 /// `speaks`: what it says is written on the screen.
 /// `wide`: how much wider than high the screen is; nothing for a model that counts in pixels.
-pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool, speaks: bool, system: &str) -> String {
+pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool, speaks: bool, about: &About) -> String {
     let mut out = format!(
-        "You are the computer use of Autumn Natter. You work on the user's own {system} desktop, for them and while they watch: you read what the programs show, move a pointer, click and type.\n\n{LIST}\n\n{WORK}{}",
+        "You are the computer use of Autumn Natter. You work on the user's own desktop, for them and while they watch: you read what the programs show, move a pointer, click and type.\n\n{LIST}\n\n{WORK}{}",
         if speaks { "" } else { END }
     );
+    let keys_of_programs = match about.system {
+        "macOS" => "cmd is the Command key, and shortcuts have it where other systems have ctrl (cmd+c, cmd+s). The menu bar is at the top of the screen, not in the window",
+        "Windows" => "cmd is the Windows key, and programs take ctrl (ctrl+c, ctrl+s)",
+        _ => "cmd is the Super key here (also called Meta), not the Command key of a Mac, and programs take ctrl (ctrl+c, ctrl+s)",
+    };
+    out.push_str(&format!("\n- The user's computer runs {}. Use what this system has, its shortcuts and its programs, never those of another one: {keys_of_programs}.", about.name));
+    if !about.keys.is_empty() {
+        let keys: Vec<String> = about.keys.iter().map(|(what, keys)| format!("{keys} to {what}")).collect();
+        out.push_str(&format!(" Its shortcuts for windows are: {}.", keys.join(", ")));
+    }
     if screens.len() > 1 {
         out.push_str(&format!("\n- There are {} screens: {}. The list has the windows of all of them. x and y count on the screen you work on; pc_screen changes it.", screens.len(), screens.join("; ")));
     }
     if let Some(wide) = wide.filter(|w| w.is_finite() && *w > 0.0) {
         out.push_str(&format!("\n- x and y are never pixels of the screen: both go from 0 to 1000. So what is to look square, and is 100 across, has to be {:.0} down.", 100.0 * wide));
-    }
-    if system == "macOS" {
-        out.push_str("\n- Shortcuts have cmd here where other systems have ctrl: cmd+c, cmd+s. The menu bar is at the top of the screen, not in the window.");
     }
     out.push_str("\n- pc_open starts programs and opens files and folders by their names. An icon on the desktop opens with a double click (count 2). Never open a terminal for what a window or pc_open does, unless the user asks for one.");
     if own_pointer {
@@ -63,7 +72,7 @@ pub fn real(screens: &[String], wide: Option<f64>, own_pointer: bool, sees: bool
 /// The text beside the tools of the private workspace.
 pub fn private() -> String {
     format!(
-        "You have a private workspace: a desktop of your own that the user can watch but does not use, with tools that begin with pc_. Programs open there with pc_open, and programs with a window that you start in the terminal appear there too. Nothing on the user's own desktop changes. Use it to run, try and check programs with windows; for reading web pages the browser tools are faster.\n\n{LIST}\n\n{WORK}{END}"
+        "You have a private workspace: a desktop of your own that the user can watch but does not use, with tools that begin with pc_. Programs open there with pc_open, and programs with a window that you start in the terminal appear there too. Nothing on the user's own desktop changes. It is Sway on Linux: windows are tabs that fill the screen, there is no taskbar and nothing to minimize. Use it to run, try and check programs with windows; for reading web pages the browser tools are faster.\n\n{LIST}\n\n{WORK}{END}"
     )
 }
 
@@ -73,16 +82,19 @@ mod tests {
 
     #[test]
     fn the_head_is_short_and_says_what_counts() {
-        let one = real(&["1 (2560x1440)".into()], Some(16.0 / 9.0), false, true, false, "Linux");
-        assert!(one.len() < 3900, "{}", one.len());
+        let on = |system: &'static str, name: &str, keys: &[(&'static str, &str)]| About { system, name: name.into(), keys: keys.iter().map(|(what, keys)| (*what, keys.to_string())).collect() };
+        let kde = on("Linux", "Linux (CachyOS) with KDE Plasma 6", &[("minimize the window", "cmd+pagedown"), ("show the desktop", "cmd+d")]);
+        let one = real(&["1 (2560x1440)".into()], Some(16.0 / 9.0), false, true, false, &kde);
+        assert!(one.len() < 4350, "{}", one.len());
+        assert!(one.contains("runs Linux (CachyOS) with KDE Plasma 6.") && one.contains("cmd is the Super key") && one.contains("shortcuts for windows are: cmd+pagedown to minimize the window, cmd+d to show the desktop."), "{one}");
         assert!(!one.contains("screens:") && !one.contains("cannot see pictures") && one.contains("<screen>"));
         assert!(one.contains("100 across, has to be 178 down"), "{one}");
-        let two = real(&["1 (left)".into(), "2 (right)".into()], None, true, false, true, "Windows");
+        let two = real(&["1 (left)".into(), "2 (right)".into()], None, true, false, true, &on("Windows", "Windows 11", &[]));
         assert!(!two.contains("never pixels"));
         assert!(two.contains("There are 2 screens: 1 (left); 2 (right)") && two.contains("pointer of your own") && two.contains("cannot see pictures"));
-        assert!(real(&[], None, false, true, true, "macOS").contains("cmd+c") && !two.contains("cmd+c"));
+        assert!(real(&[], None, false, true, true, &on("macOS", "macOS 26.1", &[])).contains("cmd+c") && !two.contains("cmd+c") && two.contains("runs Windows 11.") && !two.contains("shortcuts for windows"));
         assert!(one.contains("say in one or two sentences") && one.contains("end your turn with the question") && !one.contains("pc_note"));
-        assert!(!two.contains("say in one or two sentences") && two.contains("Never answer in plain text") && two.contains("write the question with pc_note") && two.len() < 5000, "{}", two.len());
-        assert!(private().len() < 2900, "{}", private().len());
+        assert!(!two.contains("say in one or two sentences") && two.contains("Never answer in plain text") && two.contains("write the question with pc_note") && two.len() < 5300, "{}", two.len());
+        assert!(private().len() < 3000, "{}", private().len());
     }
 }

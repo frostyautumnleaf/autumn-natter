@@ -260,7 +260,8 @@ impl Hands for Mouse {
         self.layout = layout();
         reachable(self.under())?;
         let touch = match self.pointer {
-            Pointer::Own => true,
+            // A right click comes here as a left one that is held; what else is not the left button needs the mouse.
+            Pointer::Own => button == Button::Left,
             Pointer::Auto => self.touches && plain && button == Button::Left,
             Pointer::Shared => false,
         };

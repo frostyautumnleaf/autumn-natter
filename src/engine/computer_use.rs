@@ -26,20 +26,14 @@ pub struct Facts {
     own_pointer: bool,
     /// What the model says can be written on the screen, so it is, and not in the window.
     speaks: bool,
+    /// The system, its desktop and the shortcuts set there.
+    about: crate::computer::about::About,
 }
 
 /// The ids of calls that were made of words the model wrote as an answer; the second when it wrote
 /// nothing else.
 const SAID: &str = "said_";
 const ONLY_SAID: &str = "said_only_";
-
-fn system_name() -> &'static str {
-    match std::env::consts::OS {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        _ => "Linux",
-    }
-}
 
 /// Everything a call has to know that is under the lock of the state.
 struct Known {
@@ -88,7 +82,7 @@ impl State {
             head.extend(line["content"].as_str().map(str::to_string));
         }
         let sees = self.pictures_can_go_in(&chat.meta.id);
-        head.push(prompt::real(&self.desk_facts.screens, (!self.pixels_in(&chat.meta.id)).then_some(self.desk_facts.wide), self.desk_facts.own_pointer, sees, self.desk_facts.speaks, system_name()));
+        head.push(prompt::real(&self.desk_facts.screens, (!self.pixels_in(&chat.meta.id)).then_some(self.desk_facts.wide), self.desk_facts.own_pointer, sees, self.desk_facts.speaks, &self.desk_facts.about));
         if self.compaction_on() {
             head.push(compaction_words());
         }
@@ -236,6 +230,7 @@ pub(super) fn begins(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chat: 
     let Some(known) = state.lock().ok().filter(|guard| guard.is_desk(chat)).and_then(|guard| guard.known(chat)) else { return };
     // One that cannot be opened is told by the first call, to the model and the user.
     let Ok((held, _)) = open(state, chat, &known, &|| cancel.load(Ordering::Relaxed)) else { return };
+    let about = crate::computer::about::about();
     let facts = {
         let session = held.lock();
         let screens = session.watcher.scene.screens.iter().map(|s| {
@@ -243,7 +238,7 @@ pub(super) fn begins(state: &Arc<Mutex<State>>, cancel: &Arc<AtomicBool>, chat: 
             format!("{} ({:.0}×{:.0}{main})", s.number, s.area.w, s.area.h)
         });
         let main = session.watcher.scene.screens.iter().find(|s| s.main).or(session.watcher.scene.screens.first());
-        Facts { screens: screens.collect(), wide: main.map_or(0.0, |s| s.area.w / s.area.h.max(1.0)), own_pointer: session.own_pointer(), speaks: session.speaks() }
+        Facts { screens: screens.collect(), wide: main.map_or(0.0, |s| s.area.w / s.area.h.max(1.0)), own_pointer: session.own_pointer(), speaks: session.speaks(), about }
     };
     known.keeper.working(true);
     if let Ok(mut guard) = state.lock() {

@@ -8,7 +8,7 @@
 //!
 //! `window` is a native window (tests/desktop/window.*), `page` a page in the browser of
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
-//! is read; `talk` presses the companion with the user's pointer and types into the box that
+//! is read; `icons` (KDE with plasmashell) right-clicks on the desktop itself; `talk` presses the companion with the user's pointer and types into the box that
 //! opens there; `behind` (macOS, a pointer of its own) works in the window while the user is in
 //! another program and their pointer rests; `ends` uses the desktop and closes everything again,
 //! NATTER_DESKTOP_ENDS times, and the program has to end every time. Pictures of what went wrong go
@@ -78,6 +78,7 @@ fn all(wanted: &str) -> bool {
                 "behind" => behind(&mut desk),
                 "carry" => carry(&mut desk),
                 "talk" => talk(&mut desk),
+                "icons" => icons(&mut desk),
                 _ => scenario(&mut desk, name),
             }));
             desk.picture(&format!("{name}-{way}"));
@@ -203,7 +204,17 @@ fn once() -> bool {
 
 fn start(name: &str) -> Child {
     let folder = std::env::var("NATTER_DESKTOP_FILES").map_or_else(|_| Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/desktop"), PathBuf::from);
-    let mut call = if !["page", "carry"].contains(&name) {
+    let mut call = if name == "icons" {
+        // KDE's desktop with two files on it. Only in a home of its own (linux.sh): never among the user's files.
+        assert!(std::env::var_os("INSIDE").is_some(), "icons: only by tests/desktop/linux.sh");
+        let desktop = PathBuf::from(std::env::var("HOME").unwrap()).join("Desktop");
+        std::fs::create_dir_all(&desktop).unwrap();
+        std::fs::write(desktop.join("harbour.txt"), "berth 13").unwrap();
+        std::fs::write(desktop.join("ships.txt"), "Lotte").unwrap();
+        let mut call = Command::new("plasmashell");
+        call.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        call
+    } else if !["page", "carry"].contains(&name) {
         let mut call = if cfg!(windows) {
             let mut call = Command::new("powershell");
             call.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File"]).arg(folder.join("window.ps1"));
@@ -364,6 +375,17 @@ fn scenario(desk: &mut Desk, name: &str) {
     desk.does("pc_click", json!({"target": "Vessel", "button": "right"}), "Paste");
     desk.does("pc_key", json!({"keys": "escape"}), "");
     desk.does("pc_highlight", json!({"target": "Book", "text": "This one"}), "");
+    // The shortcut the model is told for this desktop does what it is told to do.
+    let about = autumn_natter_core::computer::about::about();
+    println!("{about:?}");
+    if let Some((_, keys)) = about.keys.iter().find(|(what, _)| cfg!(target_os = "linux") && name == "window" && *what == "minimize the window") {
+        desk.does("pc_click", json!({"target": "Vessel"}), "");
+        desk.call("pc_key", json!({"keys": keys}));
+        std::thread::sleep(Duration::from_millis(1200));
+        desk.call("pc_list", json!({}));
+        assert!(desk.session.watcher.scene.windows.iter().any(|w| w.window.title == title && w.window.minimized), "{keys} did not minimize the window");
+        desk.does("pc_open", json!({"program": title}), "Overnight");
+    }
 }
 
 /// A program that tells nothing: everything is read from its picture.
@@ -415,6 +437,27 @@ fn talk(desk: &mut Desk) {
     let list = desk.call("pc_list", json!({}));
     assert!(list.seen.contains("Lotte") && !list.seen.contains("Möwe an"), "the letters went to the window as well");
     desk.does("pc_type", json!({"text": " II"}), "Lotte II");
+}
+
+/// The desktop of KDE itself: a right click brings the menu of a file, and beside the files that of
+/// the desktop, which no finger ever brings, however long it stays down.
+fn icons(desk: &mut Desk) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while !desk.call("pc_list", json!({"window": "desktop"})).seen.contains("harbour") {
+        assert!(Instant::now() < until, "the files of the desktop do not come up");
+        std::thread::sleep(Duration::from_millis(1500));
+    }
+    desk.does("pc_click", json!({"target": "harbour.txt", "button": "right"}), "Rename");
+    desk.picture("icons-file");
+    desk.does("pc_key", json!({"keys": "escape"}), "");
+    desk.does("pc_click", json!({"x": 500, "y": 600, "button": "right"}), "Wallpaper");
+    desk.picture("icons-blank");
+    desk.does("pc_key", json!({"keys": "escape"}), "");
+    // The menu can be used, not only seen: the pointer that was borrowed is back where it was by then.
+    desk.does("pc_click", json!({"target": "harbour.txt", "button": "right"}), "Rename");
+    desk.does("pc_click", json!({"target": "Rename"}), "");
+    desk.does("pc_type", json!({"text": "pier"}), "");
+    desk.does("pc_key", json!({"keys": "enter"}), "pier.txt");
 }
 
 /// Something is carried in a web page that is busy with other things: it has to arrive.

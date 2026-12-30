@@ -304,12 +304,17 @@ pub fn raise(window: &Window) -> bool {
     }
 }
 
-/// From this version on, windows can keep themselves out of pictures of the screen.
-pub fn can_leave_out() -> bool {
-    static KNOWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+/// The version Windows really has, and the number of its build: 10 and 22000 or more is Windows 11.
+pub fn version() -> (u32, u32) {
+    static KNOWN: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
     *KNOWN.get_or_init(|| {
         let mut info = windows::Win32::System::SystemInformation::OSVERSIONINFOW { dwOSVersionInfoSize: std::mem::size_of::<windows::Win32::System::SystemInformation::OSVERSIONINFOW>() as u32, ..Default::default() };
         let _ = unsafe { windows::Wdk::System::SystemServices::RtlGetVersion(&mut info) };
-        info.dwMajorVersion > 10 || (info.dwMajorVersion == 10 && info.dwBuildNumber >= 19041)
+        (info.dwMajorVersion, info.dwBuildNumber)
     })
+}
+
+/// From this version on, windows can keep themselves out of pictures of the screen.
+pub fn can_leave_out() -> bool {
+    version() >= (10, 19041)
 }

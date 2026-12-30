@@ -1,6 +1,7 @@
 //! Computer use: the model works with programs the way a person does. It reads what the windows
 //! show as a list, moves a pointer of its own, clicks and types.
 
+pub mod about;
 pub mod access;
 pub mod align;
 pub mod budget;

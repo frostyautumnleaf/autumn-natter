@@ -398,7 +398,7 @@
       h('section', null, h('h2', null, 'Pointer'),
         pick('pointer', false, [['autumn', 'Autumn'], ['maple', 'Maple'], ['blue', 'Blue']]),
         h('div.cu-opt', null, 'Size', size),
-        choose('hand', 'Whose pointer', [['auto', 'Its own where the desktop has a way'], ['own', 'Always its own'], ['shared', 'Yours, moved by it']])),
+        choose('hand', 'Whose pointer', [['auto', 'Its own where the desktop has a way'], ['own', 'Its own, yours only where nothing else works'], ['shared', 'Yours, moved by it']])),
       h('section', null, h('h2', null, 'Companion'),
         pick('companion', true, [['mistral', 'Mistral'], ['drift', 'Drift'], ['', 'None']]),
         s.settings.companion ? choose('place', 'Its place', [['top', 'Top centre'], ['bottom_right', 'Bottom right'], ['bottom_left', 'Bottom left'], ['top_right', 'Top right'], ['top_left', 'Top left']]) : null),
