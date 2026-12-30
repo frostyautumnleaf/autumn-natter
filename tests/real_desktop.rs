@@ -102,21 +102,26 @@ fn out() -> PathBuf {
 /// The test goes on: said before and after each part.
 fn goes_on() {
     let _ = std::fs::create_dir_all(out());
-    let _ = std::fs::write(out().join("goes-on.txt"), "");
+    // Something new each time: Windows does not count an empty file written over an empty one.
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    let _ = std::fs::write(out().join("goes-on.txt"), now.as_millis().to_string());
 }
 
 /// Works in a second program and watches it: when that one stands still, the log shows where.
 fn watched() -> bool {
-    goes_on();
+    let (mut before, mut since) = (String::new(), Instant::now());
     let mut program = Command::new(std::env::current_exe().expect("this program")).env("NATTER_DESKTOP_WATCHED", "1").spawn().expect("this program starts again");
     loop {
         match program.try_wait() {
             Ok(None) => std::thread::sleep(Duration::from_millis(200)),
             how => return how.is_ok_and(|how| how.is_some_and(|how| how.success())),
         }
-        let still = std::fs::metadata(out().join("goes-on.txt")).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok()).unwrap_or_default();
+        let last = std::fs::read_to_string(out().join("goes-on.txt")).unwrap_or_default();
+        if last != before {
+            (before, since) = (last, Instant::now());
+        }
         // No part takes this long; the longest is the text recognition that is fetched at first.
-        if still > Duration::from_secs(270) {
+        if since.elapsed() > Duration::from_secs(270) {
             println!("######## the test stands still: FAILED");
             where_it_stands(program.id());
             let _ = program.kill();
