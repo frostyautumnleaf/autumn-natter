@@ -10,7 +10,9 @@
 //! NATTER_BROWSER, `mute` (Linux) the native window without a list, as games are: only its picture
 //! is read; `talk` presses the companion with the user's pointer and types into the box that
 //! opens there; `behind` (macOS, a pointer of its own) works in the window while the user is in
-//! another program and their pointer rests. Pictures of what went wrong go to the folder NATTER_DESKTOP_OUT.
+//! another program and their pointer rests; `ends` uses the desktop and closes everything again,
+//! NATTER_DESKTOP_ENDS times, and the program has to end every time. Pictures of what went wrong go
+//! to the folder NATTER_DESKTOP_OUT.
 
 use autumn_natter_core::computer::{element::Kind, files, hands, machine, session};
 use serde_json::{json, Value};
@@ -39,6 +41,9 @@ fn main() {
 }
 
 fn all(wanted: &str) -> bool {
+    if wanted == "once" {
+        return once();
+    }
     #[cfg(target_os = "linux")]
     autumn_natter_core::computer::access::linux::switch(true).expect("the desktop tells what its windows show");
     files::fetch("latin", || ());
@@ -49,7 +54,11 @@ fn all(wanted: &str) -> bool {
         for name in wanted.split(',') {
             // The user types with the user's keyboard, whatever the model has.
             let way = if name == "talk" { "shared" } else { way };
-            if name == "talk" && round > 0 {
+            if ["talk", "ends"].contains(&name) && round > 0 {
+                continue;
+            }
+            if name == "ends" {
+                good &= ends();
                 continue;
             }
             println!("\n######## {name}, pointer: {way}");
@@ -75,6 +84,53 @@ fn all(wanted: &str) -> bool {
         }
     }
     good
+}
+
+/// A program that used the desktop has to end, every time. Each round is a program of its own.
+fn ends() -> bool {
+    let rounds: u32 = std::env::var("NATTER_DESKTOP_ENDS").ok().and_then(|n| n.parse().ok()).unwrap_or(8);
+    println!("\n######## ends, {rounds} times");
+    let mut stuck = 0;
+    for round in 1..=rounds {
+        let since = Instant::now();
+        let mut program = Command::new(std::env::current_exe().expect("this program")).env("NATTER_DESKTOP_TEST", "once").stdin(Stdio::null()).spawn().expect("this program starts again");
+        let ended = loop {
+            match program.try_wait() {
+                Ok(Some(how)) => break how.success(),
+                Ok(None) if since.elapsed() < Duration::from_secs(40) => std::thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    println!("round {round}: it does not end");
+                    let _ = program.kill();
+                    let _ = program.wait();
+                    break false;
+                }
+            }
+        };
+        println!("round {round}: {} after {:?}", if ended { "ended" } else { "FAILED" }, since.elapsed());
+        stuck += u32::from(!ended);
+    }
+    println!("######## ends: {}", if stuck == 0 { "ok".to_string() } else { format!("{stuck} of {rounds} FAILED") });
+    stuck == 0
+}
+
+/// One round: the desktop is used, everything is closed. The last line says how far it came.
+fn once() -> bool {
+    let mut desk = Desk::open("auto", None);
+    let mut program = start(if std::env::var_os("NATTER_BROWSER").is_some() { "page" } else { "window" });
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut use_it = |name: &str, args: Value| desk.session.reads(name, args).map(|op| desk.session.run(op, true));
+    let mut drawn = false;
+    while !drawn && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(300));
+        drawn = use_it("pc_highlight", json!({"target": "Book", "text": "This one"})).is_ok_and(|answer| answer.ok);
+    }
+    let _ = program.kill();
+    let _ = program.wait();
+    std::thread::sleep(Duration::from_millis(800));
+    println!("once: used {drawn}, closes");
+    drop(desk);
+    println!("once: closed, ends");
+    drawn
 }
 
 fn start(name: &str) -> Child {
