@@ -449,6 +449,16 @@ pub fn of_arguments(raw: &str) -> String {
     }
 }
 
+/// The verb the line starts with - plain, while it goes on, and once it is done - and the rest of
+/// the line as it reads once the run is done. Nothing for a line that starts with no verb.
+pub fn parts(summary: &str) -> Option<([String; 3], String)> {
+    let line = line(summary);
+    let (forms, _) = bare_at(line).or_else(|| tag_at(line))?;
+    let shown = render(summary, Tense::Done);
+    let rest = shown.chars().skip(forms[2].chars().count()).collect::<String>().trim().to_string();
+    Some((forms, rest))
+}
+
 // Why a call may not run with this summary, in words for the model. Nothing when it may.
 pub fn refusal(summary: &str) -> Option<String> {
     if starts_with_tag(summary) {

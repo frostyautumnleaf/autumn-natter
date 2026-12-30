@@ -158,10 +158,13 @@ function corporateEntry(node, one, inner) {
   header.style.cursor = body.childElementCount ? 'pointer' : 'default';
 }
 
-function corporateMainMark(header, body, title) {
+// `tool` is the tool that a heading over several actions is mainly about.
+function corporateMainMark(header, body, title, tool) {
   let icon = null;
   if (title === 'Thinking' || title === 'Thought' || title.startsWith('Thought for ')) {
     icon = mark(THINK_MARK, 'wmainmark bulb');
+  } else if (tool) {
+    icon = mark(toolShape(tool).mark, 'wmainmark');
   } else {
     const marks = body.querySelectorAll('.wtoolmark');
     if (marks.length) {
@@ -184,7 +187,7 @@ function corporateMainMark(header, body, title) {
   header.insertBefore(icon, label);
 }
 
-function workingMainMark(header, body, enabled) {
+function workingMainMark(header, body, enabled, tool) {
   const status = header.querySelector('.work-turn-state');
   const current = header.querySelector('.work-turn-mark');
   let source = null;
@@ -196,7 +199,7 @@ function workingMainMark(header, body, enabled) {
     current?.remove();
     return;
   }
-  const icon = source.cloneNode(true);
+  const icon = tool ? mark(toolShape(tool).mark) : source.cloneNode(true);
   icon.classList.remove('wmainmark', 'wtoolmark');
   icon.classList.add('work-turn-mark');
   if (current && current.className.baseVal === icon.className.baseVal
@@ -276,12 +279,12 @@ function corporateAnswer(run, state) {
         else if (images) { one.tools.push({ ...m.activity, seen: images }); }
         else { one.tools.push(m.took_ms ? { ...m.activity, took_ms: m.took_ms } : m.activity); }
         if (m.tool?.startsWith('Running ') || m.activity.head?.startsWith('Running ')) { one.busy = true; }
-        if (m.answer_head) { one.summary = m.answer_head; }
+        if (m.answer_head) { one.summary = m.answer_head; one.summaryTool = m.answer_tool; }
       }
       continue;
     }
     legacy(m.work);
-    if (card && m.answer_head) { card.summary = m.answer_head; }
+    if (card && m.answer_head) { card.summary = m.answer_head; card.summaryTool = m.answer_tool; }
     if (card && m.work_head && !executions && card.tools.length) { card.legacyTitle = m.work_head; }
 
     // The places the model thought between its words still split them, as they did.
@@ -310,12 +313,11 @@ function corporateAnswer(run, state) {
     // it, which goes when the next action joins the block or begins one.
     else { parts.push({ key: parts.length, tools: [], busy: true, thinking: true }); }
   }
-  // Keep the newest activity live until the whole answer ends. In particular, a returned tool
-  // result can be under review while the model is thinking or writing the next short message.
-  if (state.generating || state.running || state.summarising) {
-    for (let n = parts.length - 1; n >= 0; n--) {
-      if (parts[n].text === undefined) { parts[n].active = true; break; }
-    }
+  // The newest activity stays live while another action can still join it, which is until the
+  // model writes to the user below it or the answer ends. Then its heading sums it up.
+  const newest = parts[parts.length - 1];
+  if (newest && newest.text === undefined && (state.generating || state.running || state.summarising)) {
+    newest.active = true;
   }
   return parts;
 }
@@ -339,10 +341,20 @@ function corporateSolo(card, body) {
 
 // What stands behind the title of the one row, for the heading of its card: the lines put in and taken out, that it
 // failed, and how long it ran. The name of a file in the title is marked there as it is in the row.
+// Behind a summary of several actions stand the lines all of them put in and took out: `lines`.
 const ROW_ENDS = '.wplus, .wminus, .wbad, .wtook';
-function corporateSoloHead(header, label, row) {
+function lineCounts(adds, cuts) {
+  if (!adds && !cuts) { return []; }
+  return [['wplus', '+' + adds], ['wminus', '-' + cuts]].map(([style, count]) => {
+    const number = make('span', style);
+    number.textContent = count;
+    return number;
+  });
+}
+
+function corporateSoloHead(header, label, row, lines) {
   const from = row?.firstElementChild;
-  const ends = from ? Array.from(from.querySelectorAll(ROW_ENDS)) : [];
+  const ends = from ? Array.from(from.querySelectorAll(ROW_ENDS)) : lines || [];
   const shown = Array.from(header.querySelectorAll(ROW_ENDS));
   const told = nodes => nodes.map(node => node.outerHTML).join('');
   if (told(ends) !== told(shown)) {
@@ -381,15 +393,19 @@ function updateCorporateCard(card, part) {
   // Use the last rendered row, so an active card with visible actions always names one.
   const latest = body.lastElementChild?.firstElementChild.querySelector('.wbtitle')?.textContent;
   const summary = [part.summary, part.legacyTitle].find(head => head && head !== 'Done' && head !== 'Thinking');
-  // One action is named by its own title: "Ran a command" over it would leave out which.
+  // One action is named by its own title. Several are summed up once no other can join them.
+  const sums = Boolean(summary && !solo && !part.active && !part.thinking && !part.objective);
   const does = part.thinking ? 'Thinking' : latest;
   const title = part.objective ? part.objective + (part.active && does ? ' · ' + does : '')
-    : part.thinking ? 'Thinking' : (!solo && !part.active && summary) || latest || 'Working';
+    : part.thinking ? 'Thinking' : sums ? summary : latest || 'Working';
   const label = header.querySelector('.wtitle');
   textAppears(label, title);
-  corporateSoloHead(header, label, part.thinking ? null : solo);
+  const total = side => part.tools.reduce((sum, one) =>
+    sum + (one.tool === 'create_file' || one.tool === 'edit_file' ? Number(one[side]) || 0 : 0), 0);
+  corporateSoloHead(header, label, part.thinking ? null : solo,
+    sums ? lineCounts(total('adds'), total('cuts')) : null);
   autumnViewed.thumbs(header, part.tools.flatMap(one => one.seen ? one.seen.items : []));
-  corporateMainMark(header, body, title);
+  corporateMainMark(header, body, title, sums && part.summaryTool);
 
   const hasDetails = (solo ? solo.lastElementChild : body).childElementCount > 0;
   body.hidden = !hasDetails;
@@ -983,10 +999,11 @@ function corporateWorkRows(body, messages, state, turn) {
   }
 }
 
-function workingLatest(header, body, shown) {
+// Beside the time: the newest heading while the work goes on, and then what all of it did.
+function workingLatest(header, body, shown, summary) {
   const titles = shown ? body.querySelectorAll('.work > .whead > .wtitle') : [];
   const latest = header.querySelector('.work-turn-latest');
-  const words = titles.length ? titles[titles.length - 1].textContent : '';
+  const words = titles.length ? titles[titles.length - 1].textContent : summary || '';
   if (latest.textContent !== words) {
     textAppears(latest, words);
     latest.title = words;
@@ -1018,8 +1035,10 @@ function workingNode(box, item, state) {
   const body = node.lastElementChild;
   if (chatting.corporate) { corporateWorkRows(body, item.messages, state, key); }
   else { plainWorkRows(body, item.messages); }
-  workingMainMark(node.firstElementChild, body, Boolean(chatting.corporate));
-  workingLatest(node.firstElementChild, body, Boolean(chatting.corporate && item.active));
+  const whole = chatting.corporate && !item.active
+    ? item.messages.findLast(message => message.turn_head) : null;
+  workingMainMark(node.firstElementChild, body, Boolean(chatting.corporate), whole?.turn_tool);
+  workingLatest(node.firstElementChild, body, Boolean(chatting.corporate && item.active), whole?.turn_head);
   return node;
 }
 

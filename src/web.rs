@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use crate::config::{self, Config, ModelSettings};
 use crate::corporate::{self, WorkBlock};
 use crate::reason::{self, Tense};
+use crate::recap;
 use crate::engine::Snap;
 use crate::llama;
 use crate::planning;
@@ -265,9 +266,10 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
             _ => {}
         }
     }
-    let mut activity_tools = Vec::new();
-    // The newest summary among them, which heads their card in place of a count of the calls.
-    let mut activity_summary = None;
+    // What the calls of the card did so far, and those of the whole turn: the heading of each is
+    // made of them once no other call can join it.
+    let mut card_deeds = Vec::new();
+    let mut turn_deeds = Vec::new();
     let messages: Vec<Value> = snap
         .messages
         .iter()
@@ -287,22 +289,29 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 if !summary_line.is_empty() {
                     block.head.clone_from(&summary_line);
                     block.reading = false;
-                    activity_summary = Some(summary_line.clone());
                 }
-                activity_tools.push(block.clone());
+                if block.done && !m.cancelled {
+                    let line = if snap.chat_reason_summary && m.tool_name == crate::tools::TOOL_NAME {
+                        reason::of_arguments(&m.tool_args)
+                    } else {
+                        String::new()
+                    };
+                    let still = snap.tasks.iter().any(|one| one.message == m.id);
+                    let did = recap::deeds(block, &m.tool_args, &line, still);
+                    turn_deeds.extend(did.iter().cloned());
+                    card_deeds.extend(did);
+                }
             }
             let ends_activity = (m.role == "Assistant" && !m.body.trim().is_empty())
                 || !snap.messages.get(i + 1)
                     .is_some_and(|next| matches!(next.role.as_str(), "Assistant" | "Tool"));
-            let summary = if ends_activity && !activity_tools.is_empty() {
-                let head = activity_summary
-                    .take()
-                    .unwrap_or_else(|| corporate::head_after(&activity_tools));
-                activity_tools.clear();
-                Some(head)
-            } else {
-                None
-            };
+            let ends_turn = matches!(m.role.as_str(), "Assistant" | "Tool")
+                && !snap.messages[i + 1..]
+                    .iter()
+                    .take_while(|later| later.role != "You")
+                    .any(|later| matches!(later.role.as_str(), "Assistant" | "Tool"));
+            let summary = if ends_activity { recap::recap(&std::mem::take(&mut card_deeds)) } else { None };
+            let turn_summary = if ends_turn { recap::recap(&std::mem::take(&mut turn_deeds)) } else { None };
             // The blocks of the attachments need the name and the type of each file, in the
             // order the user hung them. The text of a file and the bytes of an image are not
             // here: the page requests one of them by its id when it draws the block.
@@ -335,7 +344,11 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "thought_offsets": &m.thought_offsets,
                 // Tool outcomes and the current card title in corporate display.
                 "activity": activity,
-                "answer_head": summary,
+                "answer_head": summary.as_ref().map(|one| &one.head),
+                "answer_tool": summary.as_ref().map(|one| &one.tool),
+                // The same for all the work of the turn, on its last message.
+                "turn_head": turn_summary.as_ref().map(|one| &one.head),
+                "turn_tool": turn_summary.as_ref().map(|one| &one.tool),
                 "work": &m.work,
                 "work_head": &m.work_head,
                 "tool": if crate::computer::tools::is_tool(&m.tool_name) { crate::computer::words::shown(&m.tool) } else { m.tool.clone() },

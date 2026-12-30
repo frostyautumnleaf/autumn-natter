@@ -230,6 +230,11 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
     })
 }
 
+/// The words of a tool of the program: while one call runs, once it returned, and both for several.
+pub fn words_of(name: &str) -> Option<[&'static str; 4]> {
+    tool_words(name)
+}
+
 // The text of what a call is, while it runs. The corporate header uses these, and so does the
 // short block of the call.
 fn doing_word(name: &str) -> &'static str {

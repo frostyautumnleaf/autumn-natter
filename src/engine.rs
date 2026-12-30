@@ -20860,7 +20860,8 @@ mod tests {
         assert_eq!(rows[1]["activity"]["head"], "Listed the files");
         assert_eq!(rows[2]["summary"], "Compare two files");
         assert_eq!(rows[2]["activity"]["head"], "Compare two files");
-        assert_eq!(rows[2]["answer_head"], "Compare two files");
+        // The block says what all of them did. Two files that differ end a comparison as an error does.
+        assert_eq!(rows[2]["answer_head"], "Ran a command and listed the files");
 
         // Switched off, the calls are headed as they were before.
         engine.state.lock().unwrap().cfg.chat_reason_summary = false;
@@ -20870,7 +20871,7 @@ mod tests {
             .as_array()
             .unwrap()
             .iter()
-            .all(|one| one["summary"] == "" && one["answer_head"] != "Compare two files"));
+            .all(|one| one["summary"] == "" && one["answer_head"] != "Ran a command and listed the files"));
     }
 
     // The Terminal tasks tab reads what a running command has printed, and how long a
@@ -23417,8 +23418,12 @@ mod tests {
             assert_eq!(frame["tool_previews"], json!([]));
             assert_eq!(frame["messages"][2]["activity"]["head"], "Read test.txt");
             assert_eq!(frame["messages"][4]["activity"]["head"], "Ran xxd test.txt");
-            assert_eq!(frame["messages"][3]["answer_head"], "Ran a command");
-            assert_eq!(frame["messages"][5]["answer_head"], "Ran a command");
+            // A block of one command has the heading of that command, and the turn is told as a whole.
+            assert_eq!(frame["messages"][3]["answer_head"], "Read test.txt");
+            assert_eq!(frame["messages"][5]["answer_head"], "Ran xxd test.txt");
+            assert_eq!(frame["messages"][3]["turn_head"], Value::Null);
+            assert_eq!(frame["messages"][5]["turn_head"], "Read test.txt and ran xxd");
+            assert_eq!(frame["messages"][5]["turn_tool"], tools::TOOL_NAME);
         };
         assert_finished(&finished);
         let mut reopened = state.snap();
@@ -32348,7 +32353,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         assert_eq!(runs[1]["attachments"][0]["parts"], json!([]));
         assert_eq!((&runs[3]["activity"]["image_count"], &runs[2]["activity"]["image_count"]), (&json!(3), &json!(1)));
         let heads: Vec<&str> = page["messages"].as_array().unwrap().iter().filter_map(|one| one["answer_head"].as_str()).collect();
-        assert_eq!(heads, ["Viewed a video, Viewed 5 images"]);
+        assert_eq!(heads, ["Viewed a video and 5 images"]);
     }
 
     // A model that writes the criteria of a goal after its first command in one step is not refused for it: the criteria are

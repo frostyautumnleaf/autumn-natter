@@ -51,6 +51,7 @@ pub mod embed;
 pub mod engine;
 pub mod engines;
 pub mod reason;
+pub mod recap;
 pub mod gguf;
 #[cfg(target_os = "linux")]
 pub mod launcher;

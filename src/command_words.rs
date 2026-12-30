@@ -47,6 +47,15 @@ pub fn describe(command: &str) -> Option<Said> {
     Some(Said { doing: sentence(&deeds, false), done: sentence(&deeds, true) })
 }
 
+/// Everything a command did, one by one: while it runs, once it returned, and false for a program
+/// this does not know, which is only named.
+pub fn each(command: &str) -> Vec<(String, String, bool)> {
+    let Some(script) = shell::parse(command) else { return Vec::new() };
+    let mut pipelines = Pipelines::default();
+    pipelines.read(&script);
+    pipelines.all.iter().filter_map(|pipeline| deed_of(pipeline)).map(|one| (one.doing, one.done, one.known)).collect()
+}
+
 // The first two things, and how many more there were.
 fn sentence(deeds: &[Deed], done: bool) -> String {
     let word = |one: &Deed| if done { one.done.clone() } else { one.doing.clone() };
