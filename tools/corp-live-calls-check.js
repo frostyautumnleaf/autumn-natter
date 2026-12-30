@@ -318,6 +318,35 @@ const puppeteer = require('puppeteer');
       state.chat = first;
       drawThread(state);
       check(folds() === 'open,shut', 'a card must be as it was left when its chat is read again: ' + folds());
+
+      // While a summary is written its heading stands alone: no block of work without anything in it follows it,
+      // in the main chat with a tool that still counts as running and in the side views (Computer use, a player).
+      const summing = Object.assign({}, state, {
+        messages: [message('sum-ask', 'You', 'Minimize it'), message('sum-call', 'Tool', '', { tool_name: 'pc_click',
+          tool: 'ok', activity: { id: 'sum-call', tool: 'pc_click', head: 'Clicked', done: true, output: 'ok' } }),
+          message('sum-note', 'Note', 'Space is being made'), message('sum', 'Summary', '')],
+        chat: { id: 'summing', title: 'Summing' }, generating: true, summarising: true, running: { id: 'sum-call' },
+        live: '', reasoning: '', tool_previews: [], live_tools: [], live_work: [], live_work_head: 'Thinking',
+        handoffs: [{ id: 'sum', number: 1, state: 'writing', before: 48000, after: 0, short: false, why: '' }]
+      });
+      const lastOf = column => {
+        const rows = Array.from(column.children).filter(node => node.id !== 'reading');
+        return rows[rows.length - 1].querySelector('.work-turn-state')?.textContent || rows[rows.length - 1].textContent;
+      };
+      const side = document.createElement('div');
+      document.body.appendChild(side);
+      const column = side.appendChild(document.createElement('div'));
+      drawThread(summing);
+      check(/writing summary 1/i.test(lastOf(el.col)), 'a row stands under a summary being written: ' + lastOf(el.col));
+      window.autumnSideThread({ col: column, thread: side, stick: true, corporate: true }, summing);
+      check(/writing summary 1/i.test(lastOf(column)), 'a row stands under a summary in a side view: ' + lastOf(column));
+      // The answer goes on after it, and so does the block of its work.
+      const goesOn = Object.assign({}, summing, { summarising: false, running: null, live_work_head: 'Running ls',
+        live_work: [{ id: 'on', call_id: 'on', head: 'Running ls', tool: 'run_terminal', command: 'ls' }],
+        handoffs: [Object.assign({}, summing.handoffs[0], { state: 'done', after: 600 })] });
+      window.autumnSideThread({ col: column, thread: side, stick: true, corporate: true }, goesOn);
+      check(/^Working/.test(lastOf(column)), 'the work after a summary has no block: ' + lastOf(column));
+      side.remove();
     });
     // Set AN_CORPORATE_FRAMES to the file written by the Rust lifecycle test.
     // Replay the persisted chat in a fresh document for the final frame.

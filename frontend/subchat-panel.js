@@ -120,7 +120,9 @@
   // orchestration are drawn by it too (players-panel.js).
   function drawThread(into, inner) {
     var items = (inner.messages || []).slice();
-    if (inner.live || inner.reasoning || (inner.live_work || []).length || inner.generating) {
+    // While a summary is written there is no answer: the heading of the summary says what the model is at, and a
+    // live row would stand under it as a block of work with nothing in it.
+    if (!inner.summarising && (inner.live || inner.reasoning || (inner.live_work || []).length || inner.generating)) {
       var held = liveMessage(inner);
       held.id = 'sub-live';
       if (held.body || held.reasoning || (held.work || []).length || held.work_head) { items.push(held); }

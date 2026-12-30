@@ -4381,14 +4381,14 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="changed-files.js?v=3"></script>
 <script src="reading-status.js?v=3"></script>
 <script src="send-message.js?v=2"></script>
-<script src="subchat-panel.js?v=10"></script>
+<script src="subchat-panel.js?v=11"></script>
 <script src="players-panel.js?v=2"></script>
 <script src="welcome.js?v=6"></script>
 <script src="image-tools.js?v=1"></script>
 <script src="viewed-images.js?v=2"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="live-weights.js?v=3"></script>
-<script src="computer-use.js?v=5"></script>
+<script src="computer-use.js?v=6"></script>
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=5"></script>
 <script src="chat-search.js?v=2"></script>
@@ -9469,7 +9469,7 @@ function threadItems() {
   // While the model loads there is no answer yet: the row about the load stands in its place.
   if (s.generating && !s.summarising && !s.loading) {
     items.push(liveMessage(s));
-  } else if (chatting.corporate && s.running
+  } else if (chatting.corporate && s.running && !s.summarising
       && ((s.live_work || []).length || s.live_work_head)) {
     // A tool can remain active during a brief gap between model steps. Keep its live work on
     // an assistant row so the progress card stays visible until the next stream begins.
