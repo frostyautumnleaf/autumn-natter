@@ -205,7 +205,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
 //
 // It is said once, at the head of the conversation, and not on every tool: on each of them it was
 // a tenth of all the text about the tools.
-pub const CALL_RULE: &str = "Answer a greeting, thanks, or a question you know the answer to in text, with no tool call at all. Otherwise call a tool only for what the user asked, or for what the request needs. A tool whose own text says when to call it follows that text.";
+pub const CALL_RULE: &str = "Answer a greeting, thanks, or a question you know the answer to in text, with no tool call at all. Otherwise call a tool only for what the user asked, or for what the request needs. A tool or a tool group whose own text says when to use it follows that text.";
 
 // What one call of a tool the program does itself produced: the text the model is given back,
 // and whether the call went well.

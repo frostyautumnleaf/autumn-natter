@@ -28,33 +28,114 @@ pub struct Group {
     pub name: String,
     pub label: String,
     pub about: String,
+    // Which messages of the user it is loaded for. Without this a model takes a group for something
+    // it may do without: nearly everything can also be answered in text.
+    pub when: String,
     pub tools: Vec<Value>,
 }
 
-// What the model calls a part of the menu by, and what the part is for: the words by which it has to
-// find the right one without having seen a definition.
-fn known(part: &str) -> Option<(&'static str, &'static str)> {
+// What the model calls a part of the menu by, what the part is for, and when it is loaded: the words by
+// which it has to find the right one, and at the right time, without having seen a definition. The
+// texts of the tools themselves say when they are used as well, but the model reads those only once it
+// has loaded them.
+fn known(part: &str) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match part {
-        "commands" => ("terminal", "Run shell commands in the working directory: look through, search and read files, build, test, use git, run scripts and programs, also in the background."),
-        "python" => ("python", "Run Python with variables that stay between calls: exact and symbolic maths, statistics, data files, plots shown as pictures. Use it for every calculation that has to be right. It is for calculating: a script the user asked for is made with files."),
-        "files" => ("files", "Create a file, and change one by replacing text in it. Needed whenever the user asks for a file, a script or a document: code that was only run is not saved anywhere."),
-        "picture" => ("images", "Look at pictures, cut out and enlarge a part of one, look at frames of a video or GIF, and see an HTML file as a browser draws it."),
-        "ask" => ("ask_user", "Stop and ask the user a question with answers to choose from, when you cannot go on without a decision of theirs."),
-        "suggest" => ("suggestions", "End an answer with up to three buttons for what the user may want next."),
-        "media" => ("media", "Inspect, cut, join and convert video and sound, add captions and overlays, and render animated infographics and videos."),
-        "mockup" => ("mockup", "Design screens, pages and prototypes as live boards on a canvas beside the chat."),
-        "board" => ("board", "Collect notes, evidence, questions and ideas as cards with connections on a board beside the chat, which the user works on with you."),
-        "summarise" => ("summarise", "Put the conversation into a summary to free room in your context."),
-        "tasks" => ("tasks", "Keep a lasting list of tasks for the working directory, shared by all of its chats."),
-        "progress" => ("progress", "Show the user a list of the steps of your work and mark each one when it is done."),
-        "title" => ("chat_name", "Give this chat a short name."),
-        "hand_out" => ("offer_files", "Hand the user a file of the working directory with a button to open or save it."),
-        "steps" => ("steps", "End an answer with a list of steps the user goes through one at a time."),
-        "search" => ("web_search", "Search the web and read a page of it. For everything that may have changed since you were trained, or that you are not sure of."),
-        "subchats" => ("subchats", "Hand a task that needs much reading to a chat of its own, and get back only the result."),
-        "review" => ("second_opinion", "Have the finished work checked by a fresh chat that has not seen how it was made."),
-        "browser_use" => ("browser", "Open web pages in a real browser panel: read, click, type, scroll and take pictures of a page. For pages that need more than reading."),
-        "computer_use" => ("computer", "Use programs with windows on a screen of your own: read what they show, move the pointer, click and type."),
+        "commands" => (
+            "terminal",
+            "Run shell commands in the working directory: look through, search and read files, build, test, use git, run scripts and programs, also in the background.",
+            "the answer depends on what is in the working directory or on this computer, or something is to be built, tested, installed or run",
+        ),
+        "python" => (
+            "python",
+            "Run Python with variables that stay between calls: exact and symbolic maths, statistics, data files, plots shown as pictures. A script the user wants to have is made with files.",
+            "a number, a date or a statistic has to be right, or data is to be worked through or plotted. Do not work it out in your head",
+        ),
+        "files" => (
+            "files",
+            "Create a file, and change one by replacing text in it.",
+            "the user wants a script, a program, a letter or another document, or a change in a file, also when they do not say the word file. What stands only in your answer is not saved anywhere",
+        ),
+        "picture" => (
+            "images",
+            "Look at pictures, cut out and enlarge a part of one, look at frames of a video or GIF, and see an HTML file as a browser draws it.",
+            "the user names a picture, a video or a page whose look matters, or you made one and have to see how it came out",
+        ),
+        "ask" => (
+            "ask_user",
+            "Ask the user a question with answers to choose from, and wait for the answer.",
+            "you need a choice or a piece of information from the user to go on. Ask with this tool and not in the text of your answer",
+        ),
+        "suggest" => (
+            "suggestions",
+            "End an answer with up to three buttons for what the user may want next.",
+            "your work is done and leaves the user a real choice of what comes next",
+        ),
+        "media" => (
+            "media",
+            "Inspect, cut, join and convert video and sound, add captions and overlays, and render animated infographics and videos.",
+            "the user wants a video, an animation or sound to be made, changed or looked into",
+        ),
+        "mockup" => (
+            "mockup",
+            "Design screens, pages and prototypes as live boards on a canvas beside the chat, which the user can click through.",
+            "the user wants a mock-up, a design, a prototype, a screen, a page or a redesign, or asks how something could look. Do not describe it in text or in a block of code",
+        ),
+        "board" => (
+            "board",
+            "A thinking board beside the chat: ideas, facts and questions as cards with connections, which the user moves, marks and adds to together with you.",
+            "the user wants to brainstorm, find or sort ideas, think up or plan something open, weigh a decision, find the cause of a problem or collect research. Load it at the start of such a talk, before the first ideas, and put them on the board and not in your answer",
+        ),
+        "summarise" => (
+            "summarise",
+            "Put the conversation into a summary to free room in your context.",
+            "the user asks for that, or a large part of the work is finished and the conversation is long",
+        ),
+        "tasks" => (
+            "tasks",
+            "Keep a lasting list of tasks for the working directory, shared by all of its chats.",
+            "the user speaks of tasks, a to-do list or something to do later, or the work goes on beyond this answer",
+        ),
+        "progress" => (
+            "progress",
+            "Show the user a list of the steps of your work and mark each one when it is done.",
+            "what the user asks for takes you three or more steps",
+        ),
+        "title" => ("chat_name", "Give this chat a short name.", "the chat is new, or its subject has clearly changed"),
+        "hand_out" => (
+            "offer_files",
+            "Hand the user a file of the working directory with a button to open or save it.",
+            "you made or found a file that the user wants to have",
+        ),
+        "steps" => (
+            "steps",
+            "End an answer with a list of steps the user goes through one at a time.",
+            "the user has to do three or more things themselves, one after the other",
+        ),
+        "search" => (
+            "web_search",
+            "Search the web and read a page of it.",
+            "the answer may have changed since you were trained, as with prices, versions, news and people in office, or you are not sure of it, or the user gives you an address",
+        ),
+        "subchats" => (
+            "subchats",
+            "Hand a task that needs much reading to a chat of its own, and get back only the result.",
+            "a part of the work needs much reading or searching but has a short answer",
+        ),
+        "review" => (
+            "second_opinion",
+            "Have the finished work checked by a fresh chat that has not seen how it was made.",
+            "a larger piece of work is finished, before you tell the user that it is done",
+        ),
+        "browser_use" => (
+            "browser",
+            "Open web pages in a real browser panel: read, click, type, scroll and take pictures of a page.",
+            "something is to be done on a page, a page does not show its content to web_search, or a page you made is to be tried out",
+        ),
+        "computer_use" => (
+            "computer",
+            "Use programs with windows on a screen of your own: read what they show, move the pointer, click and type.",
+            "something is to be done in a program that has a window",
+        ),
         _ => return None,
     })
 }
@@ -62,20 +143,24 @@ fn known(part: &str) -> Option<(&'static str, &'static str)> {
 impl Group {
     /// `label` is what the menu calls the part. A server of the user's own is known by its label alone.
     pub fn new(part: &str, label: &str, tools: Vec<Value>) -> Group {
-        let (name, about) = match known(part) {
-            Some((name, about)) => (name.to_string(), about.to_string()),
-            None => (crate::mcp::slug_of(label), about_server(label, &tools)),
+        let (name, about, when) = match known(part) {
+            Some((name, about, when)) => (name.to_string(), about.to_string(), when.to_string()),
+            None => (
+                crate::mcp::slug_of(label),
+                about_server(label, &tools),
+                format!("the user names {label}, or wants something that one of these tools does"),
+            ),
         };
-        Group { part: part.to_string(), name, label: label.to_string(), about, tools }
+        Group { part: part.to_string(), name, label: label.to_string(), about, when, tools }
     }
 
     pub fn told(&self) -> Told {
         let names: Vec<&str> = self.tools.iter().map(crate::toolnotes::name_of).collect();
         // The tools of a server are told one by one in its words already.
         let line = if known(&self.part).is_some() {
-            format!("- {}: {} Tools: {}.", self.name, self.about, names.join(", "))
+            format!("- {}: {} Load when {}. Tools: {}.", self.name, self.about, self.when, names.join(", "))
         } else {
-            format!("- {}: {}", self.name, self.about)
+            format!("- {}: {} Load when {}.", self.name, self.about, self.when)
         };
         Told { part: self.part.clone(), line }
     }
@@ -115,7 +200,7 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Load tool groups that are listed under TOOLS ON DEMAND. The result holds the full definitions of their tools, which you can call directly from then on. Name every group the task needs in one call.",
+            "description": "Load tool groups that are listed under TOOLS ON DEMAND. Call it before you answer, as soon as a message of the user fits what the list says behind Load when. The result holds the full definitions of their tools, which you can call directly from then on. Name every group the task needs in one call.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -138,11 +223,14 @@ pub fn system_prompt(groups: &[Told]) -> String {
     }
     format!(
         "TOOLS ON DEMAND\n\n\
-Besides the tools you were given, you have the tool groups listed here. They are allowed and ready to use. Only their definitions are left out, to save room. To use a group, call {NAME} with its name: the definitions of its tools come back as the result, and from then on you call these tools directly by their own names, for the rest of this chat.\n\n\
-- Look through this list before you say that you cannot do something, and before you find a way around a missing tool.\n\
-- Load a group as soon as the task needs it. Do not ask the user first. When you know that you need several, load them in one call.\n\
-- Load only what the task needs, and each group once: a loaded group stays.\n\
-- Do not call a tool of a group that is not loaded, and do not guess its parameters.\n\n\
+The tool groups listed here are yours as much as the tools you were given, and the user has set them up for you to use. Only their definitions are left out, to save room. Call {NAME} with the name of a group: the definitions of its tools come back as the result, and from then on you call these tools directly by their own names, for the rest of this chat.\n\n\
+With every message of the user, before you write your answer, go through the list: does the message fit what a group says behind \"Load when\"?\n\
+- It fits: load the group now, then do the work with its tools. That you could also answer in text is no reason to do without it. The user does not have to name the group, and you do not ask first.\n\
+- It fits several: load them in one call.\n\
+- Loading comes first, also before a progress list or a task: what steps there are depends on the tools you have.\n\
+- It fits none, as with a greeting, thanks, small talk or a question you know the answer to: load nothing and answer.\n\n\
+This holds for every message, not only for the first: when the talk has gone on in text so far and a group fits it, load the group now. A loaded group stays, so load it only once.\n\n\
+Look through the list as well before you say that you cannot do something, and before you find a way around a missing tool. Do not call a tool of a group that is not loaded, and do not guess its parameters.\n\n\
 The groups:\n{}",
         lines(groups)
     )
@@ -305,6 +393,25 @@ mod tests {
         assert!(words.contains("- terminal: Run shell commands") && words.contains("Tools: edit_file, create_file."));
         assert!(words.contains("look (Does mcp__my_server__look)"), "{words}");
         assert!(system_prompt(&[]).is_empty());
+    }
+
+    // A model that only reads what a group is takes it for something it may do without, and answers in text.
+    #[test]
+    fn every_group_says_when_it_is_loaded() {
+        let parts = [
+            "commands", "python", "files", "picture", "ask", "suggest", "media", "mockup", "board", "summarise", "tasks",
+            "progress", "title", "hand_out", "steps", "search", "subchats", "review", "browser_use", "computer_use",
+        ];
+        for part in parts {
+            assert!(known(part).is_some(), "{part} has no words of its own");
+            let line = Group::new(part, part, vec![tool("it")]).told().line;
+            let (_, when) = line.split_once(" Load when ").unwrap_or_else(|| panic!("{line}"));
+            assert!(when.ends_with(". Tools: it.") && !when.contains(".."), "{line}");
+        }
+        assert!(Group::new("mcp:1", "My Server", vec![tool("look")]).told().line.contains("Load when the user names My Server"));
+        let words = system_prompt(&[Group::new("board", "Thinking board", vec![tool("board_add")]).told()]);
+        assert!(words.contains("With every message of the user") && words.contains("brainstorm"), "{words}");
+        assert!(definition()["function"]["description"].as_str().unwrap().contains("Load when"));
     }
 
     #[test]

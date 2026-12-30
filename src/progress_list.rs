@@ -603,7 +603,7 @@ pub fn system_prompt() -> String {
     format!(
         "PROGRESS LIST\n\n\
 With every message of the user, decide first: does it take three or more steps?\n\
-- Yes, as when you make something, change several files, find and fix a fault, or read several pages: your first call MUST be {SHOW_NAME}, with one short line for each step. Only the naming of the chat comes before it. Look around after it, not before: the list can be changed at any time.\n\
+- Yes, as when you make something, change several files, find and fix a fault, or read several pages: your first call MUST be {SHOW_NAME}, with one short line for each step. Only the naming of the chat and the loading of tools come before it. Look around after it, not before: the list can be changed at any time.\n\
 - No, as with a question, a talk or one quick action: no list.\n\n\
 The list stands at the end of the chat, and the user follows your work in it. Without it they only see that they have to wait. It shows what YOU do for the current request. It is not for things to remember later, and not for instructions to the user.\n\n\
 Keep it true:\n\
