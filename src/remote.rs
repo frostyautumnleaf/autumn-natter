@@ -14,7 +14,7 @@
 // reaches. The page has no password. A browser that is new to this program is shown a code, and
 // the user types that code here, in the terminal of the program (see `access.rs`).
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,6 +133,18 @@ pub fn start(cfg: Config) -> Result<(), String> {
     Ok(())
 }
 
+// Send an answer. This thread answers everybody, and an answer is sent at the speed of the one who reads it: a large one goes out
+// on a thread of its own, so that a download does not hold up all the rest of the page.
+const SENT_AT_ONCE: usize = 64 * 1024;
+
+fn send<R: Read + Send + 'static>(request: Request, response: Response<R>) {
+    if response.data_length().is_some_and(|length| length <= SENT_AT_ONCE) {
+        let _ = request.respond(response);
+    } else {
+        std::thread::spawn(move || request.respond(response));
+    }
+}
+
 // Answer one request.
 fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door) {
     let url = request.url().to_string();
@@ -141,7 +153,7 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
 
     if !link::lan_only(Some(caller)) {
         let text = "Only a computer on the local network may open this page.";
-        let _ = request.respond(text_response(text, 403));
+        send(request, text_response(text, 403));
         return;
     }
     // A browser that was not let in is told how to be, and shown nothing else.
@@ -154,39 +166,39 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/") => {
-            let _ = request.respond(
+            send(request, 
                 Response::from_string(web::page())
                     .with_header(content_type("text/html; charset=utf-8"))
                     .with_header(header("cache-control", "no-store")),
             );
         }
         ("GET", "/frontend/markdown.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/markdown.js"))
+            send(request, Response::from_string(include_str!("../frontend/markdown.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/frontend/corporate.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/corporate.js"))
+            send(request, Response::from_string(include_str!("../frontend/corporate.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/agentic-browser.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/agentic-browser.js"))
+            send(request, Response::from_string(include_str!("../frontend/agentic-browser.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/page-agent.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/page-agent.js"))
+            send(request, Response::from_string(include_str!("../frontend/page-agent.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/agent-pointer.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/agent-pointer.js"))
+            send(request, Response::from_string(include_str!("../frontend/agent-pointer.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/autumn-natter.svg") | ("GET", "/favicon.ico") => {
-            let _ = request.respond(
+            send(request, 
                 Response::from_data(ICON)
                     .with_header(content_type("image/svg+xml"))
                     // The icon never changes while the program runs.
@@ -194,12 +206,12 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             );
         }
         ("GET", "/api/access") => {
-            let _ = request.respond(json_response(&json!({ "allowed": true })).with_header(header("cache-control", "no-store")));
+            send(request, json_response(&json!({ "allowed": true })).with_header(header("cache-control", "no-store")));
         }
         ("GET", "/api/state") => {
             let snap = engine.snapshot();
             let value = web::state(&snap, query_u64(&query, "since"));
-            let _ = request.respond(json_response(&value));
+            send(request, json_response(&value));
         }
         ("GET", "/api/browser_page") => {
             let tab = query_value(&query, "tab").parse::<u64>().unwrap_or(0);
@@ -207,11 +219,11 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 Some((url, html)) => {
                     // Modules that stand alone are written into the page: the frame's origin is opaque.
                     let html = crate::page_proxy::prepare(&html, &url);
-                    let _ = request.respond(json_response(&serde_json::json!({"url":url,"html":html}))
+                    send(request, json_response(&serde_json::json!({"url":url,"html":html}))
                         .with_header(header("cache-control", "no-store")));
                 }
                 None => {
-                    let _ = request.respond(json_status(404, "That browser page is no longer available."));
+                    send(request, json_status(404, "That browser page is no longer available."));
                 }
             }
         }
@@ -227,11 +239,10 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                         "data": record.data,
                         "text": record.text,
                     });
-                    let _ = request.respond(json_response(&value));
+                    send(request, json_response(&value));
                 }
                 None => {
-                    let _ = request
-                        .respond(json_status(404, "That attachment is not here"));
+                    send(request, json_status(404, "That attachment is not here"));
                 }
             }
         }
@@ -239,32 +250,32 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
         // heading over the conversation.
         ("GET", "/api/plan") => match engine.plan() {
             Some(words) => {
-                let _ = request.respond(json_response(&json!({ "words": words })));
+                send(request, json_response(&json!({ "words": words })));
             }
             None => {
-                let _ = request.respond(json_status(404, "This chat has no plan"));
+                send(request, json_status(404, "This chat has no plan"));
             }
         },
         // The settings panel. The page of the remote mode reads the same settings the window of
         // the program reads, and writes them back with a call of its own.
         ("GET", "/api/config") => {
-            let _ = request.respond(json_response(&web::config_value(engine)));
+            send(request, json_response(&web::config_value(engine)));
         }
         ("GET", "/api/engines") => {
-            let _ = request.respond(json_response(&web::engines_value(engine)));
+            send(request, json_response(&web::engines_value(engine)));
         }
         ("GET", "/api/repositories") => {
-            let _ = request.respond(json_response(&web::repositories_value(engine)));
+            send(request, json_response(&web::repositories_value(engine)));
         }
         // The pre-written prompts of the Program tab. Without an id the call gives the lines of
         // the table; with one it gives the text of that prompt, for the user asked to read it.
         ("GET", "/api/prompts") => {
             let id = query_value(&query, "id");
-            let _ = request.respond(json_response(&web::prompts_value(&id)));
+            send(request, json_response(&web::prompts_value(&id)));
         }
         ("GET", "/api/model_settings") => {
             let id = query_value(&query, "id");
-            let _ = request.respond(json_response(&web::model_settings_value(engine, &id)));
+            send(request, json_response(&web::model_settings_value(engine, &id)));
         }
         // The logs, for the Logs tab: the output of llama-server, and the log the program
         // writes of its own work. The list is requested on its own, and one log with it, for a
@@ -274,22 +285,22 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
         // their names and their tools, and nothing of the text a server of the program itself
         // is made of.
         ("GET", "/api/mcp") => {
-            let _ = request.respond(json_response(&web::mcp_value(engine)));
+            send(request, json_response(&web::mcp_value(engine)));
         }
         // The embedding model of the sources, for the section at the top of the Program tab, and
         // the sources of the open chat, for their pop-up. Both are read again while a download or
         // a counting is going on, and neither comes with the state of the page.
         ("GET", "/api/embed_state") => {
-            let _ = request.respond(json_response(&engine.embedding_state()));
+            send(request, json_response(&engine.embedding_state()));
         }
         ("GET", "/api/sources_list") => {
-            let _ = request.respond(json_response(&engine.sources_value()));
+            send(request, json_response(&engine.sources_value()));
         }
         // The two addresses of the Logs tab do not hold the word "log": content blockers refuse
         // an address with `/log?id=` in it, taking it for a tracker, and the tab was then empty.
         ("GET", "/api/journals") => {
             let kind = crate::logs::Kind::of_word(&query_value(&query, "kind"));
-            let _ = request.respond(log_json_response(&web::logs_value(kind)));
+            send(request, log_json_response(&web::logs_value(kind)));
         }
         ("GET", "/api/journal") => {
             let kind = crate::logs::Kind::of_word(&query_value(&query, "kind"));
@@ -298,7 +309,7 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             // A log that is not here answers with the text of an error, and with the number
             // that records it as well.
             let answer = log_json_response(&value);
-            let _ = request.respond(
+            send(request, 
                 if value.get("ok").and_then(|v| v.as_bool()) == Some(false) {
                     answer.with_status_code(404)
                 } else {
@@ -315,10 +326,10 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             let asked = query_value(&query, "path");
             match engine.gift(&asked) {
                 Some((name, kind, bytes)) => {
-                    let _ = request.respond(bytes_response(&name, &kind, bytes));
+                    send(request, bytes_response(&name, &kind, bytes));
                 }
                 None => {
-                    let _ = request.respond(json_status(404, "That file is not of this chat"));
+                    send(request, json_status(404, "That file is not of this chat"));
                 }
             }
         }
@@ -329,11 +340,10 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             let asked = query_values(&query, "path");
             match engine.gift_zip(&asked) {
                 Some((name, bytes)) => {
-                    let _ =
-                        request.respond(bytes_response(&name, "application/zip", bytes));
+                    send(request, bytes_response(&name, "application/zip", bytes));
                 }
                 None => {
-                    let _ = request.respond(json_status(404, "None of those files is here"));
+                    send(request, json_status(404, "None of those files is here"));
                 }
             }
         }
@@ -351,7 +361,7 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 &query_value(&query, "path"),
                 false,
             );
-            let _ = request.respond(json_response(&value).with_header(header("cache-control", "no-store")));
+            send(request, json_response(&value).with_header(header("cache-control", "no-store")));
         }
         // A board of a design, as a page or a picture to keep. The picture takes a browser some seconds, in which the other calls
         // of the page go on.
@@ -379,128 +389,128 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
                 .and_then(|path| Some((path.file_name()?.to_string_lossy().into_owned(), std::fs::File::open(&path).ok()?)));
             match found {
                 Some((name, file)) => {
-                    let _ = request.respond(Response::from_file(file)
+                    send(request, Response::from_file(file)
                         .with_header(content_type("application/octet-stream"))
                         .with_header(header("content-disposition", &attachment(&name)))
                         .with_header(header("cache-control", "no-store")));
                 }
                 None => {
-                    let _ = request.respond(json_status(404, "That file is not there"));
+                    send(request, json_status(404, "That file is not there"));
                 }
             }
         }
         ("GET", "/tasks-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/tasks-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/tasks-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/safe-copy.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/safe-copy.js"))
+            send(request, Response::from_string(include_str!("../frontend/safe-copy.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/board.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/board.js"))
+            send(request, Response::from_string(include_str!("../frontend/board.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/image-tools.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/image-tools.js"))
+            send(request, Response::from_string(include_str!("../frontend/image-tools.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/link-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/link-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/link-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/computer-use.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/computer-use.js"))
+            send(request, Response::from_string(include_str!("../frontend/computer-use.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/live-weights.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/live-weights.js"))
+            send(request, Response::from_string(include_str!("../frontend/live-weights.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/welcome.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/welcome.js"))
+            send(request, Response::from_string(include_str!("../frontend/welcome.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/subchat-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/subchat-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/subchat-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/progress-list.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/progress-list.js"))
+            send(request, Response::from_string(include_str!("../frontend/progress-list.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/changed-files.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/changed-files.js"))
+            send(request, Response::from_string(include_str!("../frontend/changed-files.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/viewed-images.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/viewed-images.js"))
+            send(request, Response::from_string(include_str!("../frontend/viewed-images.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/reading-status.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/reading-status.js"))
+            send(request, Response::from_string(include_str!("../frontend/reading-status.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/send-message.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/send-message.js"))
+            send(request, Response::from_string(include_str!("../frontend/send-message.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/players-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/players-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/players-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-cache")));
         }
         ("GET", "/mockup-canvas.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/mockup-canvas.js"))
+            send(request, Response::from_string(include_str!("../frontend/mockup-canvas.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/files-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/files-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/files-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/engines-panel.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/engines-panel.js"))
+            send(request, Response::from_string(include_str!("../frontend/engines-panel.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/chat-search.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/chat-search.js"))
+            send(request, Response::from_string(include_str!("../frontend/chat-search.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/message-heading.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/message-heading.js"))
+            send(request, Response::from_string(include_str!("../frontend/message-heading.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/markdown-copy.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/markdown-copy.js"))
+            send(request, Response::from_string(include_str!("../frontend/markdown-copy.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/draft-markdown.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/draft-markdown.js"))
+            send(request, Response::from_string(include_str!("../frontend/draft-markdown.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
         ("GET", "/commands.js") => {
-            let _ = request.respond(Response::from_string(include_str!("../frontend/commands.js"))
+            send(request, Response::from_string(include_str!("../frontend/commands.js"))
                 .with_header(content_type("text/javascript; charset=utf-8"))
                 .with_header(header("cache-control", "no-store")));
         }
@@ -508,10 +518,10 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             let asked = query_value(&query, "path");
             match engine.display_of(&asked) {
                 Some((name, kind, bytes)) => {
-                    let _ = request.respond(bytes_response(&name, &kind, bytes));
+                    send(request, bytes_response(&name, &kind, bytes));
                 }
                 None => {
-                    let _ = request.respond(json_status(
+                    send(request, json_status(
                         404,
                         "That file is not here, or it is not a type the window shows",
                     ));
@@ -525,15 +535,15 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
             // The calls of the Live weights window wait for the engine of the model, and this thread answers everybody.
             if let Some(asked) = web::live_waits(path.as_str(), &body) {
                 std::thread::spawn(move || {
-                    let _ = request.respond(json_response(&web::live_told(crate::live::call(&asked))));
+                    send(request, json_response(&web::live_told(crate::live::call(&asked))));
                 });
                 return;
             }
             let value = web::action(engine, path.as_str(), &body);
-            let _ = request.respond(json_response(&value));
+            send(request, json_response(&value));
         }
         _ => {
-            let _ = request.respond(json_status(404, "There is nothing at that address"));
+            send(request, json_status(404, "There is nothing at that address"));
         }
     }
 }
@@ -743,4 +753,60 @@ fn content_type(value: &str) -> Header {
 fn header(name: &str, value: &str) -> Header {
     Header::from_bytes(name.as_bytes(), value.as_bytes())
         .unwrap_or_else(|_| Header::from_bytes("content-type", "text/plain").unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A file on its way to a slow reader: the folders of the general sidebar open meanwhile.
+    #[test]
+    fn a_download_does_not_hold_up_the_page() {
+        let _guard = crate::config::test_turn();
+        crate::config::set_data_dir(std::path::PathBuf::from("uidata/web-tests"));
+        let _ = crate::config::ensure_dirs();
+        let home = std::env::current_dir().unwrap().join("uidata/web-tests/big-download");
+        let folder = home.join("repository-ab12cd34ef");
+        std::fs::create_dir_all(folder.join("inner")).unwrap();
+        let size = 48 * 1024 * 1024;
+        std::fs::File::create(folder.join("big.bin")).unwrap().set_len(size).unwrap();
+        let engine = Engine::start(Config { repositories_dir: home.display().to_string(), ..Config::default() });
+        let door = Door { access: Arc::new(Access::open(home.join("browsers.json"))), cookie: String::from("natter_test") };
+        let asked = door.access.ask(None, "127.0.0.1").unwrap();
+        door.access.let_in(&asked.code).unwrap();
+        let cookie = format!("natter_test={}", asked.secret.unwrap());
+        let server = Server::http("127.0.0.1:0").unwrap();
+        let address = server.server_addr().to_ip().unwrap();
+        let place = "repo:ab12cd34ef";
+        let ask = |path: String| {
+            let mut stream = std::net::TcpStream::connect(address).unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            write!(stream, "GET {path} HTTP/1.1\r\nHost: x\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n").unwrap();
+            stream
+        };
+        let over = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !over.load(std::sync::atomic::Ordering::SeqCst) {
+                    if let Ok(Some(request)) = server.recv_timeout(Duration::from_millis(50)) {
+                        let caller = *request.remote_addr().unwrap();
+                        handle(&engine, request, caller, &door);
+                    }
+                }
+            });
+            // The download has begun, and nobody reads on.
+            let mut slow = ask(format!("/api/workspace_file?chat={place}&path=big.bin"));
+            let mut first = [0u8; 12];
+            let begun = slow.read_exact(&mut first);
+            let mut listed = String::new();
+            let answered = ask(format!("/api/workspace?what=list&chat={place}&path=")).read_to_string(&mut listed);
+            let mut rest = Vec::new();
+            let all = slow.read_to_end(&mut rest);
+            over.store(true, std::sync::atomic::Ordering::SeqCst);
+            assert!(begun.is_ok() && &first == b"HTTP/1.1 200", "{}", String::from_utf8_lossy(&first));
+            assert!(answered.is_ok() && listed.contains("\"inner\""), "the folder waited for the download: {answered:?} {listed}");
+            assert!(all.is_ok() && rest.len() as u64 > size, "{} bytes of the file came", rest.len());
+        });
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
