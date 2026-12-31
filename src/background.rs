@@ -155,6 +155,11 @@ pub fn span(time: Duration) -> String {
     }
 }
 
+/// What stands behind the result of a command that was run `times` times lately and gave the same.
+pub fn same_again_note(times: usize) -> String {
+    format!("[This command has now given the same result {times} times, apart from its numbers. Looking again does not make anything go faster. If you are watching something that still runs, stop checking it and do other work that does not need it. To hear of its end without looking, run one command with `background` true that ends when it ends, such as `while kill -0 PID 2>/dev/null; do sleep 5; done; tail LOG`: its result comes to you by itself. Only when no other work is left, wait for that task once with {NAME}.]")
+}
+
 pub fn definition() -> Value {
     json!({
         "type": "function",

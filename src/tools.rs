@@ -204,7 +204,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
 // waits for nearly all of them, and stands still through every build and every test. Words alone
 // changed little: it is the choice it has to make with every call that does. A call without it, as
 // older chats make them, is waited for.
-const BESIDE_RULE: &str = "Do not stand still while a long command runs: start it with `background` true and go on with other work meanwhile. Wait for a command only when it is quick, or when nothing else can be done before you have its result.";
+const BESIDE_RULE: &str = "Do not stand still while a long command runs: start it with `background` true and go on with other work meanwhile. Wait for a command only when it is quick, or when nothing else can be done before you have its result. Do not put a command in the background yourself with nohup, setsid or `&`: then nobody tells you when it ends.";
 
 // The rule every tool is proposed under. A model reads the list of tools at the header of every
 // ask, and a model that has been asked to call a tool on every query spends its first turn of a

@@ -1502,6 +1502,43 @@ fn image_note(chat: &Chat, id: &str) -> Option<String> {
     (alone(&chat.messages[at]) && alone(before)).then(viewimage::one_by_one_note)
 }
 
+// What a model is told that runs one command again and again and reads the same each time, as it does when it watches something
+// that takes long: that looking does not hurry it, and how its end comes by itself. Numbers are looked past, for a clock or a
+// load in the result is no news.
+const SAME_AGAIN: usize = 3;
+const SAME_AGAIN_WITHIN: usize = 12;
+
+fn same_again_note(chat: &Chat, id: &str) -> Option<String> {
+    let at = chat.messages.iter().position(|one| one.id == id)?;
+    let own = &chat.messages[at];
+    if own.tool_name != tools::TOOL_NAME {
+        return None;
+    }
+    let seen = |one: &Message| (without_numbers(&one.body), without_numbers(&one.tool));
+    let this = seen(own);
+    let times = chat.messages[..=at]
+        .iter()
+        .rev()
+        .filter(|one| one.role == "Tool")
+        .take(SAME_AGAIN_WITHIN)
+        .filter(|one| one.tool_name == tools::TOOL_NAME && !one.cancelled && seen(one) == this)
+        .count();
+    (times >= SAME_AGAIN).then(|| crate::background::same_again_note(times))
+}
+
+fn without_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for one in text.chars() {
+        let one = if one.is_ascii_digit() { '0' } else if one.is_whitespace() { ' ' } else { one };
+        // The marks inside a number belong to it: 58:10 and 1:01:18 are both a clock.
+        let inside = matches!(one, ':' | '.' | ',') && out.ends_with('0');
+        if !(inside || matches!(one, '0' | ' ') && out.ends_with(one)) {
+            out.push(one);
+        }
+    }
+    out.trim().to_string()
+}
+
 // The files the user attached to a chat: their names with the ids of their records, and where those are kept.
 struct Attached {
     place: Option<PathBuf>,
@@ -1632,6 +1669,16 @@ fn ends_on_an_empty_turn(history: &Value) -> bool {
     history
         .as_array()
         .is_some_and(|items| items.len() > 1 && said_nothing_at_all(&items[items.len() - 1]))
+}
+
+// Whether the conversation ends on text of the model, so that a request needs a word behind it. One
+// that ends on the result of a tool or on what the user wrote asks for the next step by itself.
+fn waits_for_a_word(state: &Arc<Mutex<State>>, chat: &str) -> bool {
+    let Ok(guard) = state.lock() else { return false };
+    let history = guard.build_history_in(chat);
+    history.as_array().is_some_and(|items| {
+        items.iter().rev().find(|one| one["role"] != "system").is_some_and(|one| one["role"] == "assistant")
+    })
 }
 
 // The four colours a model may put on its text: the marker that opens the colour, and the
@@ -4759,7 +4806,7 @@ impl State {
                 message.failed = !ok;
                 message.attachments = pictures;
             }
-            let notes: Vec<String> = [note, image_note(chat, id)].into_iter().flatten().collect();
+            let notes: Vec<String> = [note, image_note(chat, id), same_again_note(chat, id)].into_iter().flatten().collect();
             if let Some(message) = chat.messages.iter_mut().find(|m| m.id == id) {
                 message.model_note = notes.join("\n\n");
             }
@@ -15627,6 +15674,10 @@ fn run_turn(
             // An orchestrator that was sent back to work is told so once. After that its conversation
             // ends on what its players wrote, and words about the last run would only stand between.
             None if going_on && steps > 1 && leads(state, chat) => String::new(),
+            // The word is for the step the turn begins with. Behind every result it would stand after
+            // whatever the user wrote in the meantime, and the model would begin its work anew at each
+            // step instead of going on from what it has just read.
+            None if going_on && steps > 1 && !waits_for_a_word(state, chat) => String::new(),
             None if going_on => orchestra_left(state, chat).unwrap_or_else(|| {
                 let (sub, review) = state
                     .lock()
@@ -32419,6 +32470,88 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
                 assert!(tools[0].tool.contains("set_goal_criteria"), "{name}");
             }
         }
+    }
+
+    // A goal goes on by itself after an answer, and the word that sends the model on belongs to the first step of that turn
+    // only. A message the user writes in the middle stays the last thing the model reads until it has answered.
+    #[cfg(unix)]
+    #[test]
+    fn a_goal_that_goes_on_does_not_talk_over_the_user() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-goal-user");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        // One answer in words, and from then on one command after the other.
+        let code = FAKE_SERVER
+            .replace("log.write(json.dumps({'summary': summary,", "log.write(json.dumps({'role': messages[-1].get('role'), 'last': last, 'summary': summary,")
+            .replace(
+                "        call = 'TOOL' in everything and not summary and not ran and '[The session was compacted' not in everything",
+                "        call = '[Continue pursuing' in last or ran",
+            )
+            .replace("echo hi", "sleep 0.3; echo hi");
+        assert!(code.contains("'last': last") && code.contains("in last or ran") && code.contains("sleep 0.3"));
+        std::fs::write(room.join("llama-server"), code).unwrap();
+        std::fs::set_permissions(room.join("llama-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            chat_reason_summary: false,
+            chat_end_marker: false,
+            ..Config::default()
+        });
+        engine.new_chat();
+        engine.set_code(true);
+        engine.set_tool_switch("commands", true);
+        engine.set_sandbox(false);
+        engine.prompt(String::from("/goal Make it work."), Vec::new());
+        let asked = || lines_of(&room.join("asked.jsonl"));
+        let goes_on = |one: &Value| one["last"].as_str().unwrap_or_default().starts_with("[Continue pursuing");
+        let results = |list: &[Value]| list.iter().filter(|one| one["role"] == "tool").count();
+        let ran = wait_until(40, || results(&asked()) >= 4);
+        engine.prompt(String::from("how is the progress?"), Vec::new());
+        let of_user = || asked().iter().position(|one| one["last"].as_str().unwrap_or_default().contains("how is the progress?"));
+        let heard = wait_until(40, || of_user().is_some_and(|at| results(&asked()[at..]) >= 3));
+        let messages = engine.snapshot().messages;
+        engine.shutdown();
+        let list = asked();
+        assert!(ran, "{list:?}");
+        assert!(heard, "{list:?}");
+        assert_eq!(list.iter().filter(|one| goes_on(one)).count(), 1, "{list:?}");
+        // The same command with the same result: from the third time on the model is told so.
+        let told: Vec<bool> = messages.iter().filter(|one| one.role == "Tool" && one.tool.contains("hi")).map(|one| one.model_note.contains("same result")).collect();
+        assert!(told.len() >= 4 && !told[0] && !told[1] && told[2] && told[3], "{told:?}");
+    }
+
+    #[test]
+    fn a_command_that_shows_nothing_new_is_told_so() {
+        let ran = |id: usize, body: &str, tool: &str| Message {
+            id: id.to_string(),
+            role: String::from("Tool"),
+            tool_name: String::from(tools::TOOL_NAME),
+            body: String::from(body),
+            tool: String::from(tool),
+            ..Default::default()
+        };
+        let told = |list: Vec<Message>| {
+            let id = list.last().unwrap().id.clone();
+            same_again_note(&Chat { messages: list, ..Default::default() }, &id).is_some()
+        };
+        let watch = "cat a.log; ps -o etime= -p 71";
+        let looks = |last: &str| vec![ran(1, watch, "width 2560\n   09:10"), ran(2, "ls", "a.log"), ran(3, watch, "width 2560\n 10:12"), ran(4, watch, last)];
+        assert!(told(looks("width 2560\n 1:01:18")));
+        assert!(!told(looks("width 2560\nepoch 1 of 120\n 11:18")), "there was news");
+        assert!(!told(looks("width 2560\n 11:18")[2..].to_vec()), "twice is no habit");
+        let mut spread = looks("width 2560\n 11:18");
+        for id in 10..10 + SAME_AGAIN_WITHIN {
+            spread.insert(3, ran(id, &format!("cat file-{}", "x".repeat(id)), "text"));
+        }
+        assert!(!told(spread), "the looks lie far apart");
     }
 
     // A server for the closing of the program. The message says how it answers: `short` ends at once,

@@ -39,6 +39,8 @@ pub fn system_prompt(goal: &str) -> String {
          2. Work to the user's actual request and constraints. For technical work that is not trivial, inspect the current state, plan in order, implement, run the relevant checks, read their results and the final changes, then repair and rerun until every criterion passes. For research, give current evidence with its sources where there is any. Never say a check passed unless its result shows it.\n\
          3. When every criterion is met, call {complete_tool} with a short result and one check per criterion, each named by its number, whose evidence is something you really ran or saw. A failed or unverified criterion means the goal is still open. If the report is refused, fix what the reply names and call again. Once it is accepted, give the user a short final report.\n\n\
          When the user adds a requirement, add a criterion for it. Never remove or weaken a registered one on your own, however hard it is: that takes {update_tool} and the user's own words, from a message sent after the criteria were last changed. A different objective is for the user to start with /goal. Keep every criterion and the progress in handoff summaries.\n\n\
+         When the user writes while you work, their message comes first: answer it in words before any further work, from what you already know or after one quick look, and be honest about what you cannot tell. That answer does not end the goal; you go on with it afterwards.\n\n\
+         Something that takes long, such as a training or a build, needs no watching. Start it in the background, work on the other criteria meanwhile, and do not check on it again and again.\n\n\
          If nothing can safely go on without a decision, permission or fact from the user, ask one specific question with {pause_tool}; otherwise keep working. While that question has no answer, ask it again or explain the blocker briefly, and do not act on the goal.",
         criteria_tool = CRITERIA_NAME,
         complete_tool = COMPLETE_NAME,
@@ -63,7 +65,7 @@ pub fn criteria_words(criteria: &[String]) -> String {
 // goal. It is transient and is not written into the visible transcript.
 pub fn continue_prompt(goal: &str) -> String {
     format!(
-        "[Continue pursuing the active goal: {goal}. Your previous message did not complete it. Work on the remaining criteria now. Do not repeat that message, and do not claim completion without passing evidence for every criterion.]"
+        "[Continue pursuing the active goal: {goal}. Your previous message did not complete it. Work on the remaining criteria now. Do not repeat that message, do not keep checking on something that still runs, and do not claim completion without passing evidence for every criterion.]"
     )
 }
 
