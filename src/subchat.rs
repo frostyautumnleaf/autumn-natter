@@ -114,6 +114,10 @@ pub struct Link {
     pub question: String,
     // The message it finished with.
     pub result: String,
+    // The newest report it wrote as a plain answer in place of finishing with it. It is what the main
+    // chat is given when the subchat never makes the call, or is stopped.
+    #[serde(default)]
+    pub draft: String,
     // It checks the work of the chat that made it, and `context` is what it is told of that work.
     #[serde(default)]
     pub review: bool,
@@ -136,6 +140,13 @@ pub fn main_prompt() -> String {
     )
 }
 
+// The head of a subchat lists the tools of the main chat, so a model that looks there for its own does
+// not find them, and may trust that list over the notice that gave it the two.
+fn own_tools(review: bool) -> String {
+    let (names, are) = if review { (COMPLETE_NAME.to_string(), "is a real tool of yours") } else { (format!("{COMPLETE_NAME} and {ASK_NAME}"), "are real tools of yours") };
+    format!("{names} {are} and work. The list of tools at the very start is that of the main chat, so you do not find them there: they were added after it. Call them like any other tool. {COMPLETE_NAME} takes one parameter, `message`.")
+}
+
 // What a subchat is told, after the head it shares with the main chat. The task is given as a
 // goal is: it is the whole of the subchat's work, and the subchat does not stop until it ends it.
 pub fn sub_prompt(details: &str, context: &str) -> String {
@@ -143,9 +154,10 @@ pub fn sub_prompt(details: &str, context: &str) -> String {
         "SUBCHAT — a task given to you by the main chat\n\n\
          You are a second conversation, opened by the main chat to do one task with the same tools, so that its reading stays out of the main chat. The main chat waits for your result. The user is not here and cannot answer you.\n\n\
          Task:\n{details}\n\nContext from the main chat:\n{context}\n\n\
-         Work until the task is done. Then call {complete} with the whole result: complete, short, with the sources or evidence that were asked for and nothing else. The main chat sees only that message, and the call ends this subchat.\n\n\
+         Work until the task is done. Then call {complete} with the whole result: complete, short, with the sources or evidence that were asked for and nothing else. The main chat sees only that message, and the call ends this subchat. {own}\n\n\
          If you cannot go on without something only the main chat knows, and no reasonable assumption would do, call {ask} with one precise question. You are paused until the answer arrives as the next message.\n\n\
          A normal answer does not finish the task. If you stop without calling {complete} or {ask}, you will be told to go on. When the context grows long it is summarised for you; the task and what you have done stay.",
+        own = own_tools(false),
         complete = COMPLETE_NAME,
         ask = ASK_NAME,
     )
@@ -163,7 +175,8 @@ pub fn review_prompt(brief: &str) -> String {
          3. Try to prove each suspicion wrong before you report it. Report only what you saw happen or can show in the file. Leave out matters of taste.\n\n\
          Change nothing: no file is edited, and what a command writes must be thrown away afterwards. Never make a file that is missing and never mend one that is wrong: that it is missing or wrong is what you report. Files you need for trying something out go into $TMPDIR.\n\n\
          Where the user asks for a second opinion or a check, that is you. Do not look for another.\n\n\
-         End with {COMPLETE_NAME}. Its message is all that is read of your work. Begin it with one line, \"Holds up\" or \"Has problems\". Then list the problems, the worst first, each with where it is (file and line), what happens and how you saw it. Close with one line on what you tried that works, and one on what you could not check. A normal answer does not finish the check. If you stop without calling {COMPLETE_NAME}, you will be told to go on.",
+         End with {COMPLETE_NAME}. Its message is all that is read of your work. Begin it with one line, \"Holds up\" or \"Has problems\". Then list the problems, the worst first, each with where it is (file and line), what happens and how you saw it. Close with one line on what you tried that works, and one on what you could not check. A normal answer does not finish the check. If you stop without calling {COMPLETE_NAME}, you will be told to go on. {own}",
+        own = own_tools(true),
     )
 }
 
@@ -171,13 +184,31 @@ pub fn review_prompt(brief: &str) -> String {
 // is transient, as a goal's is: it is not written into the visible transcript.
 pub fn continue_prompt(details: &str, review: bool) -> String {
     if review {
-        return format!("[Continue: {details}. You stopped without finishing it. Check what is left now, then call {COMPLETE_NAME} with your report. A normal answer does not end it.]");
+        return format!("[Continue: {details}. You stopped without finishing it. Check what is left now, then call {COMPLETE_NAME} with your report. A normal answer does not end it. If your report is written already, do not check again: send it. {own}]", own = own_tools(true));
     }
     format!(
-        "[Continue the subchat task: {details}. You stopped without finishing it. Work on what is left now, then call {complete} with the whole result. Call {ask} only if you cannot go on without something the main chat alone knows. A normal answer does not end the subchat.]",
+        "[Continue the subchat task: {details}. You stopped without finishing it. Work on what is left now, then call {complete} with the whole result. Call {ask} only if you cannot go on without something the main chat alone knows. A normal answer does not end the subchat. If the result is written already, do not work on: send it. {own}]",
+        own = own_tools(false),
         complete = COMPLETE_NAME,
         ask = ASK_NAME,
     )
+}
+
+// Whether a plain answer of a subchat is a report and not a word on the way: a checking chat begins
+// its report with its verdict, and any other result worth handing over is of some length.
+pub fn is_report(text: &str, review: bool) -> bool {
+    let text = text.trim();
+    text.chars().count() >= 200
+        || review
+            && text.lines().any(|line| {
+                let line = line.trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+                line.starts_with("holds up") || line.starts_with("has problems")
+            })
+}
+
+// What a call of a tool of the main chat is answered with in a subchat.
+pub fn not_yours(review: bool) -> String {
+    format!("Nothing ran. Only the main chat has this tool. {}", own_tools(review))
 }
 
 // The message of the main chat's answer, as the subchat reads it.
@@ -221,7 +252,7 @@ pub fn sub_notice_words(words: &str) -> String {
         ),
         (
             "IMPORTANT - NEW TOOLS ENABLED. The user has switched on:",
-            "IMPORTANT - SUBCHAT TOOLS. These tools are yours in this subchat:",
+            "IMPORTANT - SUBCHAT TOOLS. These tools are yours in this subchat, although the list at the very start does not have them:",
         ),
     ] {
         text = text.replace(from, to);
@@ -427,5 +458,17 @@ mod checks {
         assert!(asked_words("Which?").contains(REPLY_NAME));
         assert!(finished_words("  X ").ends_with("\n\nX"));
         assert!(answer_message("A").contains("Answer from the main chat"));
+        // Wherever a subchat is told to finish, it is told that the tool is there although the list is without it.
+        for words in [sub, review_prompt("B"), continue_prompt("T", false), continue_prompt("T", true), not_yours(false), not_yours(true)] {
+            assert!(words.contains("and work. The list of tools at the very start is that of the main chat"), "{words}");
+        }
+        assert!(!not_yours(true).contains(ASK_NAME));
+    }
+
+    #[test]
+    fn a_report_is_told_from_a_word_on_the_way() {
+        assert!(!is_report("Let me look at the file now.", false) && !is_report("It looks fine to me.", true));
+        assert!(is_report("I tried it.\n\n**Has problems**\n1. a.rs:3", true) && !is_report("Has problems", false));
+        assert!(is_report(&"word ".repeat(50), false));
     }
 }

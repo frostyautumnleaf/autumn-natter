@@ -2631,6 +2631,26 @@ impl State {
         Ok(id)
     }
 
+    // A subchat stopped with a plain answer in place of the call that finishes it. A report among
+    // such answers is kept. One reminder is enough: when it was `reminded` and either wrote its report
+    // again or did nothing more (`idle`), the report is its result. True when that ends the subchat.
+    fn take_plain_report(&mut self, chat: &str, reminded: bool, idle: bool) -> bool {
+        let Some(one) = self.chat_of_mut(chat) else { return false };
+        let said = one.messages.iter().rev().find(|one| one.role != "Note").filter(|one| one.role == "Assistant").map(|one| one.body.trim().to_string());
+        let Some(link) = one.meta.subchat.as_mut().filter(|link| link.phase == crate::subchat::Phase::Working) else { return false };
+        let said = said.unwrap_or_default();
+        let again = crate::subchat::is_report(&said, link.review);
+        if again {
+            link.draft = said.clone();
+        }
+        if !reminded || link.draft.is_empty() || !(again || idle) {
+            return false;
+        }
+        link.result = if again || said.is_empty() { link.draft.clone() } else { format!("{}\n\n{said}", link.draft) };
+        link.phase = crate::subchat::Phase::Done;
+        true
+    }
+
     // Take a subchat away: its chat, its live state, and the conversation it left in the
     // contexts folder. The slot it worked in no longer means it, so the chat that comes back to
     // that slot does not write the subchat's conversation out before it reads its own.
@@ -11031,6 +11051,8 @@ fn run_send(
     let mut goings_on = 0usize;
     // How often in a row a subchat stopped without having used a tool.
     let mut idle = 0usize;
+    // How often it stopped at all without having finished.
+    let mut stops = 0usize;
     let mut last;
     loop {
         let used = tools_used(state, chat);
@@ -11040,6 +11062,12 @@ fn run_send(
         // A subchat that asked its question or finished has nothing more to do here.
         if subchat_settled(state, chat) {
             return;
+        }
+        if ended == Ended::Done && !cancel.load(Ordering::Relaxed) {
+            stops += 1;
+            if state.lock().is_ok_and(|mut guard| guard.take_plain_report(chat, stops > 1, idle > 0)) {
+                return;
+            }
         }
         // The answer is in the chat and the space it took is known, so this is the moment a
         // handoff summary is requested, if the conversation has come that far. It is requested
@@ -17204,7 +17232,7 @@ fn run_turn(
                 } else if guard.is_review(chat) && call.name == crate::subchat::REVIEW_NAME {
                     format!("Nothing ran. The second opinion is you. Write what you found into the report and end with {}.", crate::subchat::COMPLETE_NAME)
                 } else if guard.is_subchat(chat) && crate::subchat::is_main_tool(&call.name) {
-                    String::from("Nothing ran. Only the main chat has this tool.")
+                    crate::subchat::not_yours(guard.is_review(chat))
                 } else if criteria_missing {
                     String::from("Nothing ran: this goal has no acceptance criteria yet. Call set_goal_criteria first, then repeat this action.")
                 } else {
@@ -18016,17 +18044,20 @@ fn run_subchat_main_tool(
     let meddled = if review { second_opinion::meddled(state, &sub) } else { String::new() };
     let Ok(mut guard) = state.lock() else { return };
     let link = guard.chat_of(&sub).and_then(|one| one.meta.subchat.clone());
-    let last_words = guard
-        .chat_of(&sub)
-        .and_then(|one| one.messages.iter().rev().find(|one| one.role == "Assistant" && !one.body.trim().is_empty()))
-        .map(|one| format!("\n\nThe last thing it wrote:\n\n{}", one.body.trim()))
-        .unwrap_or_default();
+    let last_words = match link.as_ref().map(|link| link.draft.as_str()).filter(|draft| !draft.is_empty()) {
+        Some(draft) => format!("\n\nThe report it had written by then:\n\n{draft}"),
+        None => guard
+            .chat_of(&sub)
+            .and_then(|one| one.messages.iter().rev().find(|one| one.role == "Assistant" && !one.body.trim().is_empty()))
+            .map(|one| format!("\n\nThe last thing it wrote:\n\n{}", one.body.trim()))
+            .unwrap_or_default(),
+    };
     let (note, ok, keep) = match link {
         Some(link) if link.phase == subchat::Phase::Done && link.review => (subchat::opinion_words(&format!("{}{meddled}", link.result.trim())), true, false),
         Some(link) if link.phase == subchat::Phase::Done => (subchat::finished_words(&link.result), true, false),
         Some(link) if link.phase == subchat::Phase::Asked => (subchat::asked_words(&link.question), true, true),
         _ if review && !stopped => (format!("The other chat ended without a report. Check the work yourself.{meddled}{last_words}"), false, false),
-        _ if stopped => (String::from("The subchat was stopped before it finished, so there is no result."), false, false),
+        _ if stopped => (format!("The subchat was stopped before it finished, so its result is not complete.{meddled}{last_words}"), false, false),
         _ => (format!("The subchat ended without a result. Do the task yourself, or open a new subchat for it.{last_words}"), false, false),
     };
     guard.finish_tool_in(chat, &id, &note, ok);
@@ -30854,6 +30885,39 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
     }
 
     #[test]
+    fn a_report_written_as_words_is_taken_after_one_reminder() {
+        let _guard = config::test_turn();
+        setup();
+        let engine = Engine::start(Config::default());
+        let parent = chat_with_subchats(&engine);
+        let mut state = engine.state.lock().unwrap();
+        let report = "A finding with its source. ".repeat(12);
+        let mut run = |said: &[(&str, bool, bool)]| {
+            let sub = state.new_subchat(&parent, "Find it", "A game", false).unwrap();
+            let ends: Vec<bool> = said
+                .iter()
+                .map(|(words, reminded, idle)| {
+                    state.push_message_in(&sub, "Assistant", words, "", 0, false);
+                    state.take_plain_report(&sub, *reminded, *idle)
+                })
+                .collect();
+            let link = state.chat_of(&sub).unwrap().meta.subchat.clone().unwrap();
+            state.drop_subchat(&sub);
+            (ends, link.result)
+        };
+        // Words on the way are never a result, however often they come.
+        assert_eq!(run(&[("Let me look.", false, false), ("Now the next.", true, true)]), (vec![false, false], String::new()));
+        // The first report is answered with the reminder, the second is the result.
+        assert_eq!(run(&[(&report, false, false), (&report, true, false)]), (vec![false, true], report.trim().to_string()));
+        // A short word after it, with nothing done in between, goes along with the report.
+        assert_eq!(run(&[(&report, false, false), ("Sent.", true, true)]), (vec![false, true], format!("{}\n\nSent.", report.trim())));
+        // With more work done in between it is not finished yet.
+        assert_eq!(run(&[(&report, false, false), ("One more look.", true, false)]).0, vec![false, false]);
+        drop(state);
+        engine.shutdown();
+    }
+
+    #[test]
     fn a_subchat_is_kept_at_its_task_until_it_asks_or_finishes() {
         let _guard = config::test_turn();
         setup();
@@ -31247,6 +31311,13 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             elif 'CIRCLES' in system:
                 words = 'Let me look once more.'
                 call = ('run_terminal', {'command': 'cat leaf.txt'})
+            elif 'STUBBORN' in system or 'HALTED' in system:
+                if last.get('role') == 'tool':
+                    words = 'Has problems\n1. WRITTEN-AS-WORDS ' + str(len(steps))
+                elif 'HALTED' in system:
+                    time.sleep(6)
+                else:
+                    call = ('run_terminal', {'command': 'echo look ' + str(len(steps))})
             elif 'CHATTER' in system:
                 words = 'I only talk.'
             elif 'You stopped without finishing' in text:
@@ -31299,6 +31370,34 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             std::thread::sleep(Duration::from_millis(50));
         }
         let turned = engine.snapshot();
+        // One that writes its report as words, looks again when it is reminded and writes it again, is
+        // taken at its word the second time.
+        engine.new_chat();
+        engine.prompt(String::from("Make a file, STUBBORN"), Vec::new());
+        let until = Instant::now() + Duration::from_secs(40);
+        while !done(&engine.snapshot()) {
+            assert!(Instant::now() < until, "the stubborn one was never ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let stubborn = engine.snapshot();
+        let held = stubborn.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
+        assert!(held.tool.contains("WRITTEN-AS-WORDS 4") && held.tool.contains("Look at each point yourself"), "{}", held.tool);
+        // One that is stopped after its report hands over what it had written.
+        engine.new_chat();
+        engine.prompt(String::from("Make a file, HALTED"), Vec::new());
+        let until = Instant::now() + Duration::from_secs(40);
+        while !engine.state.lock().unwrap().subchats.iter().any(|one| one.meta.subchat.as_ref().is_some_and(|link| !link.draft.is_empty())) {
+            assert!(Instant::now() < until, "no report was kept");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        engine.cancel();
+        while engine.snapshot().generating {
+            assert!(Instant::now() < until, "it did not stop");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let halted = engine.snapshot();
+        let held = halted.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
+        assert!(held.tool.contains("stopped before it finished") && held.tool.contains("WRITTEN-AS-WORDS 3"), "{}", held.tool);
         let turn = turned.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
         assert!(turn.tool.contains("again and again") && turn.tool.contains("Let me look once more."), "{}", turn.tool);
         let talk = talked.messages.iter().find(|one| one.tool_name == crate::subchat::REVIEW_NAME).unwrap();
