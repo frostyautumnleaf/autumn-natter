@@ -107,7 +107,7 @@
   function lastOf(items) {
     for (var n = items.length - 1; n >= 0; n--) {
       var one = items[n];
-      if (one.id !== 'live' && one.id !== 'live-work' && one.role !== 'Note') { return one; }
+      if (!/^live/.test(one.id) && one.role !== 'Note') { return one; }
     }
     return null;
   }

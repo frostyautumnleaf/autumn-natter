@@ -4428,7 +4428,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="markdown.js?v=6"></script>
 <script src="markdown-copy.js?v=2"></script>
 <script src="draft-markdown.js?v=3"></script>
-<script src="corporate.js?v=34"></script>
+<script src="corporate.js?v=35"></script>
 <script src="agent-pointer.js"></script>
 <script src="agentic-browser.js?v=19"></script>
 <script src="files-panel.js?v=6"></script>
@@ -4438,7 +4438,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="board.js?v=3"></script>
 <script src="progress-list.js?v=1"></script>
 <script src="changed-files.js?v=3"></script>
-<script src="reading-status.js?v=3"></script>
+<script src="reading-status.js?v=4"></script>
 <script src="send-message.js?v=2"></script>
 <script src="subchat-panel.js?v=11"></script>
 <script src="players-panel.js?v=2"></script>
@@ -9574,7 +9574,17 @@ function threadItems() {
   items = window.autumnSend.items(s, items);
   // While the model loads there is no answer yet: the row about the load stands in its place.
   if (s.generating && !s.summarising && !s.loading) {
-    items.push(liveMessage(s));
+    var now = liveMessage(s);
+    // A reply to the user in the middle of the work stands outside the block of it. The calls the
+    // model writes behind the reply belong to the work that goes on below.
+    if (s.live_reply && now.body) {
+      items.push(Object.assign({}, now, { id: 'live-reply', reply: true, tools: [], work: [], work_head: '' }));
+      now.body = '';
+      now.reasoning = '';
+      now.reasoning_ms = 0;
+      now.thought_offsets = [];
+    }
+    items.push(now);
   } else if (s.summarising && chatting.corporate && !hasSavedWorkCard(items)
       && ((s.live_work || []).length || s.live_work_head)) {
     // A tool-only answer can have no Assistant message yet when it reaches a handoff. The

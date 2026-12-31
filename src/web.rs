@@ -310,6 +310,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                     .iter()
                     .take_while(|later| later.role != "You")
                     .any(|later| matches!(later.role.as_str(), "Assistant" | "Tool"));
+            // A reply in the middle of the work closes the block above it.
+            let ends_turn = ends_turn || m.reply;
             let summary = if ends_activity { recap::recap(&std::mem::take(&mut card_deeds)) } else { None };
             let turn_summary = if ends_turn { recap::recap(&std::mem::take(&mut turn_deeds)) } else { None };
             // The blocks of the attachments need the name and the type of each file, in the
@@ -336,6 +338,7 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
                 "id": m.id,
                 "role": m.role,
                 "body": m.body,
+                "reply": m.reply,
                 "attachments": attachments,
                 // The thinking of the model, when the model has any.
                 "reasoning": m.reasoning,
@@ -616,6 +619,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         },
         // Text the model wrote since the last message was stored.
         "live": snap.live_text,
+        // Whether that is a reply to the user, which is shown outside the block of the work.
+        "live_reply": snap.live_reply,
         // True while the program is writing a handoff summary. The text of a summary is never
         // shown, so the page draws no live answer while this remains: the heading of the
         // summarisation and the status line say that the program is at work.

@@ -1992,6 +1992,8 @@ pub struct Snap {
     pub chat_timeline: bool,
     // Text the model is writing right now, while an answer arrives.
     pub live_text: String,
+    // Whether that is a reply to the user in the middle of the work.
+    pub live_reply: bool,
     // The model's reasoning, streamed while an answer arrives.
     pub live_reasoning: String,
     // Positions of reasoning phases in the visible text, in UTF-16 units for the page.
@@ -2115,6 +2117,8 @@ pub struct ChatLive {
     pub reminded: bool,
     // Text the model is writing right now.
     pub live_text: String,
+    // The step that just ended is a reply to the user in the middle of the work: see `REPLY_MARKER`.
+    replying: bool,
     // The model's reasoning, streamed while an answer arrives.
     pub live_reasoning: String,
     // Positions of reasoning phases in the visible text, in UTF-16 units for the page.
@@ -2681,6 +2685,19 @@ impl State {
     fn asks_end_marker(&self, chat: &str) -> bool {
         // (Where the model speaks on the screen, its last words say themselves that they are the last.)
         self.cfg.chat_end_marker && !self.is_player(chat) && !self.speaks_on_screen(chat)
+    }
+
+    // Whether the user may be answered in the middle of the work. A subchat and a player write to the
+    // chat they belong to, and where the model speaks on the screen it speaks there.
+    fn asks_reply_marker(&self, chat: &str) -> bool {
+        !self.is_player(chat) && !self.is_subchat(chat) && !self.speaks_on_screen(chat)
+    }
+
+    // Whether the newest message of the user came while the model was working: see `reply_marker_notice`.
+    fn asked_while_working(&self, chat: &str) -> bool {
+        self.chat_of(chat)
+            .and_then(|one| one.messages.iter().rev().find(|m| m.role == "You"))
+            .is_some_and(|one| one.news.contains(REPLY_MARKER))
     }
 
     fn player(&self, chat: &str) -> Option<&crate::orchestra::Player> {
@@ -4036,6 +4053,7 @@ impl State {
         } else {
             Vec::new()
         };
+        let reply = role == "Assistant" && !body.trim().is_empty() && std::mem::take(&mut self.live_mut(chat).replying);
         // A new ask starts the count afresh; a message of the model takes what was counted.
         let tokens = match role {
             "Assistant" => std::mem::take(&mut self.live_mut(chat).reply_tokens),
@@ -4058,6 +4076,7 @@ impl State {
                 work,
                 work_head: head,
                 when: store::now_secs(),
+                reply,
                 ..Default::default()
             });
         }
@@ -5630,6 +5649,9 @@ impl State {
         if self.asks_end_marker(&chat.meta.id) {
             header.push(end_marker_prompt());
         }
+        if self.asks_reply_marker(&chat.meta.id) {
+            header.push(reply_marker_prompt());
+        }
         // An active goal is independent of the visible transcript, so it is injected on every
         // request. It survives the messages a handoff summary replaces, and stays after the
         // goal is completed. One begun or cleared after the chat was first sent is told in a
@@ -5830,6 +5852,12 @@ impl State {
                     let said = match said {
                         Value::String(text) if self.asks_end_marker(&chat.meta.id) && message.concluded && !text.trim().is_empty() => {
                             json!(format!("{text}\n\n{END_MARKER}"))
+                        }
+                        other => other,
+                    };
+                    let said = match said {
+                        Value::String(text) if message.reply && self.asks_reply_marker(&chat.meta.id) && !text.trim().is_empty() => {
+                            json!(format!("{REPLY_MARKER}\n{text}"))
                         }
                         other => other,
                     };
@@ -6794,6 +6822,18 @@ impl State {
         if !(self.computer_use_available && cfg!(target_os = "linux")) {
             tool_switches.computer_use = false;
         }
+        let written = {
+            // An answer that is only given again is not shown a second time, not even while it is written.
+            let again = live.reminded && self.unended_answer(open).is_some_and(|before| says_again_so_far(before, &live.live_text));
+            // (In the window "Computer use" it goes to the screen when it is whole.)
+            let text = if again || self.speaks_on_screen(open) { "" } else { live.live_text.as_str() };
+            match self.text_calls_in(open, text, false) {
+                Some((start, _)) => text[..start].trim_end().to_string(),
+                None => text.to_string(),
+            }
+            };
+        let (live_text, live_thought_offsets, live_reply) = reply_so_far(&written, &live.live_thought_offsets);
+        let live_reply = live_reply && self.asks_reply_marker(open);
         Snap {
             model_name: model.as_ref().map(|m| m.name.clone()).unwrap_or_default(),
             planning: chat.map(|c| c.meta.planning).unwrap_or(false),
@@ -6942,18 +6982,10 @@ impl State {
             handoffs: chat
                 .map(|one| handoff_marks(one, live.generating))
                 .unwrap_or_default(),
-            live_text: {
-                // An answer that is only given again is not shown a second time, not even while it is written.
-                let again = live.reminded && self.unended_answer(open).is_some_and(|before| says_again_so_far(before, &live.live_text));
-                // (In the window "Computer use" it goes to the screen when it is whole.)
-                let text = if again || self.speaks_on_screen(open) { "" } else { live.live_text.as_str() };
-                match self.text_calls_in(open, text, false) {
-                    Some((start, _)) => text[..start].trim_end().to_string(),
-                    None => text.to_string(),
-                }
-            },
+            live_text,
+            live_reply,
             live_reasoning: live.live_reasoning.clone(),
-            live_thought_offsets: live.live_thought_offsets.clone(),
+            live_thought_offsets,
             live_thought_ms: live.live_thought_ms,
             live_phase_ms: live.live_thought_ms.saturating_sub(live.live_phase_from),
             live_thought_done: live.live_thought_done,
@@ -10919,6 +10951,7 @@ impl Snap {
             summarising: false,
             chat_timeline: true,
             live_text: String::new(),
+            live_reply: false,
             live_reasoning: String::new(),
             live_thought_offsets: Vec::new(),
             live_thought_ms: 0,
@@ -12385,6 +12418,73 @@ const CALL_ASKS: usize = 2;
 // How many asks in a row may go out on that word. A model that answers it with words and no marker again is not asked a
 // third time.
 const END_MARKER_ASKS: usize = 2;
+
+// How many asks in a row may go out after a reply with no call.
+const REPLY_ASKS: usize = 2;
+
+// The marker the model writes before a reply to the user in the middle of its work, so that the reply stands outside the
+// block of the work, where the user sees it with the block shut. It is taken out of the words as the end marker is.
+pub const REPLY_MARKER: &str = "<|reply_to_user|>";
+
+pub fn reply_marker_prompt() -> String {
+    format!(
+        "REPLYING WHILE YOU WORK: the user can write to you in the middle of your work, and what you write between your tool \
+calls is hidden from them inside a folded block. When you reply to a message of the user, begin with the exact text \
+{REPLY_MARKER} on its own first line, and what you write is shown to them in the chat. Use it only to speak to the user about \
+what they wrote: the answer to their question, or that you will look something up for them first. Never use it when you only \
+say what you are doing or will do next. Lines such as \"Checking which edits applied.\", \"Reading the file to make precise \
+edits.\" or \"Tests pass. Now building.\" are notes on your work and not a reply to anyone, so they never carry it, also not \
+right after a reply. A reply does not end your work: go on with the next tool call in that same message. Example, after the \
+user asked \"how far are you?\":\n\n{REPLY_MARKER}\nThree of the five files are done, and the tests are next."
+    )
+}
+
+// What stands before a message the user wrote while the model was working.
+fn reply_marker_notice() -> String {
+    format!(
+        "The user wrote the next message while you were working. If it asks something, reply before you go on with the work: \
+begin with {REPLY_MARKER} on its own line, or they will not see it. If it asks nothing, just do what it says. Your notes on \
+the work itself stay without {REPLY_MARKER}."
+    )
+}
+
+// The word that rides on one ask when the model answered the user and made no call with it.
+fn work_on_after_reply(marker: bool) -> String {
+    let end = if marker { format!("answer with {END_MARKER} alone") } else { String::from("say so in one short sentence") };
+    format!(
+        "[Notice from the program, not from the user] Your reply was shown to the user. Do not repeat it. If you said you \
+would look something up for them, do that now; otherwise go on with the work you were doing, with the next tool call. Only if all of it is done, or the user asked you to stop, {end}."
+    )
+}
+
+// The words without the marker, and the places the model thought between them moved with them. None when there is no marker.
+fn without_reply_marker(words: &str, offsets: &[usize]) -> Option<(String, Vec<usize>)> {
+    let at = words.find(REPLY_MARKER)?;
+    let units = |text: &str| text.encode_utf16().count();
+    let before = words[..at].trim_end();
+    let after = words[at + REPLY_MARKER.len()..].replace(REPLY_MARKER, "");
+    let after = after.trim_start();
+    let gap = if before.trim().is_empty() || after.is_empty() { "" } else { "\n\n" };
+    let before = if before.trim().is_empty() { "" } else { before };
+    let made = format!("{before}{gap}{after}");
+    let (start, end, all) = (units(&words[..at]), units(words), units(&made));
+    let moved = offsets
+        .iter()
+        .map(|&place| if place <= start { place.min(units(before)) } else { all.saturating_sub(end.saturating_sub(place)) })
+        .collect();
+    Some((made, moved))
+}
+
+// The same for words that are still being written, where the marker may be there only in part.
+fn reply_so_far(words: &str, offsets: &[usize]) -> (String, Vec<usize>, bool) {
+    if let Some((words, offsets)) = without_reply_marker(words, offsets) {
+        return (words, offsets, true);
+    }
+    match words.rfind("<|") {
+        Some(at) if REPLY_MARKER.starts_with(&words[at..]) => (words[..at].trim_end().to_string(), offsets.to_vec(), false),
+        _ => (words.to_string(), offsets.to_vec(), false),
+    }
+}
 
 // Whether the words carry the end marker.
 pub fn has_end_marker(words: &str) -> bool {
@@ -15572,6 +15672,8 @@ fn run_turn(
     let mut empty_asks = 0usize;
     // How many asks in a row went out on `end_marker_reminder`, after a turn that stopped with words, no call and no marker.
     let mut marker_asks = 0usize;
+    // How many in a row on `work_on_after_reply`.
+    let mut reply_asks = 0usize;
     // And how many on `unread_call_reminder`.
     let mut call_asks = 0usize;
     // Where the model speaks on the screen: whether the step before this one said something there, and how often in a
@@ -15905,6 +16007,7 @@ fn run_turn(
             }
             guard.live_mut(chat).thought_start = None;
             guard.live_mut(chat).thought_end = None;
+            guard.live_mut(chat).replying = false;
             guard.live_mut(chat).live_thought_offsets.clear();
             guard.live_mut(chat).live_thought_ms = 0;
             guard.live_mut(chat).live_thought_done = false;
@@ -16246,6 +16349,14 @@ fn run_turn(
         if concluded {
             answer_text = strip_end_marker(&answer_text);
             answer.text = strip_end_marker(&answer.text);
+        }
+        let mut replied = false;
+        if let Some((words, offsets)) = without_reply_marker(&answer_text, &guard.live_ref(chat).live_thought_offsets) {
+            guard.live_mut(chat).replying = guard.asks_reply_marker(chat);
+            replied = guard.live_ref(chat).replying && guard.asked_while_working(chat);
+            guard.live_mut(chat).live_thought_offsets = offsets;
+            answer.text = words.clone();
+            answer_text = words;
         }
         // A call at the end that neither the server nor the program could read. Taken for words it would end the turn
         // with nothing done, and nobody would know why.
@@ -16873,6 +16984,7 @@ fn run_turn(
         let finished = answer.stopped || answer.error.is_some();
         let nothing_left = step_runs.is_empty();
         if asked_for_tool {
+            reply_asks = 0;
             marker_asks = 0;
         }
         if asked_for_tool {
@@ -16887,6 +16999,22 @@ fn run_turn(
             if nothing_left {
                 continue;
             }
+        }
+        // The user asked in the middle of the work and has the answer, but the model stopped there: the work is taken up again.
+        if replied
+            && reply_asks < REPLY_ASKS
+            && use_tools
+            && nothing_left
+            && !finished
+            && !no_room_left
+            && answer.finish == "stop"
+            && !cancel.load(Ordering::Relaxed)
+        {
+            reply_asks += 1;
+            carried = Some(work_on_after_reply(marker_on));
+            steps = steps.saturating_sub(1);
+            guard.set_status("The model answered you and goes on with the work");
+            continue;
         }
         // A turn that stopped with words, no call and no end marker was cut off: the model is asked to go on, once or
         // twice, with the word of `end_marker_reminder`.
@@ -27911,8 +28039,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // reads under it. The space the text of the program takes is counted in here: the
         // line of the day, the text of the colours and the text of the space ride with every ask.
         // The note on the links to files is left out, for so small a window has no space for it.
-        state.ctx_total = 2048;
-        state.live_write().ctx_used = 1600;
+        state.ctx_total = 2560;
+        state.live_write().ctx_used = 2100;
         let cfg = Config {
             chat_end_marker: false,
             chat_file_links: false,
@@ -27924,7 +28052,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // The space is freed: the summary is written into the marker, and the meter is read
         // again from the conversation as it is now.
         let mark = state.begin_summary();
-        state.finish_summary(&mark, "Done: the parser. Next: the bar.", 1600, 250, "");
+        state.finish_summary(&mark, "Done: the parser. Next: the bar.", 2100, 250, "");
         let made = estimate_tokens(&state.build_history());
         state.live_write().ctx_used = made;
         // The text the summary means are left out of the conversation, so the space the
@@ -27969,8 +28097,8 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // space: the estimate of the conversation with the summary in it reads under the
         // limit. The space the text of the program takes is counted in, as it is in the
         // test above.
-        state.ctx_total = 2048;
-        state.live_write().ctx_used = 1600;
+        state.ctx_total = 2560;
+        state.live_write().ctx_used = 2100;
         let cfg = Config {
             chat_end_marker: false,
             chat_file_links: false,
@@ -27982,7 +28110,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         // The summary of the conversation frees the space, and the meter is read again from
         // the conversation as it is now.
         let mark = state.begin_summary();
-        state.finish_summary(&mark, "Done: the parser. Next: the bar.", 1600, 250, "");
+        state.finish_summary(&mark, "Done: the parser. Next: the bar.", 2100, 250, "");
         let made = estimate_tokens(&state.build_history());
         state.live_write().ctx_used = made;
         let whole = estimate_tokens(&state.build_history());
@@ -32552,6 +32680,88 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
             spread.insert(3, ran(id, &format!("cat file-{}", "x".repeat(id)), "text"));
         }
         assert!(!told(spread), "the looks lie far apart");
+    }
+
+    #[test]
+    fn the_reply_marker_goes_out_of_the_words_and_the_thoughts_keep_their_places() {
+        let cut = |words: &str, at: &[usize]| without_reply_marker(words, at);
+        assert_eq!(cut("no marker", &[0]), None);
+        let long = REPLY_MARKER.len();
+        assert_eq!(cut(&format!("{REPLY_MARKER}\nHalf done."), &[0, long + 1 + 5]), Some((String::from("Half done."), vec![0, 5])));
+        assert_eq!(cut(&format!("One moment.\n{REPLY_MARKER}\nHalf done."), &[0]), Some((String::from("One moment.\n\nHalf done."), vec![0])));
+        assert_eq!(cut(REPLY_MARKER, &[0]), Some((String::new(), vec![0])));
+        // While it is written, no part of it is shown.
+        assert_eq!(reply_so_far("<|reply_t", &[]), (String::new(), vec![], false));
+        assert_eq!(reply_so_far("a <| b", &[]), (String::from("a <| b"), vec![], false));
+        assert_eq!(reply_so_far(&format!("{REPLY_MARKER}\nHal"), &[]), (String::from("Hal"), vec![], true));
+    }
+
+    // The user asks in the middle of the work. What the model writes with the marker is a reply, what it
+    // writes without is not, and the marker is in no words that are kept.
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_in_the_middle_of_the_work_is_told_from_the_notes_on_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::process::Command::new("python3").arg("--version").output().is_err() {
+            return;
+        }
+        let _guard = config::test_turn();
+        setup();
+        let room = std::env::current_dir().unwrap().join("uidata/fake-reply");
+        let _ = std::fs::remove_dir_all(&room);
+        std::fs::create_dir_all(room.join("models")).unwrap();
+        // Every step runs a command. The first step after a question answers it with the marker, the others only say what they do.
+        let code = FAKE_SERVER
+            .replace("log.write(json.dumps({'summary': summary,", "log.write(json.dumps({'messages': messages, 'summary': summary,")
+            .replace("        call = 'TOOL' in everything and not summary and not ran and '[The session was compacted' not in everything", "        call = 'and now' not in last")
+            .replace("        for piece in [{'choices'", "        if any('how far' in str(one.get('content')) for one in messages if one.get('role') == 'user'):\n            delta['content'] = '<|reply_to_user|>\\nHalf of it is done.' + ('' if call else '\\n<|conclude_response|>') if 'how far' in last else 'Checking half of it.'\n        for piece in [{'choices'")
+            .replace("echo hi", "sleep 0.3; echo hi");
+        assert!(code.contains("'messages': messages") && code.contains("call = 'and now'") && code.contains("Checking half") && code.contains("sleep 0.3"));
+        std::fs::write(room.join("llama-server"), code).unwrap();
+        std::fs::set_permissions(room.join("llama-server"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(room.join("models/tiny.gguf"), b"GGUF").unwrap();
+        let engine = Engine::start(Config {
+            llama_dir: room.display().to_string(),
+            models_dir: room.join("models").display().to_string(),
+            chat_reason_summary: false,
+            ..Config::default()
+        });
+        engine.new_chat();
+        engine.set_code(true);
+        engine.set_tool_switch("commands", true);
+        engine.set_sandbox(false);
+        engine.prompt(String::from("Work."), Vec::new());
+        let said = || engine.snapshot().messages.into_iter().filter(|one| one.role == "Assistant" && !one.body.is_empty()).collect::<Vec<_>>();
+        let worked = wait_until(40, || engine.snapshot().messages.iter().filter(|one| one.role == "Tool").count() >= 2);
+        engine.prompt(String::from("how far are you?"), Vec::new());
+        let once = wait_until(40, || said().len() >= 3);
+        engine.prompt(String::from("and now, how far?"), Vec::new());
+        // This time the model stops at its answer, even with the end marker. The work goes on all the same.
+        let twice = wait_until(40, || {
+            let messages = engine.snapshot().messages;
+            let last = messages.iter().rposition(|one| one.reply);
+            messages.iter().filter(|one| one.reply).count() == 2 && last.is_some_and(|at| messages[at..].iter().any(|one| one.role == "Tool"))
+        });
+        let messages = engine.snapshot().messages;
+        engine.shutdown();
+        assert!(worked && once && twice, "{messages:?}");
+        assert!(messages.iter().all(|one| !one.body.contains("<|") && !one.tool.contains("<|")), "{messages:?}");
+        let asked: Vec<usize> = messages.iter().enumerate().filter(|(_, one)| one.role == "You").map(|(at, _)| at).collect();
+        assert_eq!(asked.len(), 3);
+        let replies = |from: usize, to: usize| messages[from..to].iter().filter(|one| one.role == "Assistant" && !one.body.is_empty()).map(|one| one.reply).collect::<Vec<_>>();
+        assert!(replies(asked[0], asked[1]).is_empty());
+        let first = replies(asked[1], asked[2]);
+        assert!(first[0] && first[1..].iter().all(|one| !one), "{first:?}");
+        assert!(replies(asked[2], messages.len())[0]);
+        // The model reads its own reply with the marker, the rest without, and is told at the question what to do.
+        let sent = lines_of(&room.join("asked.jsonl"));
+        let last = sent.last().unwrap()["messages"].as_array().unwrap().clone();
+        let marked: Vec<bool> = last.iter().filter(|one| one["role"] == "assistant").filter_map(|one| one["content"].as_str())
+            .filter(|text| text.contains("alf of it")).map(|text| text.starts_with(REPLY_MARKER)).collect();
+        assert!(marked.len() >= 3 && marked[0] && !marked[1], "{marked:?}");
+        let at = last.iter().position(|one| one["role"] == "user" && one["content"].as_str().is_some_and(|text| text.contains("how far are you?"))).unwrap();
+        assert!(last[at - 1]["content"].as_str().unwrap().contains(REPLY_MARKER), "{}", last[at - 1]);
+        assert!(last[0]["content"].as_str().unwrap().contains(REPLY_MARKER));
     }
 
     // A server for the closing of the program. The message says how it answers: `short` ends at once,

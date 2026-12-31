@@ -961,6 +961,10 @@ pub struct Message {
     // goes back to the model with the marker after it. A reply without it was cut off, and goes back as it is.
     #[serde(default)]
     pub concluded: bool,
+    // A message of the role "Assistant" only. The model wrote it to the user in the middle of its work, with
+    // `engine::REPLY_MARKER`: the page shows it outside the block of the work.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reply: bool,
 }
 
 // A chat with its messages.

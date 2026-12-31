@@ -297,7 +297,10 @@ pub(super) fn take_in(state: &Arc<Mutex<State>>, chat: &str, workdir: &Path) -> 
         let kept = shelf.as_deref().map(|place| attach::save_at(place, &item.files)).unwrap_or_default();
         let lost = item.files.len().saturating_sub(kept.len());
         let Ok(mut guard) = state.lock() else { break };
-        let news = guard.news_for(chat);
+        let mut news = guard.news_for(chat);
+        if guard.asks_reply_marker(chat) {
+            news = [news, reply_marker_notice()].into_iter().filter(|one| !one.is_empty()).collect::<Vec<_>>().join("\n\n");
+        }
         if let Some(one) = guard.chat_of_mut(chat) {
             let progress_list = progress_after_user(one);
             one.messages.push(Message {

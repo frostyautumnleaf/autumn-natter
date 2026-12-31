@@ -584,21 +584,41 @@ function workingDisclosure(key) {
 // The entries of one stretch of the chat that no message of the user cuts. A handoff summary cuts it too: the heading of
 // the summary stands on its own, outside any block, and what the model does after it - the work it goes on with, or
 // the answer to the next thing - is a block of its own, and does not flow back into the block before the summary.
+//
+// A reply to the user in the middle of the work cuts it as well: the block above it is done, the reply stands under that
+// block as an answer does, and the work goes on in a block below. What the answer leaves - files, steps, next paths -
+// is put at its end, and not under such a reply.
 function workingStretch(items, from, to, key, state, inFlight) {
   const plan = [];
-  let start = from;
-  const close = (end, tag) => {
+  let start = from, since = from, replies = 0;
+  const close = (end, tag, more) => {
     if (end <= start) { return; }
     const last = inFlight && end === items.length;
-    plan.push(...workingEntry(items.slice(start, end), tag, start, end, last, state));
+    plan.push(...workingEntry(items.slice(start, end), tag, start, end, last, state,
+      more ? [] : items.slice(since, end)));
+  };
+  const tagOf = () => {
+    const first = since === from ? key : 'after:' + (items[since] || items[to - 1]).id;
+    return replies ? first + '/reply' + replies : first;
+  };
+  const goesOn = next => {
+    while (next < to && items[next].role === 'Note') { next++; }
+    return next < to && items[next].role !== 'Summary';
   };
   for (let at = from; at < to; at++) {
+    if (items[at].reply && goesOn(at + 1)) {
+      close(at + 1, tagOf(), true);
+      start = at + 1;
+      replies++;
+      continue;
+    }
     if (items[at].role !== 'Summary') { continue; }
-    close(at, start === from ? key : 'after:' + items[start].id);
+    close(at, tagOf());
     plan.push({ kind: 'message', message: items[at], index: at });
-    start = at + 1;
+    start = since = at + 1;
+    replies = 0;
   }
-  close(to, start === from ? key : 'after:' + (items[start] || items[to - 1]).id);
+  close(to, tagOf());
   return plan;
 }
 
@@ -664,11 +684,23 @@ function directEntry(messages, from) {
   return direct;
 }
 
+// The blocks an answer ends with, from all the messages of it. A part of an answer that goes on has none.
+function endOf(whole) {
+  return whole.length ? endPlan(whole, [{ from: 0, to: whole.length }], false)[0] : null;
+}
+
+// Words with no work above them, after a reply in the middle: what the work before the reply left goes under them.
+function directEnd(messages, key, from, active, whole) {
+  const direct = directEntry(messages, from);
+  const ending = active || whole.length <= messages.length ? null : endOf(whole);
+  return ending ? [...direct, { kind: 'end', key, ending }] : direct;
+}
+
 // The corporate display of a turn that has thought and called nothing: the block says only that
 // the model is thinking, or how long it thought, and its words stand under it. A call turns the
 // same block into the block of work.
-function thoughtEntry(messages, key, from, to, active) {
-  const ending = active ? null : endPlan(messages, [{ from: 0, to: messages.length }], false)[0];
+function thoughtEntry(messages, key, from, to, active, whole) {
+  const ending = active ? null : endOf(whole);
   const live = messages.find(message => message.id === 'live');
   const thinking = Boolean(active && live && !live.reasoning_done
     && String(live.reasoning || '').trim());
@@ -703,7 +735,7 @@ function thoughtEntry(messages, key, from, to, active) {
 // A note from the program that opens or closes a turn is read whether the work is open or shut,
 // so it stands outside the block. So does a summary that follows an answer with no calls, as one
 // asked for with /summarise does: writing it is no work of that answer.
-function workingEntry(messages, key, from, to, active, state) {
+function workingEntry(messages, key, from, to, active, state, whole) {
   let head = 0, tail = messages.length, apart = false;
   while (head < tail && messages[head].role === 'Note') { head++; }
   while (tail > head) {
@@ -718,7 +750,7 @@ function workingEntry(messages, key, from, to, active, state) {
   return [
     ...messages.slice(0, head).map(note),
     ...(tail > head ? turnEntry(messages.slice(head, tail), key, from + head, from + tail,
-      active, state) : []),
+      active, state, whole) : []),
     ...messages.slice(tail).map((message, n) => note(message, tail + n))
   ];
 }
@@ -726,20 +758,20 @@ function workingEntry(messages, key, from, to, active, state) {
 // The tools whose result is a block under the answer, and not a step of the work.
 const ANSWER_END_TOOLS = new Set(['offer_files', 'offer_suggestions', 'show_steps', 'display_files']);
 
-function turnEntry(messages, key, from, to, active, state) {
+function turnEntry(messages, key, from, to, active, state, whole) {
   if (chatting.corporate) {
     // What is running now belongs to the turn being answered and to no earlier one.
     const now = active ? state : {};
     if (!hasToolActivity(messages, now)) {
       return messages.some(message => (message.role === 'Assistant' || message.quiet)
           && String(message.reasoning || '').trim())
-        ? thoughtEntry(messages, key, from, to, active)
-        : directEntry(messages, from);
+        ? thoughtEntry(messages, key, from, to, active, whole)
+        : directEnd(messages, key, from, active, whole);
     }
   } else if (!hasWorkActivity(messages, state)) {
-    return directEntry(messages, from);
+    return directEnd(messages, key, from, active, whole);
   }
-  const ending = active ? null : endPlan(messages, [{ from: 0, to: messages.length }], false)[0];
+  const ending = active ? null : endOf(whole);
   let finalAt = -1;
   // The calls that put a block under the answer - the files offered, the steps, the next paths, the files shown - are
   // made after the words of the answer, as the last thing the model does. They are no work that comes after the answer,
@@ -1225,6 +1257,8 @@ function drawWorkingThread(state, items) {
       if (item.ending) {
         ordered.push(answerEndNode(box, 'answer-end:' + item.key, item.ending));
       }
+    } else if (item.kind === 'end') {
+      ordered.push(answerEndNode(box, 'answer-end:' + item.key, item.ending));
     } else if (item.kind === 'figures') {
       ordered.push(figuresNode(box, item));
     } else if (item.kind === 'final') {
