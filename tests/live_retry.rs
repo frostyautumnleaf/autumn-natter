@@ -26,13 +26,16 @@ def answer(talk, body, kind):
     talk.end(sent=400 + 700 * said)
 "#;
 
-fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+fn wait_for<T>(engine: &Engine, what: &str, mut look: impl FnMut() -> Option<T>) -> T {
     let until = Instant::now() + Duration::from_secs(120);
     loop {
         if let Some(found) = look() {
             return found;
         }
-        assert!(Instant::now() < until, "waited too long for {}", what);
+        if Instant::now() >= until {
+            let s = engine.snapshot();
+            panic!("waited too long for {what}: {:?}, generating {}, busy {}, marks {:?}", s.status, s.generating, s.busy, marks(engine));
+        }
         sleep(Duration::from_millis(100));
     }
 }
@@ -57,14 +60,19 @@ fn a_summarisation_started_again_keeps_its_place_and_the_chat_goes_on() {
     engine.new_chat();
     // The summary server is having a day, so the marker is left empty.
     std::fs::write(&bad, b"").expect("the mark of a bad summary");
-    stand_in::talk_until_summary(&engine, 13);
-    wait_for("the failed summary to be owed", || (marks(&engine) == [(1, "owed".to_string())]).then_some(()));
+    let sent = stand_in::talk_until_summary(&engine, 13);
+    // Every message is answered by then, for a summary is not started again while an answer is written.
+    wait_for(&engine, "the failed summary to be owed", || {
+        let s = engine.snapshot();
+        let of = |role: &str| s.messages.iter().filter(|m| m.role == role).count();
+        (!s.generating && !s.busy && of("You") == sent && of("Assistant") == sent && marks(&engine) == [(1, "owed".to_string())]).then_some(())
+    });
 
     // Started again, this time with a server that answers.
     std::fs::remove_file(&bad).expect("the day is over");
     engine.restart_handoff();
     // The summary is written this time, under the number it had, and no second one is made.
-    wait_for("the summary again", || {
+    wait_for(&engine, "the summary again", || {
         let s = engine.snapshot();
         (!s.generating && !s.busy && marks(&engine).iter().any(|one| one.1 == "done")).then_some(())
     });
@@ -72,7 +80,7 @@ fn a_summarisation_started_again_keeps_its_place_and_the_chat_goes_on() {
 
     // The chat takes a message again.
     engine.prompt("after the summary".to_string(), Vec::new());
-    wait_for("the message and its answer", || {
+    wait_for(&engine, "the message and its answer", || {
         let s = engine.snapshot();
         let at = s.messages.iter().position(|m| m.role == "You" && m.body == "after the summary")?;
         s.messages[at..].iter().any(|m| m.role == "Assistant" && m.body == "Right.").then_some(())

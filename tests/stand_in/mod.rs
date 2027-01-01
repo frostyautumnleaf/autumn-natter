@@ -293,7 +293,10 @@ pub fn running(pid: u64) -> bool {
 // Send numbered messages, each once the one before it is answered, until the chat has asked for a
 // summary. That may happen a moment after an answer, and a chat that is owed its summary takes no
 // message, so the summary is looked for first.
-pub fn talk_until_summary(engine: &Engine, most: usize) {
+//
+// The number of messages that were sent is given back. On a slow computer one more may be on its way
+// than was answered before the summary: an answer is at its end a moment before its summary begins.
+pub fn talk_until_summary(engine: &Engine, most: usize) -> usize {
     for n in 1..=most {
         engine.prompt(format!("message {n}"), Vec::new());
         let until = Instant::now() + Duration::from_secs(60);
@@ -302,7 +305,7 @@ pub fn talk_until_summary(engine: &Engine, most: usize) {
             let of = |role: &str| s.messages.iter().filter(|m| m.role == role).count();
             if !s.generating && !s.busy {
                 if !s.handoffs.is_empty() {
-                    return;
+                    return n;
                 }
                 if of("You") >= n && of("Assistant") >= n {
                     break;

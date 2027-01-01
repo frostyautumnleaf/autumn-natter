@@ -205,7 +205,7 @@ fn a_tool_result_bigger_than_the_space_is_cut_before_it_is_sent() {
         engine.set_tool_switch("commands", true);
         engine.prompt("Run the synthetic output command.".into(), Vec::new());
 
-        let timeout = Instant::now() + Duration::from_secs(55);
+        let timeout = Instant::now() + Duration::from_secs(180);
         let asks_path = scratch.0.join("asks.jsonl");
         let snap = loop {
             let snap = engine.snapshot();

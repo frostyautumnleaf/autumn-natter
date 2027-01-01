@@ -29047,6 +29047,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SLOTS = int(sys.argv[sys.argv.index('-np') + 1])
 lock = threading.Lock()
 working = [threading.Lock() for _ in range(SLOTS)]
+# With a file named `together` no answer ends before every slot is at work. Chats that are answered one
+# after the other do not meet, so their answers end on their own after a while.
+met = threading.Barrier(SLOTS)
+def meet():
+    try:
+        met.wait(5)
+    except threading.BrokenBarrierError:
+        met.reset()
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def note(self, name, line):
@@ -29083,7 +29091,10 @@ class Handler(BaseHTTPRequestHandler):
         slot = asked.get('id_slot')
         with working[slot]:
             begun = time.time()
-            time.sleep(0.4)
+            if os.path.exists(os.path.join(HERE, 'together')):
+                meet()
+            else:
+                time.sleep(0.4)
             ended = time.time()
         self.note('asked.jsonl', {'who': who, 'slot': slot, 'begun': begun, 'ended': ended})
         self.send_response(200)
@@ -29164,6 +29175,7 @@ ThreadingHTTPServer(('127.0.0.1', int(sys.argv[sys.argv.index('--port') + 1])), 
         let _guard = config::test_turn();
         setup();
         let Some((engine, room)) = slots_engine("free", CHATS) else { return };
+        std::fs::write(room.join("together"), b"").unwrap();
         let mut shared = Vec::new();
         for round in 0..ROUNDS {
             for chat in 0..CHATS {
