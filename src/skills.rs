@@ -534,7 +534,7 @@ mod tests {
     fn the_skills_of_the_program_are_as_long_as_they_should_be() {
         for one in builtin() {
             let long = one.words.chars().count();
-            assert!((150_000..=262_000).contains(&long), "{} has {long} characters", one.name);
+            assert!((150_000..=264_000).contains(&long), "{} has {long} characters", one.name);
             assert_eq!(one.words.matches("\n```").count() % 2, 0, "{} leaves a block of code open", one.name);
             assert!(!one.words.contains("</skill>") && one.about.chars().count() <= MOST_ABOUT);
         }

@@ -358,6 +358,8 @@ def ring(o, count, radius=0.0):
 def join(name, *objs):
     """One object of many, each with its materials. Takes lists too."""
     flat = [x for o in objs for x in (o if isinstance(o, (list, tuple)) else [o])]
+    here = list(bpy.data.objects); gone = [i for i, x in enumerate(flat) if x not in here]
+    assert not gone, "%s: parts %s are gone: joined or cut away before" % (name, gone)
     arm = next((m.object for x in flat for m in x.modifiers if m.type == "ARMATURE"), None)
     if len(flat) > 1:
         with bpy.context.temp_override(active_object=flat[0], object=flat[0], selected_objects=flat, selected_editable_objects=flat): bpy.ops.object.join()
@@ -1007,8 +1009,10 @@ def textured(name, color=None, normal=None, orm=None, rough=.7, metal=0.0, glow=
     if glow: link(read(glow, False).outputs[0], b.inputs["Emission Color"]); b.inputs["Emission Strength"].default_value = 1
     if orm:
         s = node(m, "SeparateColor", i0=read(orm).outputs[0]).node; link(s.outputs[1], b.inputs["Roughness"]); link(s.outputs[2], b.inputs["Metallic"])
-        g = bpy.data.node_groups.get("glTF Material Output")  # the exporter looks for the shade here
-        if not g: g = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree"); g.interface.new_socket("Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+        g = bpy.data.node_groups.get("glTF Material Output")
+        if not g:  # with all that the importer looks for
+            g = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+            for k in ("Occlusion", "Thickness", "Dispersion", "Iridescence Factor", "Iridescence Thickness Minimum"): g.interface.new_socket(k, socket_type="NodeSocketFloat")
         n = m.node_tree.nodes.new("ShaderNodeGroup"); n.node_tree = g; link(s.outputs[0], n.inputs[0])
     return m
 
@@ -2266,6 +2270,7 @@ def check(objs, tris=5000):
 def export(path, objs, **more):
     """A .glb of these objects alone, read back to see what is really in it."""
     path = os.path.abspath(path); os.makedirs(os.path.dirname(path), exist_ok=True)
+    bpy.context.view_layer.update()
     for x in bpy.context.view_layer.objects: x.select_set(x in objs)
     keys = any(getattr(o.data, "shape_keys", None) for o in objs if o.type == "MESH")
     how = dict(export_format="GLB", use_selection=True, export_apply=not keys, export_yup=True, export_animation_mode="ACTIONS", export_extras=True) | more
@@ -2608,11 +2613,11 @@ shoot("part.png", (1920, 1080), 64, part=(.3, .3, .5, .5))          # a piece at
 - **Camera**: 70 to 100 mm for things, 35 to 50 for rooms and places. Eye height makes big things big. Look slightly down on small things. `frame()` with `frames=range(1, 97, 4)` holds a moving thing through the whole shot. `cam.data.dof.use_dof` with `aperture_fstop` 2.8 to 5.6 and `focus_object` draws the eye.
 - **Arranging.** One thing is the most important, by size, contrast or light. It stands on a line at a third, not in the middle, unless it is symmetrical. Lead the eye with edges and light. Foreground, middle and back make depth; something dark and out of focus at the near edge helps. Leave room in the direction of look or travel. Avoid edges that just touch each other, and things that grow out of heads.
 - **Moving the camera**: one move for a shot, with a slow start and end (ease over 10 to 20 frames), at the height of a person or on the path of a crane. 3 to 5 seconds for a look, 1 to 2 in action. A push in makes important, a pull out shows where we are. Turn round the thing by 15 to 40 degrees rather than a whole circle, unless a turntable is meant.
-- **Light from three sides**: a big soft one 45 degrees to the side and above, a fill of a third to a fifth of it, and a bright narrow one from behind that draws the outline. The bigger the lamp, the softer the shadow.
+- **Light from three sides**: a big soft one 45 degrees to the side and above, a fill of a third to a fifth of it, and a bright narrow one from behind that draws the outline. Big lamp, soft shadow.
 - **Metal and glass** show only their surroundings: give them large bright planes and dark ones beside them, and turn these until a band of light follows an edge.
-- **Rooms** are lit from their windows and lamps; an area lamp in each window gives calm pictures. **Exposure** goes by `meter()`, not by all lamps. `.18` is day, `.05` night. Warmth of lamps: candle 1900 K, bulb 2700, office 4000, daylight 5600, shade 7500 (`light.use_temperature`, `light.temperature`).
+- **Rooms** are lit from their windows and lamps; an area lamp in each window gives calm pictures. **Exposure** goes by `meter()`, not by all lamps. `.18` is day, `.05` night. Warmth: candle 1900 K, bulb 2700, daylight 5600 (`light.use_temperature`, `light.temperature`).
 - **Colour**: `view="AgX"` for natural light, `"Khronos PBR Neutral"` for goods whose colour must be right, `"Standard"` for icons, textures and drawn looks. The background is calm, and clearly darker or lighter than the outline.
-- **Cost**: samples 64 to try, 256 to 512 for the end; time goes with pixels and samples, so tell the user from the small one how long the full one takes. Noise in glass and corners: larger lamps, then more samples. EEVEE is far faster with a graphics card, and needs one.
+- **Cost**: samples 64 to try, 256 to 512 for the end; time goes with pixels and samples, so tell the user from the small one how long the full one takes. Noise in glass and corners: larger lamps, then more samples.
 - **Several pictures**: always single files, so that a stop loses nothing (`shoot("f/a_####.png", frames=range(1, 121))`), then `film()`. A turntable turns an empty that carries the camera, or `studio(turn=...)`, with linear keys; leave out the last frame, which equals the first.
 
 | For | Lens | Light | Background |
@@ -2622,7 +2627,6 @@ shoot("part.png", (1920, 1080), 64, part=(.3, .3, .5, .5))          # a piece at
 | a figure | 70, at breast height | key from the side, strong rim | darker than the figure |
 | a building | 24 to 35, camera level | low sun from the side | sky |
 | a room | 20 to 28, at 1.4 m, level | windows, then lamps | open door or window gives depth |
-| small and precious | 100, near, f/4 | one narrow light, dark around | black or deep colour |
 
 Verticals stay upright when the camera is level; move the picture with `cam.data.shift_y` rather than tilting. **Passes** for somebody who edits further: `view_layer.use_pass_mist`, `use_pass_z`, `use_pass_ambient_occlusion`, `use_pass_cryptomatte_object`.
 
@@ -2630,8 +2634,8 @@ Verticals stay upright when the camera is level; move the picture with `cam.data
 
 First the direction of the light, then its brightness, then the air, then rain or snow, then colour.
 
-- `daylight(40)` noon, `(6)` golden, `(-4)` blue hour, `(40, cloud=1)` grey day; always with `meter()`. Low sun gives long shadows, which are blue because the sky fills them. Seldom put the sun behind the camera.
-- **Night** is contrast and not darkness: `night()`, outlines before a slightly lighter sky, and a few warm lamps where the eye should go. `meter(.05)`. Three lamps do more than ten.
+- `daylight(40)` noon, `(6)` golden, `(-4)` blue hour, `(40, cloud=1)` grey day; always with `meter()`. Low sun gives long shadows, which are blue because the sky fills them.
+- **Night** is contrast and not darkness: `night()`, outlines before a slightly lighter sky, and a few warm lamps where the eye should go. `meter(.05)`.
 - **Fog**: `fog(sight)` by what one could still see: 5000 m haze, 1000 a damp day, 250 fog, 40 dense. `low=2` for fog on the ground, 10 for a valley. Rays of light need a strong lamp behind something with gaps, and a camera that looks toward it. Fog makes noise and takes many times longer: try it small. Cheap depth without rays: the pass `Mist`.
 - **Rain** is seen before dark and against the light. A streak is as long as the speed (7 m/s) times the time the shutter is open, about 0.15 m. A few thin slanted streaks in the first 10 m are enough; what makes rain believable is `wet()` on the ground, drops running down and rings in the puddles. What does not soak (metal, glass, paint) stays as bright and only mirrors more: `wet(m, 0)`.
 - **Snow** falls slowly (1 m/s), in flakes of 2 to 10 mm. `snow(m)` colours what looks up; real thickness of 5 cm and more is a second skin over those faces. None under roofs, less on steep and warm places, blown heaps on one side.
