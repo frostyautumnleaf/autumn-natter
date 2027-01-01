@@ -429,6 +429,23 @@ mod tests {
         session.begin();
         let companion = |sheets: &Sheets| sheets.lock().unwrap().get(&4).copied();
         let words = |sheets: &Sheets| sheets.lock().unwrap().iter().filter(|(key, _)| **key >= 100).map(|(_, at)| *at).max_by(|a, b| a.y.total_cmp(&b.y));
+        // Where the words are once they stand still. New words take the place of the old ones, and for a
+        // moment there may be none.
+        let settled = |sheets: &Sheets| {
+            let (mut last, mut since) = (None, Instant::now());
+            let begun = Instant::now();
+            loop {
+                let now = words(sheets).map(|at| (at.x, at.y, at.w, at.h));
+                if now != last {
+                    (last, since) = (now, Instant::now());
+                }
+                if let Some((x, y, w, h)) = now.filter(|_| since.elapsed() > Duration::from_millis(100)) {
+                    return Rect::new(x, y, w, h);
+                }
+                assert!(begun.elapsed() < Duration::from_secs(8), "the words do not come to rest");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         comes("the companion at the top in the middle", || companion(&sheets).is_some_and(|at| (at.middle().0 - 640.0).abs() < 2.0 && at.y < 60.0));
         let before = session.spot.get();
         let started = Instant::now();
@@ -438,7 +455,7 @@ mod tests {
         assert_eq!(session.spot.get(), before, "the pointer does not go there");
         comes("the words below it", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| (w.middle().0 - 640.0).abs() < 2.0 && w.y >= c.bottom() + 40.0 && w.y < c.bottom() + 65.0));
         // They step aside together when the model works below the words, and come back after.
-        let at = words(&sheets).unwrap().middle();
+        let at = settled(&sheets).middle();
         assert!(call(&mut session, "pc_click", json!({"x": at.0 / 1.28, "y": at.1 / 0.8})).0);
         comes("both in the corner", || words(&sheets).zip(companion(&sheets)).is_some_and(|(w, c)| c.x > 900.0 && w.right() > 1200.0 && !w.has(at.0, at.1)));
         assert!(call(&mut session, "pc_move", json!({"x": 60, "y": 900})).0);
@@ -450,7 +467,7 @@ mod tests {
         assert!(call(&mut session, "pc_note", json!({"text": "Press this?", "target": "Save"})).0);
         let save = session.watcher.scene.things.iter().find(|t| t.item.name == "Save").unwrap().item.at;
         comes("the words beside the button", || words(&sheets).is_some_and(|w| w.cut(&save).is_none() && w.grow(60.0).cut(&save).is_some()));
-        let stands = words(&sheets).unwrap();
+        let stands = settled(&sheets);
         assert!(session.watcher.scene.things.iter().filter(|t| t.item.at.area() < 100_000.0).all(|t| t.item.at.cut(&stands).is_none()));
         // The user does not know the numbers of the list.
         let number = session.watcher.scene.things.iter().find(|t| t.item.name == "Save").unwrap().number;
@@ -464,7 +481,7 @@ mod tests {
         }
         assert!(call(&mut session, "pc_note", json!({"text": format!("Button {number}?")})).0);
         comes("beside the button again", || words(&sheets).is_some_and(|w| w.cut(&save).is_none() && w.grow(60.0).cut(&save).is_some()));
-        let stands = words(&sheets).unwrap();
+        let stands = settled(&sheets);
         // A question stays; the pointer that comes there moves it.
         assert_eq!(session.marks.notes["main"].until, None);
         let at = stands.middle();
