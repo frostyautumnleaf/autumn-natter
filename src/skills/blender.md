@@ -599,7 +599,7 @@ Choose one and hold it in every asset of a set: the same width of bevel, the sam
 
 **People.** Measure in heads, of 0.22 to 0.23 m: a real adult is 7.5 heads tall, a hero 8 to 8.5, a stylised figure 5 to 7, a toy-like one 2 to 4. Half the height is at the crotch, the knee half-way from hip to sole. Elbows are at the waist, wrists at the crotch, fingertips at mid-thigh, and the span of the arms is the height. Shoulders are about 2 heads wide, hips 1.5. Eyes sit at half the height of the head, one eye apart; the ears reach from brow to nose; a hand covers the face, a foot is as long as the forearm. Women and men differ less in height than in the ratio of shoulder to hip; children have large heads (4 to 6 heads tall) and short legs.
 
-- **A figure in this order.** (1) Write the heights down: sole, ankle, knee, crotch, waist, shoulder, chin, top of the head, hat. (2) Block every mass on its own (head, hat, neck, chest, hips, upper and lower arms, hands, thighs, shins, feet), not body, legs and head as three boxes, and look from the front and the side, at rest. (3) Judge three places: the chin stands clear of the collar with some neck below it, the line of the shoulders falls off from neck to arm, and there is air between arm and trunk. (4) Only then clothes: they follow these masses a centimetre or two outside, and never become a barrel that swallows neck and waist. (5) Eyes, brows and hat last, placed on the measured front of the head (`span`), not by guess.
+- **A figure in this order.** (1) Write the heights down: sole, ankle, knee, crotch, waist, shoulder, chin, top of the head, hat. (2) Block every mass on its own (head, hat, neck, chest, hips, upper and lower arms, hands, thighs, shins, feet), not body, legs and head as three boxes, and look from the front and the side, at rest. (3) Judge three places: the chin stands clear of the collar with some neck below it, the line of the shoulders falls off from neck to arm, and there is air between arm and trunk. (4) Only then clothes: they follow these masses a centimetre or two outside, and never become a barrel that swallows neck and waist. (5) Eyes, brows and hat last, placed on the measured head (`span`), not by guess.
 - **The body is not a stack of tubes.** Chest and hips are two boxes that tilt against each other, the belly lies between. Limbs taper from joint to joint, with the calf highest at a third, the forearm thickest just below the elbow. Seen from the side the leg is an S, the back a longer one. The neck leans forward.
 - **Hands**: the palm is a flat box as long as the middle finger; the fingers begin on a curve, the thumb low and to the side, turned by 60 degrees. For games one piece for four fingers is often enough. **Feet** are wedges, high at the ankle, with a heel that sticks out behind.
 - **The face** has planes: forehead, sides, cheeks, the block of the mouth. Eyes lie deep, are balls of 24 mm, and the upper lid covers a part of the iris. Nose, mouth and ears are blocked in as forms of their own before they are melted in.
@@ -1763,7 +1763,7 @@ Turning about the axis goes by the right hand: thumb along the axis, fingers sho
 - A **walk** has four poses for each step: contact (legs widest apart, body low), down, passing (one leg straight below, body highest), up. Arms swing against the legs, hips and chest turn against each other by 5 to 8 degrees. Animals trot with diagonal legs together.
 - **Life**: a small move the other way before a big one, fast into the hit and slow out of it, head and tail 2 to 4 frames after the body, breathing of 1 to 2 degrees.
 - Stay in place for games; the engine moves the figure. Its speed is the length of two steps divided by the duration of the loop, otherwise the feet slide. Tell the user this speed.
-- Look at every clip with `show(arm, clip, frame)` and `look(...)` in two or three frames, from the side and the front. A walk is judged from the side: `sprites([o], "walk.png", ways=4, tilt=0, size=256, clip="walk", frames=(0, 5, 10, 15, 20, 25))` shows the front in the first row and the side in the second. For pictures of the figure itself set `arm.data.pose_position = "REST"`, and `"POSE"` again after.
+- Look at every clip with `show(arm, clip, frame)` and `look(...)` in two or three frames, from the side and the front. A walk is judged from the side: `sprites([o], "walk.png", ways=(90,), tilt=0, size=256, clip="walk", frames=range(0, 30, 5))`. For pictures of the figure itself: `arm.data.pose_position = "REST"`, then `"POSE"` again.
 - Doors, wheels and lids need no bones: an object of its own with `pivot()` at the hinge, which the engine turns. Faces use shape keys: `o.shape_key_add(name="Basis")`, then a key for each expression with its points moved in `key.data[i].co`; apply modifiers before.
 
 **A ready skeleton for a person** is Rigify, which comes with Blender: `bpy.ops.preferences.addon_enable(module="rigify")`, `bpy.ops.object.armature_basic_human_metarig_add()`, move its bones in edit mode into the joints of the mesh (scaling alone does not do it: check ankles, knees, hips, shoulders and wrists from the front and the side), then `bpy.ops.pose.rigify_generate()`. Animate the controls of the new rig. Only the bones that begin with `DEF-` carry the skin; those are what an engine gets.
@@ -2736,18 +2736,19 @@ def atlas(tiles, out, cols):
 
 def sprites(objs, out, ways=8, tilt=30, size=128, clip=None, frames=(1,), samples=32, view="Standard"):
     """A sheet for 2D games: a row for each direction, a column for each frame, all at the same scale, with clear background. tilt: how far
-    the camera looks down (0 side, 30 isometric, 90 top). ways=1 with one frame is an icon. The first row shows the front, and the thing turns to its left."""
+    the camera looks down (0 side, 30 isometric, 90 top). ways=1 with one frame is an icon; ways=(90,) the side alone. The first row shows the front, and the thing turns to its left."""
     hide = [o for o in bpy.context.scene.objects if o.type == "MESH" and o not in objs and not o.hide_render]; tiles, all_ = [], []; tmp = os.path.join(tempfile.mkdtemp(), "s.png"); t = math.radians(min(tilt, 89.9))
     arm = next((o.find_armature() for o in objs if o.type == "MESH" and o.find_armature()), None); act = bpy.data.actions[clip] if isinstance(clip, str) else clip
     at = lambda f: show(arm, act, f) if arm and act else bpy.context.scene.frame_set(f)
     for o in hide: o.hide_render = True
     for f in frames: at(f); all_.append(np.concatenate([seen(o) for o in objs if o.type == "MESH"]))
-    for k in range(ways):
-        a = math.tau * k / ways; flat(objs, (-math.sin(a) * math.cos(t), -math.cos(a) * math.cos(t), math.sin(t)), size, hold=np.concatenate(all_), lit=True)
+    ways = ways if hasattr(ways, "__len__") else [360 * k / ways for k in range(ways)]
+    for w in ways:
+        a = math.radians(w); flat(objs, (-math.sin(a) * math.cos(t), -math.cos(a) * math.cos(t), math.sin(t)), size, hold=np.concatenate(all_), lit=True)
         for f in frames:
             at(f); shoot(tmp, (size, size), samples, clear=True, view=view); tiles.append(pixels(tmp))
     for o in hide: o.hide_render = False
-    atlas(tiles, out, len(frames)); print("SPRITES %s: %d rows (directions) x %d columns (frames) of %d pixels" % (out, ways, len(frames), size))
+    atlas(tiles, out, len(frames)); print("SPRITES %s: %d rows (directions) x %d columns (frames) of %d pixels" % (out, len(ways), len(frames), size))
 ```
 
 - `match([o], "ref.png", "over.png", way=(1, 0, 0))` compares with a reference from the side. Above 90 % the outline is right, below 80 % read the ten widths from top to bottom and change the numbers in the script. Photographs have perspective: 85 to 90 % is then all there is. It says nothing about the inside of the outline.
