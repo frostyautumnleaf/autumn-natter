@@ -6,7 +6,7 @@ How to work with Godot 4 so that what you build runs, feels right and can be cha
 
 1. **Look first.** In a project that exists read `project.godot`, the main scene and some scripts, and follow their names, layers and style (section 24). Ask `godot --version`.
 2. **Say in one sentence what the player does every second**, what makes it hard and how it ends. Build that first, with plain shapes. Art, menus and sound come when it is good to play.
-3. **Small steps, each one run.** After each file: `check`. After each behaviour: a test. After each thing that is seen: a picture that you really look at. Never write ten files and run them at the end.
+3. **Small steps, each one run.** After each file: `check`, and go on only when it says "no faults". It takes two seconds and finds what reading your own file again does not. After each behaviour: a test. After each thing that is seen: a picture that you really look at. Never write ten files and run them at the end.
 4. **Tools before the game.** Put the tools of section 3 into every project first. All files of this skill lie ready in the folder that is named at its top: copy `tools/` and `tests/` at the start, and from `lib/`, `autoload/`, `shaders/` and `addons/` what is needed, each with the files it names. Only when no folder is named, write them word for word.
 5. **Export the numbers that make the feel** (`@export var speed := 320.0`), in units people understand: pixels, metres, seconds.
 6. **One scene, one job.** A scene runs by itself. Calls go down (a parent calls its children), signals go up (a child tells, and does not know who listens).
@@ -38,6 +38,8 @@ If a tool gives you the running editor (an MCP server for Godot, for example), u
 ```bash
 godot --headless --path . --import                                    # after new assets and new class_name lines
 godot --headless --path . -s tools/check.gd --fixed-fps 60            # faults in all files
+godot --headless --path . -s tools/ask.gd -- CylinderMesh billboard    # what a class has, or where a name belongs
+godot --headless --path . -s tools/peek.gd --fixed-fps 60 -- at=1,30 "Player: position, velocity"   # values while it runs
 godot --headless --path . -s tools/test.gd --fixed-fps 60 -- name     # tests with "name" in their name
 godot --path . -s tools/shot.gd --fixed-fps 60 --audio-driver Dummy -- at=5,60 out=shots/a.png      # pictures
 godot --headless --path . --quit-after 300 --fixed-fps 60             # run 300 frames, show the errors
@@ -46,10 +48,10 @@ godot --path . res://some/scene.tscn --debug-collisions               # one scen
 
 - **Always put a limit around it: `timeout 60 godot ...`.** A `-s` script that meets an error before `quit()` never ends. `--quit-after N` counts frames and helps too.
 - **Be in the folder of the project, or give `--path`.** Where no `project.godot` is found, Godot stops with "Couldn't detect whether to run the editor, the project manager or a specific project", and **opens a message box on the user's desktop**. An empty file counts as none.
-- `--headless` needs no screen and is fast: 600 frames take milliseconds with `--fixed-fps 60`. It **draws nothing**: every picture is empty. Pictures need a screen. Where there is none, or to keep windows away from the user, use a virtual one: a tool for it if you have one, or `xvfb-run -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 ...`. Without a graphics card use `opengl3`, and take few pictures: the processor draws 3D slowly.
+- `--headless` needs no screen and is fast: 600 frames take milliseconds with `--fixed-fps 60`. It **draws nothing**: every picture is empty. Pictures need a screen. Where there is none, or to keep windows away from the user, use a virtual one: a tool for it if you have one, or `xvfb-run -s "-screen 0 1280x720x24" godot --rendering-driver opengl3 ...`, or, where only `Xvfb` exists, start `Xvfb :99 -screen 0 1280x720x24` once as work in the background, put `DISPLAY=:99` before each command, and stop it at the end. Without a graphics card use `opengl3`, and take few pictures: the processor draws 3D slowly.
 - `--fixed-fps 60` makes each frame exactly 1/60 s, however long it takes. Without it tests give other results each time. What waits for real time (loading in threads, timers of the system) then needs thousands of frames.
 - `--import` must have run once before anything else, and again after a new picture, model or sound, or **a new `class_name`**: until then other scripts say `Identifier "..." not declared`. Do not run two Godots on one project while one of them imports.
-- A script for `-s` must `extends SceneTree`. In it, the names of autoloads are not known (`Identifier not found`), and during `_initialize()` the tree is not ready: nodes you add are not inside it yet. So: `func _initialize(): run.call_deferred()`, and load scripts that use autoloads with `load()` inside `run()`.
+- A script for `-s` must `extends SceneTree`. In it, the names of autoloads are not known (`Identifier not found`), and during `_initialize()` the tree is not ready: nodes you add are not inside it yet. So: `func _initialize(): run.call_deferred()`, and load scripts that use autoloads with `load()` inside `run()`. After `change_scene_to_file()` wait with `await scene_changed`, then take `current_scene`; one frame is not enough.
 - "Leaked" and "still in use at exit" after `quit()` mean nothing. Every other `ERROR` is yours.
 - `.godot/` and `build/` go into `.gitignore`; `.import` and `.uid` files belong to the project.
 
@@ -124,7 +126,7 @@ func event(what: Variant) -> InputEvent:
 	return made
 ```
 
-`physical_keycode` is the place of the key, so WASD lies right on every keyboard. Name controls after what they do in the game, not after keys. Renderer: `gl_compatibility` for 2D, the web, old phones and machines without a graphics card; `mobile` for newer phones; `forward_plus` for 3D on a desktop, with glow, ambient occlusion, volumetric fog and global light. Decide at the start: light looks different in each.
+`physical_keycode` is the place of the key, so WASD lies right on every keyboard. Name controls after what they do in the game, not after keys. Renderer: `gl_compatibility` for 2D, the web, old phones and machines without a graphics card; `mobile` for newer phones; `forward_plus` for 3D on a desktop, with ambient occlusion, volumetric fog and global light. Decide at the start: light looks different in each.
 
 **tools/ears.gd** hears the errors for the other tools.
 ```gdscript
@@ -143,7 +145,7 @@ func _log_error(_function: String, file: String, line: int, code: String, why: S
 		heard.append(words)
 ```
 
-**tools/check.gd** loads each file and runs each scene for a moment. It also finds what Godot keeps quiet about: a misspelt property in a scene, a connection to a function that is gone, a control that does not exist.
+**tools/check.gd** loads each file and runs each scene for a moment. It also finds what Godot keeps quiet about: a misspelt property in a scene, a connection to a function that is gone, a variable for a node that stayed empty, a control that does not exist.
 ```gdscript
 # godot --headless --path . -s tools/check.gd --fixed-fps 60
 extends SceneTree
@@ -185,6 +187,8 @@ func silent(path: String, state: SceneState, top: Node) -> void:
 			var property := state.get_node_property_name(i, p)
 			if node and property not in node and node.get(property) == null:
 				bad.append("%s: %s has no property %s" % [path, node.name, property])
+			elif node and state.get_node_property_value(i, p) is NodePath and node.get(property) == null:
+				bad.append("%s: %s.%s stays empty. Right path? And the node's line in the scene needs node_paths=PackedStringArray(\"%s\")" % [path, node.name, property, property])
 	for i in state.get_connection_count():
 		var node := top.get_node_or_null(state.get_connection_target(i))
 		if node and not node.has_method(state.get_connection_method(i)):
@@ -208,6 +212,97 @@ func find(folder: String) -> PackedStringArray:
 		if not name.begins_with(".") and name not in ["addons", "tools"]:
 			found.append_array(find(folder.path_join(name)))
 	return found
+```
+
+**tools/ask.gd** answers what a class has, and which class a property belongs to. Ask before you write a name you have not used here yet: what you remember may come from another version or another engine. Often invented: `ConeMesh` (it is `CylinderMesh` with `top_radius = 0`), `billboard_mode` on a `MeshInstance3D` (it belongs to the material), `Vector2` for the `scale` of a 3D node, `sides` of a `PrismMesh`.
+```gdscript
+# godot --headless --path . -s tools/ask.gd -- PrismMesh billboard Tween.tween_property
+# Does it exist, where, and how is it written? A class gives all that is its own; any other word gives the places that have it.
+extends SceneTree
+
+func _initialize() -> void:
+	for word in OS.get_cmdline_user_args():
+		if ClassDB.class_exists(word):
+			print("\n", word, " < ", ClassDB.get_parent_class(word), "\n  ", "\n  ".join(members(word, "")))
+			continue
+		var part := word.get_slice(".", 1) if "." in word else word
+		var hits: PackedStringArray = []
+		for type in ClassDB.get_class_list():
+			if "." not in word or type == word.get_slice(".", 0):
+				if part.to_lower() in type.to_lower():
+					hits.append(type)
+				for line in members(type, part):
+					hits.append(type + ": " + line)
+		var near := Array(ClassDB.get_class_list()).filter(func(type: String) -> bool: return type.similarity(word) > 0.6)
+		print("\n", word, " is no class. ", "Nothing has such a name. Similar: " + ", ".join(near) if hits.is_empty() else "%d places:\n  %s" % [hits.size(), "\n  ".join(hits.slice(0, 25))])
+	quit()
+
+func members(type: String, part: String) -> PackedStringArray:
+	var lines: PackedStringArray = []
+	for p in ClassDB.class_get_property_list(type, true):
+		if p.usage & PROPERTY_USAGE_STORAGE:
+			lines.append("%s: %s%s" % [p.name, kind(p), " = " + p.hint_string if p.hint == PROPERTY_HINT_ENUM else ""])
+	var names := ClassDB.class_get_property_list(type, true).map(func(p: Dictionary) -> String: return p.name)
+	for m in ClassDB.class_get_method_list(type, true):
+		var bare: String = m.name.trim_prefix("set_").trim_prefix("get_").trim_prefix("is_")
+		if not m.name.begins_with("_") and (bare == m.name or bare not in names):
+			lines.append("%s(%s) -> %s" % [m.name, ", ".join(m.args.map(func(a: Dictionary) -> String: return a.name + ": " + kind(a))), kind(m.return)])
+	for s in ClassDB.class_get_signal_list(type, true):
+		lines.append("signal %s(%s)" % [s.name, ", ".join(s.args.map(func(a: Dictionary) -> String: return a.name))])
+	return lines if part.is_empty() else PackedStringArray(Array(lines).filter(func(line: String) -> bool: return part.to_lower() in line.get_slice("(", 0).get_slice(" =", 0).to_lower()))
+
+func kind(what: Dictionary) -> String:
+	return what["class_name"] if what["class_name"] else ("anything" if what.usage & PROPERTY_USAGE_NIL_IS_VARIANT or what.name else "nothing") if what.type == TYPE_NIL else type_string(what.type)
+```
+
+**tools/peek.gd** plays a scene and tells values at chosen frames. Use it when something does not move, is not seen, or is somewhere else than you think, instead of writing a script for each question. Ask first for what the thing depends on: its target, its speed, whether the game is paused.
+```gdscript
+# godot --headless --path . -s tools/peek.gd --fixed-fps 60 -- scene=res://main.tscn at=1,30,60 press=ui_accept:5-7,right:10-50 "World/Player: position, velocity.length()" "World/Camera: target"
+# Values of the running scene at chosen frames. Before the colon a node (. is the top, /root/Juice an autoload), behind it what it is asked.
+extends SceneTree
+
+var ears: Logger = preload("ears.gd").new()
+
+func _initialize() -> void:
+	OS.add_logger(ears)
+	play.call_deferred()
+
+func play() -> void:
+	var ask := {"scene": ProjectSettings.get_setting("application/run/main_scene"), "at": "1,30", "press": ""}
+	var wanted: PackedStringArray = []
+	for word in OS.get_cmdline_user_args():
+		if word.get_slice("=", 0) in ask:
+			ask[word.get_slice("=", 0)] = word.substr(word.find("=") + 1)
+		else:
+			wanted.append(word)
+	change_scene_to_file(ask.scene)
+	await scene_changed
+	var at := Array(ask.at.split(",")).map(func(n: String) -> int: return int(n))
+	for frame in range(1, at.max() + 1):
+		for one: String in ask.press.split(",", false):
+			var span := one.get_slice(":", 1).split("-")
+			if frame == int(span[0]) or frame == int(span[-1]):
+				var event := InputEventAction.new()
+				event.action = one.get_slice(":", 0)
+				event.pressed = frame == int(span[0])
+				Input.parse_input_event(event)
+		await physics_frame
+		if frame in at:
+			print("frame ", frame, ", paused" if paused else "", "" if Engine.time_scale == 1.0 else ", time runs at %s" % Engine.time_scale)
+			for line in wanted:
+				tell(line.get_slice(":", 0).strip_edges(), line.substr(line.find(":") + 1).strip_edges())
+	print("PEEK ", ears.heard.size(), " errors  ", "; ".join(ears.heard))
+	quit()
+
+func tell(path: String, asked: String) -> void:
+	var node := current_scene.get_node_or_null(path) if current_scene else null
+	if not node:
+		print("  ", path, ": no such node. There are: ", ", ".join(Array(current_scene.find_children("*", "", true, false)).slice(0, 60).map(func(n: Node) -> String: return str(current_scene.get_path_to(n)))) if current_scene else "")
+		return
+	var ask := Expression.new()
+	var fault := ask.parse("[" + asked + "]")
+	var got: Variant = ask.execute([], node, false) if fault == OK else null
+	print("  ", path, ": ", asked, " = ", ask.get_error_text() if fault != OK or ask.has_execute_failed() else str(got).trim_prefix("[").trim_suffix("]"))
 ```
 
 **tools/test.gd** runs the tests. An error printed during a test fails it.
@@ -474,6 +569,8 @@ shape = SubResource("shape")
 - Leave `uid` and `load_steps` out; Godot adds what it wants. The order is fixed: external resources, own resources (one used by another comes first), nodes, connections.
 - The first node has no `parent`. Its children have `parent="."`, deeper ones the path without the name of the first: `parent="Look/Body"`.
 - Values are written as in GDScript with full numbers: `Vector2(0, -26)`, `Color(1, 0.9, 0.8, 1)`, `PackedVector2Array(0, 0, 10, 0)`, `NodePath("../Timer")`. Only what differs from the default is written. No calculations, no constants: `3`, not `PROCESS_MODE_ALWAYS`. Exported variables of the script are written the same way, after `script`.
+- **A variable that holds a node** (`@export var target: Node3D`) needs two things: the path, and its name in the line of the node. Without the second it stays empty, and nothing is said:
+  `[node name="Camera" type="Camera3D" parent="." node_paths=PackedStringArray("target")]`, and below it `target = NodePath("../Player")`.
 - An instance of another scene: `[node name="Left" parent="." instance=ExtResource("2")]`, without a type.
 - A misspelt property is dropped **without a word**; a misspelt type becomes an empty Node. So run `check` after each scene you wrote.
 
@@ -1252,7 +1349,7 @@ Steer relative to it: `walker.steer(Input.get_vector("left", "right", "up", "dow
 
 ## 12. Menus and text on the screen
 
-Containers place controls, never you: `MarginContainer` around all, then `VBoxContainer`, `HBoxContainer`, `CenterContainer`, `GridContainer`, `ScrollContainer`. A control inside a container ignores `position` and `size`; it obeys `custom_minimum_size` and `size_flags_*`. Outside one, set its anchors: `set_anchors_preset(Control.PRESET_FULL_RECT)`. The interface lives in a `CanvasLayer`, so that the camera does not move it. One `Theme` gives all screens one look:
+Containers place controls, never you: `MarginContainer` around all, then `VBoxContainer`, `HBoxContainer`, `CenterContainer`, `GridContainer`, `ScrollContainer`. A control inside a container ignores `position` and `size`; it obeys `custom_minimum_size` and `size_flags_*`. Outside one, give it a place with `set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)`. The shorter `set_anchors_preset` keeps the size it has: called after `add_child` it leaves a control of size zero, and what should be centred sits in the corner. A container stretches its children to its own height: a row of numbers in a margin that fills the screen needs `size_flags_vertical = Control.SIZE_SHRINK_BEGIN`, or its text hangs in the middle, over the player. The interface lives in a `CanvasLayer`, so that the camera does not move it. One `Theme` gives all screens one look:
 
 **lib/look.gd**
 ```gdscript
@@ -1804,7 +1901,7 @@ Maps as text (`"##..=.."`, one letter for each cell) are easy to read, to change
 
 One unit is a metre, +Y is up, and **forward is -Z** for cameras and `look_at()`. A model made in Blender that looks along -Y there looks along **+Z** here: turn it with `atan2(way.x, way.z)`, or use `look_at(goal, Vector3.UP, true)`.
 
-**lib/build.gd** makes surfaces, crowds of the same mesh, and a first light.
+**lib/build.gd** makes surfaces, crowds of the same mesh, soft round lights, and a first light for the whole.
 ```gdscript
 class_name Build
 
@@ -1838,6 +1935,28 @@ static func many(mesh: Mesh, places: Array[Transform3D]) -> MultiMeshInstance3D:
 		node.multimesh.set_instance_transform(i, places[i])
 	return node
 
+## A soft round light that always faces the camera: round lamps, pickups, sparks, magic. Looks like glow with every renderer.
+static func halo(color: Color, size := 1.5) -> MeshInstance3D:
+	var picture := GradientTexture2D.new()
+	picture.gradient = Gradient.new()
+	picture.gradient.colors = PackedColorArray([color, Color(color, 0.25), Color(color, 0.0)])
+	picture.gradient.offsets = PackedFloat32Array([0.0, 0.35, 1.0])
+	picture.fill = GradientTexture2D.FILL_RADIAL
+	picture.fill_from = Vector2(0.5, 0.5)
+	picture.fill_to = Vector2(1.0, 0.5)
+	var light := StandardMaterial3D.new()
+	light.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	light.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	light.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	light.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES  # a setting of the material, not of the node
+	light.albedo_texture = picture
+	var node := MeshInstance3D.new()
+	node.mesh = QuadMesh.new()
+	node.mesh.size = Vector2(size, size)
+	node.mesh.material = light
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return node
+
 ## Sun, sky, tone and haze: something to start from. Then change the colours and the angle until the mood is right.
 static func light(under: Node3D, sun_color := Color("fff0d8"), sky := Color("4a86c5"), horizon := Color("c9dbe6")) -> void:
 	var sun := DirectionalLight3D.new()
@@ -1866,7 +1985,8 @@ static func light(under: Node3D, sun_color := Color("fff0d8"), sky := Color("4a8
 	under.add_child(world)
 ```
 
-- **Light makes more of the look than models do**: one main light with shadows, a cooler sky that fills them, a tone curve, a little haze in the colour of the horizon. Burnt-out faces mean too much of it: sun and sky together should be about 1.2. Night is blue, not black, with warm lamps where one should go. Rooms need a lamp for each window and `ReflectionProbe` or baked light (`LightmapGI`); `forward_plus` adds `glow_enabled`, `ssao_enabled` and `sdfgi_enabled`.
+- **The ground is calmer than what moves on it.** Two close tones for the floor, strong ones for the player, what hurts and what is wanted. Look at a picture with half-shut eyes: these three must be found first.
+- **Light makes more of the look than models do**: one main light with shadows, a cooler sky that fills them, a tone curve, a little haze in the colour of the horizon. Burnt-out faces mean too much of it: sun and sky together should be about 1.2. Night is blue, not black, with warm lamps where one should go. Rooms need a lamp for each window and `ReflectionProbe` or baked light (`LightmapGI`); `glow_enabled` works with every renderer, also with `gl_compatibility`; `forward_plus` adds `ssao_enabled` and `sdfgi_enabled`. What is to shine keeps its colour with an emission of 1 to 1.5; above that it turns white, and the colour belongs into the glow or a `Build.halo()` round it, placed high enough that the floor does not cut it.
 - **Materials**: `StandardMaterial3D` with `albedo_color`, `roughness`, and `metallic` 0 or 1. Painted vertex colours show with `vertex_color_use_as_albedo`. Foliage: `TRANSPARENCY_ALPHA_SCISSOR` rather than real transparency, which is slow and sorts badly.
 - **Shadows** flicker or float: `shadow_bias` and `shadow_normal_bias` in small steps, a shorter `directional_shadow_max_distance`.
 - **Models**: export `.glb`, put it into the project, run `--import`, and use it like a scene. Look inside first: `print_tree_pretty()` on the instance, `get_animation_list()` on its player. An empty becomes a `Node3D`: good for hands, muzzles and places to start. Endings of names made in Blender work at import:
@@ -1946,18 +2066,22 @@ void fragment() {
 shader_type spatial;
 
 uniform vec3 low : source_color = vec3(0.25, 0.28, 0.32);
-uniform vec3 high : source_color = vec3(0.55, 0.56, 0.52);
+uniform vec3 high : source_color = vec3(0.38, 0.41, 0.42);
 uniform float patches = 0.6;  // per metre
 uniform float rim : hint_range(0.0, 1.0) = 0.2;
 uniform float sway = 0.0;  // metres at the height of one metre
 varying vec3 world;
 
-float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec2 hash(vec2 p) {
+	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+	return fract(sin(p) * 43758.5453) * 2.0 - 1.0;
+}
 
-float noise(vec2 p) {
+float noise(vec2 p) {  // slopes at the corners, not values: no squares to be seen
 	vec2 i = floor(p), f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+	vec2 u = f * f * (3.0 - 2.0 * f);
+	return 0.5 + 0.7 * mix(mix(dot(hash(i), f), dot(hash(i + vec2(1, 0)), f - vec2(1, 0)), u.x),
+		mix(dot(hash(i + vec2(0, 1)), f - vec2(0, 1)), dot(hash(i + vec2(1, 1)), f - vec2(1, 1)), u.x), u.y);
 }
 
 void vertex() {
@@ -1966,8 +2090,10 @@ void vertex() {
 }
 
 void fragment() {
-	float n = noise(world.xz * patches + world.y) * 0.6 + noise(world.xz * patches * 5.0 - world.y) * 0.4;
-	ALBEDO = mix(low, high, smoothstep(0.25, 0.75, n));
+	vec2 at = world.xz * patches + world.y * 0.7;
+	mat2 turn = mat2(vec2(1.6, 1.2), vec2(-1.2, 1.6));  // twice as fine and turned, so that no layer repeats another
+	float n = noise(at) * 0.5 + noise(turn * at) * 0.3 + noise(turn * turn * at) * 0.2;
+	ALBEDO = mix(low, high, smoothstep(0.3, 0.7, n));
 	ROUGHNESS = 0.9;
 	EMISSION = high * rim * pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 4.0);
 }
@@ -2348,9 +2474,16 @@ func freeze(seconds := 0.06) -> void:  # the game holds its breath
 	await get_tree().create_timer(seconds, true, false, true).timeout  # the last true: real time
 	Engine.time_scale = 1.0
 
-func flash(what: CanvasItem) -> void:
-	what.modulate = Color(4, 4, 4)
-	what.create_tween().tween_property(what, "modulate", Color.WHITE, 0.15)
+func flash(what: Node) -> void:  # a flat thing, or a mesh in space
+	if what is CanvasItem:
+		what.modulate = Color(4, 4, 4)
+		what.create_tween().tween_property(what, "modulate", Color.WHITE, 0.15)
+		return
+	var white := StandardMaterial3D.new()
+	white.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	white.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	what.material_overlay = white
+	what.create_tween().tween_property(white, "albedo_color:a", 0.0, 0.15)
 
 func pop(what: Node, size := 1.25) -> void:  # for anything with a scale
 	var full: Variant = what.get_meta("full", what.scale)
@@ -2358,21 +2491,24 @@ func pop(what: Node, size := 1.25) -> void:  # for anything with a scale
 	what.scale = full * size
 	what.create_tween().tween_property(what, "scale", full, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
-func burst(under: Node, at: Vector2, color: Color, many := 18) -> void:
-	var bits := CPUParticles2D.new()
+func burst(under: Node, at: Variant, color: Color, many := 18) -> void:  # at is a Vector2, or a Vector3 in space
+	var deep := at is Vector3
+	var bits: Node = CPUParticles3D.new() if deep else CPUParticles2D.new()
 	bits.one_shot = true
 	bits.explosiveness = 1.0
 	bits.amount = many
 	bits.lifetime = 0.5
 	bits.spread = 180.0
-	bits.initial_velocity_min = 120.0
-	bits.initial_velocity_max = 320.0
-	bits.scale_amount_min = 3.0
-	bits.scale_amount_max = 7.0
+	bits.initial_velocity_min = 2.0 if deep else 120.0
+	bits.initial_velocity_max = 5.0 if deep else 320.0
+	bits.scale_amount_min = 0.5 if deep else 3.0
+	bits.scale_amount_max = 1.2 if deep else 7.0
 	bits.color = color
 	bits.position = at
+	if deep:
+		bits.mesh = Build.halo(color, 0.3).mesh
 	bits.finished.connect(bits.queue_free)
-	under.add_child(bits)
+	under.add_child(bits)  # not under what is freed in this moment
 	bits.emitting = true
 ```
 
@@ -2769,7 +2905,7 @@ binary_format/architecture="x86_64"
 | Only the first gamepad works | `device` of the events: -1 is all |
 | The test passes and the game fails | the test sets something that the scene does not: start the real scene in the test |
 
-Read the **first** `ERROR` and its line, and change one thing. Do not guess twice: print the values. If a name is unknown to you, ask Godot itself: `ClassDB.class_has_method("TileMapLayer", "set_cell")`, `ClassDB.class_get_property_list("Camera2D")`, or `godot --headless --doctool docs/` for everything as text.
+Read the **first** `ERROR` and its line, and change one thing. Do not guess twice: print the values. If you are not quite sure of a name, ask Godot itself with `tools/ask.gd`. Or: `ClassDB.class_has_method("TileMapLayer", "set_cell")`, `ClassDB.class_get_property_list("Camera2D")`, or `godot --headless --doctool docs/` for everything as text.
 
 **Finding it systematically.** Make it happen every time, with the fewest steps: a scene of its own, a fixed seed, `monkey` with the seed that found it. Halve: switch off one half of the things, and see on which side the fault is. Compare what you believe with what is: print at the place where the value is made, not where it is used. Then write the test that fails, and mend it until it passes. If you changed three things and it works, take two of them back.
 

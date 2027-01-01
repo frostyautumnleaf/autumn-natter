@@ -484,7 +484,7 @@ come with the program:
 - **Godot**: scenes, GDScript, physics, cameras, interface, sound, shaders, opponents, networking, tests and export, for
   games and programs in Godot 4.
 
-Both are long: about 76,000 tokens for Blender and 44,000 for Godot. Give the model a context of 128K or more for one of
+Both are long: about 79,000 tokens for Blender and 46,000 for Godot. Give the model a context of 128K or more for one of
 them, and more for both. Their files of code lie ready in a folder, so the model copies them instead of typing them.
 
 Add skills of your own under the **Skills** tab of the settings. A file of code in a skill, under a line with its name such
