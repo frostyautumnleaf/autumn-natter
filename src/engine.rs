@@ -636,6 +636,11 @@ fn words_of(name: &str, raw: &str) -> (String, String, String) {
             String::new(),
             named(viewpage::path_of(raw), "a page"),
         ),
+        crate::virtualscreen::NAME => (
+            tools::live_arguments(raw),
+            String::new(),
+            crate::virtualscreen::words(raw),
+        ),
         // A look at a video is named by the video, and by which frames of it were asked for.
         viewvideo::NAME => (
             tools::live_arguments(raw),
@@ -2472,6 +2477,7 @@ impl State {
         self.live.remove(chat);
         self.drop_tasks(chat, false);
         crate::python::end(chat);
+        crate::virtualscreen::end(chat);
     }
 
     // Say that one chat is no longer being answered, and that the program is busy only while
@@ -8410,6 +8416,9 @@ impl Engine {
             if !chat.meta.tools.set(part, on) {
                 return;
             }
+            if part == "screen" && !on {
+                crate::virtualscreen::end(&chat.meta.id);
+            }
             // The badge of the tools is the entry point to all of them. A line of the drop-down
             // that is switched on opens that entry point, for a tool behind a shut door is no
             // tool at all; and when the last line is sent the entry point shuts with it, so the
@@ -10720,6 +10729,7 @@ impl Engine {
             }
         }
         crate::background::stop_all(&tasks, meanwhile::TASKS_CLOSE);
+        crate::virtualscreen::end_all();
         let _ = self.jobs.send(Job::Shutdown);
         // The desktop is as it was before, and no private workspace is left behind.
         let keeper = self.state.lock().ok().map(|state| state.keeper.clone());
@@ -17221,6 +17231,7 @@ fn run_turn(
             // Only a command of the terminal tool uses up the limit for commands. The other
             // tools run in the program itself, and the setting counts commands alone.
             let terminal = call.name == tools::TOOL_NAME;
+            let counts = terminal || (call.name == crate::virtualscreen::NAME && crate::virtualscreen::starts_a_program(&call.arguments));
             // A tool the user took out of the drop-down of the badge is never proposed, but a
             // model that names it anyway is answered rather than run: the badge of the tools is
             // the entry point to all of them, and a call of the model cannot open it.
@@ -17304,7 +17315,7 @@ fn run_turn(
             // The space for commands has expired. The call is still answered, so the model
             // hears why and can go on with its conversation instead of asking again for a
             // command that never runs.
-            if terminal && command_room.is_some_and(|room| commands >= room) {
+            if counts && command_room.is_some_and(|room| commands >= room) {
                 let Ok(mut guard) = state.lock() else {
                     continue;
                 };
@@ -17313,7 +17324,7 @@ fn run_turn(
                 guard.finish_tool_in(chat, &id, note, false);
                 continue;
             }
-            if terminal {
+            if counts {
                 commands += 1;
             }
             // The first call the user is shown takes the thoughts of the turn, and no other one
@@ -17448,6 +17459,7 @@ fn group_of(name: &str) -> Option<&'static str> {
         crate::python::NAME => Some("python"),
         editfile::EDIT_NAME | editfile::CREATE_NAME => Some("files"),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME => Some("picture"),
+        crate::virtualscreen::NAME => Some("screen"),
         download::NAME => Some("hand_out"),
         askuser::NAME => Some("ask"),
         suggest::NAME => Some("suggest"),
@@ -17601,6 +17613,7 @@ fn tool_group_word(part: &str) -> String {
         "computer_use" => String::from("Private workspace"),
         "files" => String::from("File management"),
         "picture" => String::from("View images"),
+        "screen" => String::from("Virtual screen"),
         "hand_out" => String::from("Offer files"),
         "ask" => String::from("Ask questions"),
         "suggest" => String::from("Suggest next steps"),
@@ -17765,6 +17778,9 @@ fn offered(
             list.push(cropimage::definition(sandbox));
             list.push(viewvideo::definition(sandbox));
             list.push(viewpage::definition(sandbox));
+        }
+        if switches.screen && cfg!(target_os = "linux") {
+            list.push(crate::virtualscreen::definition(sandbox));
         }
         if switches.hand_out {
             list.push(download::definition());
@@ -18223,6 +18239,7 @@ fn run_program_tool(
         cropimage::NAME => "Cropping an image",
         viewpage::NAME => "Looking at a page",
         viewvideo::NAME => "Looking at a video",
+        crate::virtualscreen::NAME => "Using the virtual screen",
         download::NAME => "Offering a file",
         askuser::NAME => "Asking the user",
         suggest::NAME => "Offering a next step",
@@ -18531,7 +18548,7 @@ fn run_program_tool(
     // A page is drawn by a browser, which runs as a command of the chat does, and its pictures go the way of the images. So does
     // the sheet of the frames of a video, and a look at the boards of a design.
     if viewimage::is_look(&call.name) || cropimage::is_crop(&call.name) || mockup::is_tool(&call.name)
-        || matches!(call.name.as_str(), viewpage::NAME | viewvideo::NAME) {
+        || matches!(call.name.as_str(), viewpage::NAME | viewvideo::NAME | crate::virtualscreen::NAME) {
         let (vision, jailed) = {
             let Ok(guard) = state.lock() else { return };
             (
@@ -18548,6 +18565,7 @@ fn run_program_tool(
                 watch if watch.limit().is_some() => watch,
                 _ => crate::util::Watch::new(match call.name.as_str() {
                     viewpage::NAME => viewpage::LONGEST,
+                    crate::virtualscreen::NAME => crate::virtualscreen::LONGEST,
                     name if mockup::is_tool(name) => mockup::LONGEST,
                     _ => viewvideo::LONGEST,
                 }),
@@ -18559,6 +18577,9 @@ fn run_program_tool(
             };
             match call.name.as_str() {
                 viewpage::NAME => viewpage::open(workdir, &call.arguments, vision, jailed, access, &watch),
+                crate::virtualscreen::NAME => {
+                    crate::virtualscreen::run(&call.arguments, &crate::virtualscreen::Around { chat, workdir, sees: vision, jailed, access, watch: &watch })
+                }
                 viewvideo::NAME => viewvideo::open(workdir, &call.arguments, vision, jailed, &|name| attached.bytes_of(name), &watch),
                 name if mockup::is_tool(name) => {
                     let held = |name: &str| attached.bytes_of(name);
@@ -22954,6 +22975,60 @@ mod tests {
         assert_eq!(run.attachments.len(), 1);
         assert!(run.attachments[0].image);
         assert_eq!(run.attachments[0].name, "index.html-1.png");
+    }
+
+    // A program with a window, started by a call through the engine: its picture hangs on the message of the run, the line of the
+    // menu lets the tool through, and the screen goes with the chat.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_on_the_virtual_screen_is_shown_to_the_model() {
+        use crate::virtualscreen;
+        let _guard = config::test_turn();
+        setup();
+        let offers = |on: bool| {
+            let switches = store::ToolSwitches { screen: on, ..Default::default() };
+            offered(true, true, false, false, tools::Access::default(), &[], &switches, false).unwrap().to_string().contains(virtualscreen::NAME)
+        };
+        assert!(offers(true) && !offers(false));
+        assert_eq!(group_of(virtualscreen::NAME), Some("screen"));
+        assert_eq!(words_of(virtualscreen::NAME, r#"{"command":"./game","steps":[{"do":"press","keys":"enter"}]}"#).2, "./game\npress enter");
+        let engine = Engine::start(Config::default());
+        let (chat, workdir) = {
+            let mut state = engine.state.lock().unwrap();
+            state.start_chat();
+            let chat = state.open_id();
+            let workdir = state.open_workdir().unwrap();
+            std::fs::create_dir_all(&workdir).unwrap();
+            let model = ModelInfo { path: workdir.join("test.gguf"), name: String::from("test"), kind: "GGUF" };
+            std::fs::write(workdir.join("mmproj-test.gguf"), "").unwrap();
+            state.cfg.model_settings.entry(model.id()).or_default().vision = true;
+            let one = state.chat_of_mut(&chat).unwrap();
+            one.meta.model_id = model.id();
+            one.meta.sandbox_enabled = false;
+            state.models.push(model);
+            (chat, workdir)
+        };
+        let ask = |arguments: &str| {
+            let call = ToolCall { id: store::new_id(), name: String::from(virtualscreen::NAME), arguments: String::from(arguments) };
+            run_program_tool(&call, "", 0, &engine.state, &workdir, &Arc::new(AtomicBool::new(false)), &chat);
+            let state = engine.state.lock().unwrap();
+            let run = state.chat_of(&chat).unwrap().messages.iter().rfind(|one| one.tool_name == virtualscreen::NAME).unwrap();
+            (run.failed, run.tool.clone(), run.attachments.len())
+        };
+        if let Some(problem) = virtualscreen::problem() {
+            let (failed, said, pictures) = ask(r#"{"command":"true"}"#);
+            assert!(failed && pictures == 0 && said.contains(&problem), "{said}");
+            engine.shutdown();
+            return;
+        }
+        let (failed, said, pictures) = ask(r#"{"command":"echo here; exit 0","wait_ms":0}"#);
+        assert!(!failed && said.contains("here") && said.contains("No window is open") && pictures == 1, "{said}");
+        // The line of the menu is switched off, and the screen goes.
+        engine.set_tool_switch("screen", false);
+        let (failed, said, _) = ask("{}");
+        assert!(failed && said.contains("No virtual screen is open"), "{said}");
+        // What is still being written must not land in the next test.
+        engine.shutdown();
     }
 
     #[test]

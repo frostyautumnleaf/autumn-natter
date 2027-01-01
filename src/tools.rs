@@ -716,6 +716,11 @@ fn door_args(args: &mut Vec<String>, door: Option<&crate::computer::Doorway>) {
         let socket = socket.display().to_string();
         args.extend(["--bind-try".into(), socket.clone(), socket]);
     }
+    for device in door.devices.iter().filter_map(|one| one.to_str()) {
+        // What is only read about a device is in /sys.
+        let how = if device.starts_with("/sys/") { "--ro-bind-try" } else { "--dev-bind-try" };
+        args.extend([how.into(), device.into(), device.into()]);
+    }
     for (name, value) in &door.set {
         args.extend(["--setenv".into(), name.clone(), value.to_string_lossy().into_owned()]);
     }

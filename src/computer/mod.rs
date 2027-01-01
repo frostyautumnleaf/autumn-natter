@@ -76,4 +76,6 @@ pub struct Doorway {
     pub without: Vec<String>,
     /// Sockets a sandbox has to let through.
     pub doors: Vec<std::path::PathBuf>,
+    /// Devices a sandbox has to let through, such as those of a graphics card.
+    pub devices: Vec<std::path::PathBuf>,
 }

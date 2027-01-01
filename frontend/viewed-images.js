@@ -51,7 +51,7 @@
     body.pixel .vi-list, body.pixel .vi-thumb, body.pixel .vi-pic { border-radius: 0; }`;
   document.head.appendChild(document.createElement('style')).textContent = css;
 
-  const VERBS = { view_images: 'Viewed', view_image: 'Viewed', view_video: 'Viewed', view_html: 'Viewed', mockup_look: 'Viewed', crop_images: 'Cropped' };
+  const VERBS = { view_images: 'Viewed', view_image: 'Viewed', view_video: 'Viewed', view_html: 'Viewed', mockup_look: 'Viewed', crop_images: 'Cropped', virtual_screen: 'Used' };
 
   function node(tag, style, text) {
     const made = document.createElement(tag);
@@ -104,6 +104,7 @@
     if (look.verb === 'Cropped') {
       return look.count === 1 ? { words: 'Cropped ' + about, name: about } : { words: 'Cropped ' + look.count + ' parts of ' + about, name: about };
     }
+    if (look.verb === 'Used') { return { words: 'Used the virtual screen: ' + look.about, name: look.about }; }
     if (look.looks && look.count !== 1) { return { words: 'Viewed ' + look.count + ' images', name: '' }; }
     const name = look.looks && look.items.length ? short(look.items[0].name) : about;
     return { words: 'Viewed ' + name, name };

@@ -157,6 +157,7 @@ fn tool_words(name: &str) -> Option<[&'static str; 4]> {
         progress_list::CLEAR_NAME => ["Clearing the progress list", "Cleared the progress list", "Clearing the progress list", "Cleared the progress list"],
         viewimage::NAME | viewimage::ONE_NAME => ["Looking at a picture", "Viewed image", "Looking at pictures", "Viewed images"],
         viewpage::NAME => ["Looking at a page", "Viewed a page", "Looking at pages", "Viewed pages"],
+        crate::virtualscreen::NAME => ["Using the virtual screen", "Used the virtual screen", "Using the virtual screen", "Used the virtual screen"],
         viewvideo::NAME => ["Looking at a video", "Viewed a video", "Looking at videos", "Viewed videos"],
         cropimage::NAME => ["Cropping an image", "Cropped image", "Cropping images", "Cropped images"],
         summarise::NAME => ["Summarising the conversation", "Summarised the conversation", "Summarising the conversation", "Summarised the conversation"],
@@ -425,6 +426,7 @@ fn short_of(name: &str, args: &Value) -> String {
         editfile::EDIT_NAME | editfile::CREATE_NAME => text("path"),
         search::NAME => one_line(text("query")),
         viewimage::NAME | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | display::NAME => text("path"),
+        crate::virtualscreen::NAME => after_colon(one_line(crate::virtualscreen::words(&args.to_string()))),
         crate::board::ADD_NAME | crate::board::CHANGE_NAME | crate::board::READ_NAME => one_line(crate::board::headline(name, args)),
         mockup::BOARD_NAME | mockup::EDIT_NAME => one_line(mockup::partial_words(name, &args.to_string())),
         rag::NAME | "browser_find" => after_colon(one_line(text("query"))),
@@ -523,7 +525,7 @@ pub fn streaming_block(
         editfile::EDIT_NAME | editfile::CREATE_NAME | search::NAME | display::NAME
         | suggest::NAME | steps::NAME | crate::chat_title::NAME | download::NAME | viewimage::NAME
         | viewimage::ONE_NAME | cropimage::NAME | viewpage::NAME | viewvideo::NAME | askuser::NAME
-        | mockup::BOARD_NAME | mockup::EDIT_NAME => target,
+        | crate::virtualscreen::NAME | mockup::BOARD_NAME | mockup::EDIT_NAME => target,
         _ => "",
     }
     .trim();

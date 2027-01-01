@@ -298,6 +298,10 @@ pub struct ToolSwitches {
     // An image of the chat may be checked.
     #[serde(default = "switch_on")]
     pub picture: bool,
+    // The model may run programs with windows on a screen that nobody sees. See `crate::virtualscreen`.
+    // Off at first, for not every computer has what it needs.
+    #[serde(default)]
+    pub screen: bool,
     // A file of the chat may be handed to the user in a download block.
     #[serde(default = "switch_on")]
     pub hand_out: bool,
@@ -369,6 +373,7 @@ impl Default for ToolSwitches {
             python: false,
             files: true,
             picture: true,
+            screen: false,
             hand_out: true,
             ask: true,
             suggest: true,
@@ -401,6 +406,7 @@ impl ToolSwitches {
             python: false,
             files: false,
             picture: false,
+            screen: false,
             hand_out: true,
             ask: false,
             suggest: false,
@@ -428,6 +434,7 @@ impl ToolSwitches {
             "python" => self.python = on,
             "files" => self.files = on,
             "picture" => self.picture = on,
+            "screen" => self.screen = on,
             "hand_out" => self.hand_out = on,
             "ask" => self.ask = on,
             "suggest" => self.suggest = on,
@@ -452,6 +459,7 @@ impl ToolSwitches {
             ("python", self.python),
             ("files", self.files),
             ("picture", self.picture),
+            ("screen", self.screen),
             ("ask", self.ask),
             ("suggest", self.suggest),
             ("media", self.media),
@@ -512,6 +520,7 @@ impl ToolSwitches {
             "python" => self.python,
             "files" => self.files,
             "picture" => self.picture,
+            "screen" => self.screen,
             "hand_out" => self.hand_out,
             "ask" => self.ask,
             "suggest" => self.suggest,

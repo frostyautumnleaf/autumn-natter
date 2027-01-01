@@ -267,7 +267,7 @@ fn writes(link: &RustConnection, code: u8) -> Result<bool, Problem> {
 }
 
 /// The user's keyboard as the X server has it now.
-struct Keyboard {
+pub(crate) struct Keyboard {
     first: u8,
     /// So many letters belong to one key: with and without Shift, for the first layout and the second.
     width: usize,
@@ -275,7 +275,7 @@ struct Keyboard {
 }
 
 impl Keyboard {
-    fn read(link: &RustConnection) -> Result<Keyboard, Problem> {
+    pub(crate) fn read(link: &RustConnection) -> Result<Keyboard, Problem> {
         let (first, last) = (link.setup().min_keycode, link.setup().max_keycode);
         let told = link.get_keyboard_mapping(first, last - first + 1)?.reply()?;
         Ok(Keyboard { first, width: usize::from(told.keysyms_per_keycode).max(1), syms: told.keysyms })
@@ -285,8 +285,13 @@ impl Keyboard {
         self.syms.chunks(self.width).enumerate().map(|(n, syms)| (self.first + n as u8, syms))
     }
 
+    /// So many letters belong to one key.
+    pub(crate) fn width(&self) -> usize {
+        self.width
+    }
+
     /// The key for this letter, and whether Shift belongs to it. `group`: the layout in use.
-    fn way(&self, sym: u32, group: usize, caps: bool) -> Option<(u8, bool)> {
+    pub(crate) fn way(&self, sym: u32, group: usize, caps: bool) -> Option<(u8, bool)> {
         let mut shifted = None;
         for (code, syms) in self.keys() {
             let two = syms.get(2..4).is_some_and(|other| other.iter().any(|s| *s != 0));
@@ -306,7 +311,7 @@ impl Keyboard {
     }
 
     /// Keys that mean nothing. The lowest one is none for programs that count as the kernel does.
-    fn spare(&self) -> Vec<u8> {
+    pub(crate) fn spare(&self) -> Vec<u8> {
         self.keys().filter(|(code, syms)| *code > 8 && syms.iter().all(|s| *s == 0)).map(|(code, _)| code).collect()
     }
 }

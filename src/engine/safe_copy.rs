@@ -301,6 +301,7 @@ impl Engine {
             state.touch();
         }
         crate::python::end(chat);
+        crate::virtualscreen::end(chat);
         let (state, chat) = (self.state.clone(), chat.to_string());
         std::thread::spawn(move || {
             if let Err(why) = ready_copy(&state, &chat) {
@@ -340,6 +341,7 @@ impl Engine {
                 state.drop_tasks(chat, false);
             }
             crate::python::end(chat);
+            crate::virtualscreen::end(chat);
             if take {
                 let made = safecopy::take_over(chat, None, over)?;
                 if !made.clash.is_empty() || !made.failed.is_empty() {

@@ -107,6 +107,7 @@ pub mod upnp;
 pub mod util;
 pub mod viewimage;
 pub mod viewpage;
+pub mod virtualscreen;
 pub mod viewvideo;
 pub mod web;
 pub mod workspace;

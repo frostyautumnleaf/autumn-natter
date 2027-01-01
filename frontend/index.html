@@ -4448,7 +4448,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="commands.js?v=6"></script>
 <script src="welcome.js?v=6"></script>
 <script src="image-tools.js?v=1"></script>
-<script src="viewed-images.js?v=2"></script>
+<script src="viewed-images.js?v=3"></script>
 <script src="link-panel.js?v=1"></script>
 <script src="live-weights.js?v=3"></script>
 <script src="computer-use.js?v=6"></script>
@@ -6034,6 +6034,9 @@ var TOOL_LINES = [
    'The model may change a file of the chat and make a new one. Both work in the working directory of the chat and nowhere else, and they run in the program, so the sandbox of a command is not between them.'],
   ['picture', 'View images',
    'The model may look at images of the chat, many of them together on one labelled sheet, cut parts out of an image to see a detail enlarged, look at frames of a video or GIF side by side (a video needs ffmpeg), and see an HTML file as a browser draws it (needs Firefox and Python). The pictures are passed to the model; they are never shown in a window over the chat.'],
+  ['screen', 'Virtual screen',
+   'The model may run a program that has a window, such as a game or an app it made, on a screen that exists only in memory. It sees pictures of that screen, clicks and types there, and your own screen, mouse and keyboard are not touched. Each picture is shown in the chat. The programs run as terminal commands do, in the sandbox when it is on, and everything is drawn by the processor. Works without a desktop as well. Linux only, needs Xvfb.',
+   'screen'],
   ['ask', 'Ask questions',
    'The model may stop and ask you a question, with up to five answers to choose from, when it cannot continue without a word from you. An ordinary question is given up after the short wait in the Chatting settings; one the model marked as weighty waits until you answer.'],
   ['suggest', 'Suggest next steps',
@@ -6077,7 +6080,17 @@ function compactionOn(s) {
 function shownToolLines(s) {
   var out = [];
   for (var n = 0; n < TOOL_LINES.length; n++) {
-    if (TOOL_LINES[n][3] !== 'compaction' || compactionOn(s)) { out.push(TOOL_LINES[n]); }
+    var line = TOOL_LINES[n];
+    if (line[3] === 'compaction' && !compactionOn(s)) { continue; }
+    if (line[3] === 'screen') {
+      if (!(s || {}).virtual_screen) { continue; }
+      if (s.virtual_screen === 'missing') {
+        line = line.slice();
+        line[1] += ' (needs Xvfb)';
+        line[2] += ' Xvfb is not installed on this computer: install the package xvfb (Ubuntu, Debian), xorg-x11-server-Xvfb (Fedora) or xorg-server-xvfb (Arch).';
+      }
+    }
+    out.push(line);
   }
   return out;
 }
@@ -6184,7 +6197,7 @@ function switchLine(word, tip, on, act, icon) {
 // every look at the state - and the state is looked at several times a second while an answer arrives - takes the node
 // a click began on away before the click ends, and the click is not one.
 function toolMenuKey(s) {
-  return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.tools_later, s.tools_loaded, s.computer_use_available, s.computer_workspace_available,
+  return JSON.stringify([!!s.code, !!s.search, s.tool_switches || {}, s.tools_later, s.tools_loaded, s.computer_use_available, s.computer_workspace_available, s.virtual_screen,
     compactionOn(s), mcpMenuServers(s).map(function (one) {
       return [one.id, one.name, !!one.on, one.fault || '', (one.tools || []).length];
     })]);
@@ -7729,6 +7742,12 @@ var TOOL_SHAPES = {
     mark: 'M2.2 3h11.6v10H2.2zM2.2 5.8h11.6M6.6 7.6L5 9.3l1.6 1.7M9.4 7.6L11 9.3l-1.6 1.7',
     head: 'Looking at a page: ', done: 'Viewed a page: ', word: 'page', end: 'result', lines: true,
     empty: 'nothing to look at', begun: 'the page to look at'
+  },
+  // A program on the hidden screen: what was started and done there.
+  virtual_screen: {
+    mark: 'M2.2 3h11.6v7.6H2.2zM5.6 13.2h4.8M8 10.6v2.6M5 5.4l1.6 1.5L5 8.4M8 8.4h2.6',
+    head: 'Using the virtual screen: ', done: 'Used the virtual screen: ', word: 'program and steps', end: 'result', lines: true,
+    empty: 'nothing to do', begun: 'the program to start'
   },
   // Parts cut out of one image and shown to the model enlarged. The block names the image and lists each rectangle that was cut.
   crop_images: {

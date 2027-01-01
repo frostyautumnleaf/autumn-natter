@@ -21,13 +21,13 @@ pub const HEIGHT: u32 = 900;
 const NAME: &str = "autumn-room-";
 
 /// Folders of a program that was ended before it could tidy up.
-fn sweep() {
+fn sweep(base: &Path, start: &str) {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: only asks for a number.
     let me = unsafe { libc::getuid() };
-    for entry in fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(pid) = name.strip_prefix(NAME).and_then(|n| n.split('-').next()).and_then(|n| n.parse::<u32>().ok()) else { continue };
+        let Some(pid) = name.strip_prefix(start).and_then(|n| n.split('-').next()).and_then(|n| n.parse::<u32>().ok()) else { continue };
         let mine = entry.metadata().is_ok_and(|m| m.is_dir() && m.uid() == me);
         if mine && pid != std::process::id() && !Path::new(&format!("/proc/{pid}")).exists() {
             let _ = fs::remove_dir_all(entry.path());
@@ -36,15 +36,16 @@ fn sweep() {
 }
 
 /// A folder that goes with the workspace. Only the user may look into it.
-struct Folder(PathBuf);
+pub(crate) struct Folder(pub(crate) PathBuf);
 
 impl Folder {
-    fn new() -> Result<Folder, String> {
+    /// A new one in `base`, whose name begins with `start`.
+    pub(crate) fn made(base: &Path, start: &str) -> Result<Folder, String> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        sweep();
+        sweep(base, start);
         // Sockets need a short path.
-        let path = std::env::temp_dir().join(format!("{NAME}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("a folder for the private workspace cannot be made: {e}"))?;
+        let path = base.join(format!("{start}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        fs::DirBuilder::new().mode(0o700).create(&path).map_err(|e| format!("a private folder cannot be made: {e}"))?;
         Ok(Folder(path))
     }
 }
@@ -111,7 +112,7 @@ fn listens(socket: &Path, most: Duration) -> bool {
 
 impl Room {
     pub fn open(size: (u32, u32), stopped: impl Fn() -> bool) -> Result<Room, String> {
-        let folder = Folder::new()?;
+        let folder = Folder::made(&std::env::temp_dir(), NAME)?;
         let at = folder.0.clone();
         let mut env: Vec<(&'static str, OsString)> = vec![
             ("XDG_RUNTIME_DIR", at.clone().into()),
@@ -270,7 +271,7 @@ impl Room {
 
     /// Everything a command needs so that the windows it opens are in here.
     pub fn door(&self) -> super::Doorway {
-        super::Doorway { set: self.env_for_commands(), without: self.without().map(str::to_string).collect(), doors: self.doors() }
+        super::Doorway { set: self.env_for_commands(), without: self.without().map(str::to_string).collect(), doors: self.doors(), devices: Vec::new() }
     }
 
     /// Whether the desktop still runs.

@@ -126,7 +126,11 @@ pub fn touch_of(name: &str, arguments: &str, workdir: &Path, in_room: bool) -> O
         crate::tools::TOOL_NAME => {
             Some(Touch::Command { text: crate::tools::parse_arguments(arguments).0, outside: !in_room })
         }
-        "browser_edit_file" | crate::background::NAME | crate::python::NAME => Some(Touch::Folder),
+        crate::virtualscreen::NAME if crate::virtualscreen::starts_a_program(arguments) => {
+            Some(Touch::Command { text: crate::tools::parse_arguments(arguments).0, outside: !in_room })
+        }
+        // A program that runs there already may save a file.
+        "browser_edit_file" | crate::virtualscreen::NAME | crate::background::NAME | crate::python::NAME => Some(Touch::Folder),
         name if crate::mcp::is_tool(name)
             || crate::media::is_tool(name)
             || crate::mockup::is_tool(name)

@@ -60,6 +60,11 @@ fn known(part: &str) -> Option<(&'static str, &'static str, &'static str)> {
             "Look at pictures, cut out and enlarge a part of one, look at frames of a video or GIF, and see an HTML file as a browser draws it.",
             "the user names a picture, a video or a page whose look matters, or you made one and have to see how it came out",
         ),
+        "screen" => (
+            "virtual_screen",
+            "Run a program that has a window on a hidden screen, see it in pictures, and click and type in it. The user's own screen is not touched.",
+            "a program with a window has to be started, tried out, tested or seen, such as a game or an app you made. Do not say that you cannot see it, and do not set up Xvfb yourself",
+        ),
         "ask" => (
             "ask_user",
             "Ask the user a question with answers to choose from, and wait for the answer.",
@@ -401,7 +406,7 @@ mod tests {
     #[test]
     fn every_group_says_when_it_is_loaded() {
         let parts = [
-            "commands", "python", "files", "picture", "ask", "suggest", "media", "mockup", "board", "summarise", "tasks",
+            "commands", "python", "files", "picture", "screen", "ask", "suggest", "media", "mockup", "board", "summarise", "tasks",
             "progress", "title", "hand_out", "steps", "search", "subchats", "review", "browser_use", "computer_use",
         ];
         for part in parts {

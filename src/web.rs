@@ -763,6 +763,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         // The link to a computer that runs the models, and a computer asking this one to let it use theirs.
         "link": { "host": snap.link_host, "connecting": snap.link_connecting, "note": snap.link_note },
         "link_request": snap.link_request.as_ref().map(|(id, name, address, code)| json!({ "id": id, "name": name, "address": address, "code": code })),
+        // Empty where there is no virtual screen, else whether this computer has what it needs.
+        "virtual_screen": if !cfg!(target_os = "linux") { "" } else if crate::virtualscreen::problem().is_some() { "missing" } else { "ready" },
         "computer_workspace_available": snap.computer_use_available && cfg!(target_os = "linux"),
         // The window "Computer use": whether it is at work, and which chats have a workspace open.
         "computer": {

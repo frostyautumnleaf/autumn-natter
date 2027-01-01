@@ -101,14 +101,7 @@ impl Task {
     /// The result of the command, without what the model has read of it before.
     pub fn result(&mut self, end: &End) -> String {
         let read_before = self.read != [0, 0];
-        let mut said = if read_before {
-            let new = self.fresh();
-            let code = end.output.lines().last().filter(|line| line.starts_with("(exit code ")).unwrap_or_default();
-            let new = if new.trim().is_empty() { String::from("(nothing new was printed)") } else { new };
-            if code.is_empty() || new.ends_with(code) { new } else { format!("{new}\n{code}") }
-        } else {
-            end.output.clone()
-        };
+        let mut said = rest_of(&self.run.watch, &mut self.read, end);
         if let Some(by) = self.stopped {
             said = format!("(Stopped by {by}.)\n{}", if said.trim().is_empty() { "(no output)" } else { said.as_str() });
         }
@@ -124,6 +117,17 @@ impl Task {
         let new = if new.is_empty() { String::from("(nothing new was printed)") } else { new };
         format!("Task {} is running, for {} so far.\n{new}", self.id, span(self.run.watch.elapsed()))
     }
+}
+
+/// What a command that has ended printed, without what was read of it before.
+pub fn rest_of(watch: &Watch, read: &mut [usize; 2], end: &End) -> String {
+    if *read == [0, 0] {
+        return end.output.clone();
+    }
+    let new = watch.fresh(read);
+    let code = end.output.lines().last().filter(|line| line.starts_with("(exit code ")).unwrap_or_default();
+    let new = if new.trim().is_empty() { String::from("(nothing new was printed)") } else { new };
+    if code.is_empty() || new.ends_with(code) { new } else { format!("{new}\n{code}") }
 }
 
 /// What the model is told of a command that goes on in the background. `woken` says whether its result
