@@ -3,7 +3,8 @@
 // found by its name or by what it does. The one that is picked stands in the line of the message as a block, with the
 // field it needs in it. What is on in the chat stands in tags over the box, each with its way to stop it: the plan, the
 // orchestration, the evaluation and the messages that wait are made here, and the goal, whose row is in the page, stands among them.
-// So do the commands that run in the background and the messages the model has not read yet.
+// So do the skills, the commands that run in the background and the messages the model has not read yet. The list of the
+// skills themselves is in skills.js.
 //
 // The commands and their words come from the engine (planning::list). Both pages load this script. It calls the page's
 // own `el`, `cur`, `make`, `mark`, `post`, `grow`, `sendLook`, `chatIdOf`, `messageBody`, `heldFiles`, `drawParts`,
@@ -18,6 +19,7 @@
     '/program': 'M8 2.6a5.4 5.4 0 1 0 0 10.8 5.4 5.4 0 0 0 0-10.8M8 5.2V8l2 1.4',
     '/review': 'M7 2.8a4.2 4.2 0 1 0 0 8.4 4.2 4.2 0 0 0 0-8.4M10.1 10.1l3.3 3.3M5.2 7.1 6.6 8.5 9 5.8',
     '/summarise': 'M2.5 3.5h11M4.5 7h7M6 10.5h4M7.3 13.5h1.4',
+    '/skills': 'M8 2.4 2.2 5.2 8 8l5.8-2.8zM4.4 6.4v3.4c0 1 1.6 2 3.6 2s3.6-1 3.6-2V6.4M13.8 5.2v4',
     tasks: 'M2.4 3.2h11.2v9.6H2.4zM4.6 6.4 6.6 8l-2 1.6M8.2 10.2h3.2',
     copy: 'M5.6 5.6h7.6v7.6H5.6zM3.6 10.4H2.8V2.8h7.6v.8',
     now: 'M3 8h9M8.6 4.4 12.2 8l-3.6 3.6',
@@ -155,6 +157,7 @@
   function all() { return (cur && cur.commands) || []; }
   function named(name) { return all().find(function (one) { return one.name === name; }); }
   function chatNow() { return (cur && !cur.home && cur.chat) || {}; }
+  function skills() { return window.autumnSkills ? window.autumnSkills.active() : []; }
 
   // What is on under the name of a command, in the words of its row, or nothing.
   function running(name) {
@@ -205,7 +208,11 @@
       if (one.name.slice(1).indexOf(low) === 0 || String(one.title || '').toLowerCase().indexOf(low) === 0) { first.push(one); }
       else if (low.length > 1 && (one.title + ' ' + one.short + ' ' + one.find).toLowerCase().indexOf(low) >= 0) { then.push(one); }
     });
-    return first.concat(then);
+    // A skill can be switched on by its own name as well.
+    var own = ((cur && cur.skills && cur.skills.list) || []).filter(function (one) {
+      return one.name.toLowerCase().indexOf(low) === 0 || low.length > 2 && one.name.toLowerCase().indexOf(low) >= 0;
+    }).map(function (one) { return { name: '/skills', kind: 'skill', skill: one.id, title: one.name, short: one.about, words: one.about }; });
+    return first.concat(own, then);
   }
 
   function fill(word) {
@@ -226,6 +233,11 @@
       var name = make('span', 'cmd'), said = make('span', 'cdesc');
       name.textContent = going ? 'Stop ' + (one.name === '/orchestrate' ? 'orchestration' : String(one.title).toLowerCase()) : one.title || one.name;
       said.textContent = no || going || one.short || one.words || '';
+      var held = skills();
+      if (one.kind === 'skills' && held.length) { said.textContent = 'On: ' + held.map(function (skill) { return skill.name; }).join(', '); }
+      if (one.kind === 'skill') {
+        name.textContent = (held.some(function (skill) { return skill.id === one.skill; }) ? 'Stop skill: ' : 'Skill: ') + one.title;
+      }
       row.append(mark(MARKS[one.name] || 'M10.4 3 5.6 13'), name, said);
       if (!touch && !no) { var key = make('kbd'); key.textContent = 'Enter'; row.appendChild(key); }
       el.commands.appendChild(row);
@@ -262,6 +274,7 @@
     if (typed) { cutDraft(before.length); }
     close();
     if (running(one.name)) { stop(one.name); grow(); return; }
+    if (one.kind === 'skill') { window.autumnSkills.toggle(one.skill); grow(); return; }
     if (one.kind === 'now' && whole) { atOnce(one); return; }
     pick(one);
   }
@@ -286,6 +299,14 @@
       if (document.activeElement === el.draft) { el.draft.selectionStart = el.draft.selectionEnd = Math.max(0, from); }
       return;
     }
+    // The name of a skill in place of a command switches it on, and what follows is the message.
+    var skill = !picked && !one && done && window.autumnSkills && window.autumnSkills.named(done[1].slice(1));
+    if (skill) {
+      cutDraft(done[0].length);
+      close();
+      if (!skills().some(function (held) { return held.id === skill.id; })) { window.autumnSkills.toggle(skill.id); }
+      return;
+    }
     var before = text.slice(0, el.draft.selectionStart || 0);
     var hit = !picked && /^\/([^\s/]*)$/.exec(one ? done[1] : before);
     if (!hit) { close(); return; }
@@ -304,6 +325,7 @@
 
   function pick(one) {
     drop();
+    if (one.kind === 'skills') { if (window.autumnSkills) { window.autumnSkills.open(); } grow(); return; }
     picked = one;
     home = chatIdOf(cur);
     var tok = parts.tok = make('span', 'cm-tok' + (one.kind === 'match' ? ' wide' : one.kind === 'players' ? ' duo' : ''));
@@ -506,7 +528,7 @@
     var making = copy.on && typeof copy.making === 'number' ? Math.round(copy.making * 100) : -1;
     var made = JSON.stringify([chat.id, chat.planning, chat.planned, chat.evaluation, chat.orchestra, !!(cur && cur.players), !!(cur && cur.generating), queueHeld,
       waiting.map(function (one) { return [one.id, one.text, one.waits, one.files.length]; }),
-      now.map(function (one) { return [one.id, one.text]; }), copy.on, making, copy.files, tasks.map(function (one) { return one.id; })]);
+      now.map(function (one) { return [one.id, one.text]; }), skills().map(function (one) { return [one.id, one.name]; }), copy.on, making, copy.files, tasks.map(function (one) { return one.id; })]);
     // A message that is being written again keeps its tag until it is done.
     if (made !== tagMark && !el.cmtags.querySelector('.qedit-box')) {
       tagMark = made;
@@ -541,6 +563,11 @@
         test.appendChild(end);
         el.cmtags.appendChild(test);
       }
+      skills().forEach(function (one) {
+        var skill = tag(MARKS['/skills'], one.name, '', 'This skill is on in this chat. ' + one.about);
+        skill.appendChild(button('cm-x', CROSS, 'Switch off the skill ' + one.name, function () { window.autumnSkills.toggle(one.id); }));
+        el.cmtags.appendChild(skill);
+      });
       if (copy.on && window.autumnSafeCopy) {
         var safe = tag(MARKS.copy, 'Safe copy', making >= 0 ? 'being made, ' + making + '%' : copy.files ? (copy.files === 1 ? '1 file changed' : copy.files + ' files changed') : '',
           'The model works in a copy of the project. Nothing is in the real one until you take it over.');
@@ -586,6 +613,7 @@
     if (!setUp()) { return; }
     // A command belongs to the chat it was picked in.
     if (picked && home !== chatIdOf(s)) { drop(); }
+    if (window.autumnSkills) { window.autumnSkills.chat(); }
     tags();
   }
 

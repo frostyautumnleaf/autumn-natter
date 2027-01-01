@@ -633,6 +633,9 @@ pub(crate) fn jail_args(workdir: &Path, access: Access) -> Vec<String> {
     args.push("--bind".into());
     args.push(tmp.clone());
     args.push("/tmp".into());
+    // The files of the skills, to copy from: see `crate::skills`.
+    let ready = crate::skills::files_dir().display().to_string();
+    args.extend(["--ro-bind-try".into(), ready.clone(), ready]);
     // The working directory of the chat: the one place that may be written.
     args.push("--bind".into());
     args.push(wd.clone());

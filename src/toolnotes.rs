@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::skills::{self, Skill};
 use crate::toolload::{self, Told};
 
 // How a model of each family is told to write a call, for a chat whose head has no tools and so
@@ -58,6 +59,9 @@ pub struct Base {
     // The groups of tools the first message of the system says can be loaded. See `toolload`.
     #[serde(default)]
     pub later: Vec<Told>,
+    // The skills whose text is in the first message of the system. See `skills`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<skills::Given>,
     // The mark of the rest of the head. A head that changed for another reason is read again in
     // any case, so the list is then settled afresh.
     #[serde(default)]
@@ -82,6 +86,9 @@ pub struct Notice {
     // says nothing of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub later: Option<Vec<Told>>,
+    // The skills this notice switched on and off. Absent when it says nothing of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<skills::News>,
     // The words of the message of the system.
     pub words: String,
 }
@@ -168,7 +175,7 @@ fn goal_news(base: &Base, notices: &[&Notice], goal: Option<&str>) -> Option<(St
     Some((now.to_string(), words))
 }
 
-// The notice for the tools and the goal as they are now, or nothing when the model knows how
+// The notice for the tools, the skills and the goal as they are now, or nothing when the model knows how
 // they stand. `texts` are the longer instructions that go with tools shown for the first time.
 pub fn notice(
     base: &Base,
@@ -176,6 +183,7 @@ pub fn notice(
     current: &[Value],
     waiting: &[Told],
     usable: impl Fn(&str) -> bool,
+    skills_on: &[std::sync::Arc<Skill>],
     goal: Option<&str>,
     format: Option<&str>,
     texts: impl Fn(&BTreeSet<String>) -> Vec<String>,
@@ -189,14 +197,21 @@ pub fn notice(
     let news = goal_news(base, notices, goal);
     let told = notices.iter().rev().find_map(|one| one.later.as_ref()).unwrap_or(&base.later);
     let groups = toolload::news(told, waiting, usable);
-    if on.is_empty() && off.is_empty() && news.is_none() && groups.is_none() {
+    let told: Vec<&skills::News> = notices.iter().filter_map(|one| one.skills.as_ref()).collect();
+    let skilled = skills::news(&base.skills, &told, skills_on);
+    if on.is_empty() && off.is_empty() && news.is_none() && groups.is_none() && skilled.is_none() {
         return None;
     }
     let (again, new): (Vec<String>, Vec<String>) =
         on.iter().cloned().partition(|name| known.contains_key(name));
     // The way to load groups comes with the words about the groups.
     let named: Vec<String> = new.iter().filter(|name| *name != toolload::NAME).cloned().collect();
+    // A skill is long, so the short words come behind it, nearer to the message of the user.
     let mut parts = Vec::new();
+    let skills = skilled.map(|(made, words)| {
+        parts.push(words);
+        made
+    });
     if !off.is_empty() {
         parts.push(format!(
             "IMPORTANT - TOOLS DISABLED. The user has switched off: {}. You MUST NOT call them. They can no longer be used until the user enables them again; a call to one is ignored and nothing runs. This overrides everything said about them earlier.",
@@ -238,7 +253,7 @@ pub fn notice(
         parts.push(words);
         waiting.to_vec()
     });
-    Some(Notice { on, off, added, goal, later, words: parts.join("\n\n") })
+    Some(Notice { on, off, added, goal, later, skills, words: parts.join("\n\n") })
 }
 
 // True when the byte at `at` is inside a fenced block of code.
@@ -384,7 +399,7 @@ mod tests {
     }
 
     fn news_of(base: &Base, notices: &[&Notice], current: &[Value], goal: Option<&str>, format: Option<&str>, texts: impl Fn(&BTreeSet<String>) -> Vec<String>) -> Option<Notice> {
-        notice(base, notices, current, &[], |_| false, goal, format, texts)
+        notice(base, notices, current, &[], |_| false, &[], goal, format, texts)
     }
 
     fn base(names: &[&str]) -> Base {

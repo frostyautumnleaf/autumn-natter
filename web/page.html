@@ -2417,6 +2417,9 @@ header.bar { container: topbar / inline-size; }
 @media (max-width: 385px) {
   header.bar { gap: 4px; padding-left: 8px; padding-right: 8px; }
   .brand { display: none; }
+}
+/* The five tabs of the settings and the cross beside them stand in one row on a phone. */
+@media (max-width: 480px) {
   .sheet-head { gap: 6px; padding-left: 8px; padding-right: 8px; }
   .sheet-head .seg button { padding-left: 7px; padding-right: 7px; }
 }
@@ -3628,6 +3631,7 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
         <button id="tabModel" type="button">Model</button>
         <button id="tabLogs" type="button">Logs</button>
         <button id="tabMcp" type="button">MCP</button>
+        <button id="tabSkills" type="button">Skills</button>
       </div>
       <span class="sub" id="sheetSub">The settings of this program</span>
       <button class="mark-btn x" id="sheetClose" type="button" title="Close" aria-label="Close">
@@ -4225,6 +4229,9 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
           <div class="ctl"><span class="ro" id="mcpPython"></span></div></div>
       </div>
 
+      <!--   The skills, and the fields to write one of your own. Filled by skills.js. -->
+      <div class="pane hidden" id="paneSkills"></div>
+
       <div class="pane hidden" id="paneLogs">
         <div class="sec">Logs</div>
         <div class="fld"><span class="lbl">Which log</span>
@@ -4392,7 +4399,8 @@ body.pixel .meter-box.near .meter i { background-color: var(--ink-fail); }
 <script src="engines-panel.js?v=8"></script>
 <script src="message-heading.js?v=5"></script>
 <script src="chat-search.js?v=2"></script>
-<script src="commands.js?v=6"></script>
+<script src="skills.js?v=1"></script>
+<script src="commands.js?v=7"></script>
 <script>'use strict';
 
 // The page sends requests to the engine over the small HTTP server of the remote mode. The
@@ -12814,6 +12822,9 @@ function chatIdOf(s) { return (s && s.chat && s.chat.id) || ''; }
 // go out in the order of the blocks over the box, each with its whole name, ending included.
 function messageBody(text, files) {
   var body = { text: text };
+  // A skill that was chosen a moment ago may still be on its way.
+  var skills = window.autumnSkills && window.autumnSkills.pending();
+  if (skills) { body.skills = skills; }
   if (files && files.length > 0) {
     body.attachments = files.map(function (one) {
       return { name: one.name, mime: one.mime, data: one.data, text: one.text };
@@ -15924,7 +15935,7 @@ function findTab() {
 
 function openSettings(tab) {
   setTab = tab === 'model' ? 'model' : tab === 'logs' ? 'logs'
-    : tab === 'mcp' ? 'mcp' : 'program';
+    : tab === 'mcp' ? 'mcp' : tab === 'skills' ? 'skills' : 'program';
   byId('overlay').classList.remove('hidden');
   showSetTab(setTab);
   // A tab that holds text never written is left remaining as it is, for the settings read again
@@ -15949,30 +15960,35 @@ function showSetTab(tab) {
   byId('tabModel').classList.toggle('on', tab === 'model');
   byId('tabLogs').classList.toggle('on', tab === 'logs');
   byId('tabMcp').classList.toggle('on', tab === 'mcp');
+  byId('tabSkills').classList.toggle('on', tab === 'skills');
   byId('paneProgram').classList.toggle('hidden', tab !== 'program');
   byId('paneModel').classList.toggle('hidden', tab !== 'model');
   byId('paneLogs').classList.toggle('hidden', tab !== 'logs');
   byId('paneMcp').classList.toggle('hidden', tab !== 'mcp');
+  byId('paneSkills').classList.toggle('hidden', tab !== 'skills');
   // The logs are read while their tab is in front, and not one moment longer, for a verbose log
   // is a great deal of text. The tab is begun again every time it comes forward, so it opens on
   // the newest log of the type that is left open and not on the one read the last time the tab
   // was in front.
   if (tab === 'logs') { logFresh(); loadLogs(false); logsGo(); } else { logsStop(); }
   if (tab === 'mcp') { loadMcp(); }
+  if (tab === 'skills') { window.autumnSkills.load(); }
   if (tab === 'program') { loadEmbed(); }
   else { embedStop(); }
   byId('sheetSub').textContent = tab === 'program'
     ? 'The settings of this program'
     : tab === 'logs' ? 'The output of the engine, and the log of the program itself'
     : tab === 'mcp' ? 'Servers of your own, reached over MCP'
+    : tab === 'skills' ? 'Instructions you switch on for a chat'
     : 'One model, and the command line it will use';
   byId('sheetNote').textContent = tab === 'program'
     ? 'The folders are read again the next time the program looks.'
     : tab === 'logs' ? 'The engine writes its log, and the program writes its own. Nothing here is saved.'
     : tab === 'mcp' ? 'Each server is kept as soon as it is saved here. Nothing of a server runs in the sandbox.'
+    : tab === 'skills' ? 'Each skill is kept as soon as it is saved here.'
     : 'A model that is loaded goes only when a value the server itself starts with has moved.';
   // Nothing of the Logs tab is saved, so the button for saving is offset.
-  byId('saveSheet').style.display = (tab === 'logs' || tab === 'mcp') ? 'none' : '';
+  byId('saveSheet').style.display = (tab === 'logs' || tab === 'mcp' || tab === 'skills') ? 'none' : '';
   findTab();
 }
 
@@ -17520,6 +17536,7 @@ byId('mPresetLoad').addEventListener('click', loadPreset);
 byId('mPresetRemove').addEventListener('click', removePreset);
 byId('tabLogs').addEventListener('click', function () { showSetTab('logs'); });
 byId('tabMcp').addEventListener('click', function () { showSetTab('mcp'); });
+byId('tabSkills').addEventListener('click', function () { showSetTab('skills'); });
 // The editor of the MCP tab: the type moves which fields remain, and the two buttons keep what
 // is in the fields or begin again.
 byId('mcKind').addEventListener('change', mcpKindRows);

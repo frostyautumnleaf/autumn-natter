@@ -445,7 +445,7 @@ impl Command {
 // The commands of the chat composer, for the state: the word of each, what it is for in full, and what the list and the line
 // of the message show of it. `title` is its name for the user, `short` its line in the list, `hint` what the empty box asks
 // for, and `find` more words it is found by. `kind` is what it needs besides the message: `text` is nothing, `seed` and
-// `match` a field of their own, `players` two of them, and `now` is carried out with no message at all.
+// `match` a field of their own, `players` two of them, `skills` a list to choose from, and `now` is carried out with no message at all.
 pub fn list() -> Vec<Value> {
     let one = |name: &str, words: &str, title: &str, short: &str, hint: &str, find: &str, kind: &str| {
         json!({ "name": name, "words": words, "title": title, "short": short, "hint": hint, "find": find, "kind": kind })
@@ -453,6 +453,8 @@ pub fn list() -> Vec<Value> {
     vec![
         one(Command::Plan.word(), Command::Plan.words(), "Plan", "Agree on a plan before any work starts",
             "What should be planned?", "think design questions first", "text"),
+        one(crate::skills::COMMAND_WORD, crate::skills::COMMAND_WORDS, "Skills", "Choose what the model should be good at",
+            "Write a message for the model", "skill instructions prompt system expert know how blender godot", "skills"),
         one(Command::Goal.word(), Command::Goal.words(), "Goal", "Keep working until something is done",
             "What has to be true at the end?", "finish loop autonomous keep going", "text"),
         one(Command::Orchestrate.word(), Command::Orchestrate.words(), "Orchestrate", "Several chats work on it at the same time",

@@ -85,6 +85,7 @@ pub mod remote;
 pub mod search;
 mod selfwait;
 pub mod sheet;
+pub mod skills;
 mod shell;
 pub mod safecopy;
 pub mod store;

@@ -311,6 +311,7 @@ a chat stands as a tag over the chat composer, and the cross of a tag stops it.
 | **Orchestrate** | `/orchestrate <players> <context> <text>` | Let the chat lead several others that work at the same time, each with its own context. |
 | **Evaluation** | `/evaluation <seed>` | Make answers repeatable: temperature 0, a fixed seed, one answer at a time. |
 | **Send when** | `/program` | Hold a message until an answer has the words you name, then send it. |
+| **Skills** | `/skills` | Give the model one or more [skills](#skills): what it has to know for a kind of work. They stay on for the chat until you take them off. |
 | **Second opinion** | `/review` | Have a fresh chat check the finished work. It reports back, and the model corrects what is right. |
 | **Summarise** | `/summarise` | Write a handoff summary now, and go on from it. |
 
@@ -473,6 +474,25 @@ Qwen4-35B-A3B on an RTX 5070 Ti), so you can switch it off for chatting with a c
 
 </details>
 
+<h2 id="skills"><img src="assets/readme/slash.svg" width="30" align="absmiddle" alt="" />&nbsp;Skills</h2>
+
+A skill is a text that teaches the model one kind of work. Type `/skills`, tick one or several, and write your message. Two
+come with the program:
+
+- **Blender**: modelling, clothes, hair, materials, baking, rigs, animation, sets, pictures, films, checks and export, all
+  with Blender's Python.
+- **Godot**: scenes, GDScript, physics, cameras, interface, sound, shaders, opponents, networking, tests and export, for
+  games and programs in Godot 4.
+
+Both are long: about 76,000 tokens for Blender and 44,000 for Godot. Give the model a context of 128K or more for one of
+them, and more for both. Their files of code lie ready in a folder, so the model copies them instead of typing them.
+
+Add skills of your own under the **Skills** tab of the settings. A file of code in a skill, under a line with its name such
+as `**tools/check.py**`, is laid ready for the model in the same way.
+
+A skill chosen for the first message is part of the system prompt. Changed later, it goes in with your next message, so the
+chat does not have to be read again; the next summary puts the skills that are on then into the system prompt.
+
 <h2 id="mcp-servers"><img src="assets/readme/plug.svg" width="30" align="absmiddle" alt="" />&nbsp;MCP servers</h2>
 
 Add servers of the Model Context Protocol under the **MCP** tab of the settings. Each one becomes a switch in the Tools menu.
@@ -577,6 +597,9 @@ Browser use and computer use contain code from [Unsloth Studio](https://github.c
 Copyright 2026-present the Unsloth AI Inc. team: `frontend/page-agent.js`, a part of `frontend/agentic-browser.js`,
 `src/page_proxy.rs`, `src/pipewire_capture.rs`, most of `src/agentic`, and parts of `budget.rs`, `keys.rs` and `rules.rs` in
 `src/computer`. It was ported and changed for this program.
+
+The Blender skill takes up the subjects of [blender-skills](https://github.com/EL4CTEO/blender-skills) by EL4CTEO, under the
+[MIT licence](src/skills/LICENSE-blender-skills.txt).
 
 Computer use follows [Autumn Air](https://github.com/frostyautumnleaf/autumn-air) (Apache-2.0, by the same author). The notes
 it puts on the screen are set in DM Sans, under the

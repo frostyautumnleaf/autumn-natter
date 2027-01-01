@@ -53,6 +53,7 @@ pub fn build_id() -> &'static str {
             include_str!("../frontend/message-heading.js"),
             include_str!("../frontend/chat-search.js"),
             include_str!("../frontend/commands.js"),
+            include_str!("../frontend/skills.js"),
             include_str!("../frontend/agent-pointer.js"),
             include_str!("../frontend/page-agent.js"),
         ]
@@ -545,6 +546,8 @@ pub fn state(snap: &Snap, since: Option<u64>) -> Value {
         // The commands a user may write in the chat composer. The list of them pops up when the
         // marker of a command is typed, and each carries what it is for.
         "commands": planning::list(),
+        // What can be switched on with one of them, and what is on in this chat.
+        "skills": { "list": crate::skills::listed(), "on": snap.skills },
         // The first screen: the chat composer on its own, with a line for this hour. `Create
         // new chat` in the side bar goes back to this screen.
         "home": snap.home,
@@ -1548,6 +1551,10 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
             if text.trim().is_empty() && files.is_empty() {
                 return refused("Nothing was written");
             }
+            // The skills chosen right before the message, whose own call may come behind this one.
+            if let Some(ids) = value.get("skills").and_then(|ids| serde_json::from_value::<Vec<String>>(ids.clone()).ok()) {
+                let _ = engine.set_skills(&ids);
+            }
             // The page has the message in the chat already, and takes it back when it did not go out.
             json!({ "ok": true, "sent": engine.prompt(text, files) })
         }
@@ -2035,6 +2042,42 @@ pub fn action(engine: &crate::engine::Engine, path: &str, body: &str) -> Value {
         "/api/board" | "board" => engine.board(&value).unwrap_or_else(|why| refused(&why)),
         // The copy of the project the chat works in: see `crate::safecopy`.
         "/api/safe_copy" | "safe_copy" => engine.safe_copy(&value).unwrap_or_else(|why| refused(&why)),
+        // The skills: see `crate::skills`. Those of the chat, and the list of them in the settings.
+        "/api/skills" | "skills" => {
+            let id = text_field(&value, "id");
+            match text_field(&value, "op").as_str() {
+                "set" => {
+                    let ids: Vec<String> = serde_json::from_value(value["ids"].clone()).unwrap_or_default();
+                    match engine.set_skills(&ids) {
+                        Ok(()) => done(),
+                        Err(problem) => refused(&problem),
+                    }
+                }
+                "list" => {
+                    crate::skills::look_again();
+                    json!({ "ok": true, "list": crate::skills::listed() })
+                }
+                "read" => match crate::skills::all().into_iter().find(|one| one.id == id) {
+                    Some(one) => json!({ "ok": true, "id": one.id, "name": one.name, "about": one.about, "words": one.words, "builtin": one.builtin }),
+                    None => refused("That skill is not there any more"),
+                },
+                "save" => match crate::skills::save(&id, &text_field(&value, "name"), &text_field(&value, "about"), &text_field(&value, "words")) {
+                    Ok(id) => {
+                        engine.skills_changed();
+                        json!({ "ok": true, "id": id })
+                    }
+                    Err(problem) => refused(&problem),
+                },
+                "remove" => match crate::skills::remove(&id) {
+                    Ok(()) => {
+                        engine.skills_changed();
+                        done()
+                    }
+                    Err(problem) => refused(&problem),
+                },
+                other => refused(&format!("Nothing is done by \"{other}\"")),
+            }
+        }
         "/api/second_opinion" | "second_opinion" => {
             let begun = engine.second_opinion();
             json!({ "ok": begun })

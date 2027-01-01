@@ -1806,6 +1806,8 @@ pub struct Snap {
     // The open chat is a temporary one, or the first screen is there to begin one.
     pub temporary: bool,
     pub safe_copy: CopySnap,
+    // The skills that are on, by their id.
+    pub skills: Vec<String>,
     pub board: BoardSnap,
     pub desk: computer_use::DeskSnap,
     pub context_used: u64,
@@ -2325,6 +2327,8 @@ pub struct State {
     pub new_temporary: bool,
     // The chat that is begun from the first screen works in a copy of its repository.
     pub new_safe_copy: bool,
+    // The skills of the chat that is begun from the first screen.
+    pub new_skills: Vec<String>,
     // What was counted of the copies of the chats.
     copies: std::collections::HashMap<String, CopySnap>,
     // Where the badges of a new chat are kept between runs. None keeps nothing, which is what
@@ -5544,6 +5548,7 @@ impl State {
                 pictures: self.frames_can_go_in(chat_id) && Self::part_at_hand(&chat.meta, "picture"),
                 subchats: chat.meta.tools.subchats && chat.meta.orchestra.is_none() && Self::part_at_hand(&chat.meta, "subchats"),
                 later: self.waiting_now_in(chat_id),
+                skills: crate::skills::base(&crate::skills::chosen(&chat.meta.skills)),
                 rag: chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
                 goal: goal_in_prompt(chat),
                 mark,
@@ -5563,6 +5568,7 @@ impl State {
                 current,
                 &self.waiting_now_in(chat_id),
                 |part| usable.contains(part),
+                &crate::skills::chosen(&chat.meta.skills),
                 goal.as_deref(),
                 format,
                 |new| self.texts_for(chat_id, place, new),
@@ -5671,6 +5677,11 @@ impl State {
             None => chat.meta.rag_enabled.then(|| self.rag_words_for(chat).to_string()),
         };
         header.extend(sources);
+        // The skills as they were when the chat was first sent, or summarised last.
+        header.push(match base {
+            Some(base) => crate::skills::head(&base.skills),
+            None => crate::skills::head(&crate::skills::base(&crate::skills::chosen(&chat.meta.skills))),
+        });
         header.extend(last);
         if self.asks_end_marker(&chat.meta.id) {
             header.push(end_marker_prompt());
@@ -6123,6 +6134,7 @@ impl State {
         chat.meta.thinking_mode = self.new_thinking.clone();
         chat.meta.preserve_thinking = self.new_preserve;
         chat.meta.mcp = self.new_mcp.clone();
+        chat.meta.skills = std::mem::take(&mut self.new_skills);
         chat.meta.opened = store::now_secs();
         chat.meta.temporary = std::mem::take(&mut self.new_temporary);
         if std::mem::take(&mut self.new_safe_copy) && !self.scope_repo.is_empty() {
@@ -6232,6 +6244,7 @@ impl State {
         self.current = None;
         self.new_temporary = false;
         self.new_safe_copy = false;
+        self.new_skills.clear();
         self.live_write().ctx_used = 0;
         self.touch_structure();
     }
@@ -6887,6 +6900,7 @@ impl State {
             repository_name,
             temporary: chat.map_or(self.new_temporary, |one| one.meta.temporary),
             safe_copy: self.copy_snap(),
+            skills: chat.map_or_else(|| self.new_skills.clone(), |one| one.meta.skills.clone()),
             board: self.board_snap(),
             desk: self.desk_snap(),
             chat_title: chat
@@ -7389,6 +7403,7 @@ impl Engine {
             new_preserve: true,
             new_temporary: false,
             new_safe_copy: false,
+            new_skills: Vec::new(),
             copies: Default::default(),
             new_chat_file: memory_file,
             thinking_kept: String::from("off"),
@@ -7600,6 +7615,30 @@ impl Engine {
             self.cancel_chat(&chat);
         }
         Ok(())
+    }
+
+    // The skills of the open chat, or of the one that is begun from the first screen. In a chat that
+    // has begun, the model is told of the change with the next message of the user.
+    pub fn set_skills(&self, ids: &[String]) -> Result<(), String> {
+        let Ok(mut state) = self.state.lock() else { return Err(String::from("The program is busy")) };
+        let ids: Vec<String> = crate::skills::chosen(ids).iter().map(|one| one.id.clone()).collect();
+        let open = state.open_id();
+        match state.chat_of_mut(&open) {
+            Some(chat) => {
+                chat.meta.skills = ids;
+                state.persist_in(&open);
+            }
+            None => state.new_skills = ids,
+        }
+        state.touch();
+        Ok(())
+    }
+
+    // The list of the skills changed: the page reads it again with the state.
+    pub fn skills_changed(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.touch();
+        }
     }
 
     // Show another player of the open chat in the side bar.
@@ -10918,6 +10957,7 @@ impl Snap {
             chat_title: String::new(),
             temporary: false,
             safe_copy: CopySnap::default(),
+            skills: Vec::new(),
             board: BoardSnap::default(),
             desk: Default::default(),
             context_used: 0,
@@ -24203,6 +24243,75 @@ mod tests {
         assert_eq!(third[..second.len()], second[..]);
         assert_eq!(listed(&state), list);
         assert!(told(&third).contains("GOAL CLEARED"));
+    }
+
+    // Skills chosen before the first message are in the system prompt. One that is swapped later goes in front of the next message
+    // and leaves everything before it as it was. A summary makes the system prompt anew, with the skills that are on then.
+    #[test]
+    fn skills_stand_in_the_head_and_a_swap_waits_for_the_summary_to_reach_it() {
+        let _guard = config::test_turn();
+        setup();
+        let _ = std::fs::remove_dir_all(config::paths().data.join("skills"));
+        crate::skills::look_again();
+        let knit = crate::skills::save("", "Knitting", "", "Count the stitches twice.").unwrap();
+        let bake = crate::skills::save("", "Baking", "", "Weigh the flour.").unwrap();
+        let engine = Engine::start(Config::default());
+        // Chosen on the first screen, in any order, with one that does not exist.
+        engine.set_skills(&[knit.clone(), "gone".into()]).unwrap();
+        assert_eq!(engine.snapshot().skills, [knit.clone()]);
+        let mut state = engine.state.lock().unwrap();
+        state.start_chat();
+        assert!(state.new_skills.is_empty(), "they are for one chat");
+        let chat = state.open_id();
+        let ask = |state: &mut State, words: &str| {
+            state.push_message_in(&chat, "You", words, "", 0, false);
+            let current = state.offered_now_in(&chat);
+            state.settle_tools_in(&chat, &current);
+            let history = state.build_history_in(&chat);
+            state.push_message_in(&chat, "Assistant", "Right", "", 0, false);
+            history.as_array().cloned().unwrap()
+        };
+        let head = |history: &[Value]| history[0]["content"].as_str().unwrap().to_string();
+        let first = ask(&mut state, "one");
+        assert!(head(&first).contains("Count the stitches twice.") && !head(&first).contains("Weigh the flour."));
+        assert_eq!(first[1]["role"], json!("user"), "nothing stands between the head and the first message");
+
+        drop(state);
+        engine.set_skills(&[bake.clone()]).unwrap();
+        // Also a skill that is written over or taken away leaves the head of a chat that holds it.
+        crate::skills::save(&knit, "Knitting", "", "Another text").unwrap();
+        let mut state = engine.state.lock().unwrap();
+        let second = ask(&mut state, "two");
+        assert_eq!(second[..first.len()], first[..]);
+        let told = &second[second.len() - 2];
+        assert_eq!(told["role"], json!("system"));
+        let told = told["content"].as_str().unwrap();
+        assert!(told.contains("Weigh the flour.") && told.contains("SWITCHED OFF") && told.contains("\"Knitting\""), "{told}");
+        let third = ask(&mut state, "three");
+        assert_eq!(third[..second.len()], second[..]);
+        assert_eq!(third[third.len() - 2]["role"], json!("assistant"), "it is told once");
+
+        let mark = state.begin_summary_in(&chat);
+        state.finish_summary_in(&chat, &mark, "We spoke of one, two and three.", 100, 10, "");
+        let fourth = ask(&mut state, "four");
+        assert!(head(&fourth).contains("Weigh the flour.") && !head(&fourth).contains("stitches"), "only what is on");
+        let whole = Value::Array(fourth).to_string();
+        assert_eq!(whole.matches("Weigh the flour.").count(), 1, "{whole}");
+        assert!(!whole.contains("SWITCHED"), "{whole}");
+
+        // None at all leaves nothing about skills.
+        drop(state);
+        engine.set_skills(&[]).unwrap();
+        let mut state = engine.state.lock().unwrap();
+        let fifth = ask(&mut state, "five");
+        assert!(fifth[fifth.len() - 2]["content"].as_str().unwrap().contains("SWITCHED OFF"));
+        let mark = state.begin_summary_in(&chat);
+        state.finish_summary_in(&chat, &mark, "And of five.", 100, 10, "");
+        assert!(!head(&ask(&mut state, "six")).contains("SKILLS"));
+        drop(state);
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(config::paths().data.join("skills"));
+        crate::skills::look_again();
     }
 
     #[test]

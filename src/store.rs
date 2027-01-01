@@ -701,6 +701,9 @@ pub struct ChatMeta {
     // The parts of the tools on demand that the model has loaded in this chat.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub tools_loaded: std::collections::BTreeSet<String>,
+    // The skills the user switched on for this chat, by their id. See `crate::skills`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     // How many commands of the chat went to the background, which is what the next is named after.
     #[serde(default, skip_serializing_if = "none_made")]
     pub tasks_made: u32,
@@ -763,6 +766,7 @@ impl Default for ChatMeta {
             desk: false,
             temporary: false,
             safe_copy: false,
+            skills: Vec::new(),
             tools_loaded: Default::default(),
             tasks_made: 0,
             news: Vec::new(),
