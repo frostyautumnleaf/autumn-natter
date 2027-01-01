@@ -108,6 +108,11 @@
       border-radius: 8px; background: none; color: var(--text); font-size: 12.5px; text-align: left; }
     .fp-row:hover { background: var(--hover); }
     .fp-row.on { background: var(--surface-2); color: var(--ink); }
+    .fp-row.asked { background: var(--hover); box-shadow: inset 0 0 0 1px var(--line); }
+    .fp-menu.fp-context { position: fixed; top: 0; left: 0; right: auto; z-index: 9000; max-width: min(320px, calc(100vw - 12px)); }
+    .fp-menu button:focus-visible { background: var(--hover); color: var(--ink); outline: none; }
+    .fp-menu hr { height: 1px; margin: 4px 6px; border: 0; background: var(--line); }
+    .fp-tree > .fp-note { flex: 0 0 auto; padding: 8px 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
     .fp-row .fp-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .fp-row .fp-chevron { transition: transform 120ms; color: var(--dim); }
     .fp-row.open .fp-chevron { transform: rotate(90deg); }
@@ -174,6 +179,116 @@
       function (problem) { return { ok: false, status: String(problem) }; });
   }
 
+  // ------------------------------------------------------------ handing out
+  // Put a file, or a folder as an archive, into the Downloads folder. A page on another computer
+  // leaves that to its browser, which also shows how far it has come. `say` takes the words for
+  // the user: what is going on, and then what came of it.
+  function download(ofChat, path, dir, say) {
+    if (!native) {
+      var link = el('a');
+      link.href = '/api/workspace_file?chat=' + encodeURIComponent(ofChat) + '&path=' + encodeURIComponent(path);
+      // The name the program sends goes before this one.
+      link.download = '';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      return;
+    }
+    say(dir ? 'The folder is being zipped…' : 'The file is being saved…', true);
+    native('workspace_save', { chat: ofChat, path: path }).then(function (made) {
+      say('Saved to ' + made.path + (made.left ? '. ' + made.left + (made.left === 1 ? ' item' : ' items')
+        + ' could not be included; a list is in the archive' : ''));
+    }, function (problem) { say(String(problem)); });
+  }
+
+  function copyText(words, say) {
+    var done = navigator.clipboard && navigator.clipboard.writeText
+      ? navigator.clipboard.writeText(words) : Promise.reject();
+    done.catch(function () { say('The path could not be copied: ' + words); });
+  }
+
+  // The menu of the right button of the mouse. One is open at a time.
+  var shutContext = function () {};
+  function contextMenu(event, lines, owner) {
+    event.preventDefault();
+    event.stopPropagation();
+    shutContext();
+    var box = el('div', 'fp-menu fp-context');
+    box.setAttribute('role', 'menu');
+    lines.forEach(function (line) {
+      if (!line) { box.appendChild(el('hr')); return; }
+      var button = press('', '', null, function () { shutContext(true); line[1](); });
+      button.textContent = line[0];
+      button.setAttribute('role', 'menuitem');
+      box.appendChild(button);
+    });
+    box.addEventListener('contextmenu', function (again) { again.preventDefault(); });
+    document.body.appendChild(box);
+    if (owner) { owner.classList.add('asked'); }
+    // The menu key has no place of its own, so the menu opens at the row.
+    var x = event.clientX;
+    var y = event.clientY;
+    if (!x && !y && owner) {
+      var at = owner.getBoundingClientRect();
+      x = at.left + 24;
+      y = at.bottom;
+    }
+    box.style.left = Math.max(6, Math.min(x, window.innerWidth - box.offsetWidth - 6)) + 'px';
+    box.style.top = Math.max(6, y + box.offsetHeight + 6 > window.innerHeight ? y - box.offsetHeight : y) + 'px';
+    var buttons = Array.from(box.querySelectorAll('button'));
+    buttons[0].focus({ preventScroll: true });
+
+    function outside(happened) { if (!box.contains(happened.target)) { shutContext(); } }
+    function key(pressed) {
+      var step = { ArrowDown: 1, ArrowUp: -1 }[pressed.key];
+      if (step) {
+        buttons[(buttons.indexOf(document.activeElement) + step + buttons.length) % buttons.length].focus();
+      } else if (pressed.key === 'Escape' || pressed.key === 'Tab') {
+        shutContext(true);
+      } else { return; }
+      pressed.preventDefault();
+      pressed.stopPropagation();
+    }
+    function away() { shutContext(); }
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('wheel', outside, true);
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('resize', away);
+    window.addEventListener('blur', away);
+    shutContext = function (back) {
+      shutContext = function () {};
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('wheel', outside, true);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('resize', away);
+      window.removeEventListener('blur', away);
+      box.remove();
+      if (owner) { owner.classList.remove('asked'); }
+      if (back && owner && owner.isConnected) { owner.focus({ preventScroll: true }); }
+    };
+  }
+
+  // What can be done with a file or a folder. `first` is the line that opens it here, and an empty
+  // path is the whole folder.
+  function linesFor(ofChat, path, dir, first, say) {
+    function openWith(way) {
+      native('workspace_open', { chat: ofChat, path: path, with: way }).catch(function (problem) { say(String(problem)); });
+    }
+    var lines = first ? [first] : [];
+    if (native) {
+      if (!dir) { lines.push(['Open with the default program', function () { openWith('default'); }]); }
+      lines.push([dir ? 'Open in the file manager' : 'Open the containing folder', function () { openWith('folder'); }]);
+    }
+    lines.push(['Copy the path', function () {
+      ask('list', ofChat, '').then(function (answer) {
+        if (!answer.root) { say(answer.status || 'The folder is not there'); return; }
+        var parts = answer.root.indexOf('\\') >= 0 ? '\\' : '/';
+        copyText(path ? answer.root.replace(/[\\/]$/, '') + parts + path.split('/').join(parts) : answer.root, say);
+      });
+    }], null, [dir ? 'Download folder as ZIP' : 'Download file', function () { download(ofChat, path, dir, say); }]);
+    return lines;
+  }
+
   // ------------------------------------------------------------ the New tab page
   var ADDRESS = /^(https?:\/\/\S+|(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)*\.(com|org|net|io|dev|ai|app|edu|gov|uk|de)(\/\S*)?)$/i;
 
@@ -231,9 +346,14 @@
       var now = rows()[at];
       if (now) { now.scrollIntoView({ block: 'nearest' }); }
     }
-    function line(name, where, chosen) {
+    function line(name, where, chosen, path) {
       var item = el('li');
       var row = press('', '', null, chosen);
+      if (path) {
+        row.addEventListener('contextmenu', function (event) {
+          contextMenu(event, linesFor(chat, path, false, ['Open', chosen], function (words) { said.textContent = words; }), row);
+        });
+      }
       row.append(el('span', '', name), el('span', 'fp-where', where));
       item.appendChild(row);
       results.appendChild(item);
@@ -254,7 +374,7 @@
           });
         }
         (answer.files || []).forEach(function (path) {
-          line(baseName(path), path, function () { openFile(path, { inPlaceOf: record.id }); });
+          line(baseName(path), path, function () { openFile(path, { inPlaceOf: record.id }); }, path);
         });
         said.textContent = answer.ok === false ? answer.status
           : (rows().length ? '' : 'No file has that name');
@@ -311,6 +431,21 @@
   var shownPath = '';
   var treeTurn = 0;
 
+  // Words under the tree. Those of work that goes on stay until it is over.
+  var treeSaid = null;
+  var treeSaidTimer = 0;
+  function sayUnder(words, stays) {
+    window.clearTimeout(treeSaidTimer);
+    if (!treeSaid) { treeSaid = note(''); treeSaid.setAttribute('role', 'status'); }
+    treeSaid.textContent = words;
+    tree.appendChild(treeSaid);
+    if (!stays) { treeSaidTimer = window.setTimeout(function () { treeSaid.remove(); }, 8000); }
+  }
+  // Beside the rows, the menu is that of the whole folder.
+  list.addEventListener('contextmenu', function (event) {
+    contextMenu(event, linesFor(treeChat, '', true, null, sayUnder), null);
+  });
+
   function openFolders() {
     if (!opened.has(treeChat)) { opened.set(treeChat, new Set()); }
     return opened.get(treeChat);
@@ -337,6 +472,11 @@
       row.addEventListener('click', function () { openFile(path, { preview: true, chat: treeChat }); });
       row.addEventListener('dblclick', function () { openFile(path, { chat: treeChat }); });
     }
+    row.addEventListener('contextmenu', function (event) {
+      var first = dir ? [openFolders().has(path) ? 'Close' : 'Open', function () { row.click(); }]
+        : ['Open', function () { openFile(path, { chat: treeChat }); }];
+      contextMenu(event, linesFor(treeChat, path, dir, first, sayUnder), row);
+    });
     return row;
   }
 
@@ -685,12 +825,7 @@
         way('Open with the default program', function () { openWith('default'); });
         way('Open the containing folder', function () { openWith('folder'); });
       } else {
-        way('Download the file', function () {
-          var link = el('a');
-          link.href = '/api/workspace_file?chat=' + encodeURIComponent(ofChat) + '&path=' + encodeURIComponent(path);
-          link.download = baseName(path);
-          link.click();
-        });
+        way('Download the file', function () { download(ofChat, path, false, say); });
       }
       box.append(note(why), row);
       return box;
@@ -905,21 +1040,21 @@
     });
 
     // ---- opening
-    function say(words) {
+    var saidLine = null;
+    var saidTimer = 0;
+    function say(words, stays) {
       findCount.textContent = '';
-      var line = note(words);
-      node.insertBefore(line, body);
-      window.setTimeout(function () { line.remove(); }, 4000);
+      window.clearTimeout(saidTimer);
+      if (!saidLine) { saidLine = note(''); saidLine.setAttribute('role', 'status'); }
+      saidLine.textContent = words;
+      node.insertBefore(saidLine, body);
+      if (!stays) { saidTimer = window.setTimeout(function () { saidLine.remove(); }, 8000); }
     }
     function openWith(way) {
       native('workspace_open', { chat: ofChat, path: path, with: way })
         .catch(function (problem) { say(String(problem)); });
     }
-    function copy() {
-      var done = navigator.clipboard && navigator.clipboard.writeText
-        ? navigator.clipboard.writeText(full) : Promise.reject();
-      done.catch(function () { say('The path could not be copied: ' + full); });
-    }
+    function copy() { copyText(full, say); }
     function fillMenu() {
       function line(label, doing) {
         var button = press('', '', null, function () { menu.hidden = true; doing(); });
@@ -942,6 +1077,7 @@
           });
         }
         line('Copy the path', copy);
+        line(how.folder ? 'Download folder as ZIP' : 'Download file', function () { download(ofChat, path, !!how.folder, say); });
         menu.hidden = false;
       });
     }

@@ -9195,6 +9195,23 @@ impl Engine {
         self.folder_of(place)
     }
 
+    // A file or a folder the general sidebar hands to the user: the folder it was asked for in, where
+    // it is, and what it is to be called. A repository is called by its name and not by the name of
+    // its folder, which has the id of the repository behind it.
+    pub fn handed_out(&self, place: &str, asked: &str, window: bool) -> Result<(PathBuf, PathBuf, String), String> {
+        let root = self.place_of(place, window).ok_or("That folder is not there")?;
+        let path = crate::workspace::inside(&root, asked)?;
+        let whole = root.real().is_ok_and(|root| root == path);
+        let own = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| String::from("Folder"));
+        let name = match (whole, place.strip_prefix("repo:")) {
+            (false, _) => own,
+            (true, Some(id)) => own.strip_suffix(id).map_or(own.as_str(), |name| name.trim_end_matches(['-', '_'])).to_string(),
+            (true, None) if place.starts_with("dir:") => own,
+            (true, None) => String::from("Working folder"),
+        };
+        Ok((root, path, name))
+    }
+
     // What the boards of a chat are saved with, apart from the engine: a picture of one takes a browser some seconds, which are
     // spent on a thread of its own.
     pub fn mockup_saver(&self, chat: &str) -> Result<mockup::Saver, String> {

@@ -887,6 +887,34 @@ pub async fn workspace(
     Ok(web::workspace_value(&engine, &what, &chat, &path, true))
 }
 
+// A file or a folder of the general sidebar, put into the Downloads folder: a file as it is, and a
+// folder as an archive. What could not be finished is taken away again.
+#[tauri::command]
+pub async fn workspace_save(app: tauri::AppHandle, engine: State<'_, Engine>, chat: String, path: String) -> Result<Value, String> {
+    let (root, from, name) = engine.handed_out(&chat, &path, true)?;
+    let directory = app.path().download_dir().map_err(|_| "This computer has no Downloads folder to save into")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&directory).map_err(|problem| format!("{}: {problem}", directory.display()))?;
+        let folder = from.is_dir();
+        let place = unique_download_path(&directory, &if folder { format!("{name}.zip") } else { name.clone() });
+        let mut file = std::fs::File::create_new(&place).map_err(|problem| format!("{}: {problem}", place.display()))?;
+        let done = if folder {
+            autumn_natter_core::folderzip::write(&root, &from, &name, std::io::BufWriter::new(&file), Some(&place))
+        } else {
+            std::fs::File::open(&from).and_then(|mut read| std::io::copy(&mut read, &mut file)).map(|_| 0)
+        };
+        match done {
+            Ok(left) => Ok(json!({ "ok": true, "path": place.display().to_string(), "left": left })),
+            Err(problem) => {
+                let _ = std::fs::remove_file(&place);
+                Err(format!("It could not be saved to {}: {problem}", place.display()))
+            }
+        }
+    })
+    .await
+    .map_err(|problem| problem.to_string())?
+}
+
 // The editors on this computer that a file can be opened in, for the Open list of the sidebar.
 const EDITORS: [(&str, &str); 7] = [
     ("code", "Visual Studio Code"),

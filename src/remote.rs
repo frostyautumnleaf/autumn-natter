@@ -382,21 +382,27 @@ fn handle(engine: &Engine, mut request: Request, caller: SocketAddr, door: &Door
         // sent as it is read, so its size does not matter.
         ("GET", "/api/workspace_file") => {
             let asked = query_value(&query, "path");
-            let found = engine
-                .place_of(&query_value(&query, "chat"), false)
-                .and_then(|root| crate::workspace::inside(&root, &asked).ok())
-                .filter(|path| path.is_file())
-                .and_then(|path| Some((path.file_name()?.to_string_lossy().into_owned(), std::fs::File::open(&path).ok()?)));
+            let found = engine.handed_out(&query_value(&query, "chat"), &asked, false).ok();
             match found {
-                Some((name, file)) => {
-                    send(request, Response::from_file(file)
+                // The size of an archive is not known before it is written, so it goes out as it is made.
+                Some((root, path, name)) if path.is_dir() => {
+                    let called = attachment(&format!("{name}.zip"));
+                    match crate::folderzip::read(root, path, name) {
+                        Ok(archive) => send(request, Response::new(tiny_http::StatusCode(200), Vec::new(), archive, None, None)
+                            .with_header(content_type("application/zip"))
+                            .with_header(header("content-disposition", &called))
+                            .with_header(header("cache-control", "no-store"))),
+                        Err(problem) => send(request, json_status(500, &problem.to_string())),
+                    }
+                }
+                Some((_, path, name)) if path.is_file() => match std::fs::File::open(&path) {
+                    Ok(file) => send(request, Response::from_file(file)
                         .with_header(content_type("application/octet-stream"))
                         .with_header(header("content-disposition", &attachment(&name)))
-                        .with_header(header("cache-control", "no-store")));
-                }
-                None => {
-                    send(request, json_status(404, "That file is not there"));
-                }
+                        .with_header(header("cache-control", "no-store"))),
+                    Err(_) => send(request, json_status(404, "That file cannot be read")),
+                },
+                _ => send(request, json_status(404, "That file is not there")),
             }
         }
         ("GET", "/tasks-panel.js") => {
@@ -768,6 +774,7 @@ mod tests {
         let home = std::env::current_dir().unwrap().join("uidata/web-tests/big-download");
         let folder = home.join("repository-ab12cd34ef");
         std::fs::create_dir_all(folder.join("inner")).unwrap();
+        std::fs::write(folder.join("inner/note.txt"), "a note").unwrap();
         let size = 48 * 1024 * 1024;
         std::fs::File::create(folder.join("big.bin")).unwrap().set_len(size).unwrap();
         let engine = Engine::start(Config { repositories_dir: home.display().to_string(), ..Config::default() });
@@ -802,10 +809,22 @@ mod tests {
             let answered = ask(format!("/api/workspace?what=list&chat={place}&path=")).read_to_string(&mut listed);
             let mut rest = Vec::new();
             let all = slow.read_to_end(&mut rest);
+            // A folder comes as an archive that is called after it, and the whole repository under its name.
+            let mut packed = Vec::new();
+            let inner = ask(format!("/api/workspace_file?chat={place}&path=inner")).read_to_end(&mut packed);
+            let packed = String::from_utf8_lossy(&packed).into_owned();
+            let mut whole = ask(format!("/api/workspace_file?chat={place}&path="));
+            let mut start = [0u8; 400];
+            let whole = whole.read(&mut start).map(|read| String::from_utf8_lossy(&start[..read]).into_owned()).unwrap_or_default();
+            let mut out = String::new();
+            let _ = ask(format!("/api/workspace_file?chat={place}&path=../..")).read_to_string(&mut out);
             over.store(true, std::sync::atomic::Ordering::SeqCst);
             assert!(begun.is_ok() && &first == b"HTTP/1.1 200", "{}", String::from_utf8_lossy(&first));
             assert!(answered.is_ok() && listed.contains("\"inner\""), "the folder waited for the download: {answered:?} {listed}");
             assert!(all.is_ok() && rest.len() as u64 > size, "{} bytes of the file came", rest.len());
+            assert!(inner.is_ok() && packed.starts_with("HTTP/1.1 200") && packed.contains("filename=\"inner.zip\"") && packed.contains("inner/note.txt") && packed.contains("PK\u{5}\u{6}"), "{packed}");
+            assert!(whole.contains("filename=\"repository.zip\""), "{whole}");
+            assert!(out.starts_with("HTTP/1.1 404"), "{out}");
         });
         let _ = std::fs::remove_dir_all(&home);
     }

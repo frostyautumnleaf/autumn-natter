@@ -57,6 +57,7 @@ pub mod gguf;
 pub mod launcher;
 pub mod link;
 pub mod access;
+pub mod folderzip;
 pub mod front;
 pub mod secure;
 pub mod goal;

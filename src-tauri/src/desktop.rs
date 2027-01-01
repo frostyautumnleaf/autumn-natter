@@ -39,6 +39,7 @@ pub fn run(cfg: Config) -> Result<(), String> {
             commands::get_gift,
             commands::get_gift_zip,
             commands::save_gift,
+            commands::workspace_save,
             commands::save_gift_zip,
             commands::save_mockup,
             commands::get_displayed,
