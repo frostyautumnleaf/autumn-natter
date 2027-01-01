@@ -34,7 +34,8 @@ fn wait_for<T>(engine: &Engine, what: &str, mut look: impl FnMut() -> Option<T>)
         }
         if Instant::now() >= until {
             let s = engine.snapshot();
-            panic!("waited too long for {what}: {:?}, generating {}, busy {}, marks {:?}", s.status, s.generating, s.busy, marks(engine));
+            let said: Vec<String> = s.messages.iter().map(|m| format!("{}: {}", m.role, m.body.chars().take(30).collect::<String>())).collect();
+            panic!("waited too long for {what}: {:?}, generating {}, busy {}, marks {:?}, messages {said:?}", s.status, s.generating, s.busy, marks(engine));
         }
         sleep(Duration::from_millis(100));
     }
@@ -62,10 +63,12 @@ fn a_summarisation_started_again_keeps_its_place_and_the_chat_goes_on() {
     std::fs::write(&bad, b"").expect("the mark of a bad summary");
     let sent = stand_in::talk_until_summary(&engine, 13);
     // Every message is answered by then, for a summary is not started again while an answer is written.
+    // One that was sent in the moment the summary began is not lost: it stands at the head of the waiting list.
     wait_for(&engine, "the failed summary to be owed", || {
         let s = engine.snapshot();
         let of = |role: &str| s.messages.iter().filter(|m| m.role == role).count();
-        (!s.generating && !s.busy && of("You") == sent && of("Assistant") == sent && marks(&engine) == [(1, "owed".to_string())]).then_some(())
+        let waits = s.queue.as_ref().map_or(0, |one| one.items.len());
+        (!s.generating && !s.busy && of("You") + waits == sent && of("Assistant") + waits == sent && marks(&engine) == [(1, "owed".to_string())]).then_some(())
     });
 
     // Started again, this time with a server that answers.

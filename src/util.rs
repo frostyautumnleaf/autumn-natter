@@ -1539,7 +1539,8 @@ mod tests {
         let watch = Watch::new(Duration::from_secs(600));
         let clock = watch.clone();
         std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
+            // Long enough for a busy computer to have started the shell.
+            std::thread::sleep(Duration::from_millis(1500));
             clock.stop_now();
         });
         let began = Instant::now();
