@@ -1,0 +1,3 @@
+# The skills are built into the program as they lie here, and their code is written out for
+# Blender and Godot, so they keep the same line ends on every system.
+/src/skills/* text eol=lf

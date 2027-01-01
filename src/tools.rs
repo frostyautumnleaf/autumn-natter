@@ -1744,7 +1744,13 @@ mod tests {
         // no `tmpfs` is above it.
         assert!(text.contains("--bind\n/work/somewhere/tmp\n/tmp\n"));
         assert!(!text.contains("--tmpfs\n/tmp\n"));
-        // No private file of the computer is proposed.
+        // No private file of the computer is proposed. The one place outside that is shown, and
+        // to read only, holds the files of the skills, and it may lie below the home folder.
+        let ready = crate::skills::files_dir().display().to_string();
+        let shown = format!("--ro-bind-try\n{ready}\n{ready}\n");
+        assert_eq!(text.matches(&ready).count(), 2, "the files of the skills are shown once, and to read only");
+        let text = text.replace(&shown, "");
+        assert!(!text.contains(&ready));
         for forbidden in ["/etc/shadow", "/etc/ssh", "/etc/machine-id", "/home"] {
             assert!(!text.contains(forbidden), "the sandbox proposes {}", forbidden);
         }
