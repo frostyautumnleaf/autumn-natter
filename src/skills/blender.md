@@ -269,10 +269,12 @@ def lathe(name, profile, sides=24, mat=None, smooth=35):
     return skin(name, [[V((r * math.cos(i * math.tau / sides), r * math.sin(i * math.tau / sides), z)) for i in range(sides if r > 1e-6 else 1)] for r, z in profile], mat, smooth)
 
 def tube(name, path, radius, sides=10, mat=None, smooth=50, flat=1.0, closed=False):
-    """A round section along a path. radius is one number or one for each
-    point, 0 for a tip. flat below 1 makes straps and leaves."""
+    """A round section along a path. radius is one number, or several that are
+    spread evenly from start to end, 0 for a tip. flat below 1 makes straps and leaves."""
     p = [V(q) for q in path]; n = len(p)
-    rad = list(radius) if hasattr(radius, "__len__") else [radius] * n
+    rad = list(radius) if hasattr(radius, "__len__") else [radius] * 2
+    at = [i * (len(rad) - 1) / max(1, n - 1) for i in range(n)]
+    rad = [rad[int(a)] + (rad[min(int(a) + 1, len(rad) - 1)] - rad[int(a)]) * (a - int(a)) for a in at]
     way = [((p[(i + 1) % n] if closed or i + 1 < n else p[i]) - (p[i - 1] if closed or i else p[i])).normalized() for i in range(n)]
     side = way[0].orthogonal().normalized() if abs(way[0].z) > .9 else way[0].cross(V((0, 0, 1))).normalized()
     rings = []
@@ -339,6 +341,7 @@ def cut(o, *tools, how="DIFFERENCE"):
     """Boolean with DIFFERENCE, UNION or INTERSECT; the tools are used up. Let them stick out, never end level with a face."""
     soft = o.data.polygons[0].use_smooth
     for t in tools:
+        if o.data.materials and not t.data.materials: t.data.materials.append(o.data.materials[0])  # else the cut face has none
         apply(mod(o, "BOOLEAN", object=t, operation=how, solver="EXACT")); drop(t)
     return shade(o) if soft else o  # the new edges must be hard too
 
@@ -355,10 +358,13 @@ def ring(o, count, radius=0.0):
 def join(name, *objs):
     """One object of many, each with its materials. Takes lists too."""
     flat = [x for o in objs for x in (o if isinstance(o, (list, tuple)) else [o])]
+    arm = next((m.object for x in flat for m in x.modifiers if m.type == "ARMATURE"), None)
     if len(flat) > 1:
         with bpy.context.temp_override(active_object=flat[0], object=flat[0], selected_objects=flat, selected_editable_objects=flat): bpy.ops.object.join()
     o = flat[0]; o.data.transform(o.matrix_world); o.matrix_world = Matrix()
     o.name = o.data.name = name
+    if arm and not any(m.type == "ARMATURE" for m in o.modifiers):  # only the first keeps its modifiers
+        o.modifiers.new("Armature", "ARMATURE").object = arm; o.parent = arm; o.matrix_parent_inverse = arm.matrix_world.inverted()
     return o
 
 def fuse(name, *objs, voxel=.03, smooth=4, faces=None):
@@ -492,10 +498,10 @@ def look(objs, path, views=("front", "side", "back", "three"), size=420, samples
         me.materials.append(grey(name, value)); add(name, me, at)
 
     if person:
-        x, y, z = hi.x + .5, (lo.y + hi.y) / 2, lo.z
+        x, y, z = hi.x + .5, hi.y + .5, lo.z                  # beside it from the front and from the side
         solid("body", bmesh.ops.create_cone, (x, y, z + .725), .5, cap_ends=True, segments=20, radius1=.15, radius2=.23, depth=1.45)
         solid("head", bmesh.ops.create_uvsphere, (x, y, z + 1.625), .5, u_segments=20, v_segments=12, radius=.125)
-        hi = Vector((x + .25, hi.y, max(hi.z, z + 1.75)))
+        hi = Vector((x + .25, y + .25, max(hi.z, z + 1.75)))
     mid, big = (lo + hi) / 2, max((hi - lo).length, .01)
     if not clay: solid("floor", bmesh.ops.create_grid, (mid.x, mid.y, lo.z - big * .0005), .32, x_segments=1, y_segments=1, size=big * 30)
     for way, power, wide in (((-.6, -.75, .9), 3.2, 12), ((.9, -.5, .35), .9, 60), ((.3, 1, .7), 2.2, 20)):  # key, fill, rim
@@ -593,6 +599,7 @@ Choose one and hold it in every asset of a set: the same width of bevel, the sam
 
 **People.** Measure in heads, of 0.22 to 0.23 m: a real adult is 7.5 heads tall, a hero 8 to 8.5, a stylised figure 5 to 7, a toy-like one 2 to 4. Half the height is at the crotch, the knee half-way from hip to sole. Elbows are at the waist, wrists at the crotch, fingertips at mid-thigh, and the span of the arms is the height. Shoulders are about 2 heads wide, hips 1.5. Eyes sit at half the height of the head, one eye apart; the ears reach from brow to nose; a hand covers the face, a foot is as long as the forearm. Women and men differ less in height than in the ratio of shoulder to hip; children have large heads (4 to 6 heads tall) and short legs.
 
+- **A figure in this order.** (1) Write the heights down: sole, ankle, knee, crotch, waist, shoulder, chin, top of the head, hat. (2) Block every mass on its own (head, hat, neck, chest, hips, upper and lower arms, hands, thighs, shins, feet), not body, legs and head as three boxes, and look from the front and the side, at rest. (3) Judge three places: the chin stands clear of the collar with some neck below it, the line of the shoulders falls off from neck to arm, and there is air between arm and trunk. (4) Only then clothes: they follow these masses a centimetre or two outside, and never become a barrel that swallows neck and waist. (5) Eyes, brows and hat last, placed on the measured front of the head (`span`), not by guess.
 - **The body is not a stack of tubes.** Chest and hips are two boxes that tilt against each other, the belly lies between. Limbs taper from joint to joint, with the calf highest at a third, the forearm thickest just below the elbow. Seen from the side the leg is an S, the back a longer one. The neck leans forward.
 - **Hands**: the palm is a flat box as long as the middle finger; the fingers begin on a curve, the thumb low and to the side, turned by 60 degrees. For games one piece for four fingers is often enough. **Feet** are wedges, high at the ankle, with a heel that sticks out behind.
 - **The face** has planes: forehead, sides, cheeks, the block of the mouth. Eyes lie deep, are balls of 24 mm, and the upper lid covers a part of the iris. Nose, mouth and ears are blocked in as forms of their own before they are melted in.
@@ -1653,8 +1660,8 @@ def bind(o, arm, auto=False):
         bpy.ops.object.vertex_group_limit_total(group_select_mode="ALL", limit=4)  # engines read four
         bpy.ops.object.vertex_group_normalize_all(group_select_mode="ALL", lock_active=False)
     bare = [v.index for v in o.data.vertices if sum(g.weight for g in v.groups) < .01]
-    print("BIND %s: %d groups, %d points without weight" % (o.name, len(o.vertex_groups), len(bare)))
-    return bare
+    print("BIND %s: %d groups, %d points without weight" % (o.name, len(o.vertex_groups), len(bare)), bare[:9] or "")
+    return o
 
 def share(o, arm, rule, stiff=False):
     """Weights by a rule instead of by distance: rule(point) -> {bone: weight}, built from step() and chain(). It goes the same for a body and everything
@@ -1756,7 +1763,7 @@ Turning about the axis goes by the right hand: thumb along the axis, fingers sho
 - A **walk** has four poses for each step: contact (legs widest apart, body low), down, passing (one leg straight below, body highest), up. Arms swing against the legs, hips and chest turn against each other by 5 to 8 degrees. Animals trot with diagonal legs together.
 - **Life**: a small move the other way before a big one, fast into the hit and slow out of it, head and tail 2 to 4 frames after the body, breathing of 1 to 2 degrees.
 - Stay in place for games; the engine moves the figure. Its speed is the length of two steps divided by the duration of the loop, otherwise the feet slide. Tell the user this speed.
-- Look at every clip with `show(arm, clip, frame)` and `look(...)` in two or three frames, from the side and the front.
+- Look at every clip with `show(arm, clip, frame)` and `look(...)` in two or three frames, from the side and the front. A walk is judged from the side: `sprites([o], "walk.png", ways=4, tilt=0, size=256, clip="walk", frames=(0, 5, 10, 15, 20, 25))` shows the front in the first row and the side in the second. For pictures of the figure itself set `arm.data.pose_position = "REST"`, and `"POSE"` again after.
 - Doors, wheels and lids need no bones: an object of its own with `pivot()` at the hinge, which the engine turns. Faces use shape keys: `o.shape_key_add(name="Basis")`, then a key for each expression with its points moved in `key.data[i].co`; apply modifiers before.
 
 **A ready skeleton for a person** is Rigify, which comes with Blender: `bpy.ops.preferences.addon_enable(module="rigify")`, `bpy.ops.object.armature_basic_human_metarig_add()`, move its bones in edit mode into the joints of the mesh (scaling alone does not do it: check ankles, knees, hips, shoulders and wrists from the front and the side), then `bpy.ops.pose.rigify_generate()`. Animate the controls of the new rig. Only the bones that begin with `DEF-` carry the skin; those are what an engine gets.
@@ -1991,7 +1998,7 @@ def play(arm, name, seconds, parts, limbs=None, loop=False, late=None, marks=Non
                 if b in last and last[b][2] < f - 1: put_(pb, last[b][0], last[b][1], f - 1)
                 put_(pb, q, loc, f); last[b] = (q.copy(), loc.copy(), f)
     for s, what in (marks or {}).items(): act.pose_markers.new(what).frame = round(s * fps)
-    stash(arm, act); print("PLAY %s: %d frames%s%s" % (name, n, "".join(", %s CANNOT REACH by %.0f mm" % (k, v * 1000) for k, v in far.items() if v > .002), "".join(", %s %.0f mm BELOW THE GROUND" % (k, -v * 1000) for k, v in low.items() if v < -.004)))
+    stash(arm, act); print("PLAY %s: %d frames%s%s" % (name, n, "".join(", %s CANNOT REACH by %.0f mm" % (k, v * 1000) for k, v in far.items() if v > .002), "".join(", %s %.0f mm BELOW THE GROUND (%s)" % (k, -v * 1000, "its foot reaches %.2f before the ankle: stride(..., ball=%.2f)" % (((end[limbs[k][2]] - rest[limbs[k][2]].translation).xy.length,) * 2)) for k, v in low.items() if v < -.004)))
     return act
 
 def put_(pb, q, loc, f):
@@ -2000,6 +2007,7 @@ def put_(pb, q, loc, f):
 def track(part, seconds, loop, late=0.0):
     """Keys to a function of time. It passes each key, is calm at the turning points and never swings beyond them."""
     if callable(part): return lambda t: {k: v if hasattr(v, "__len__") else (v,) for k, v in part(t).items()}
+    if isinstance(part, dict): part = [(0, part)]  # one pose, held all the time
     ways = {}
     for t, pose in sorted(part, key=lambda k: k[0]):
         for k, v in pose.items(): ways.setdefault(k, []).append((t, v if hasattr(v, "__len__") else (v,)))
@@ -2232,6 +2240,8 @@ import bpy, bmesh, json, os, struct
 def check(objs, tris=5000):
     """Measures, and all that a game or a printer would stumble over. Gives the list of problems."""
     bad, total = [], 0
+    objs = [x for o in objs for x in (o if isinstance(o, (list, tuple)) else [o])]
+    bones = {b.name for a in bpy.data.armatures for b in a.bones}
     bpy.context.view_layer.update()
     for o in (o for o in objs if o.type == "MESH"):
         me = o.data; me.calc_loop_triangles(); n = len(me.loop_triangles); total += n
@@ -2242,6 +2252,7 @@ def check(objs, tris=5000):
             "edges with more than two faces": any(len(e.link_faces) > 2 for e in bm.edges), "points without a face": any(not v.link_faces for v in bm.verts),
             "faces without area": any(f.calc_area() < 1e-9 for f in bm.faces), "is inside out": not holes and bm.calc_volume(signed=True) < 0,
             "a part without a material": not me.materials or None in me.materials[:], "the same material twice (.001)": any(m and m.name[-4:-3] == "." for m in me.materials),
+            "has the weights of bones, but no skeleton moves it: bind(o, arm)": any(g.name in bones for g in o.vertex_groups) and not any(m.type == "ARMATURE" and m.object for m in o.modifiers),
             "textures but no UVs": not me.uv_layers and any(x.type == "TEX_IMAGE" for m in me.materials if m for x in m.node_tree.nodes)}
         bm.free()
         bad += ["%s: %s" % (o.name, words) for words, wrong in found.items() if wrong]
@@ -2378,7 +2389,7 @@ def same(path, objs, clip=None, frames=(1,), tol=.0005):
             tree.balance(); far = max(far, max(tree.find(p)[2] for p in a))
         worst.append((far, f))
     print("SAME %s: %s, furthest point off by %.2f mm at frame %d; %d meshes, skin %s, shape keys %s, clips %s" % (os.path.basename(path), "yes" if max(worst)[0] <= tol else "NO", max(worst)[0] * 1000, max(worst)[1], len(new),
-        any(o.vertex_groups for o in new), [k.name for o in new if o.data.shape_keys for k in o.data.shape_keys.key_blocks[1:]], [a.name for a in acts]))
+        any(o.vertex_groups for o in new), [k.name for o in new if o.data.shape_keys for k in o.data.shape_keys.key_blocks[1:]], [a.name.split(".")[0] for a in acts]))
     pose(objs, None, ())
     for k, old in before.items(): bpy.data.batch_remove([x for x in getattr(bpy.data, k) if x not in old])
     bpy.context.view_layer.update()

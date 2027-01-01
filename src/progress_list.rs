@@ -318,6 +318,14 @@ fn same(one: &str, other: &str) -> bool {
     flat(one) == flat(other)
 }
 
+// The numbers begin at 1, and a model that counts from 0 is told so, or it says the same again.
+fn no_item(number: u32, list: &List) -> String {
+    match (list.items.first(), list.items.last()) {
+        (Some(first), Some(last)) => format!("There is no item {number}. The first is {} and the last is {}.", first.number, last.number),
+        _ => format!("There is no item {number}."),
+    }
+}
+
 // The items a value names: numbers, however they are written, or the text of an item.
 fn numbers_of(value: Option<&Value>, list: &List) -> Result<Vec<u32>, String> {
     let Some(value) = value.map(opened) else { return Ok(Vec::new()) };
@@ -326,7 +334,7 @@ fn numbers_of(value: Option<&Value>, list: &List) -> Result<Vec<u32>, String> {
         match one {
             Value::Number(number) => {
                 let number = number.as_u64().or_else(|| number.as_f64().map(|one| one as u64)).unwrap_or(0) as u32;
-                list.place_of(number).ok_or_else(|| format!("There is no item {number}."))?;
+                list.place_of(number).ok_or_else(|| no_item(number, list))?;
                 out.push(number);
             }
             Value::String(text) if text.trim().is_empty() => {}
@@ -343,7 +351,7 @@ fn numbers_of(value: Option<&Value>, list: &List) -> Result<Vec<u32>, String> {
                     .collect();
                 for part in parts {
                     let number: u32 = part.parse().map_err(|_| format!("There is no item \"{}\".", one_line(text)))?;
-                    list.place_of(number).ok_or_else(|| format!("There is no item {number}."))?;
+                    list.place_of(number).ok_or_else(|| no_item(number, list))?;
                     out.push(number);
                 }
             }
@@ -711,7 +719,8 @@ mod tests {
     #[test]
     fn a_call_that_is_wrong_changes_nothing_and_shows_the_list() {
         for (call, says) in [
-            (r#"{"done":[1,9]}"#, "There is no item 9."),
+            (r#"{"done":[1,9]}"#, "There is no item 9. The first is 1 and the last is 3."),
+            (r#"{"done":[0],"start":1}"#, "There is no item 0. The first is 1 and the last is 3."),
             (r#"{"done":["The roof"]}"#, "There is no item \"The roof\"."),
             (r#"{"replace":2}"#, "The new words"),
             (r#"{"replace":[1,2],"text":"x"}"#, "One call replaces one item."),
