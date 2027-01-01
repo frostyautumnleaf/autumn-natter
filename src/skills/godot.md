@@ -434,7 +434,7 @@ func send(action: String, down: bool) -> void:
 	Input.parse_input_event(event)
 ```
 
-**tools/monkey.gd** presses everything at random. It finds what nobody thinks of: pausing in the moment of death, two menus at once, a press while a scene is changing.
+**tools/monkey.gd** presses everything at random. It finds what nobody thinks of: pausing in the moment of death, two menus at once, a press while a scene is changing. It also names the buttons it used: when "Play" is not among them, it never got into the game, and its silence proves nothing.
 ```gdscript
 # godot --headless --path . -s tools/monkey.gd --fixed-fps 60 -- scene=res://main.tscn seconds=60 seed=1
 # Presses your controls and clicks at random, and tells what broke and when. The same seed does the same again.
@@ -454,6 +454,12 @@ func run() -> void:
 	dice.seed = int(ask.seed)
 	seed(int(ask.seed))
 	var controls := InputMap.get_actions().filter(func(name: StringName) -> bool: return ProjectSettings.has_setting("input/" + name) and (not name.begins_with("ui_") or name in [&"ui_accept", &"ui_down", &"ui_up"]))
+	var used := {}  # which buttons it found, to see how far it came
+	node_added.connect(func(node: Node) -> void:
+		if node is BaseButton:
+			node.pressed.connect(func() -> void:
+				var words: String = node.text if node is Button and node.text else str(node.name)
+				used[words] = used.get(words, 0) + 1))
 	change_scene_to_file(ask.scene)
 	var held := {}
 	var story: PackedStringArray = []
@@ -484,7 +490,7 @@ func run() -> void:
 			ends += 1
 			change_scene_to_file(ask.scene)
 			await process_frame
-	print("MONKEY seed %s: %s seconds, %d presses, %d faults, began again %d times" % [ask.seed, ask.seconds, story.size(), heard, ends])
+	print("MONKEY seed %s: %s seconds, %d presses, %d faults, began again %d times, buttons used: %s" % [ask.seed, ask.seconds, story.size(), heard, ends, used])
 	quit(1 if heard else 0)
 ```
 
@@ -1433,9 +1439,19 @@ signal closed
 
 var _waiting: Button  # the key that is being set
 var _action := ""
+var _rows := VBoxContainer.new()
 
 func _ready() -> void:
 	theme = Look.theme()
+	var roll := ScrollContainer.new()  # many keys do not push "Back" out of the window
+	roll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	roll.follow_focus = true
+	var air := MarginContainer.new()
+	air.size_flags_horizontal = SIZE_EXPAND_FILL
+	air.add_theme_constant_override("margin_right", 20)
+	air.add_child(_rows)
+	roll.add_child(air)
+	add_child(roll)
 	for bus: String in Options.BUSES:
 		var slider := HSlider.new()
 		slider.max_value = 1.0
@@ -1457,9 +1473,13 @@ func _ready() -> void:
 	back.text = "Back"
 	back.pressed.connect(closed.emit)
 	add_child(back)
+	(_rows.get_child(0).get_child(1) as Control).grab_focus.call_deferred()
+	await get_tree().process_frame
+	roll.custom_minimum_size.y = minf(_rows.get_combined_minimum_size().y, get_viewport_rect().size.y - 240.0)
 
 func _row(words: String, what: Control) -> void:
 	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 24)
 	var label := Label.new()
 	label.text = words
 	label.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -1467,7 +1487,7 @@ func _row(words: String, what: Control) -> void:
 	what.size_flags_vertical = SIZE_SHRINK_CENTER
 	row.add_child(label)
 	row.add_child(what)
-	add_child(row)
+	_rows.add_child(row)
 
 func _ask(button: Button, action: String) -> void:
 	_waiting = button
