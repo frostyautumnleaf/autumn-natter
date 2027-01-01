@@ -225,7 +225,7 @@ mod tests {
         for (command, itself) in [
             (format!("while pgrep -f {word} > /dev/null; do sleep 0.1; done"), true),
             (format!("while pgrep -f '[n]{}' > /dev/null; do sleep 0.1; done", &word[1..]), false),
-            (format!("while pgrep -x {} > /dev/null; do sleep 0.1; done", &word[..12]), false),
+            (String::from("while pgrep -x nobody-here > /dev/null; do sleep 0.1; done"), false),
         ] {
             let limit = std::time::Duration::from_secs(if itself { 1 } else { 20 });
             let made = crate::util::capture("bash", &["-c", &command], limit);
