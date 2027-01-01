@@ -924,7 +924,13 @@ pub fn run_beside(
     // Very destructive deletions run in no chat, sandbox or not: see `destructive`.
     let refused_here = crate::destructive::refusal(command, workdir);
     let refused_there = || crate::safecopy::real_of(workdir).and_then(|real| crate::destructive::refusal(command, &real));
-    if let Some(reason) = refused_here.or_else(refused_there) {
+    // Only the `pgrep` of Linux finds the shell it was started from, and only a command that stands
+    // on that shell's command line, which a long one does not.
+    #[cfg(target_os = "linux")]
+    let endless = || (command.len() <= LONGEST_ARGUMENT).then(|| crate::selfwait::refusal(command)).flatten();
+    #[cfg(not(target_os = "linux"))]
+    let endless = || None;
+    if let Some(reason) = refused_here.or_else(refused_there).or_else(endless) {
         return Outcome {
             ok: false,
             output: reason,
@@ -1660,6 +1666,16 @@ pub fn extract_object(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_loop_that_would_wait_for_itself_does_not_run() {
+        let room = std::env::temp_dir().join(format!("natter-selfwait-{}", std::process::id()));
+        let made = run("touch ran; while pgrep -f \"embed-head\" >/dev/null; do sleep 1; done", &room, false, Access::default(), Duration::from_secs(20));
+        assert!(!made.ok && !made.timed_out && made.output.contains("would find itself"), "{}", made.output);
+        assert!(!room.join("ran").exists());
+        let _ = std::fs::remove_dir_all(&room);
+    }
 
     // The arguments are checked without running anything, so the form of the sandbox is watched
     // even on a computer without bubblewrap.

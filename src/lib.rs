@@ -82,6 +82,7 @@ pub mod python;
 pub mod rag;
 pub mod remote;
 pub mod search;
+mod selfwait;
 pub mod sheet;
 mod shell;
 pub mod safecopy;
