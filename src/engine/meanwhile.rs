@@ -525,7 +525,7 @@ pub(super) fn run_task_tool(
             note = match found {
                 Some(words) => words.to_string(),
                 None if state.lock().is_ok_and(|guard| guard.now_waits(chat)) => String::from("The user wrote a message, so the waiting ended. "),
-                None => format!("It has not ended after {} of waiting. ", background::span(began.elapsed())),
+                None => format!("It has not ended after {} of waiting. Do not just wait again: read below whether it gets on, asks something or stands still, and do other work if there is any. ", background::span(began.elapsed())),
             };
         }
         _ => return finish("Name what to do in `action`: read, wait, write, stop or list.", false),

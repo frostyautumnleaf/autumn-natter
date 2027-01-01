@@ -172,7 +172,13 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
             reach.push_str("Web downloads with wget, curl and fetch are turned off. ");
         }
     }
-    reach.push_str(BESIDE_RULE);
+    if sandbox {
+        reach.push_str(ALONE_RULE);
+        if !access.net() {
+            reach.push_str(ALONE_NET_RULE);
+        }
+    }
+    let reach = format!("{}{BESIDE_RULE}", reach.trim_end());
     json!({
         "type": "function",
         "function": {
@@ -187,7 +193,7 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
                     },
                     "background": {
                         "type": "boolean",
-                        "description": "true: the command goes on beside your work, and its result comes to you by itself when it ends. Choose this for all that may take more than a few seconds: builds, tests, installs, downloads, conversions, long scripts, servers. false: you stand still until it ends. Choose this only for a quick command, or when nothing else can be done before you have the result."
+                        "description": "true: the command goes on beside your work and its result comes to you by itself when it ends. For all that may take more than a few seconds, and for all that never ends by itself. false: you stand still until it ends. Only for a quick command."
                     },
                     "input": {
                         "type": "boolean",
@@ -200,11 +206,34 @@ pub fn definition(sandbox: bool, access: Access) -> Value {
     })
 }
 
-// When a command is waited for. A model that is only told it can put a command in the background
-// waits for nearly all of them, and stands still through every build and every test. Words alone
-// changed little: it is the choice it has to make with every call that does. A call without it, as
-// older chats make them, is waited for.
-const BESIDE_RULE: &str = "Do not stand still while a long command runs: start it with `background` true and go on with other work meanwhile. Wait for a command only when it is quick, or when nothing else can be done before you have its result. Do not put a command in the background yourself with nohup, setsid or `&`: then nobody tells you when it ends.";
+// How a command is run: what is waited for, what runs beside the work, and how a command is written so
+// that its end says something. A model that is only told it can put a command in the background waits for
+// nearly all of them, and stands still through every build and every test. Words alone changed little: it
+// is the choice it has to make with every call that does, and examples it can copy. A call without the
+// choice, as older chats make them, is waited for. What is done with a task that runs is told by
+// `terminal_task`, see `crate::background`.
+const BESIDE_RULE: &str = r#"
+
+WAIT OR BACKGROUND. Decide it anew for every command, by how long it may take:
+- A few seconds at most (list, search, read, git status, a small check): `background` false.
+- Longer, or you cannot tell (build, test suite, install, download, conversion, render, training, a long script): `background` true. Then go on at once with work that does not need its result. The result comes to you by itself.
+- It never ends by itself (server, watcher, `tail -f`, a program with a window): always `background` true. Waited for, it would hold you for ever.
+- It is long and nothing at all can be done without it: still `background` true, and then one `wait` with terminal_task. So the user can reach you and you can stop it.
+
+SEVERAL AT ONCE. Commands that do not need each other and do not write the same files run side by side: make one call for each, all in the same answer. Commands that need each other belong in one call, joined with `&&`. Look at the machine before you start more than two or three heavy ones: they share its processor and memory.
+
+WRITE A COMMAND SO THAT ITS END TELLS YOU EVERYTHING.
+- Let it end with the answer: `make -j8 > build.log 2>&1; code=$?; tail -n 30 build.log; exit $code`. The whole log stays in a file for you to search, the end is what you are given, and the exit code is the true one. A pipe into `tail` alone hides a failure: put `set -o pipefail` before it.
+- Let it end at all: give a limit to what may hang, `timeout 600 ...`, and pass the switch that answers questions, such as `--yes` or `--no-input`. Nobody answers a question unless you started it with `input`.
+- Split long work into parts that end on their own, such as one call for each group of tests, so the first failure reaches you early.
+- Try a long job small first: one file, one frame, one step. Start the whole only when that is right.
+- Give each run its own output file or folder when an older one may still be read.
+
+NEVER put a command in the background yourself with `&`, nohup, setsid or disown: nobody tells you when it ends. Never write `sleep` to wait for a command of your own, and never run the same look again and again: that is what background tasks and terminal_task are for."#;
+
+// A command in the sandbox sees no other, which a model finds out only by looking in vain.
+const ALONE_RULE: &str = "Every command has a process list of its own: pgrep, ps and kill do not find what another call started, only terminal_task does. ";
+const ALONE_NET_RULE: &str = "No other call reaches a server you start, either: start it, use it and end it within one command. ";
 
 // The rule every tool is proposed under. A model reads the list of tools at the header of every
 // ask, and a model that has been asked to call a tool on every query spends its first turn of a
@@ -2197,10 +2226,13 @@ mod tests {
         let online = definition(true, Access { network: true, pip: false, fetch: false });
         assert!(online["function"]["description"].as_str().unwrap_or("").contains("turned off"));
         assert!(!said.contains("pip is on the PATH"));
+        // A command in the sandbox finds no other process, and without the network no server of another call.
+        assert!(said.contains("only terminal_task does") && said.contains("within one command"));
         let open = definition(true, Access { network: true, pip: true, fetch: true });
         let words = open["function"]["description"].as_str().unwrap_or("").to_string();
         assert!(words.contains("The command may reach the network."));
         assert!(words.contains("pip is on the PATH"));
+        assert!(words.contains("only terminal_task does") && !words.contains("within one command"));
         assert!(words.contains("Web downloads with wget, curl and fetch are enabled."));
         assert!(!words.contains("There is no network access."));
     }
@@ -2222,9 +2254,9 @@ mod tests {
                 .to_string();
             assert!(said.contains("Run one shell command"), "{}", said);
             assert!(said.contains("the working directory of the chat"), "{}", said);
-            for forbidden in ["sandbox", "sandbox", "network", "wget", "curl", "pip"] {
+            for forbidden in ["sandbox", "network", "wget", "curl", "pip"] {
                 assert!(
-                    !said.to_lowercase().contains(forbidden),
+                    !said.to_lowercase().split(|c: char| !c.is_alphanumeric()).any(|word| word == forbidden),
                     "a chat with no sandbox is informed of {}: {}",
                     forbidden,
                     said

@@ -146,7 +146,7 @@ pub fn begun_words(id: &str, printed: &str, asked: bool, woken: bool) -> String 
     let printed = if printed.trim().is_empty() { String::from("It has printed nothing so far.") } else { format!("Printed so far:\n{printed}") };
     // What is to be done next stands last, where it is read last: without it a model waits at once.
     let next = if asked { " Do not wait for it now if any part of the request can be done without it: do that part next." } else { "" };
-    format!("{why} {printed}\n{then} Until then you do not know how it went.{next} Use {NAME} to read, wait for or stop it.")
+    format!("{why} {printed}\n{then} Until then you do not know how it went.{next} Do not ask whether it has ended: you are told. {NAME} reads, waits for or stops it.")
 }
 
 pub fn span(time: Duration) -> String {
@@ -164,22 +164,53 @@ pub fn same_again_note(times: usize) -> String {
     format!("[This command has now given the same result {times} times, apart from its numbers. Looking again does not make anything go faster. If you are watching something that still runs, stop checking it and do other work that does not need it. To hear of its end without looking, run one command with `background` true that ends when it ends, such as `while kill -0 PID 2>/dev/null; do sleep 5; done; tail LOG`: its result comes to you by itself. Only when no other work is left, wait for that task once with {NAME}.]")
 }
 
+/// How a model works with the tasks it has started. The examples say more than the rules: a small model
+/// copies what it has seen done.
+const HOW: &str = r#"Go back to a command that runs in the background: read it, wait for it, type into it, stop it, or list all that run. A background command is a task with a name such as t1.
+
+WHAT HAPPENS WITHOUT YOU. When a task ends, its result is put before you at your next step, whatever you are doing. If you have finished your answer by then, the result begins a new one (not if you are a subchat or a player: those wait for what they need before they finish). So you never have to ask whether a task is done. Until its result is there, you do not know how it went: do not say that it worked, and build nothing on it that a failure would spoil.
+
+AFTER YOU STARTED A TASK, take the first of these that fits:
+1. Something in the request does not need its result: do that now. There is nearly always something: the next file, the tests for it, the text that explains it, reading what comes next, checking a part that is finished.
+2. Another long command does not need its result: start that one too.
+3. It is a server or another program that has to be up first: `wait` with `until`, the words it prints when it is ready, and `seconds` 30 or so. Then use it.
+4. Nothing is left without its result: `wait` once, with `seconds` as long as the command may reasonably take, such as 600 for a build of some minutes. One long wait, not many short ones: you are back the moment it ends, and a message of the user ends the waiting too.
+5. The user can go on without it: tell them what runs and what you will do with the result, and end your answer. The result wakes you.
+
+WHEN TO LOOK. `read` has a reason or it is not done: the command may have gone wrong early, you need a line it has printed by now, or the user asks how far it is. Two looks at the same task with nothing done between them are one too many. Seeing nothing new says little: many programs print only at the end.
+
+WHEN A WAIT RAN OUT, do not simply wait again. Read what it printed and decide: it makes progress, so wait once more with a longer time, or do other work; it asks a question, so `write` the answer, or stop it and start it again with the switch that answers; it has stood still for much longer than it should, so `stop` it, find out why, and start it in another way. Never start a second copy beside one that still runs: they fight over the same files and ports.
+
+WHEN A RESULT COMES, read its exit code and its last lines before anything else.
+- It went well: take up the work that needed it. If you are in the middle of something, finish that step first.
+- It failed: that goes before new work that builds on it. Find the first error, not the last, search the log for it, change the cause, and run it again in the background. The same command again without a change gives the same failure.
+- It is out of date, because you have changed the files since it started: run it again before you trust it.
+
+KEEP ORDER. Know what each task is for; `list` shows them all, and is worth one look before you start something heavy or finish. Stop what is not needed any more: a server after its test, a run whose question is answered, a build of files you have changed since. Stop only what you have started, by its task. Before your last words, every task has ended, has been stopped, or is named to the user as still running and why. Tasks end when the user closes the program: what has to outlive it, the user starts.
+
+EXAMPLES
+A build beside other work: run_terminal {"command":"cargo build > build.log 2>&1; code=$?; tail -n 30 build.log; exit $code","background":true} gives t1. Write the README and the tests meanwhile. The result of t1 comes by itself; then run the tests.
+Three suites: three calls of run_terminal with `background` true in one answer give t1, t2, t3. Go on. Each result comes when it is there; repair the first failure while the others still run.
+A server: run_terminal {"command":"npm run dev","background":true} gives t1, then terminal_task {"action":"wait","id":"t1","until":"http://","seconds":30}, then use the page, and at the end terminal_task {"action":"stop","id":"t1"}.
+A program that asks: run_terminal {"command":"npm init","background":true,"input":true} gives t1, then terminal_task {"action":"write","id":"t1","text":"my-app\n"}.
+Wrong: terminal_task read, read, read, each time "still running". Right: other work, or one wait."#;
+
 pub fn definition() -> Value {
     json!({
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Go back to a command that runs in the background. Its result comes to you by itself when it ends, so do not ask after it again and again. First do all the work that does not need its result.",
+            "description": HOW,
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
                         "enum": ["read", "wait", "write", "stop", "list"],
-                        "description": "read: what it printed since you last looked. wait: stand still until it ends, only once nothing else is left to do. write: type into it, if it was started with input. stop: end it. list: all tasks that run."
+                        "description": "read: what it printed since you last looked. wait: stand still until it ends or prints `until`, only when nothing else can be done. write: type into it, if it was started with input. stop: end it. list: all tasks of this chat, and how long they have run."
                     },
-                    "id": { "type": "string", "description": "The task, such as t1." },
-                    "seconds": { "type": "integer", "description": format!("wait: the longest to wait, {WAIT} if left out.") },
+                    "id": { "type": "string", "description": "The task, such as t1. Not needed for list, or when only one runs." },
+                    "seconds": { "type": "integer", "description": format!("wait: the longest to wait, {WAIT} if left out. Give what the command may reasonably need: you are back as soon as it ends.") },
                     "until": { "type": "string", "description": "wait: come back as soon as it prints this text, such as the address of a server that is ready." },
                     "text": { "type": "string", "description": "write: the text to type. End it with \\n to press Enter." }
                 },
@@ -340,6 +371,22 @@ mod tests {
         assert!(told(true, false).contains("not after you have finished: wait for it before that") && !told(true, false).contains("also after"));
         assert!(told(false, true).starts_with("The user wrote a message") && !told(false, true).contains("do that part next"));
         assert!(told(true, true).contains("do that part next"));
+    }
+
+    // The examples are copied by small models, so each has to be a call the program can run.
+    #[test]
+    fn the_examples_of_the_tool_can_be_run() {
+        let calls: Vec<&str> = HOW.match_indices("{\"").map(|(at, _)| &HOW[at..=at + HOW[at..].find('}').unwrap()]).collect();
+        assert_eq!(calls.len(), 6);
+        for call in calls {
+            let read: Value = serde_json::from_str(call).unwrap_or_else(|why| panic!("{call}: {why}"));
+            if read["command"].is_string() {
+                assert!(asked_for(call) && left_behind(read["command"].as_str().unwrap()).is_none());
+            } else {
+                assert!(["wait", "write", "stop"].contains(&parse(call).action.as_str()) && parse(call).id == "t1", "{call}");
+            }
+        }
+        assert_eq!(parse(HOW.lines().find(|line| line.starts_with("A program that asks")).map(|line| &line[line.rfind('{').unwrap()..=line.rfind('}').unwrap()]).unwrap()).text, "my-app\n");
     }
 
     #[test]

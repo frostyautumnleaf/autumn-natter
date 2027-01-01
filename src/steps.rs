@@ -61,7 +61,7 @@ pub fn definition() -> Value {
         "type": "function",
         "function": {
             "name": NAME,
-            "description": "Show the user an ordered list of three or more steps to follow, each with a short label and its instructions. Call once when the work is complete, right before your final response, and do not repeat the steps there; a later call replaces the earlier one.",
+            "description": "Show the user three or more steps that THE USER is to follow, each with a short label and its instructions. Never your own plan: that is the progress list. Call once when the work is complete, right before your final response, and do not repeat the steps there; a later call replaces the earlier one.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -168,7 +168,7 @@ pub fn show(arguments: &str) -> Made {
         report: crate::tools::Report {
             ok: true,
             output: format!(
-                "{} {} shown below your final response: {}. The block appears when the answer has stopped, and the user moves between the steps with its buttons. Now write your final response.",
+                "{} {} shown below your final response: {}. The block appears when the answer has stopped, and the user moves between the steps with its buttons. If all the work is done, write your final response now. If it is not, this came too early: go on with the work itself, and do not call this tool again before the end.",
                 made.steps.len(),
                 if made.steps.len() == 1 { "step is" } else { "steps are" },
                 named.join("; ")

@@ -12,8 +12,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const WINDOW: u64 = 4096;
-const LIMIT: u64 = 3482;
+const WINDOW: u64 = 8192;
+const LIMIT: u64 = 6964;
 const OUTPUT_SIZE: u64 = 17_000_000;
 
 // END_MARKER stands for the marker of the engine: an answer without it is taken as cut off and
@@ -37,7 +37,7 @@ threading.Thread(target=watch, daemon=True).start()
 
 root = Path(__file__).parent
 port = int(sys.argv[sys.argv.index('--port') + 1])
-window = 4096
+window = 8192
 
 def tool_result(body):
     return '\n'.join(message['content'] for message in body['messages']
